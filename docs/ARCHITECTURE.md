@@ -1,6 +1,7 @@
 # Resolve architecture
 
-Status: Phase 0 baseline (28-11-2026). This document is the contract every later phase
+Status: Phase 0 baseline (28-11-2026), amended after the Phase 0 review (28-11-2026,
+see `docs/reviews/phase-0.md`). This document is the contract every later phase
 follows. Changing a decision here requires a new or superseding ADR in `docs/adr/`.
 
 ## 1. System overview
@@ -30,7 +31,7 @@ flowchart LR
   MY[(MySQL 8<br/>tenancy, auth, config, quotas)]
   MO[(MongoDB replica set<br/>tickets, messages, KB, events, jobs)]
   EP[Email provider<br/>inbound + outbound]
-  LLM[Groq -> Gemini Flash-Lite -> Workers AI]
+  LLM[Groq; opt-in Gemini Flash-Lite, Workers AI]
   EXT[Tenant HTTP endpoints<br/>getOrderStatus]
   HOOK[Slack / CRM webhooks]
 
@@ -75,7 +76,8 @@ apps/api/src
                      validation, errors), routers per module
   lifecycle/         graceful shutdown
   infra/mysql/       Kysely instance, migrator, migrations registry
-  infra/mongo/       connection, (Phase 3) model registry + tenancy plugin
+  infra/mongo/       connection, tenancy plugin, (Phase 3) model registry
+  infra/tenancy/     AsyncLocalStorage tenant/system scope shared by Mongo and MySQL guards
   modules/<name>/    one folder per bounded context (Phase 2+):
                        auth, workspaces, members, tickets, messages, inbound, realtime,
                        kb, ai, agent-tools, drafts, webhooks, analytics, widget, jobs
@@ -87,7 +89,7 @@ apps/web/src/app
   features/<name>/   lazy-loaded routes per feature
 ```
 
-Rules (enforced by review and ESLint `no-restricted-imports` from Phase 2):
+Rules (enforced by review and ESLint; rule 6 is enforced from Phase 0):
 
 1. A module touches its own repositories only; cross-module calls go through the other
    module's service.
@@ -97,43 +99,60 @@ Rules (enforced by review and ESLint `no-restricted-imports` from Phase 2):
 4. Only `infra/` knows connection details; only repositories know table/collection names.
 5. Import zod as `import * as z from 'zod'` (never `import { z }`): the namespace form lets
    the Angular bundler tree-shake zod locales (measured: lazy chunk 465 kB -> 107 kB raw).
+6. Raw driver access is confined to `apps/api/src/infra/**`: ESLint bans `mongodb` imports
+   and `.collection` / `.db` property access everywhere else in `apps/api/src`.
 
 ## 3. Data model
 
-IDs: ULIDs (`char(26)`, time-sortable, non-enumerable) for every MySQL primary key and every
+IDs: ULIDs (`CHAR(26) CHARACTER SET ascii COLLATE ascii_bin`, time-sortable, non-enumerable) for every MySQL primary key and every
 cross-store reference (`workspaceId`, `userId`). Mongo documents use `ObjectId` `_id` and
 carry `workspaceId` as the ULID string. See ADR-0005. All timestamps are UTC
 (`datetime(3)` in MySQL, `Date` in Mongo); the API serialises ISO-8601 and the UI renders
 DD-MM-YYYY.
 
-### 3.1 MySQL (Kysely, utf8mb4_0900_ai_ci, InnoDB)
+### 3.1 MySQL (Kysely, InnoDB)
 
-| Table               | Key columns                                                                                                                      | Indexes / constraints                                  |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| `workspaces`        | id, name, slug, plan, ai_daily_quota, created_at, deleted_at                                                                     | uq slug                                                |
-| `users`             | id, email (lower-cased), password_hash (argon2id), display_name, email_verified_at, disabled_at                                  | uq email                                               |
-| `memberships`       | workspace_id, user_id, role enum(owner,admin,agent,viewer), created_at                                                           | pk (workspace_id,user_id); idx user_id                 |
-| `invites`           | id, workspace_id, email, role, token_hash, invited_by, expires_at, accepted_at, revoked_at                                       | uq token_hash; idx (workspace_id,email)                |
-| `refresh_tokens`    | id, user_id, family_id, token_hash, parent_id, expires_at, revoked_at, revoke_reason, user_agent, ip                             | uq token_hash; idx family_id; idx (user_id,revoked_at) |
-| `email_tokens`      | id, user_id, purpose enum(verify_email,reset_password), token_hash, expires_at, used_at                                          | uq token_hash; idx (user_id,purpose)                   |
-| `api_keys`          | id, workspace_id, kind enum(widget_public,server), prefix, key_hash, scopes json, allowed_origins json, last_used_at, revoked_at | uq key_hash; idx workspace_id                          |
-| `channels`          | id, workspace_id, type enum(email,widget), route_key, from_address, provider, signing_secret_enc, enabled                        | uq route_key; idx (workspace_id,type)                  |
-| `sla_policies`      | id, workspace_id, priority enum(low,normal,high,urgent), first_response_mins, resolution_mins                                    | uq (workspace_id,priority)                             |
-| `webhook_endpoints` | id, workspace_id, url, secret_enc, events json, enabled, consecutive_failures, disabled_reason                                   | idx workspace_id                                       |
-| `tool_configs`      | id, workspace_id, tool enum(get_order_status), endpoint_url, auth_header_enc, timeout_ms, enabled                                | uq (workspace_id,tool)                                 |
-| `ai_settings`       | workspace_id (pk), auto_triage, drafts_enabled, tools_enabled, tone, language                                                    | pk workspace_id                                        |
-| `usage_counters`    | workspace_id, day date, metric varchar(32), count bigint                                                                         | pk (workspace_id,day,metric)                           |
+Column conventions (Phase 2 migrations must follow them):
 
-`*_enc` columns hold AES-256-GCM ciphertext (`v1:<iv>:<tag>:<ct>`, key from
-`ENCRYPTION_KEY`, rotation via key id prefix). Token columns store SHA-256 of a 256-bit
-random token, never the token. Foreign keys are declared (`ON DELETE CASCADE` from
+- IDs and id references: `CHAR(26) CHARACTER SET ascii COLLATE ascii_bin`.
+- Emails: `VARCHAR(254) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_as_ci` (case-insensitive,
+  accent-SENSITIVE, so `jose@x.com` and `josé@x.com` are different accounts), stored
+  NFC-normalised and trimmed; uniqueness is on that column.
+- Token hashes (SHA-256): `BINARY(32)`.
+- Other text: `utf8mb4` with `utf8mb4_0900_ai_ci`.
+- Every table is classified in the `TenantGuardPlugin` registry (section 4.3) in the same
+  change that creates it.
+
+| Table               | Key columns                                                                                                                                                                                                                       | Indexes / constraints                                  |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `workspaces`        | id, name, slug, plan, ai_daily_quota, created_at, deleted_at                                                                                                                                                                      | uq slug                                                |
+| `users`             | id, email (`utf8mb4_0900_as_ci`, NFC), password_hash (argon2id), display_name, email_verified_at, disabled_at                                                                                                                     | uq email                                               |
+| `memberships`       | workspace_id, user_id, role enum(owner,admin,agent,viewer), created_at                                                                                                                                                            | pk (workspace_id,user_id); idx user_id                 |
+| `invites`           | id, workspace_id, email, role, token_hash, invited_by, expires_at, accepted_at, revoked_at                                                                                                                                        | uq token_hash; idx (workspace_id,email)                |
+| `refresh_tokens`    | id, user_id, family_id, family_created_at, token_hash, parent_id, expires_at, revoked_at, revoke_reason, user_agent, ip                                                                                                           | uq token_hash; idx family_id; idx (user_id,revoked_at) |
+| `email_tokens`      | id, user_id, purpose enum(verify_email,reset_password), token_hash, expires_at, used_at                                                                                                                                           | uq token_hash; idx (user_id,purpose)                   |
+| `api_keys`          | id, workspace_id, kind enum(widget_public,server), prefix, key_hash, scopes json, allowed_origins json, last_used_at, revoked_at                                                                                                  | uq key_hash; idx workspace_id                          |
+| `channels`          | id, workspace_id, type enum(email,widget), route_key, from_address, provider, signing_secret_enc, enabled                                                                                                                         | uq route_key; idx (workspace_id,type)                  |
+| `sla_policies`      | id, workspace_id, priority enum(low,normal,high,urgent), first_response_mins, resolution_mins                                                                                                                                     | uq (workspace_id,priority)                             |
+| `webhook_endpoints` | id, workspace_id, url, secret_enc, events json, enabled, consecutive_failures, disabled_reason                                                                                                                                    | idx workspace_id                                       |
+| `tool_configs`      | id, workspace_id, tool enum(get_order_status), endpoint_url, auth_header_enc, timeout_ms, enabled                                                                                                                                 | uq (workspace_id,tool)                                 |
+| `ai_settings`       | workspace_id (pk), ai_enabled (default false), consent_by, consent_at, consent_version, allowed_providers json (default `["groq"]`), gemini_opt_in, workers_ai_opt_in, auto_triage, drafts_enabled, tools_enabled, tone, language | pk workspace_id                                        |
+| `usage_counters`    | workspace_id, day date, metric varchar(32), count bigint                                                                                                                                                                          | pk (workspace_id,day,metric)                           |
+
+`*_enc` columns hold AES-256-GCM ciphertext in the format `v1:<kid>:<iv>:<tag>:<ct>`
+(`v1` is the format version, `kid` the key id; keys from `ENCRYPTION_KEYS`, rotation by
+adding a new kid). Token columns store the SHA-256 (`BINARY(32)`) of a 256-bit random token,
+never the token. Foreign keys are declared (`ON DELETE CASCADE` from
 `workspaces`/`users` to dependants). Every tenant-owned table leads its secondary indexes
 with `workspace_id`.
 
 ### 3.2 MongoDB (Mongoose, replica set)
 
-Every tenant document has `workspaceId` and **every index starts with `workspaceId`**
-(the tenancy plugin also rejects queries without it, section 4.3).
+Every tenant document has `workspaceId` and **every index of a tenant collection starts with
+`workspaceId`** (the tenancy plugin rejects any query not scoped to the current workspace,
+section 4.3). `jobs` and `counters` are **system collections** (registered as system schemas):
+they are exempt from the leading-`workspaceId` rule and are accessed only through audited
+infra code under a system scope.
 
 | Collection           | Purpose / notable fields                                                                                                                                                                                                                                       | Indexes                                                                                                                                          |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -145,7 +164,7 @@ Every tenant document has `workspaceId` and **every index starts with `workspace
 | `agent_actions`      | ticketId, tool, args, status(proposed,approved,rejected,executing,succeeded,failed), result, decidedBy, idempotencyKey                                                                                                                                         | {ws,ticketId,createdAt}; {ws,idempotencyKey} uq                                                                                                  |
 | `events`             | seq (per-workspace), type, payload, actor, createdAt                                                                                                                                                                                                           | {ws,seq} uq; TTL createdAt 24 h                                                                                                                  |
 | `counters`           | _id `<ws>:<name>`, seq                                                                                                                                                                                                                                         | _id                                                                                                                                              |
-| `jobs`               | type, workspaceId, payload, runAt, status(queued,running,done,failed,dead), attempts, maxAttempts, lockedBy, lockedUntil, lastError, idempotencyKey, requestId                                                                                                 | {status,runAt}; {idempotencyKey} uq partial; TTL done 7 d                                                                                        |
+| `jobs`               | type, priorityClass(interactive,bulk), workspaceId, payload, runAt, status(queued,running,done,failed,dead), attempts, maxAttempts, lockedBy, leaseToken, lockedUntil, lastError, idempotencyKey, requestId                                                    | {status,priorityClass,runAt}; {status,lockedUntil}; {idempotencyKey} uq partial; TTL done 7 d                                                    |
 | `webhook_deliveries` | endpointId, eventId, eventType, attempt, status(pending,succeeded,failed,dead), responseStatus, durationMs, nextAttemptAt                                                                                                                                      | {ws,endpointId,createdAt:-1}; {ws,eventId,endpointId} uq                                                                                         |
 | `inbound_receipts`   | provider, providerMessageId, receivedAt                                                                                                                                                                                                                        | {ws,provider,providerMessageId} uq; TTL 30 d                                                                                                     |
 | `ai_cache`           | key (sha256), response, provider, model                                                                                                                                                                                                                        | {ws,key} uq; TTL 7 d                                                                                                                             |
@@ -164,69 +183,120 @@ replica set (ADR-0004).
 
 A user may belong to many workspaces with one role each. The active workspace is explicit
 in every tenant route: `/api/v1/workspaces/:workspaceId/...`. The access token carries
-`sub` (user id) only; membership and role are loaded per request (cached for 30 s per
-user+workspace, invalidated on role change) so revocation takes effect immediately.
+`sub` (user id) only; membership and role are loaded per request and cached for 30 s per
+user+workspace. Revocation propagates through system events (`membership.changed`,
+`user.disabled`, `workspace.deleted`) on the `events` change stream (system channel): every
+instance evicts the affected cache entries and closes the affected SSE streams, so revocation
+takes effect within about 1 s, and at worst within the 30 s cache TTL if the change stream is
+down.
 
 ### 4.2 Request pipeline
 
-`authenticate` (verify JWT) -> `resolveTenant` (load membership for `:workspaceId`; a
-missing membership returns **404**, not 403, to avoid confirming existence) -> `authorize(permission)`
--> handler receives a `TenantContext { workspaceId, userId, role, requestId }`.
+`authenticate` (verify JWT; reject users with `disabled_at`, cached 30 s) -> `resolveTenant`
+(load membership for `:workspaceId`; a missing membership or a soft-deleted workspace returns
+**404**, not 403, to avoid confirming existence; enters the tenant scope, section 4.3) ->
+`authorize(permission)` -> handler receives a `TenantContext { workspaceId, userId, role, requestId }`.
 
-### 4.3 Repository layer: unscoped access impossible by construction
+### 4.3 Enforcement: scope context, repositories and runtime guards
 
-- `WorkspaceId` is a branded type that only `resolveTenant` (and system jobs, from a
-  stored job record) can mint.
-- Repositories are created per request: `repos.forTenant(ctx)` returns objects whose every
-  method adds `workspace_id = ctx.workspaceId` (Kysely) or `{ workspaceId }` (Mongoose).
-  There is no exported repository method that accepts a raw filter or omits the scope.
-- Mongoose tenancy plugin (defence in depth): pre-hooks on `find*`, `count*`, `update*`,
-  `delete*`, `aggregate` (first `$match`) and `save` throw `TenantScopeError` if
-  `workspaceId` is absent. Explicitly cross-tenant system tasks (purge, retention) use a
-  separate audited `SystemRepository`.
-- Models and Kysely table access are importable only from `repository.ts` files (lint rule).
-- Inserts take `workspaceId` from the context, never from the request body (bodies are
-  zod-parsed with `workspaceId` absent from the schema, so it is stripped).
+ADR-0007 holds the rationale. The guards below are implemented in Phase 0; Phase 2 wires
+them into the request pipeline.
+
+**Scope context** (`apps/api/src/infra/tenancy/context.ts`): an `AsyncLocalStorage` holding
+either `{ kind: 'tenant', workspaceId, userId?, requestId? }` or `{ kind: 'system', reason }`.
+`runInTenant(scope, fn)` is entered by `resolveTenant` and by the job runner (from the stored
+job record); `runAsSystem(reason, fn)` is used only by audited infra code (migrations,
+readiness, purge, retention) and its reason is logged. Both helpers start lazy thenables (a
+Mongoose `Query` executes only when awaited) inside the scope, so returning an un-awaited query
+from `fn` is safe; work scheduled outside the callback (timers, emitters created earlier) does
+not inherit the scope and is rejected by the guards.
+
+**Repositories** are created from a `TenantContext` (`repos.forTenant(ctx)`); every method
+adds the scope; no exported method accepts a raw filter or omits it. Inserts take
+`workspaceId` from the context, never from the request body (bodies are zod-parsed with
+`workspaceId` absent from the schema, so it is stripped). Models and Kysely table access are
+importable only from `repository.ts` files and infra (lint rule).
+
+**Mongoose guard** (defence in depth, global plugin):
+
+- Global options `strictQuery: 'throw'` and `strict: 'throw'`: unknown filter keys and unknown
+  document fields throw instead of being silently stripped (a typo'd key such as
+  `workspaceID` or `stauts` can no longer widen a read, update or delete).
+- Every schema with a `workspaceId` path is guarded. A schema without one must be explicitly
+  registered as a system schema, otherwise model compilation throws.
+- Rule: top-level strict equality `filter.workspaceId === scope.workspaceId` (a string, never
+  an operator object such as `$in`, `$ne` or `$exists`). Applies to every query operation
+  (`find*`, `count*`, `distinct`, `update*`, `replaceOne`, `delete*`, `findOneAnd*`),
+  `insertMany` and `save` (each document's `workspaceId` must equal the scope), `bulkWrite`
+  (each operation's filter and inserted/replacement document) and `aggregate`.
+- Aggregate: the first stage must be `$match` carrying the equality. `$lookup`, `$unionWith`
+  and `$graphLookup` into any collection need a sub-pipeline whose first `$match` (or
+  `restrictSearchWithMatch` for `$graphLookup`) carries the equality; the walk recurses into
+  `$facet` and nested pipelines; `$out` and `$merge` are rejected.
+- Updates and replacements may not change `workspaceId`.
+- `estimatedDocumentCount` and `watch` are banned on tenant models.
+- No scope: every operation on a tenant model throws. System scope: checks are bypassed.
+- `sanitizeFilter` stays on, so user-supplied `$` operators are neutralised before the guard.
+
+**Kysely guard** (`TenantGuardPlugin`, a `KyselyPlugin` using `transformQuery`, installed in
+`createMysql`):
+
+- Every table is classified in a registry: `tenant` with its scope column (`workspace_id`,
+  or `id` for `workspaces`) or `global` (`users`, `refresh_tokens`, `email_tokens`, migrator
+  tables). Unknown tables throw.
+- Tenant scope: every select/update/delete/insert node, including subqueries and joins, must
+  carry a top-level AND-ed `<table>.workspace_id = <scope value>` equality for each tenant table
+  it references. `OR`, `IN` lists and missing predicates throw. Inserts must carry the scope
+  value in every row; updates may not change `workspace_id`; raw SQL (`sql` template) throws.
+- No scope: queries touching tenant tables, and raw SQL, throw. System scope bypasses the
+  guard (migrations and readiness run as system).
+
+**Raw driver access** (`mongodb` imports, `Model.collection`, `connection.db`) is
+lint-banned outside `apps/api/src/infra/**`.
 
 ### 4.4 Threat model (tenancy)
 
-| Threat                                                           | Control                                                                      | Test that must exist                            |
-| ---------------------------------------------------------------- | ---------------------------------------------------------------------------- | ----------------------------------------------- |
-| IDOR: user of ws A reads ws B ticket by id                       | All lookups are `(workspaceId, id)`; route ws must match membership          | A's token on B's ticket id -> 404               |
-| Path ws swap: valid ticket of A requested under `/workspaces/B/` | Membership check on B fails -> 404                                           | yes                                             |
-| Body injection of `workspaceId`                                  | Stripped by schema; repo sets it from context                                | create with foreign ws in body lands in own ws  |
-| Mongo operator injection (`{"$ne":...}`)                         | `sanitizeFilter`, zod types (strings, not objects)                           | operator payload rejected                       |
-| Cross-tenant leakage via SSE                                     | Subscriptions keyed by membership-verified ws; per-event permission filter   | B never receives A's events                     |
-| Cross-tenant leakage via RAG / cache                             | Vector search and `ai_cache` keyed by workspace first; cache key includes ws | A's KB never cited for B                        |
-| Webhook / tool SSRF into internal network                        | URL allowlist rules + DNS resolution check (section 7.3)                     | private IP targets rejected                     |
-| Stale role after demotion                                        | Membership loaded per request (30 s cache, invalidated on change)            | demoted agent loses approve within cache window |
-| Enumeration                                                      | ULIDs, 404 for non-members, uniform auth error messages                      |                                                 |
+| Threat                                                           | Control                                                                                       | Test that must exist                              |
+| ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| IDOR: user of ws A reads ws B ticket by id                       | All lookups are `(workspaceId, id)`; route ws must match membership                           | A's token on B's ticket id -> 404                 |
+| Path ws swap: valid ticket of A requested under `/workspaces/B/` | Membership check on B fails -> 404                                                            | yes                                               |
+| Body injection of `workspaceId`                                  | Stripped by schema; repo sets it from context                                                 | create with foreign ws in body lands in own ws    |
+| Mongo operator injection (`{"$ne":...}`)                         | `sanitizeFilter`, zod types (strings, not objects), guard requires string equality            | operator payload rejected                         |
+| Typo'd filter key widens a query                                 | `strictQuery: 'throw'`                                                                        | unknown key throws for find/updateMany/deleteMany |
+| Unscoped or foreign-scoped query (developer error)               | Mongoose and Kysely runtime guards against the ALS scope (section 4.3)                        | one negative test per bypass vector               |
+| Disabled user / deleted workspace keeps access                   | `authenticate` and `resolveTenant` checks; system events evict caches                         | Phase 2 negative tests                            |
+| Cross-tenant leakage via SSE                                     | Subscriptions keyed by membership-verified ws; per-event permission filter                    | B never receives A's events                       |
+| Cross-tenant leakage via RAG / cache                             | Vector search and `ai_cache` keyed by workspace first; cache key includes ws                  | A's KB never cited for B                          |
+| Webhook / tool SSRF into internal network                        | URL allowlist rules + DNS resolution check (section 7.3)                                      | private IP targets rejected                       |
+| Stale role after demotion                                        | Membership loaded per request (30 s cache, evicted on every instance by `membership.changed`) | demoted agent loses approve within ~1 s           |
+| Enumeration                                                      | ULIDs, 404 for non-members, uniform auth error messages                                       |                                                   |
 
 ## 5. Authentication
 
 ADR-0006 holds the rationale.
 
-| Item                                                 | Decision                                                                                                                                                                                                                                                                                                |
-| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Password hashing                                     | argon2id (`argon2` package), m=19 MiB, t=2, p=1; rehash on login when params change. Min length 10, max 128, checked against a small common-password list.                                                                                                                                              |
-| Access token                                         | JWT HS256 (`ACCESS_TOKEN_SECRET`, >= 32 bytes, `kid` header for rotation), TTL 15 min, claims `sub, iat, exp, jti, iss, aud`. Sent as `Authorization: Bearer`. Web keeps it in memory only.                                                                                                             |
-| Refresh token                                        | 256-bit opaque random, stored as SHA-256 in `refresh_tokens` with `family_id`. Cookie `rs_rt`: httpOnly, Secure, SameSite=Strict, Path=`/api/v1/auth`, Max-Age 30 d (sliding, absolute family cap 90 d).                                                                                                |
-| Rotation                                             | Every `/auth/refresh` revokes the presented token (`replaced`) and issues a child in the same family, in one MySQL transaction (`SELECT ... FOR UPDATE`).                                                                                                                                               |
-| Reuse detection                                      | Presenting a revoked token revokes the **whole family** (`reuse_detected`), writes an audit log, returns 401. A 10 s grace window returns the already-issued child for benign concurrent refreshes (multiple tabs) only if the same UA+IP.                                                              |
-| CSRF (cookie routes `/auth/refresh`, `/auth/logout`) | SameSite=Strict + mandatory `Origin` check against the allowlist + double-submit token: non-httpOnly cookie `rs_csrf` (random, set with the refresh cookie) must equal header `X-CSRF-Token`. All other routes use bearer tokens, which browsers never attach automatically, so they are not CSRF-able. |
-| Login                                                | Uniform error `INVALID_CREDENTIALS` for unknown email / wrong password; dummy hash verify for unknown emails (timing). Rate limit 10 / 15 min per IP+email, 100 / 15 min per IP.                                                                                                                        |
-| Email verification                                   | 256-bit token, SHA-256 stored, 24 h, single use. Unverified users can sign in but cannot invite members or connect channels.                                                                                                                                                                            |
-| Password reset                                       | `POST /auth/password/forgot` always 202 (no account enumeration); token 30 min single use; success revokes all refresh families of the user.                                                                                                                                                            |
-| Mailer                                               | `Mailer` interface; `ConsoleMailer` (logs the message with tokens redacted except in `development`) and `SmtpMailer` (nodemailer). Config validation **rejects** `MAIL_TRANSPORT=console` when `NODE_ENV=production`; send failures surface as errors and job retries, never silent success.            |
-| Logout                                               | Revokes the family, clears both cookies. "Sign out everywhere" revokes all families.                                                                                                                                                                                                                    |
+| Item                                                 | Decision                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Password hashing                                     | argon2id (`argon2` package), m=19 MiB, t=2, p=1; rehash on login when params change. Min length 10, max 128, checked against a small common-password list.                                                                                                                                                                                                                                                                                                                                                       |
+| Access token                                         | JWT HS256 (`ACCESS_TOKEN_SECRET`, >= 32 bytes, `kid` header for rotation), TTL 15 min, claims `sub, iat, exp, jti, iss, aud`. Sent as `Authorization: Bearer`. Web keeps it in memory only.                                                                                                                                                                                                                                                                                                                      |
+| Refresh token                                        | 256-bit opaque random, stored as SHA-256 (`BINARY(32)`) in `refresh_tokens` with `family_id` and `family_created_at`. Cookie `__Secure-rs_rt`: httpOnly, Secure, SameSite=Strict, Path=`/api/v1/auth`, Max-Age 30 d (sliding; absolute family cap 90 d from `family_created_at`).                                                                                                                                                                                                                                |
+| Rotation                                             | Every `/auth/refresh` revokes the presented token (`replaced`) and issues a child in the same family, in one MySQL transaction (`SELECT ... FOR UPDATE`).                                                                                                                                                                                                                                                                                                                                                        |
+| Reuse detection                                      | Presenting a revoked token revokes the **whole family** (`reuse_detected`), writes an audit log, returns 401. Exception (grace window): if the presented token was replaced less than 10 s ago and the request has the same user agent and the same IP /24 (IPv4) or /56 (IPv6), the server issues a **new sibling** in the same family (parent stays `replaced`). Raw tokens are never stored, so nothing is ever returned from storage. A grace-window refresh from a different UA or network counts as reuse. |
+| CSRF (cookie routes `/auth/refresh`, `/auth/logout`) | SameSite=Strict + mandatory `Origin` check against the allowlist + family-bound double-submit token: cookie `__Host-rs_csrf` (readable, Secure, SameSite=Strict, Path=`/`) holds `HMAC-SHA256(CSRF_SECRET, family_id)`; the server requires header `X-CSRF-Token` to equal the cookie AND the HMAC to match the family of the presented refresh cookie. All other routes use bearer tokens, which browsers never attach automatically, so they are not CSRF-able.                                                |
+| Login                                                | Uniform error `INVALID_CREDENTIALS` for unknown email / wrong password; dummy hash verify for unknown emails (timing: median difference < 10 ms over 200 samples). Rate limits: 10 / 15 min per IP+email, 100 / 15 min per IP, and per account 20 failures / hour across all IPs (distributed credential stuffing). argon2 hashing runs behind a concurrency semaphore (4) to bound memory.                                                                                                                      |
+| Email verification                                   | 256-bit token, SHA-256 stored, 24 h, single use. Unverified users can sign in but cannot invite members or connect channels.                                                                                                                                                                                                                                                                                                                                                                                     |
+| Password reset                                       | `POST /auth/password/forgot` always 202 (no account enumeration); token 30 min single use; success revokes all refresh families of the user.                                                                                                                                                                                                                                                                                                                                                                     |
+| Mailer                                               | `Mailer` interface; `ConsoleMailer` (logs the message with tokens redacted except in `development`) and `SmtpMailer` (nodemailer). Config validation **rejects** `MAIL_TRANSPORT=console` when `NODE_ENV=production`; send failures surface as errors and job retries, never silent success.                                                                                                                                                                                                                     |
+| Logout                                               | Revokes the family, clears both cookies. "Sign out everywhere" revokes all families.                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
 ## 6. Authorization (RBAC)
 
 Roles: **Owner, Admin, Agent, Viewer** (per workspace). End customers (email/widget) are
 not users and have no dashboard access; they act only on their own conversation through a
 widget session token or an email thread token. The source of truth is
-`packages/shared/src/auth/rbac.ts` (`ROLE_PERMISSIONS`, `hasPermission`, `canAssignRole`),
-used by API guards and by the web app to hide actions; the API is the only enforcement point.
+`packages/shared/src/auth/rbac.ts` (`ROLE_PERMISSIONS`, `hasPermission`, `canAssignRole`,
+`canChangeRole`), used by API guards and by the web app to hide actions; the API is the only
+enforcement point. `hasPermission` returns `false` for unknown role strings.
 
 | Permission                                           | Owner |           Admin            | Agent | Viewer |
 | ---------------------------------------------------- | :---: | :------------------------: | :---: | :----: |
@@ -249,21 +319,38 @@ used by API guards and by the web app to hide actions; the API is the only enfor
 | analytics.read                                       |   Y   |             Y              |   Y   |   Y    |
 | audit.read                                           |   Y   |             Y              |   -   |   -    |
 
-Invariants: a workspace always has at least one owner (last owner cannot leave or be
-demoted); an admin cannot grant admin or owner; role changes and removals are audited.
+Role changes: `canAssignRole(actor, role)` is for invites only (granting a role to a
+non-member). `canChangeRole(actor, currentRole, newRole)` governs existing members: both the
+current and the new role must be strictly below the actor's role, except that an owner may
+make any change. An admin therefore cannot demote another admin or an owner.
+
+Invariants: a workspace always has at least one owner (the last owner cannot leave or be
+demoted; enforced in the members service); role changes and removals are audited.
 
 ## 7. Integrations
 
 ### 7.1 Inbound email
 
-- Each email channel gets a route key; the address is `<route_key>@<INBOUND_DOMAIN>`.
-  Provider adapters (Postmark/Mailgun/SendGrid shape) live behind `InboundEmailAdapter`
-  (`verify(rawBody, headers)`, `parse(rawBody) -> InboundEmail`).
-- `POST /api/v1/inbound/email/:provider`: raw body parser (`express.raw`, 10 MB) mounted
-  **before** JSON parsing for this route only; signature verified on the raw bytes with the
-  channel signing secret using `crypto.timingSafeEqual`; timestamp tolerance 5 min.
-- Idempotency: insert into `inbound_receipts` (unique ws+provider+messageId) first; a
-  duplicate returns 200 without side effects.
+Authentication matches what providers actually offer (ADR-0013) and always happens **before**
+the untrusted body is parsed.
+
+- Each email channel gets a public address `<address_key>@<INBOUND_DOMAIN>` and a secret
+  `routeKey` (256-bit random, stored as SHA-256). The provider webhook URL is
+  `POST /api/v1/inbound/email/:provider/:routeKey`; the channel is found by the hash of the
+  route key (constant-time comparison), so no body parsing is needed to find the credential.
+- Per-provider strategy behind `InboundEmailAdapter` (`authenticate(req, channel)`,
+  `parse(rawBody) -> InboundEmail`):
+  - Postmark: per-channel HTTP basic-auth credentials embedded in the webhook URL (Postmark
+    inbound has no signature), verified in constant time, plus the URL secret.
+  - SendGrid Inbound Parse: unsigned, so the URL secret plus optional basic auth.
+  - Mailgun: URL secret plus `HMAC-SHA256(account webhook signing key, timestamp + token)`
+    from the form fields, timestamps older than 5 min rejected, `token` kept in a replay cache.
+  - Optional per-provider source-IP allowlist.
+- Raw body: inbound routes are mounted through `createApp`'s `rawRoutes` (pre-body-parser
+  mount point, registered before `express.json`), with `express.raw` / form parsing capped at
+  10 MB for these routes only.
+- Idempotency and replay: insert into `inbound_receipts` (unique ws+provider+messageId) first;
+  a duplicate returns 200 without side effects.
 - Threading: `In-Reply-To`/`References` matched against `messages.email.messageId`, then a
   reply token in the Reply-To plus-address; otherwise a new ticket.
 - HTML is sanitised (allowlist) before storage; text part preferred for AI. Attachments are
@@ -279,18 +366,25 @@ demoted); an admin cannot grant admin or owner; role changes and removals are au
   `X-Resolve-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + rawBody)>`.
   Per-endpoint secret (32 bytes, shown once, rotatable with a 24 h overlap of two secrets).
 - Delivery via the job queue: timeout 10 s, no redirects, response body read capped at 64 KB.
-- Retry: 2xx = success. 408/429/5xx/network errors retry with exponential backoff and full
-  jitter: `delay = random(0, min(6 h, 30 s * 2^attempt))`, honour `Retry-After`, max 10
-  attempts (~24 h). Other 4xx: no retry. 410: disable endpoint.
+- Retry: 2xx = success. 408/429/5xx/network errors retry with exponential backoff and equal
+  jitter: `cap = min(6 h, 30 s * 2^n)`, `delay = cap/2 + random(0, cap/2)`, honour
+  `Retry-After`, 14 attempts, giving a total delivery window of roughly 16 to 32 h. Other
+  4xx: no retry. 410: disable endpoint.
 - Dead letter: final failures get `status=dead`, visible in the UI with manual replay.
   20 consecutive dead deliveries auto-disable the endpoint and notify admins.
 
-### 7.3 Outbound HTTP safety (webhooks and agent tools)
+### 7.3 Outbound HTTP safety (webhooks, agent tools, URL import)
 
-One `SafeHttpClient`: https only in production; resolve DNS and reject loopback, private
-(RFC 1918), link-local (incl. 169.254.169.254), CGNAT, multicast, IPv6 ULA/link-local and
-IPv4-mapped forms; connect to the resolved IP (prevents DNS rebinding); no redirects;
-timeouts; max response size; no forwarding of internal headers.
+One `SafeHttpClient` built on an undici `Agent` with a custom `connect.lookup`: DNS is
+resolved once, every resolved address is checked, and the connection is pinned to the checked
+IP while keeping the original hostname as TLS servername (SNI and certificate verification
+intact, no DNS rebinding). Blocked ranges come from an IP-range library covering the IANA
+special-purpose registries, including loopback, RFC 1918, link-local (incl. 169.254.169.254),
+CGNAT, multicast, `0.0.0.0/8`, `::`, `::/96` (IPv4-compatible), `::ffff:0:0/96`
+(IPv4-mapped), `64:ff9b::/96` (NAT64), `2002::/16` (6to4), IPv6 ULA and link-local. https only
+in production; no redirects; timeouts; max response size; no forwarding of internal headers;
+proxy environment variables (`HTTP(S)_PROXY`) are ignored for tenant-directed calls. Phases
+3/5/6 ship one negative test per blocked range.
 
 ### 7.4 Realtime (SSE)
 
@@ -301,26 +395,48 @@ ADR-0008 holds the rationale.
   never appear in URLs and token refresh on 401 is possible.
 - Event format: `id: <per-workspace seq>`, `event: <type>`, `data: <json>`; heartbeat
   comment every 25 s; `retry: 3000`.
-- Producers insert into `events` inside the same transaction as the change (outbox). Each
-  API instance runs one change stream on `events` (inserts only) and dispatches to local
-  subscribers of that workspace, applying a per-event permission filter.
+- Producers insert into `events` inside the same Mongo transaction as the change (outbox).
+  The per-workspace `seq` is allocated **inside that transaction** by incrementing the
+  `counters` document `<ws>:events`, so writes within one workspace serialise and commit
+  order equals `seq` order: replay by `seq` is complete. Write conflicts
+  (`TransientTransactionError`) get bounded retries (5, with jitter). This is accepted because
+  per-workspace write rates are low; Phase 3 load-tests it.
+- Each API instance runs one change stream on `events` (inserts only) and dispatches to local
+  subscribers of that workspace, applying a per-event permission filter. System events
+  (`membership.changed`, `user.disabled`, `workspace.deleted`) travel on the same stream.
+- Change-stream resilience: on a transient error the stream resumes from the in-memory resume
+  token with `startAfter`. If resuming fails (token lost or oplog rolled over), the instance
+  closes all its local SSE streams; clients reconnect with `Last-Event-ID` and replay from
+  `events`. An instance restart is handled the same way, so resume tokens are not persisted.
 - Reconnect: the client sends `Last-Event-ID`; the server replays `seq > last` from
   `events` (24 h / 1000 events window). If the gap exceeds retention it sends `event: reset`
   and the client refetches lists.
 - Limits: 5 concurrent streams per user, 2000 per instance (503 beyond); streams are closed
   when the access token expires (client reconnects with a fresh token), on membership
-  revocation, and on shutdown drain.
-- nginx: `proxy_buffering off`, 1 h read timeout (see `apps/web/nginx.conf`).
+  revocation or user disablement (via system events, on every instance), and on shutdown drain.
+- nginx: `proxy_buffering off`, 1 h read timeout (see `apps/web/nginx.conf`). Production
+  must terminate TLS with HTTP/2 in front of nginx, because each tab holds one SSE connection
+  and HTTP/1.1 allows only 6 per origin; the compose stack is HTTP/1.1 (dev only).
 
 ## 8. Background jobs
 
-Mongo-backed queue (ADR-0009): `jobs` collection, workers claim with `findOneAndUpdate`
-(`status=queued, runAt<=now` -> `running, lockedUntil=now+lease`), heartbeat extends the
-lease, expired leases are reclaimed, retries use the same backoff+jitter helper as webhooks,
-`maxAttempts` then `dead`. Handlers must be idempotent (idempotency keys on side effects).
-Job types: `ticket.triage`, `draft.generate`, `kb.ingest`, `kb.embed`, `action.execute`,
-`webhook.deliver`, `mail.send`, `workspace.purge`, `analytics.rollup`. `requestId` and
-`workspaceId` propagate into job logs.
+Mongo-backed queue (ADR-0009), `jobs` system collection:
+
+- Claiming: `findOneAndUpdate` (`status=queued, runAt<=now` -> `running, lockedBy, leaseToken,
+lockedUntil=now+lease`); heartbeat extends the lease; expired leases (`status=running,
+lockedUntil<now`) are reclaimed.
+- Fairness: priority classes `interactive` (triage, draft, mail, action) and `bulk` (kb.*,
+  analytics, purge). Each workspace has a concurrency cap per class (default 4) and claiming
+  rotates round-robin across workspaces, so one tenant's bulk import cannot starve others.
+- Fencing: completion is `findOneAndUpdate({ _id, lockedBy: me, leaseToken, status: 'running' })`;
+  a miss means the lease was lost and the result is discarded (side effects are idempotent).
+- Retries use the same backoff+jitter helper as webhooks, `maxAttempts` then `dead`.
+  Handlers must be idempotent (idempotency keys on side effects).
+- Indexes: `{status, priorityClass, runAt}` (claim), `{status, lockedUntil}` (reclaim).
+- Job types: `ticket.triage`, `draft.generate`, `kb.ingest`, `kb.embed`, `action.execute`,
+  `webhook.deliver`, `mail.send`, `workspace.purge`, `analytics.rollup`. The job runner enters
+  the tenant scope from the job's `workspaceId`; `requestId` and `workspaceId` propagate into
+  job logs.
 
 ## 9. AI layer
 
@@ -328,18 +444,41 @@ ADR-0010 holds the rationale.
 
 ```
 AiService (purpose-level API: triage, draft, planTools)
+  -> ConsentGuard (ai_settings.ai_enabled, allowed_providers)
+  -> PiiMinimiser (strip quotes/signatures, mask PII with typed placeholders)
   -> QuotaGuard (usage_counters, per-workspace daily limit)
   -> ResponseCache (ai_cache, ws-scoped, sha256 of purpose+prompt+schema+kbVersion)
-  -> ProviderChain [Groq (gpt-oss), Gemini Flash-Lite, Cloudflare Workers AI]
+  -> ProviderChain [Groq (gpt-oss); Gemini Flash-Lite and Workers AI only if opted in]
        each wrapped in CircuitBreaker + timeout + structured-output validation
 ```
+
+**Data protection (Phase 0 review H5):**
+
+- Consent: `ai_settings.ai_enabled` is OFF by default. An owner or admin enables it with
+  recorded consent (actor, timestamp, consent-text version). With AI disabled, no provider is
+  ever called and tickets run in manual mode.
+- Providers: `allowed_providers` defaults to `['groq']`. Gemini (its free tier may use
+  prompts and responses for product improvement) and Cloudflare Workers AI are opt-in per
+  workspace (`gemini_opt_in`, `workers_ai_opt_in`). A provider not in `allowed_providers` is
+  never called, not even as a fallback. In production, paid or no-training tiers are used
+  where offered. Each provider's data-use and retention terms are recorded in a subprocessor
+  register (`docs/legal/subprocessors.md`, created in Phase 5). Legal review is required
+  before AI is enabled for real tenants.
+- PII minimisation runs before every provider call: quoted reply history and signatures are
+  stripped; email addresses, phone numbers, card-like numbers (Luhn-checked), IBANs and postal
+  codes are replaced with typed placeholders (`[EMAIL_1]`, `[PHONE_1]`, ...). A server-side
+  map re-inserts the real values into drafts. Prompts are never logged.
+- Retention: `ai_calls` holds metadata only (90 d TTL); `ai_cache` 7 d; drafts live as long
+  as their ticket; provider-side retention follows the recorded terms.
 
 - `LlmProvider { id; complete(req: { system, messages, jsonSchema?, maxTokens, temperature }, signal): Promise<LlmResult> }`.
   Model ids and API keys come from env (`GROQ_MODEL`, `GEMINI_MODEL`, `CF_AI_MODEL`, ...);
   a provider without a key is skipped. Free-tier limits are not hardcoded: 429/quota
   responses open the breaker for that provider using `Retry-After`.
-- Per call timeout 15 s, total budget 30 s. Fallback to the next provider on timeout, 429,
-  5xx, network error, or output that fails zod validation after one repair attempt.
+- Time budgets per purpose: triage 8 s (first provider up to 5 s), draft 15 s. Each call gets
+  `min(provider timeout, remaining purpose budget)`. Fallback to the next allowed provider on
+  timeout, 429, 5xx, network error, or output that fails zod validation after one repair
+  attempt.
 - Circuit breaker per provider: open after 5 consecutive failures or > 50 % failures over the
   last 20 calls; half-open probe after 30 s (or `Retry-After`).
 - Quota: `ai_daily_quota` per workspace (UTC day), incremented atomically
@@ -347,8 +486,8 @@ AiService (purpose-level API: triage, draft, planTools)
 - Degradation: if all providers fail or quota is exhausted, the ticket gets
   `aiStatus=unavailable|quota_exceeded`, the UI shows "AI unavailable, handle manually", and
   a retry job is scheduled. Ticket intake never depends on AI.
-- Every call is logged to `ai_calls` (no prompt bodies at info level; prompts are stored only
-  in `ai_drafts` for audit).
+- Every call is logged to `ai_calls` (metadata only, never prompt bodies; the masked prompt
+  context needed for audit is stored with the draft in `ai_drafts`).
 - Prompt-injection posture: customer text is untrusted data, placed in delimited blocks; the
   model has no secrets; tool calls are proposals validated by zod and executed only after
   human approval, against the workspace's configured endpoint only.
@@ -379,7 +518,9 @@ ADR-0011 holds the rationale.
    pinned) in a `worker_threads` pool (never on the event loop). Vectors L2-normalised and
    stored as float32 BinData. Model files are baked into the API image (no runtime download).
 4. Retrieve (hybrid): (a) cosine similarity = dot product over the workspace's vectors,
-   brute force, from an in-process per-workspace cache keyed by KB version; (b) Mongo text
+   brute force in a worker thread over a `SharedArrayBuffer` (never on the event loop), from an
+   in-process per-workspace cache (LRU with a 128 MB byte cap, updated incrementally per
+   document version); (b) Mongo text
    search `{ workspaceId, $text }`; merge with reciprocal rank fusion; top 8; drop below a
    tuned similarity floor.
 5. Generate: numbered sources in the prompt; output `{ reply, citations: [sourceNumber], confidence }`.
@@ -387,8 +528,8 @@ ADR-0011 holds the rationale.
    no sources above the floor produce a "needs human answer" draft rather than a guess.
 
 Budget: up to 20 000 chunks per workspace (~30 MB vectors) keeps brute-force search under
-~20 ms. Above that, the `VectorIndex` interface switches to Atlas Vector Search
-(`$vectorSearch` with a `workspaceId` filter) when deployed on Atlas.
+~20 ms. Above that, ingestion is **blocked** with a clear error until the Atlas Vector Search
+implementation of `VectorIndex` (`$vectorSearch` with a `workspaceId` filter) is enabled.
 
 ## 11. Analytics
 
@@ -415,48 +556,82 @@ cassettes by PR.
   Codes are a closed enum. Unknown errors become `500 INTERNAL` with no message/stack; full
   error is logged with the request id.
 - pino JSON logs, ISO time, `service`, `env`, `reqId`, and from Phase 2 `userId`,
-  `workspaceId`. Redaction of auth headers, cookies, signature headers and secret-named
-  fields (`observability/logger.ts`). Request ids accept a safe inbound `X-Request-Id`
+  `workspaceId`. The access log keeps an **allowlist** of request headers (`user-agent`,
+  `content-type`, `content-length`, `x-request-id`, `x-forwarded-for`) and redacts sensitive
+  query parameters (`token`, `code`, `sig`, `signature`, `key`, `secret`, `password`) in the
+  logged URL; secret-named fields are redacted everywhere (`observability/logger.ts`). Request ids accept a safe inbound `X-Request-Id`
   (nginx `$request_id`) or a fresh UUID, are echoed back, and propagate to jobs, AI calls and
   outbound webhooks.
 - Probes: `/health` (liveness, no dependencies) and `/ready` (MySQL `select 1` + Mongo ping,
-  2 s timeout each, 503 with per-dependency status; `draining` during shutdown).
+  2 s timeout each, run as system scope, single-flighted and cached for 1 s; 503 with
+  per-dependency status; `draining` during shutdown). The MySQL pool has a bounded wait queue
+  and Mongoose runs with `bufferCommands: false`, so operations fail fast while a store is
+  down instead of queueing.
 - Phase 9: `/metrics` (Prometheus, internal only): HTTP latency histograms, SSE connections,
   job queue depth/age, AI provider latency/fallbacks/breaker state, webhook success rate.
-- Graceful shutdown: SIGTERM -> readiness `draining` -> stop accepting -> finish in-flight up
-  to `SHUTDOWN_GRACE_MS` -> close SSE/sockets -> close Mongo/MySQL -> exit.
+- Graceful shutdown: SIGTERM -> readiness `draining` -> wait `DRAIN_DELAY_MS` (default 5 s in
+  production, 0 in test) so the load balancer observes it -> stop accepting -> finish in-flight
+  up to `SHUTDOWN_GRACE_MS` -> close SSE/sockets -> close Mongo/MySQL -> exit.
+- Deployment: images run migrations with `node dist/scripts/migrate.js latest` (compose: a
+  one-shot `migrate` service). CI has a `compose-smoke` job: `docker compose -f
+docker-compose.yml -f docker-compose.ci.yml up -d --wait`, the `migrate` service, a readiness
+  check, security-header assertions on `/`, a deep link and a hashed asset through nginx, and
+  Playwright with `E2E_EXTERNAL=1` against http://localhost:8080.
 
 ## 14. Security baseline
 
-helmet (JSON-only CSP `default-src 'none'`, HSTS), CORS allowlist with credentials only for
-listed origins, rate limits (per IP global 300/min; per user 600/min; per workspace
-3000/min; auth and inbound routes stricter; ADR-0012), zod on every input (body, query,
-params, headers where used), JSON body 1 MB (inbound email 10 MB raw), central error handler,
-config validated at boot (fail fast, production requires https CORS and DB password), secrets
-only via env, `.env` gitignored, no secrets in logs, dependency audit in CI (Phase 9),
-containers non-root with read-only root FS.
+- API: helmet (JSON-only CSP `default-src 'none'`, HSTS); CORS allowlist with credentials only
+  for listed origins (origins validated on the parsed URL: scheme + host + port only, https in
+  production); zod on every input via `route({ body, query, params, headers }, handler)`, which infers the handler's input types from the schemas; JSON body 1 MB
+  (inbound email 10 MB raw via `rawRoutes`); central error handler; config validated at boot
+  (fail fast); secrets only via env; `.env` gitignored; no secrets in logs.
+- Rate limits (ADR-0012): a coarse pre-auth per-IP DoS ceiling (default 3000/min) keyed by
+  IPv6 /56 (express-rate-limit 8, `ipv6Subnet: 56`), mounted before CORS so preflights count.
+  Strict per-IP limits apply only to unauthenticated surfaces (auth, inbound, widget).
+  Per-user (600/min) and per-workspace (3000/min) limits are the primary controls for
+  authenticated traffic, so one office behind a NAT is not throttled as a single client.
+- Proxy trust: in production `TRUST_PROXY` accepts only a hop count or an explicit list of
+  IPs/CIDRs (`loopback`, `linklocal`, `uniquelocal` allowed); `true` is rejected, since it
+  lets any client spoof `X-Forwarded-For`.
+- Transport: `MYSQL_SSL_MODE` (`disabled` | `required` | `verify-full`) and `MYSQL_SSL_CA`;
+  production requires TLS unless `MYSQL_SSL_MODE=disabled` is set explicitly. Production
+  Mongo URIs must carry credentials and TLS (`tls=true` or `mongodb+srv`) unless
+  `MONGO_ALLOW_PLAINTEXT=true`. Compose Mongo runs with auth and a keyfile; compose sets the
+  explicit opt-outs because it runs on a private network.
+- Edge (nginx): all security headers live in one snippet (`deploy/nginx/security-headers.conf`)
+  included in every location that sets its own headers (nginx drops inherited `add_header`
+  otherwise). The CSP allows Angular's critical-CSS `onload` handler through
+  `'unsafe-hashes'` plus its sha256 hash, and enforces Trusted Types
+  (`require-trusted-types-for 'script'; trusted-types angular angular#bundler`).
+- Dependencies: CI runs a blocking `npm audit --omit=dev --audit-level=high` through
+  `scripts/audit-gate.mjs` with documented, expiring exceptions in `audit-exceptions.json`,
+  plus a non-blocking full-tree audit report. Angular 19.2 advisories are handled by ADR-0015.
+- Containers run non-root; the API container has a read-only root FS.
+- Known item (deferred to Phase 9, L11): the public `/health` still returns version and
+  uptime, because the Phase 1 UI depends on the schema; Phase 9 moves them to an internal
+  endpoint.
 
-| Asset / boundary | Main threats                                  | Controls                                                                                                        |
-| ---------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| Accounts         | credential stuffing, enumeration, token theft | argon2id, rate limits, uniform errors, short access TTL, refresh rotation + reuse detection, httpOnly cookies   |
-| Tenant data      | IDOR, cross-tenant leakage                    | section 4                                                                                                       |
-| Inbound webhooks | spoofing, replay, oversized payloads          | HMAC on raw body, timestamp window, receipts dedupe, size caps                                                  |
-| Outbound calls   | SSRF, data exfiltration                       | SafeHttpClient, per-workspace endpoints only, approval for tools                                                |
-| AI               | prompt injection, data leakage, cost abuse    | untrusted-data framing, no secrets in prompts, approval gate, quotas, ws-scoped cache                           |
-| Widget           | spam, impersonation                           | publishable key + allowed origins, per key+IP limits, optional HMAC identity verification by the tenant backend |
-| Dashboard        | XSS, clickjacking                             | Angular auto-escaping, sanitised HTML only, strict CSP via nginx, frame-ancestors none                          |
-| Secrets          | leakage                                       | env only, encrypted `*_enc` columns, redaction, shown-once secrets                                              |
+| Asset / boundary | Main threats                                  | Controls                                                                                                                                                               |
+| ---------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Accounts         | credential stuffing, enumeration, token theft | argon2id, rate limits, uniform errors, short access TTL, refresh rotation + reuse detection, httpOnly cookies                                                          |
+| Tenant data      | IDOR, cross-tenant leakage                    | section 4                                                                                                                                                              |
+| Inbound webhooks | spoofing, replay, oversized payloads          | per-channel URL secret + provider auth (basic auth / Mailgun HMAC) before parsing, timestamp window and token replay cache where available, receipts dedupe, size caps |
+| Outbound calls   | SSRF, data exfiltration                       | SafeHttpClient, per-workspace endpoints only, approval for tools                                                                                                       |
+| AI               | prompt injection, data leakage, cost abuse    | untrusted-data framing, no secrets in prompts, PII masking, per-workspace consent and provider allowlist, approval gate, quotas, ws-scoped cache                       |
+| Widget           | spam, impersonation                           | publishable key + allowed origins, per key+IP limits, optional HMAC identity verification by the tenant backend                                                        |
+| Dashboard        | XSS, clickjacking                             | Angular auto-escaping, sanitised HTML only, strict CSP + Trusted Types via nginx (every location), frame-ancestors none, lint bans on sanitiser bypass APIs (ADR-0015) |
+| Secrets          | leakage                                       | env only, encrypted `*_enc` columns, redaction, shown-once secrets                                                                                                     |
 
 ## 15. Performance budgets
 
-| Area                           | Budget                                                                                              |
-| ------------------------------ | --------------------------------------------------------------------------------------------------- |
-| API reads (ticket list/detail) | p95 < 250 ms at 50 req/s per instance                                                               |
-| API writes                     | p95 < 300 ms (excluding AI)                                                                         |
-| Inbound email webhook          | ack < 1 s p95                                                                                       |
-| Event to dashboard (SSE)       | < 1 s p95 from commit                                                                               |
-| Vector retrieval               | < 50 ms p95 at 20 000 chunks; embedding one query < 100 ms                                          |
-| Triage / draft                 | < 8 s / < 15 s p95 end-to-end, async, never blocking intake                                         |
-| Web initial JS                 | warn 400 kB, fail 600 kB (angular.json budgets); lazy feature routes                                |
-| Web vitals                     | LCP < 2.5 s, INP < 200 ms, CLS < 0.1 on a mid-range laptop; ticket list virtualised beyond 100 rows |
-| Memory                         | API < 512 MB RSS including embedding model                                                          |
+| Area                           | Budget                                                                                                                                                       |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| API reads (ticket list/detail) | p95 < 250 ms at 50 req/s per instance                                                                                                                        |
+| API writes                     | p95 < 300 ms (excluding AI)                                                                                                                                  |
+| Inbound email webhook          | ack < 1 s p95                                                                                                                                                |
+| Event to dashboard (SSE)       | < 1 s p95 from commit                                                                                                                                        |
+| Vector retrieval               | < 50 ms p95 at 20 000 chunks; embedding one query < 100 ms                                                                                                   |
+| Triage / draft                 | < 8 s / < 15 s p95 end-to-end, async, never blocking intake                                                                                                  |
+| Web initial JS                 | warn 400 kB, fail 600 kB (angular.json budgets); lazy feature routes                                                                                         |
+| Web vitals                     | LCP < 2.5 s, INP < 200 ms, CLS < 0.1 on a mid-range laptop; ticket list virtualised beyond 100 rows                                                          |
+| Memory                         | Provisional: API < 768 MB RSS including embedding model, vector LRU (128 MB cap) and argon2 (4 concurrent x 19 MiB); re-baselined from a Phase 4 measurement |

@@ -1,23 +1,36 @@
 # ADR-0006: Access/refresh tokens, rotation, reuse detection and CSRF
 
+Status: Accepted; amended 28-11-2026 (Phase 0 review M8, M12).
+
 **Context.** The SPA needs sessions that survive reloads without exposing long-lived tokens
 to XSS, and the refresh route uses a cookie, which makes it CSRF-relevant.
 
 **Decision.**
 
 - Access: JWT HS256, 15 min, in memory only, sent as `Authorization: Bearer`. `kid` header
-  allows secret rotation.
-- Refresh: opaque 256-bit token, SHA-256 stored in MySQL with `family_id`; cookie `rs_rt`
-  httpOnly, Secure, SameSite=Strict, `Path=/api/v1/auth`. Rotation on every use in one
-  transaction. Presenting a revoked token revokes the whole family (reuse detection) and is
-  audited; a 10 s grace window covers concurrent refreshes from the same client.
+  allows secret rotation. `authenticate` also rejects users with `disabled_at` (cached 30 s,
+  evicted cluster-wide by the `user.disabled` system event).
+- Refresh: opaque 256-bit token; only its SHA-256 (`BINARY(32)`) is stored, with `family_id`
+  and `family_created_at` (absolute family cap 90 d). Cookie `__Secure-rs_rt`: httpOnly,
+  Secure, SameSite=Strict, `Path=/api/v1/auth`. Rotation on every use in one transaction
+  (`SELECT ... FOR UPDATE`).
+- Reuse detection: presenting a revoked token revokes the whole family and is audited.
+  Grace window: if the presented token was replaced less than 10 s ago and the request has
+  the same user agent and the same IP /24 (IPv4) or /56 (IPv6), the server issues a **new
+  sibling** in the same family. Raw tokens are never stored, so nothing is returned from
+  storage. A grace-window refresh from a different UA or network counts as reuse.
 - CSRF for `/auth/refresh` and `/auth/logout`: SameSite=Strict, strict `Origin` allowlist
-  check, and double-submit token (`rs_csrf` readable cookie echoed in `X-CSRF-Token`).
-  Bearer-authenticated routes are not CSRF-able. Production serves SPA and API on one origin
-  through nginx, so cookies never need SameSite=None.
-- Passwords: argon2id (m=19 MiB, t=2, p=1). Email verify/reset tokens: random, hashed,
-  single-use, 24 h / 30 min. Mailer is pluggable; console transport is rejected in production.
+  check, and a family-bound double-submit token: cookie `__Host-rs_csrf` (readable, Secure,
+  SameSite=Strict, `Path=/`) holds `HMAC-SHA256(CSRF_SECRET, family_id)`. The server requires
+  `X-CSRF-Token` to equal the cookie AND the HMAC to match the family of the presented refresh
+  cookie. Bearer-authenticated routes are not CSRF-able. Production serves SPA and API on one
+  origin through nginx, so cookies never need SameSite=None.
+- Passwords: argon2id (m=19 MiB, t=2, p=1) behind a concurrency semaphore (4). Email
+  verify/reset tokens: random, hashed, single-use, 24 h / 30 min. Mailer is pluggable;
+  console transport is rejected in production.
 
 **Consequences.** A stolen refresh token is usable at most once before the family dies.
-Access token theft via XSS is limited to 15 min; CSP and Angular escaping reduce XSS risk.
-The SSE client cannot use native `EventSource` (no headers), see ADR-0008.
+Access token theft via XSS is limited to 15 min; CSP, Trusted Types and Angular escaping
+reduce XSS risk. Cookie prefixes stop subdomains and insecure origins from planting or
+overwriting the cookies. The SSE client cannot use native `EventSource` (no headers), see
+ADR-0008.

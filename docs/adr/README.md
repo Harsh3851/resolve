@@ -3,19 +3,20 @@
 Format: Context, Decision, Consequences. Status is Accepted unless stated. A decision is
 changed only by a new ADR that supersedes the old one (update the old one's status line).
 
-| ADR                                                  | Decision                                                                              |
-| ---------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| [0001](0001-monorepo-npm-workspaces.md)              | Monorepo with npm workspaces and a shared zod package                                 |
-| [0002](0002-polyglot-persistence.md)                 | MySQL for tenancy/identity/config, MongoDB for ticket and AI documents                |
-| [0003](0003-kysely-for-mysql.md)                     | Kysely + Kysely Migrator for MySQL                                                    |
-| [0004](0004-mongo-replica-set-everywhere.md)         | MongoDB always runs as a replica set (dev, test, CI, prod)                            |
-| [0005](0005-ulid-identifiers.md)                     | ULIDs for entity ids and cross-store references                                       |
-| [0006](0006-auth-tokens-and-csrf.md)                 | Short JWT access token + rotating refresh cookie with reuse detection; CSRF strategy  |
-| [0007](0007-tenancy-enforcement.md)                  | Tenancy enforced in middleware, tenant-bound repositories and a Mongoose guard plugin |
-| [0008](0008-sse-for-realtime.md)                     | SSE (fetch-based client) over WebSockets; change-stream fan-out                       |
-| [0009](0009-mongo-job-queue-and-outbox.md)           | Mongo-backed job queue and transactional outbox, no Redis                             |
-| [0010](0010-ai-provider-chain.md)                    | AI provider chain with breakers, cache, quotas and degradation                        |
-| [0011](0011-local-embeddings-brute-force-vectors.md) | Local transformers.js embeddings + workspace-prefiltered brute-force vector search    |
-| [0012](0012-rate-limiting.md)                        | Layered rate limiting; in-process store now, shared Mongo store before scale-out      |
-| [0013](0013-webhook-signing-and-delivery.md)         | HMAC-signed webhooks, backoff with full jitter, dead letter                           |
-| [0014](0014-evals-in-ci.md)                          | Deterministic evals in CI (local retrieval + recorded LLM responses), live nightly    |
+| ADR                                                  | Decision                                                                                                                   |
+| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| [0001](0001-monorepo-npm-workspaces.md)              | Monorepo with npm workspaces and a shared zod package                                                                      |
+| [0002](0002-polyglot-persistence.md)                 | MySQL for tenancy/identity/config, MongoDB for ticket and AI documents                                                     |
+| [0003](0003-kysely-for-mysql.md)                     | Kysely + Kysely Migrator for MySQL                                                                                         |
+| [0004](0004-mongo-replica-set-everywhere.md)         | MongoDB always runs as a replica set (dev, test, CI, prod)                                                                 |
+| [0005](0005-ulid-identifiers.md)                     | ULIDs for entity ids and cross-store references                                                                            |
+| [0006](0006-auth-tokens-and-csrf.md)                 | Short JWT access token + rotating refresh cookie with reuse detection; CSRF strategy                                       |
+| [0007](0007-tenancy-enforcement.md)                  | Tenancy enforced by middleware, an AsyncLocalStorage scope, tenant-bound repositories and runtime Mongoose + Kysely guards |
+| [0008](0008-sse-for-realtime.md)                     | SSE (fetch-based client) over WebSockets; change-stream fan-out                                                            |
+| [0009](0009-mongo-job-queue-and-outbox.md)           | Mongo-backed job queue and transactional outbox, no Redis                                                                  |
+| [0010](0010-ai-provider-chain.md)                    | AI provider chain with consent, provider allowlist (Groq default), PII masking, breakers, cache, quotas                    |
+| [0011](0011-local-embeddings-brute-force-vectors.md) | Local transformers.js embeddings + workspace-prefiltered brute-force vector search                                         |
+| [0012](0012-rate-limiting.md)                        | Layered rate limiting: coarse per-IP (/56) ceiling, per-user/workspace primary limits; shared store before scale-out       |
+| [0013](0013-webhook-signing-and-delivery.md)         | Provider-specific inbound auth before parsing; HMAC-signed outbound webhooks, equal-jitter backoff, dead letter            |
+| [0014](0014-evals-in-ci.md)                          | Deterministic evals in CI (local retrieval + recorded LLM responses), live nightly                                         |
+| [0015](0015-angular-19-compensating-controls.md)     | Stay on Angular 19.2 with compensating controls (CSP + Trusted Types, lint bans, audit exceptions)                         |
