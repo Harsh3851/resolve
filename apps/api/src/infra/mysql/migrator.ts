@@ -1,4 +1,5 @@
 import { Migrator, type Kysely, type Migration, type MigrationResult } from 'kysely';
+import { runAsSystem } from '../tenancy/context.js';
 
 export interface MigratorOptions {
   migrationTableName?: string;
@@ -33,10 +34,15 @@ function unwrap(outcome: { error?: unknown; results?: MigrationResult[] }): Migr
   return results;
 }
 
+// Migrations are DDL across every tenant, so they run in an explicit system scope.
 export async function migrateToLatest(migrator: Migrator): Promise<MigrationResult[]> {
-  return unwrap(await migrator.migrateToLatest());
+  return unwrap(await runAsSystem('migrations', () => migrator.migrateToLatest()));
 }
 
 export async function migrateDown(migrator: Migrator): Promise<MigrationResult[]> {
-  return unwrap(await migrator.migrateDown());
+  return unwrap(await runAsSystem('migrations', () => migrator.migrateDown()));
+}
+
+export function listMigrations(migrator: Migrator): ReturnType<Migrator['getMigrations']> {
+  return runAsSystem('migrations', () => migrator.getMigrations());
 }

@@ -1,11 +1,17 @@
 import mongoose, { type Connection } from 'mongoose';
 import type { Logger } from 'pino';
 import type { ReadinessCheck } from '../readiness.js';
+import { tenancyPlugin } from './tenancy-plugin.js';
 
-// Reject unknown query fields and strip `$`-operators from user-supplied filter objects
-// (NoSQL operator injection). Code that needs operators builds them explicitly.
-mongoose.set('strictQuery', true);
+// Unknown filter keys and unknown document fields THROW instead of being silently stripped:
+// a typo'd key (`workspaceID`, `stauts`) would otherwise widen a query, update or delete.
+mongoose.set('strictQuery', 'throw');
+mongoose.set('strict', 'throw');
+// Wrap `$`-operators found in user-supplied filter values in $eq (NoSQL operator injection).
 mongoose.set('sanitizeFilter', true);
+// Tenancy guard on every top-level schema (ADR-0007). Sub-document schemas are not models.
+mongoose.set('applyPluginsToChildSchemas', false);
+mongoose.plugin(tenancyPlugin);
 
 export interface MongoOptions {
   uri: string;
@@ -13,6 +19,7 @@ export interface MongoOptions {
   autoIndex: boolean;
   logger: Logger;
   maxBackoffMs?: number;
+  serverSelectionTimeoutMs?: number;
 }
 
 export interface MongoHandle {
@@ -47,7 +54,9 @@ export function createMongo(opts: MongoOptions): MongoHandle {
         try {
           await connection.openUri(opts.uri, {
             autoIndex: opts.autoIndex,
-            serverSelectionTimeoutMS: 5_000,
+            serverSelectionTimeoutMS: opts.serverSelectionTimeoutMs ?? 5_000,
+            // Fail fast while disconnected instead of buffering operations for 10 s.
+            bufferCommands: false,
             maxPoolSize: 20,
           });
           opts.logger.info({ attempt }, 'mongo connected');

@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createMongo, mongoReadiness, type MongoHandle } from '../../src/infra/mongo/connection.js';
 import { createMysql, mysqlReadiness, type MysqlDb } from '../../src/infra/mysql/db.js';
 import { mysqlTestConfig, MYSQL_SKIP_REASON } from '../helpers/mysql-env.js';
+import { runAsSystem } from '../../src/infra/tenancy/context.js';
 import { buildTestApp, silentLogger } from '../helpers/test-app.js';
 
 let replSet: MongoMemoryReplSet;
@@ -22,6 +23,40 @@ afterAll(async () => {
 });
 
 describe('Mongo (mongodb-memory-server replica set)', () => {
+  it('retries until the server comes up, and close() stops a pending retry loop (L5)', async () => {
+    const probe = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    const uri = probe.getUri('retry');
+    await probe.stop({ doCleanup: false });
+    const handle = createMongo({
+      uri,
+      autoIndex: false,
+      logger: silentLogger,
+      serverSelectionTimeoutMs: 300,
+      maxBackoffMs: 200,
+    });
+    const connecting = handle.connect();
+    await new Promise((r) => setTimeout(r, 800));
+    expect(handle.connection.readyState).not.toBe(1);
+    await probe.start();
+    await connecting;
+    await expect(
+      mongoReadiness(handle.connection).check(new AbortController().signal),
+    ).resolves.toBeUndefined();
+    await handle.close();
+    await probe.stop();
+
+    const never = createMongo({
+      uri: 'mongodb://127.0.0.1:1/x',
+      autoIndex: false,
+      logger: silentLogger,
+      serverSelectionTimeoutMs: 200,
+    });
+    const loop = never.connect();
+    await new Promise((r) => setTimeout(r, 300));
+    await never.close();
+    await expect(loop).resolves.toBeUndefined();
+  });
+
   it('connects to a replica set (needed for change streams and transactions)', async () => {
     const hello = (await mongo.connection.db?.admin().command({ hello: 1 })) as {
       setName?: string;
@@ -37,12 +72,18 @@ describe('Mongo (mongodb-memory-server replica set)', () => {
       'SanitizeProbe',
       new (await import('mongoose')).Schema({ workspaceId: String, secret: String }),
     );
-    await Model.create([
-      { workspaceId: 'ws_a', secret: 'a' },
-      { workspaceId: 'ws_b', secret: 'b' },
-    ]);
+    await runAsSystem('test fixture', () =>
+      Model.create([
+        { workspaceId: 'ws_a', secret: 'a' },
+        { workspaceId: 'ws_b', secret: 'b' },
+      ]),
+    );
+    // Even in system scope (no tenancy plugin check), an operator smuggled in as a value
+    // is wrapped in $eq by sanitizeFilter and fails to cast instead of matching ws_b.
     const attackerInput: unknown = { $ne: 'ws_a' };
-    await expect(Model.find({ workspaceId: attackerInput }).lean()).rejects.toThrow();
+    await expect(
+      runAsSystem('test probe', () => Model.find({ workspaceId: attackerInput }).lean()),
+    ).rejects.toThrow();
   });
 
   it('reports down while the connection is not open', async () => {

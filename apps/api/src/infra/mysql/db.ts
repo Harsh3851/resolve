@@ -1,7 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { Kysely, MysqlDialect, sql } from 'kysely';
-import { createPool } from 'mysql2';
+import { createPool, type SslOptions } from 'mysql2';
 import type { Config } from '../../config/config.js';
 import type { ReadinessCheck } from '../readiness.js';
+import { runAsSystem } from '../tenancy/context.js';
+import { TABLE_SCOPES, TenantGuardPlugin, type TableRegistry } from './tenant-guard.js';
 
 /** Bookkeeping table maintained by the Kysely Migrator. */
 export interface KyselyMigrationTable {
@@ -11,7 +14,7 @@ export interface KyselyMigrationTable {
 
 /**
  * Typed schema of the relational store. Each migration that adds a table also adds its
- * row interface here (see docs/ARCHITECTURE.md "Data model").
+ * row interface here and classifies the table in TABLE_SCOPES (tenant-guard.ts).
  */
 export interface Database {
   kysely_migration: KyselyMigrationTable;
@@ -19,7 +22,14 @@ export interface Database {
 
 export type MysqlDb = Kysely<Database>;
 
-export function createMysql(cfg: Config['mysql']): MysqlDb {
+function sslOptions(ssl: Config['mysql']['ssl']): SslOptions | undefined {
+  if (ssl.mode === 'disabled') return undefined;
+  if (ssl.mode === 'required') return { rejectUnauthorized: false };
+  return { ca: readFileSync(ssl.caPath, 'utf8'), rejectUnauthorized: true };
+}
+
+export function createMysql(cfg: Config['mysql'], registry: TableRegistry = TABLE_SCOPES): MysqlDb {
+  const ssl = sslOptions(cfg.ssl);
   const pool = createPool({
     host: cfg.host,
     port: cfg.port,
@@ -28,21 +38,28 @@ export function createMysql(cfg: Config['mysql']): MysqlDb {
     database: cfg.database,
     connectionLimit: cfg.poolSize,
     waitForConnections: true,
+    // Bounded wait queue: a stalled database sheds load instead of queueing forever.
+    queueLimit: cfg.poolSize * 20,
     connectTimeout: 5_000,
     charset: 'utf8mb4_0900_ai_ci',
     timezone: 'Z',
     supportBigNumbers: true,
     bigNumberStrings: true,
     enableKeepAlive: true,
+    ...(ssl ? { ssl } : {}),
   });
-  return new Kysely<Database>({ dialect: new MysqlDialect({ pool }) });
+  return new Kysely<Database>({
+    dialect: new MysqlDialect({ pool }),
+    plugins: [new TenantGuardPlugin(registry)],
+  });
 }
 
 export function mysqlReadiness(db: MysqlDb): ReadinessCheck {
   return {
     name: 'mysql',
-    check: async () => {
-      await sql`select 1`.execute(db);
-    },
+    check: () =>
+      runAsSystem('readiness probe', async () => {
+        await sql`select 1`.execute(db);
+      }),
   };
 }

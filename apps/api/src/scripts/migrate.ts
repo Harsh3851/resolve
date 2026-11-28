@@ -1,10 +1,11 @@
 import { fileURLToPath } from 'node:url';
-import { loadConfig } from '../config/config.js';
+import { ConfigError, loadConfig, type Config } from '../config/config.js';
 import { loadEnvFile } from '../config/env-file.js';
 import { createMysql } from '../infra/mysql/db.js';
 import { migrations } from '../infra/mysql/migrations/index.js';
 import {
   createMigrator,
+  listMigrations,
   migrateDown,
   migrateToLatest,
   MigrationFailedError,
@@ -14,7 +15,18 @@ import { createLogger } from '../observability/logger.js';
 /** Usage: npm run db:migrate [-- latest|down|status]   (default: latest) */
 const command = process.argv[2] ?? 'latest';
 loadEnvFile(process.env['ENV_FILE'] ?? fileURLToPath(new URL('../../../../.env', import.meta.url)));
-const config = loadConfig(process.env);
+function bootConfig(): Config {
+  try {
+    return loadConfig(process.env);
+  } catch (err) {
+    if (err instanceof ConfigError) {
+      process.stderr.write(`${err.message}\n`);
+      process.exit(1);
+    }
+    throw err;
+  }
+}
+const config = bootConfig();
 const logger = createLogger(config.logLevel === 'silent' ? 'info' : config.logLevel, {
   task: 'migrate',
 });
@@ -34,7 +46,7 @@ try {
     for (const r of results)
       logger.info({ migration: r.migrationName, status: r.status }, 'migrated down');
   } else if (command === 'status') {
-    for (const m of await migrator.getMigrations()) {
+    for (const m of await listMigrations(migrator)) {
       logger.info(
         { migration: m.name, executedAt: m.executedAt?.toISOString() ?? null },
         'migration',
