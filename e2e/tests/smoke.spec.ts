@@ -21,8 +21,8 @@ test('web app loads and reaches the API through the dev proxy', async ({ page })
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto('/');
-  await expect(page).toHaveTitle('Resolve');
-  await expect(page.getByRole('heading', { level: 1, name: 'Resolve' })).toBeVisible();
+  await expect(page).toHaveTitle('Inbox · Resolve');
+  await expect(page.getByRole('heading', { level: 1, name: 'Inbox' })).toBeVisible();
   await expect(page.getByTestId('api-status')).toContainText('online');
   expect(errors).toEqual([]);
 });
