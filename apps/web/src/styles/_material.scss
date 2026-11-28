@@ -1,0 +1,186 @@
+@use '@angular/material' as mat;
+
+// Angular Material M3 theme mapped onto the Resolve tokens. Material generates its system
+// variables (--mat-sys-*) from a palette, then every role we use is overridden with a Resolve
+// token, so Material menus, dialogs and tooltips follow light/dark switching automatically.
+
+html {
+  @include mat.theme(
+    (
+      color: (
+        theme-type: color-scheme,
+        primary: mat.$cyan-palette,
+        tertiary: mat.$azure-palette,
+      ),
+      typography: (
+        plain-family: var(--rs-font-sans),
+        brand-family: var(--rs-font-sans),
+      ),
+      density: -2,
+    )
+  );
+
+  @include mat.theme-overrides(
+    (
+      primary: var(--rs-accent),
+      on-primary: var(--rs-text-on-accent),
+      primary-container: var(--rs-accent-soft),
+      on-primary-container: var(--rs-accent-text),
+      secondary-container: var(--rs-surface-selected),
+      on-secondary-container: var(--rs-accent-text),
+      surface: var(--rs-surface-raised),
+      on-surface: var(--rs-text),
+      on-surface-variant: var(--rs-text-muted),
+      surface-container-lowest: var(--rs-surface-raised),
+      surface-container-low: var(--rs-surface-raised),
+      surface-container: var(--rs-surface-overlay),
+      surface-container-high: var(--rs-surface-overlay),
+      surface-container-highest: var(--rs-surface-overlay),
+      surface-variant: var(--rs-surface-hover),
+      outline: var(--rs-border-control),
+      outline-variant: var(--rs-border),
+      error: var(--rs-danger-fg),
+      on-error: #ffffff,
+      inverse-surface: var(--rs-surface-inverse),
+      inverse-on-surface: var(--rs-text-inverse),
+      scrim: var(--rs-scrim),
+      corner-extra-small: var(--rs-radius-sm),
+      corner-small: var(--rs-radius-md),
+      corner-medium: var(--rs-radius-lg),
+      corner-large: var(--rs-radius-xl),
+      corner-extra-large: var(--rs-radius-xl),
+      body-medium: var(--rs-text-body),
+      body-small: var(--rs-text-body-sm),
+      label-large: var(--rs-text-body-strong),
+      title-large: var(--rs-text-title-lg),
+    )
+  );
+
+  @include mat.menu-overrides(
+    (
+      container-shape: var(--rs-radius-lg),
+      container-color: var(--rs-surface-overlay),
+      container-elevation-shadow: var(--rs-shadow-3),
+      item-label-text-color: var(--rs-text),
+      item-label-text-font: var(--rs-font-sans),
+      item-label-text-size: 0.875rem,
+      item-label-text-weight: 450,
+      item-label-text-tracking: var(--rs-tracking-tight),
+      item-icon-color: var(--rs-text-subtle),
+      item-icon-size: 16px,
+      item-hover-state-layer-color: var(--rs-surface-hover),
+      item-focus-state-layer-color: var(--rs-surface-hover),
+      item-spacing: 10px,
+      item-leading-spacing: 10px,
+      item-trailing-spacing: 10px,
+      item-with-icon-leading-spacing: 10px,
+      item-with-icon-trailing-spacing: 10px,
+      divider-color: var(--rs-border),
+      divider-top-spacing: 4px,
+      divider-bottom-spacing: 4px,
+    )
+  );
+
+  @include mat.tooltip-overrides(
+    (
+      container-color: var(--rs-surface-inverse),
+      supporting-text-color: var(--rs-text-inverse),
+      container-shape: var(--rs-radius-sm),
+      supporting-text-font: var(--rs-font-sans),
+      supporting-text-size: 0.75rem,
+      supporting-text-weight: 500,
+      supporting-text-line-height: 1rem,
+      supporting-text-tracking: 0,
+    )
+  );
+
+  @include mat.dialog-overrides(
+    (
+      container-color: var(--rs-surface-overlay),
+      container-shape: var(--rs-radius-xl),
+      container-elevation-shadow: var(--rs-shadow-4),
+      subhead-color: var(--rs-text),
+      subhead-font: var(--rs-font-sans),
+      subhead-size: 1rem,
+      subhead-weight: 600,
+      subhead-line-height: 1.5rem,
+      subhead-tracking: var(--rs-tracking-tight),
+      supporting-text-color: var(--rs-text-muted),
+      supporting-text-font: var(--rs-font-sans),
+      supporting-text-size: 0.875rem,
+      supporting-text-line-height: 1.375rem,
+      supporting-text-tracking: var(--rs-tracking-tight),
+      headline-padding: 20px 24px 4px,
+      content-padding: 0 24px 4px,
+      with-actions-content-padding: 0 24px 4px,
+      actions-padding: 16px 24px 20px,
+    )
+  );
+}
+
+// Menu panels: compact rows, hairline border, Resolve focus treatment.
+.mat-mdc-menu-panel.rs-menu-panel {
+  min-width: 12rem;
+  border: 1px solid var(--rs-border);
+  box-shadow: var(--rs-shadow-3), var(--rs-highlight);
+}
+
+.rs-menu-panel {
+  .mat-mdc-menu-content {
+    padding: var(--rs-space-1);
+  }
+
+  .mat-mdc-menu-item {
+    min-height: 2rem;
+    border-radius: var(--rs-radius-sm);
+    gap: var(--rs-space-2);
+
+    .mat-mdc-menu-item-text {
+      display: flex;
+      align-items: center;
+      gap: var(--rs-space-2);
+      width: 100%;
+    }
+
+    &.cdk-keyboard-focused {
+      outline: 2px solid var(--rs-focus-ring);
+      outline-offset: -2px;
+    }
+  }
+
+  .rs-menu-item--danger .mat-mdc-menu-item-text {
+    color: var(--rs-danger-fg);
+  }
+
+  .rs-menu-item__shortcut {
+    margin-inline-start: auto;
+    padding-inline-start: var(--rs-space-4);
+  }
+
+  .rs-menu-item__check {
+    margin-inline-start: auto;
+    color: var(--rs-accent-text);
+  }
+
+  .rs-menu-header {
+    padding: var(--rs-space-2) var(--rs-space-2-5) var(--rs-space-1);
+    font: var(--rs-text-overline);
+    letter-spacing: var(--rs-tracking-overline);
+    text-transform: uppercase;
+    color: var(--rs-text-subtle);
+  }
+}
+
+.mat-mdc-dialog-surface {
+  border: 1px solid var(--rs-border);
+}
+
+.mdc-tooltip__surface {
+  box-shadow: var(--rs-shadow-2);
+}
+
+// CDK overlays: dimmed, slightly blurred backdrop for modal dialogs and the palette.
+.rs-backdrop {
+  background: var(--rs-scrim);
+  backdrop-filter: blur(2px);
+}

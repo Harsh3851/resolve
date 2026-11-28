@@ -1,0 +1,119 @@
+// Page frame and the "blueprint" schematic used by placeholder states to show the layout a
+// feature will have, without inventing data. Blueprints are decorative (aria-hidden).
+
+.rs-page {
+  width: 100%;
+  max-width: var(--rs-content-max);
+  margin-inline: auto;
+  padding: var(--rs-space-8) var(--rs-gutter) var(--rs-space-12);
+}
+
+.rs-page--wide {
+  max-width: none;
+}
+
+@media (max-width: 47.99rem) {
+  .rs-page {
+    padding-top: var(--rs-space-5);
+  }
+}
+
+.bp {
+  --_ink: var(--rs-skeleton);
+
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--rs-space-2);
+  min-width: 0;
+  padding: var(--rs-space-4);
+  border: 1px solid var(--rs-border);
+  border-radius: var(--rs-radius-lg);
+  background-color: var(--rs-surface-raised);
+  background-image: radial-gradient(var(--rs-border) 1px, transparent 1px);
+  background-size: 16px 16px;
+  background-position: -8px -8px;
+  overflow: hidden;
+  user-select: none;
+}
+
+.bp-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rs-space-2);
+  min-width: 0;
+  padding: var(--rs-space-3);
+  border: 1px solid var(--rs-border);
+  border-radius: var(--rs-radius-md);
+  background: var(--rs-surface-raised);
+  box-shadow: var(--rs-shadow-1);
+}
+
+.bp-panel--accent {
+  border-color: var(--rs-accent-border);
+  background: color-mix(in srgb, var(--rs-accent-soft) 55%, var(--rs-surface-raised));
+}
+
+.bp-row {
+  display: flex;
+  align-items: center;
+  gap: var(--rs-space-2-5);
+  min-width: 0;
+}
+
+.bp-row--spread {
+  justify-content: space-between;
+}
+
+.bp-bar {
+  display: block;
+  flex-shrink: 0;
+  height: 0.5rem;
+  border-radius: var(--rs-radius-full);
+  background: var(--_ink);
+}
+
+.bp-bar--strong {
+  background: var(--rs-border-strong);
+}
+
+.bp-bar--accent {
+  background: var(--rs-accent-border);
+}
+
+.bp-dot {
+  flex-shrink: 0;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 50%;
+  background: var(--_ink);
+}
+
+.bp-pill {
+  flex-shrink: 0;
+  width: 3.25rem;
+  height: 1.125rem;
+  border: 1px solid var(--rs-border);
+  border-radius: var(--rs-radius-sm);
+  background: var(--rs-surface-sunken);
+}
+
+.bp-label {
+  color: var(--rs-text-subtle);
+  font: var(--rs-text-caption);
+  white-space: nowrap;
+}
+
+.bp-divider {
+  height: 1px;
+  background: var(--rs-border);
+}
+
+.bp-fade::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  height: 30%;
+  background: linear-gradient(transparent, var(--rs-surface-raised));
+  pointer-events: none;
+}

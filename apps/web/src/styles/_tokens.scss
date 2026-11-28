@@ -1,0 +1,289 @@
+// Resolve design tokens. Every colour, size and duration in the app reads from these custom
+// properties; components never hard-code values. docs/DESIGN.md documents each role.
+//
+// Theme selection: `public/theme-init.js` sets `data-theme` on <html> before first paint from
+// the persisted preference (or the OS setting). The media-query block covers the no-JS case.
+
+@mixin light-colors {
+  color-scheme: light;
+
+  // Neutral surfaces, lowest to highest.
+  --rs-surface-sunken: #f1f3f2;
+  --rs-surface-base: #f7f8f7;
+  --rs-surface-raised: #ffffff;
+  --rs-surface-overlay: #ffffff;
+  --rs-surface-hover: #eef0ef;
+  --rs-surface-active: #e5e8e7;
+  --rs-surface-selected: #e7f3f1;
+  --rs-surface-inverse: #161a19;
+  --rs-sidebar: #f1f3f2;
+
+  --rs-text: #161a19;
+  --rs-text-muted: #59615f;
+  --rs-text-subtle: #626a68;
+  --rs-text-disabled: #a0a7a5;
+  --rs-text-inverse: #f4f6f5;
+  --rs-text-on-accent: #ffffff;
+
+  --rs-border: #e1e5e3;
+  --rs-border-strong: #c9cfcc;
+  --rs-border-control: #848d8a;
+  --rs-border-focus: #0b7a72;
+
+  // Brand accent ("Tide"): one confident teal, used for primary actions, focus and selection.
+  --rs-accent: #0b7a72;
+  --rs-accent-hover: #09675f;
+  --rs-accent-active: #07554f;
+  --rs-accent-soft: #e2f4f1;
+  --rs-accent-soft-hover: #d0ece8;
+  --rs-accent-text: #08645d;
+  --rs-accent-border: #a3d9d1;
+
+  --rs-focus-ring: #0b7a72;
+  --rs-selection: #c6ebe5;
+  --rs-scrim: rgb(14 18 17 / 0.38);
+
+  // Semantic tones: fg = text/icon on the soft bg, solid = filled background.
+  --rs-success-fg: #17703f;
+  --rs-success-bg: #e5f4ea;
+  --rs-success-border: #b5dec3;
+  --rs-success-solid: #1f8a4c;
+  --rs-warning-fg: #8a5100;
+  --rs-warning-bg: #fdf1dc;
+  --rs-warning-border: #f1d29b;
+  --rs-warning-solid: #c77a05;
+  --rs-danger-fg: #b42323;
+  --rs-danger-bg: #fcebea;
+  --rs-danger-border: #f2c0bd;
+  --rs-danger-solid: #c9302c;
+  --rs-info-fg: #2552c7;
+  --rs-info-bg: #eaf0fd;
+  --rs-info-border: #c2d3f7;
+  --rs-info-solid: #2f62e0;
+  --rs-orange-fg: #b14a0e;
+  --rs-orange-bg: #fdeee3;
+  --rs-orange-border: #f4cdb1;
+  --rs-neutral-fg: #4c5452;
+  --rs-neutral-bg: #eef0ef;
+  --rs-neutral-border: #d8dddb;
+
+  // Avatar fills: muted, distinguishable, AA with --rs-avatar-text.
+  --rs-avatar-text: #ffffff;
+  --rs-avatar-1: #0b7a72;
+  --rs-avatar-2: #2f62e0;
+  --rs-avatar-3: #b14a0e;
+  --rs-avatar-4: #6b5d16;
+  --rs-avatar-5: #a12d5d;
+  --rs-avatar-6: #3d6a2a;
+  --rs-avatar-7: #4b5563;
+  --rs-avatar-8: #7a4b25;
+
+  --rs-skeleton: #e8ebea;
+  --rs-skeleton-shine: #f4f6f5;
+
+  --rs-shadow-color: 150deg 8% 20%;
+  --rs-shadow-1: 0 1px 2px hsl(var(--rs-shadow-color) / 0.06);
+  --rs-shadow-2:
+    0 1px 2px hsl(var(--rs-shadow-color) / 0.05), 0 6px 16px -4px hsl(var(--rs-shadow-color) / 0.12);
+  --rs-shadow-3:
+    0 2px 4px hsl(var(--rs-shadow-color) / 0.05),
+    0 12px 32px -6px hsl(var(--rs-shadow-color) / 0.18);
+  --rs-shadow-4:
+    0 4px 8px hsl(var(--rs-shadow-color) / 0.06),
+    0 28px 64px -12px hsl(var(--rs-shadow-color) / 0.28);
+  --rs-highlight: inset 0 0 0 0 transparent;
+}
+
+@mixin dark-colors {
+  color-scheme: dark;
+
+  --rs-surface-sunken: #0b0d0d;
+  --rs-surface-base: #101312;
+  --rs-surface-raised: #161a19;
+  --rs-surface-overlay: #1c2120;
+  --rs-surface-hover: #1f2423;
+  --rs-surface-active: #272d2c;
+  --rs-surface-selected: #14302d;
+  --rs-surface-inverse: #eef1f0;
+  --rs-sidebar: #0c0f0e;
+
+  --rs-text: #e9edec;
+  --rs-text-muted: #a3acaa;
+  --rs-text-subtle: #8b9492;
+  --rs-text-disabled: #59615f;
+  --rs-text-inverse: #161a19;
+  --rs-text-on-accent: #04211e;
+
+  --rs-border: #252b2a;
+  --rs-border-strong: #353d3b;
+  --rs-border-control: #5f6967;
+  --rs-border-focus: #43c6b8;
+
+  --rs-accent: #3dbfb1;
+  --rs-accent-hover: #55cdc0;
+  --rs-accent-active: #6fd8cc;
+  --rs-accent-soft: #122d2a;
+  --rs-accent-soft-hover: #173935;
+  --rs-accent-text: #5fd3c6;
+  --rs-accent-border: #1f5a53;
+
+  --rs-focus-ring: #4fd0c2;
+  --rs-selection: #1d4a45;
+  --rs-scrim: rgb(0 0 0 / 0.6);
+
+  --rs-success-fg: #5fd08d;
+  --rs-success-bg: #10261a;
+  --rs-success-border: #1d4a30;
+  --rs-success-solid: #2fa463;
+  --rs-warning-fg: #f2b54d;
+  --rs-warning-bg: #2a1f0c;
+  --rs-warning-border: #4d3812;
+  --rs-warning-solid: #d9900f;
+  --rs-danger-fg: #ff8f87;
+  --rs-danger-bg: #2e1413;
+  --rs-danger-border: #5a2422;
+  --rs-danger-solid: #cf3a34;
+  --rs-info-fg: #8fb0ff;
+  --rs-info-bg: #131c33;
+  --rs-info-border: #26386a;
+  --rs-info-solid: #4a7af0;
+  --rs-orange-fg: #ffa874;
+  --rs-orange-bg: #2c1a0f;
+  --rs-orange-border: #54321b;
+  --rs-neutral-fg: #b3bbb9;
+  --rs-neutral-bg: #1f2423;
+  --rs-neutral-border: #313836;
+
+  --rs-avatar-text: #ffffff;
+  --rs-avatar-1: #137a71;
+  --rs-avatar-2: #3359c2;
+  --rs-avatar-3: #a5480f;
+  --rs-avatar-4: #6f6117;
+  --rs-avatar-5: #9a2c5a;
+  --rs-avatar-6: #3f6b2c;
+  --rs-avatar-7: #4b5563;
+  --rs-avatar-8: #7c4c26;
+
+  --rs-skeleton: #1d2221;
+  --rs-skeleton-shine: #262c2b;
+
+  --rs-shadow-color: 160deg 30% 2%;
+  --rs-shadow-1: 0 1px 2px hsl(var(--rs-shadow-color) / 0.5);
+  --rs-shadow-2:
+    0 1px 2px hsl(var(--rs-shadow-color) / 0.4), 0 8px 20px -4px hsl(var(--rs-shadow-color) / 0.55);
+  --rs-shadow-3:
+    0 2px 4px hsl(var(--rs-shadow-color) / 0.45),
+    0 16px 36px -6px hsl(var(--rs-shadow-color) / 0.65);
+  --rs-shadow-4:
+    0 4px 8px hsl(var(--rs-shadow-color) / 0.5), 0 32px 72px -12px hsl(var(--rs-shadow-color) / 0.8);
+  // Raised surfaces in dark mode read through a hairline top highlight, not shadow alone.
+  --rs-highlight: inset 0 1px 0 0 rgb(255 255 255 / 0.04);
+}
+
+:root {
+  // Typography.
+  --rs-font-sans:
+    'Instrument Sans Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --rs-font-mono: 'IBM Plex Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+
+  --rs-text-display: 600 1.75rem/2.25rem var(--rs-font-sans);
+  --rs-text-title-lg: 600 1.375rem/1.75rem var(--rs-font-sans);
+  --rs-text-title: 600 1rem/1.5rem var(--rs-font-sans);
+  --rs-text-title-sm: 600 0.875rem/1.25rem var(--rs-font-sans);
+  --rs-text-body: 400 0.875rem/1.25rem var(--rs-font-sans);
+  --rs-text-body-strong: 550 0.875rem/1.25rem var(--rs-font-sans);
+  --rs-text-body-sm: 400 0.8125rem/1.125rem var(--rs-font-sans);
+  --rs-text-caption: 500 0.75rem/1rem var(--rs-font-sans);
+  --rs-text-overline: 600 0.6875rem/1rem var(--rs-font-sans);
+  --rs-text-mono: 500 0.78125rem/1.125rem var(--rs-font-mono);
+  --rs-tracking-tight: -0.006em;
+  --rs-tracking-display: -0.018em;
+  --rs-tracking-overline: 0.06em;
+
+  // Spacing (4 px grid).
+  --rs-space-0-5: 0.125rem;
+  --rs-space-1: 0.25rem;
+  --rs-space-1-5: 0.375rem;
+  --rs-space-2: 0.5rem;
+  --rs-space-2-5: 0.625rem;
+  --rs-space-3: 0.75rem;
+  --rs-space-4: 1rem;
+  --rs-space-5: 1.25rem;
+  --rs-space-6: 1.5rem;
+  --rs-space-8: 2rem;
+  --rs-space-10: 2.5rem;
+  --rs-space-12: 3rem;
+  --rs-space-16: 4rem;
+
+  // Radii.
+  --rs-radius-xs: 4px;
+  --rs-radius-sm: 6px;
+  --rs-radius-md: 8px;
+  --rs-radius-lg: 12px;
+  --rs-radius-xl: 16px;
+  --rs-radius-full: 999px;
+
+  // Control heights.
+  --rs-control-sm: 1.75rem;
+  --rs-control-md: 2rem;
+  --rs-control-lg: 2.5rem;
+
+  // Layout.
+  --rs-sidebar-width: 15.5rem;
+  --rs-sidebar-rail: 3.75rem;
+  --rs-topbar-height: 3.25rem;
+  --rs-content-max: 75rem;
+  --rs-gutter: var(--rs-space-6);
+
+  // Motion.
+  --rs-duration-instant: 80ms;
+  --rs-duration-fast: 140ms;
+  --rs-duration-base: 200ms;
+  --rs-duration-slow: 320ms;
+  --rs-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --rs-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --rs-ease-in: cubic-bezier(0.4, 0, 1, 1);
+
+  // Layering.
+  --rs-z-sidebar: 30;
+  --rs-z-topbar: 20;
+  --rs-z-drawer: 60;
+  --rs-z-toast: 1100;
+
+  @include light-colors;
+}
+
+:root[data-theme='dark'] {
+  @include dark-colors;
+}
+
+// Force a theme on a subtree (design-system side-by-side previews).
+.rs-theme-light {
+  @include light-colors;
+}
+
+.rs-theme-dark {
+  @include dark-colors;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    @include dark-colors;
+  }
+}
+
+@media (max-width: 47.99rem) {
+  :root {
+    --rs-gutter: var(--rs-space-4);
+  }
+}
+
+// Reduced motion collapses every duration token, so token-driven transitions become instant.
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --rs-duration-instant: 0ms;
+    --rs-duration-fast: 0ms;
+    --rs-duration-base: 0ms;
+    --rs-duration-slow: 0ms;
+  }
+}

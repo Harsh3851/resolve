@@ -1,0 +1,182 @@
+// Document defaults, typography helpers, focus, selection and scrollbars.
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background: var(--rs-surface-base);
+  color: var(--rs-text);
+  font: var(--rs-text-body);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+h1,
+h2,
+h3,
+h4,
+p,
+figure,
+blockquote,
+dl,
+dd {
+  margin: 0;
+}
+
+ul[role='list'],
+ol[role='list'] {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+img,
+svg {
+  display: block;
+  max-width: 100%;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+}
+
+a {
+  color: var(--rs-accent-text);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+}
+
+code,
+kbd,
+samp {
+  font: var(--rs-text-mono);
+  letter-spacing: 0;
+}
+
+::selection {
+  background: var(--rs-selection);
+}
+
+// One focus treatment everywhere: a 2 px accent outline offset from the element.
+:focus-visible {
+  outline: 2px solid var(--rs-focus-ring);
+  outline-offset: 2px;
+}
+
+:focus:not(:focus-visible) {
+  outline: none;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+// Thin, theme-aware scrollbars.
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--rs-border-strong) transparent;
+}
+
+// Typography utilities (also documented in docs/DESIGN.md).
+.rs-text-display {
+  font: var(--rs-text-display);
+  letter-spacing: var(--rs-tracking-display);
+}
+.rs-text-title-lg {
+  font: var(--rs-text-title-lg);
+  letter-spacing: var(--rs-tracking-display);
+}
+.rs-text-title {
+  font: var(--rs-text-title);
+}
+.rs-text-title-sm {
+  font: var(--rs-text-title-sm);
+}
+.rs-text-body {
+  font: var(--rs-text-body);
+}
+.rs-text-body-sm {
+  font: var(--rs-text-body-sm);
+}
+.rs-text-caption {
+  font: var(--rs-text-caption);
+}
+.rs-text-overline {
+  font: var(--rs-text-overline);
+  letter-spacing: var(--rs-tracking-overline);
+  text-transform: uppercase;
+}
+.rs-text-mono {
+  font: var(--rs-text-mono);
+  letter-spacing: 0;
+}
+.rs-text-muted {
+  color: var(--rs-text-muted);
+}
+.rs-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.rs-visually-hidden {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  clip-path: inset(50%) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+}
+
+.rs-skip-link {
+  position: fixed;
+  top: var(--rs-space-2);
+  left: var(--rs-space-2);
+  z-index: 2000;
+  padding: var(--rs-space-2) var(--rs-space-3);
+  border-radius: var(--rs-radius-md);
+  background: var(--rs-surface-inverse);
+  color: var(--rs-text-inverse);
+  font: var(--rs-text-body-strong);
+  text-decoration: none;
+  transform: translateY(-200%);
+  transition: transform var(--rs-duration-fast) var(--rs-ease-standard);
+
+  &:focus-visible {
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media (forced-colors: active) {
+  :focus-visible {
+    outline-color: Highlight;
+  }
+}

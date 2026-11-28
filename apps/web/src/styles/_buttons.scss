@@ -1,0 +1,185 @@
+// Button styles for the `rsButton` / `rsIconButton` directives (ui/button). Kept global so
+// native <button> and <a> elements stay real elements (forms, routerLink, focus) without a
+// wrapper component.
+
+.rs-btn {
+  --_bg: transparent;
+  --_fg: var(--rs-text);
+  --_border: transparent;
+  --_bg-hover: var(--rs-surface-hover);
+  --_bg-active: var(--rs-surface-active);
+  --_h: var(--rs-control-md);
+  --_px: var(--rs-space-3);
+  --_gap: var(--rs-space-1-5);
+
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--_gap);
+  height: var(--_h);
+  min-width: var(--_h);
+  padding: 0 var(--_px);
+  border: 1px solid var(--_border);
+  border-radius: var(--rs-radius-md);
+  background: var(--_bg);
+  color: var(--_fg);
+  font: var(--rs-text-body-strong);
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--rs-duration-fast) var(--rs-ease-standard),
+    border-color var(--rs-duration-fast) var(--rs-ease-standard),
+    color var(--rs-duration-fast) var(--rs-ease-standard),
+    box-shadow var(--rs-duration-fast) var(--rs-ease-standard),
+    transform var(--rs-duration-instant) var(--rs-ease-standard);
+
+  &:hover {
+    background: var(--_bg-hover);
+  }
+
+  &:active:not([aria-disabled='true'], :disabled) {
+    background: var(--_bg-active);
+    transform: translateY(0.5px);
+  }
+
+  &:disabled,
+  &[aria-disabled='true'] {
+    cursor: not-allowed;
+    opacity: 0.5;
+    transform: none;
+  }
+
+  &:disabled:hover,
+  &[aria-disabled='true']:hover {
+    background: var(--_bg);
+  }
+
+  rs-icon {
+    margin-inline: -0.125rem;
+  }
+
+  // Loading: the label stays in the layout (no width jump) but is hidden behind a spinner.
+  &[aria-busy='true'] {
+    color: transparent;
+    cursor: progress;
+    opacity: 1;
+
+    > * {
+      visibility: hidden;
+    }
+
+    &::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      margin: auto;
+      width: 1em;
+      height: 1em;
+      border: 2px solid var(--_fg);
+      border-right-color: transparent;
+      border-radius: 50%;
+      animation: rs-spin 0.7s linear infinite;
+    }
+  }
+}
+
+.rs-btn--primary {
+  --_bg: var(--rs-accent);
+  --_fg: var(--rs-text-on-accent);
+  --_bg-hover: var(--rs-accent-hover);
+  --_bg-active: var(--rs-accent-active);
+
+  box-shadow:
+    var(--rs-shadow-1),
+    inset 0 1px 0 rgb(255 255 255 / 0.12);
+}
+
+.rs-btn--secondary {
+  --_bg: var(--rs-surface-raised);
+  --_border: var(--rs-border-strong);
+  --_bg-hover: var(--rs-surface-hover);
+
+  box-shadow: var(--rs-shadow-1);
+}
+
+.rs-btn--ghost {
+  --_fg: var(--rs-text-muted);
+
+  &:hover {
+    color: var(--rs-text);
+  }
+}
+
+.rs-btn--soft {
+  --_bg: var(--rs-accent-soft);
+  --_fg: var(--rs-accent-text);
+  --_bg-hover: var(--rs-accent-soft-hover);
+  --_bg-active: var(--rs-accent-soft-hover);
+}
+
+.rs-btn--danger {
+  --_bg: var(--rs-danger-solid);
+  --_fg: #ffffff;
+  --_bg-hover: color-mix(in srgb, var(--rs-danger-solid) 88%, black);
+  --_bg-active: color-mix(in srgb, var(--rs-danger-solid) 80%, black);
+
+  box-shadow: var(--rs-shadow-1);
+}
+
+.rs-btn--link {
+  --_fg: var(--rs-accent-text);
+  --_bg-hover: transparent;
+  --_bg-active: transparent;
+  --_px: 0;
+
+  height: auto;
+  min-width: 0;
+
+  &:hover {
+    text-decoration: underline;
+    text-underline-offset: 0.18em;
+  }
+}
+
+.rs-btn--sm {
+  --_h: var(--rs-control-sm);
+  --_px: var(--rs-space-2);
+  --_gap: var(--rs-space-1);
+
+  border-radius: var(--rs-radius-sm);
+  font: var(--rs-text-caption);
+  font-weight: 550;
+}
+
+.rs-btn--lg {
+  --_h: var(--rs-control-lg);
+  --_px: var(--rs-space-4);
+  --_gap: var(--rs-space-2);
+}
+
+.rs-btn--block {
+  display: flex;
+  width: 100%;
+}
+
+.rs-btn--icon {
+  --_px: 0;
+
+  width: var(--_h);
+}
+
+@keyframes rs-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (forced-colors: active) {
+  .rs-btn {
+    border-color: ButtonText;
+  }
+}
