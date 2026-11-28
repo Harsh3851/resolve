@@ -25,4 +25,4 @@ Every phase: independent review + QA (incl. negative tests) before dependants bu
 - MongoDB: Atlas M0. MySQL: TiDB Cloud Starter (MySQL-compatible, TLS required). Verify Kysely migrations on TiDB early.
 - LLM: Groq (default) + Gemini (opt-in per workspace).
 - Support email (no paid domain): dedicated Gmail inbox, plus-addressing `inbox+<workspace>@gmail.com`, polled via IMAP (or Gmail API) with idempotent message-id handling; outbound via Gmail SMTP app password (Brevo free as fallback). The inbound email design must support this adapter in addition to provider webhooks.
-- Accounts Harsh creates (by Thu 03-12): Cloudflare, Render, MongoDB Atlas, TiDB Cloud, dedicated Gmail with 2FA + app password.
+- Accounts CREATED 28-11: Cloudflare, Render (via GitHub), MongoDB Atlas, TiDB Cloud under harsh.shukla.dev@gmail.com; support inbox resolve.support.demo@gmail.com (2FA + app password still needed at deploy time).
