@@ -1,0 +1,33 @@
+# dependencies
+node_modules/
+
+# build output
+dist/
+out-tsc/
+.angular/
+*.tsbuildinfo
+
+# env and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# local data (dev mongod dbpath, etc.)
+.data/
+
+# test output
+coverage/
+e2e/playwright-report/
+e2e/test-results/
+e2e/blob-report/
+e2e/.cache/
+
+# logs / OS / editors
+*.log
+npm-debug.log*
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
