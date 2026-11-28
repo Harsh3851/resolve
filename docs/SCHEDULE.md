@@ -1,15 +1,19 @@
-# Delivery schedule (target: Sunday 06-12-2026)
+# Delivery plan
 
-| Day | Date | Work (parallel tracks) | Gate |
-|---|---|---|---|
-| Sat | 28-11 | Phase 0 review fixes · Phase 1 design system + shell | Phase 0 review closed |
-| Sun | 29-11 | Phase 2 auth, tenancy, RBAC (API + web) | Phase 1 review |
-| Mon | 30-11 | Phase 3 tickets, inbound email webhook, realtime board | Phase 2 review + QA |
-| Tue | 01-12 | Phase 3 finish · Phase 4 knowledge base + RAG (parallel) | Phase 3 review + QA |
-| Wed | 02-12 | Phase 5 AI provider chain, triage, cited drafts, agent tools, approval (needs Groq + Gemini keys) | Phase 4 review |
-| Thu | 03-12 | Phase 6 outbound webhooks + analytics · Phase 7 chat widget (parallel) | Phase 5 review + QA |
-| Fri | 04-12 | Phase 8 evals in CI · Phase 9 hardening (security, perf, a11y, DevOps) | Phase 6/7 review |
-| Sat | 05-12 | Full regression QA + final independent review, fix critical/high · push to GitHub after Harsh's approval, CI green | Final review |
-| Sun | 06-12 | Buffer · deploy (after approval) · README polish, screenshots, demo video | Done |
+**Hard deadline: Saturday 05-12-2026, end of day: a LIVE public URL**, after full end-to-end QA, security testing and a final independent review. No day-boxing: each phase starts the moment its dependencies pass review, and independent phases run in parallel.
 
-Inputs needed from Harsh: Groq + Gemini keys by Tue 01-12 (`~/.config/resolve/ai.env`); empty GitHub repo + push approval by Sat 05-12; hosting accounts decision (e.g. MongoDB Atlas M0, a free MySQL host, Cloud Run/Render) by Fri 04-12.
+## Order and dependencies
+1. Phase 0 foundation (+ review fixes) → Phase 1 design system + shell (parallel)
+2. Phase 2 auth, tenancy, RBAC (needs 0)
+3. Phase 3 tickets, inbound email, realtime board (needs 2) ‖ Phase 4 knowledge base + RAG (needs 2)
+4. Phase 5 AI chain, triage, cited drafts, agent tools, approval (needs 3 + 4)
+5. Phase 6 outbound webhooks + analytics (needs 3) ‖ Phase 7 chat widget (needs 3) ‖ Phase 8 evals (needs 5)
+6. Phase 9 hardening: security testing (OWASP ASVS checks, authz/IDOR matrix, dependency + secret scans), performance, accessibility, DevOps
+7. Release: full regression E2E, final independent review, fix all critical/high → push to GitHub (Harsh approves) → CI green → deploy (Harsh approves) → smoke + security checks against the live URL
+
+Every phase: independent review + QA (incl. negative tests) before dependants build on it.
+
+## Inputs from Harsh
+- ✅ MySQL credentials (28-11) · ✅ Groq + Gemini keys (28-11)
+- Hosting accounts (needed early, for a staging deploy well before Saturday)
+- Empty GitHub repo + push approval
