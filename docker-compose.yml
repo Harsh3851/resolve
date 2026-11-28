@@ -1,6 +1,25 @@
-# Full local stack: docker compose up --build   (requires a .env with MYSQL_PASSWORD and
-# MYSQL_ROOT_PASSWORD). Web on http://localhost:8080, API proxied under /api.
+# Full local stack: docker compose up --build --wait
+# Requires a .env with MYSQL_PASSWORD, MYSQL_ROOT_PASSWORD and MONGO_ROOT_PASSWORD
+# (URL-safe characters). Web on http://localhost:8080, API proxied under /api.
+# Local/CI only: the explicit transport opt-outs below are acceptable on the private compose
+# network and are rejected by default in production config (ADR-0012/ARCHITECTURE 14).
+# Dev extras (the resolve_test schema): -f docker-compose.yml -f docker-compose.dev.yml
 name: resolve
+
+x-api-env: &api-env
+  NODE_ENV: production
+  HOST: 0.0.0.0
+  PORT: 3000
+  TRUST_PROXY: 1
+  CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
+  CORS_ALLOW_HTTP: 'true'
+  MYSQL_HOST: mysql
+  MYSQL_USER: resolve
+  MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+  MYSQL_DATABASE: resolve
+  MYSQL_SSL_MODE: disabled
+  MONGO_URI: mongodb://root:${MONGO_ROOT_PASSWORD:?set MONGO_ROOT_PASSWORD in .env}@mongo:27017/resolve?replicaSet=rs0&authSource=admin
+  MONGO_ALLOW_PLAINTEXT: 'true'
 
 services:
   mysql:
@@ -10,50 +29,72 @@ services:
       MYSQL_USER: resolve
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
+      # Read by mysqladmin in the healthcheck, so the password never appears on a command line.
+      MYSQL_PWD: ${MYSQL_PASSWORD}
     command: ['--character-set-server=utf8mb4', '--collation-server=utf8mb4_0900_ai_ci']
     volumes:
       - mysql-data:/var/lib/mysql
-      - ./deploy/mysql/init.sql:/docker-entrypoint-initdb.d/10-test-db.sql:ro
     healthcheck:
-      test: ['CMD-SHELL', 'mysqladmin ping -h 127.0.0.1 -uresolve -p"$$MYSQL_PASSWORD" --silent']
+      test: ['CMD-SHELL', 'mysqladmin ping -h 127.0.0.1 -uresolve --silent']
       interval: 5s
       timeout: 5s
       retries: 30
 
+  # One-shot: creates the replica-set keyfile (internal auth) on first boot.
+  mongo-keyfile:
+    image: mongo:7.0
+    entrypoint: ['sh', '-c']
+    command:
+      - test -s /keys/keyfile || (head -c 756 /dev/urandom | base64 -w0 > /keys/keyfile);
+        chmod 400 /keys/keyfile && chown 999:999 /keys/keyfile
+    volumes:
+      - mongo-keys:/keys
+
   mongo:
     image: mongo:7.0
-    command: ['--replSet', 'rs0', '--bind_ip_all']
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?set MONGO_ROOT_PASSWORD in .env}
+    command: ['--replSet', 'rs0', '--bind_ip_all', '--keyFile', '/keys/keyfile']
     volumes:
       - mongo-data:/data/db
+      - mongo-keys:/keys:ro
+    depends_on:
+      mongo-keyfile: { condition: service_completed_successfully }
     healthcheck:
       # Initiates the single-node replica set on first boot, then reports primary status.
       test:
         - CMD-SHELL
         - >-
-          mongosh --quiet --eval "try { rs.status().ok } catch (e) {
+          mongosh --quiet -u root -p "$$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin
+          --eval "try { rs.status().ok } catch (e) {
           rs.initiate({_id:'rs0',members:[{_id:0,host:'mongo:27017'}]}).ok }" | grep -q 1
       interval: 5s
       timeout: 10s
       retries: 30
 
+  # One-shot: applies MySQL migrations with the API image before the API starts.
+  migrate:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    command: ['node', 'dist/scripts/migrate.js', 'latest']
+    environment: *api-env
+    depends_on:
+      mysql: { condition: service_healthy }
+    read_only: true
+    security_opt: ['no-new-privileges:true']
+    restart: 'no'
+
   api:
     build:
       context: .
       dockerfile: apps/api/Dockerfile
-    environment:
-      NODE_ENV: production
-      HOST: 0.0.0.0
-      PORT: 3000
-      TRUST_PROXY: 1
-      CORS_ORIGINS: ${CORS_ORIGINS:-https://localhost}
-      MYSQL_HOST: mysql
-      MYSQL_USER: resolve
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
-      MYSQL_DATABASE: resolve
-      MONGO_URI: mongodb://mongo:27017/resolve?replicaSet=rs0
+    environment: *api-env
     depends_on:
       mysql: { condition: service_healthy }
       mongo: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
     read_only: true
     tmpfs: [/tmp]
     security_opt: ['no-new-privileges:true']
@@ -66,8 +107,11 @@ services:
       - '8080:8080'
     depends_on:
       api: { condition: service_healthy }
+    read_only: true
+    tmpfs: [/tmp]
     security_opt: ['no-new-privileges:true']
 
 volumes:
   mysql-data:
   mongo-data:
+  mongo-keys:

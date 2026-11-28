@@ -1,0 +1,6 @@
+# Dev-only overlay: adds the resolve_test schema used by integration tests.
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d mysql
+services:
+  mysql:
+    volumes:
+      - ./deploy/mysql/init.sql:/docker-entrypoint-initdb.d/10-test-db.sql:ro

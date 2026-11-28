@@ -1,0 +1,6 @@
+# CI overlay for the compose-smoke job: exposes the API on loopback so Playwright can check
+# /ready directly (nginx only proxies /api and /health).
+services:
+  api:
+    ports:
+      - '127.0.0.1:3000:3000'
