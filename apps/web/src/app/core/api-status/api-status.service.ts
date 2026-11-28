@@ -1,31 +1,29 @@
-import { HttpClient } from '@angular/common/http';
 import { Injectable, inject, signal } from '@angular/core';
 import { healthResponseSchema, type HealthResponse } from '@resolve/shared';
-import { catchError, map, of } from 'rxjs';
+import { ApiClient } from '../api/api-client';
+import { type AppError, toAppError } from '../api/app-error';
 
 export type ApiStatus =
-  { state: 'checking' } | { state: 'online'; health: HealthResponse } | { state: 'offline' };
+  | { state: 'checking' }
+  | { state: 'online'; health: HealthResponse }
+  | { state: 'offline'; error: AppError };
 
 /** Checks API liveness via GET /health and validates the payload with the shared schema. */
 @Injectable({ providedIn: 'root' })
 export class ApiStatusService {
-  private readonly http = inject(HttpClient);
+  private readonly api = inject(ApiClient);
   private readonly _status = signal<ApiStatus>({ state: 'checking' });
   readonly status = this._status.asReadonly();
 
   refresh(): void {
     this._status.set({ state: 'checking' });
-    this.http
-      .get<unknown>('/health')
-      .pipe(
-        map((body): ApiStatus => {
-          const parsed = healthResponseSchema.safeParse(body);
-          return parsed.success ? { state: 'online', health: parsed.data } : { state: 'offline' };
-        }),
-        catchError(() => of<ApiStatus>({ state: 'offline' })),
-      )
-      .subscribe((s) => {
-        this._status.set(s);
-      });
+    this.api.get('/health', healthResponseSchema).subscribe({
+      next: (health) => {
+        this._status.set({ state: 'online', health });
+      },
+      error: (err: unknown) => {
+        this._status.set({ state: 'offline', error: toAppError(err) });
+      },
+    });
   }
 }

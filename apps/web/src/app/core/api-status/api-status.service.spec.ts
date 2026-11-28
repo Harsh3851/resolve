@@ -32,15 +32,36 @@ describe('ApiStatusService', () => {
     expect(service.status().state).toBe('online');
   });
 
-  it('is offline when the payload fails schema validation', () => {
+  it('is offline with an invalid-response error when the payload fails validation', () => {
     service.refresh();
     http.expectOne('/health').flush({ status: 'ok' });
-    expect(service.status().state).toBe('offline');
+    const s = service.status();
+    expect(s.state).toBe('offline');
+    if (s.state === 'offline') expect(s.error.kind).toBe('invalid-response');
   });
 
-  it('is offline on HTTP or network errors', () => {
+  it('reports a proxy 502 as unreachable', () => {
     service.refresh();
     http.expectOne('/health').flush('bad gateway', { status: 502, statusText: 'Bad Gateway' });
-    expect(service.status().state).toBe('offline');
+    const s = service.status();
+    expect(s.state).toBe('offline');
+    if (s.state === 'offline') expect(s.error.kind).toBe('unreachable');
+  });
+
+  it('keeps the request id from a 503 error envelope', () => {
+    service.refresh();
+    http
+      .expectOne('/health')
+      .flush(
+        { error: { code: 'SERVICE_UNAVAILABLE', message: 'draining', requestId: 'req-42' } },
+        { status: 503, statusText: 'Service Unavailable' },
+      );
+    const s = service.status();
+    expect(s.state).toBe('offline');
+    if (s.state === 'offline') {
+      expect(s.error.kind).toBe('server');
+      expect(s.error.requestId).toBe('req-42');
+      expect(s.error.message).not.toContain('draining');
+    }
   });
 });
