@@ -1,0 +1,163 @@
+.group + .group {
+  margin-top: var(--rs-space-4);
+}
+
+.group-name {
+  margin-bottom: var(--rs-space-2);
+  color: var(--rs-text-subtle);
+  font: var(--rs-text-caption);
+}
+
+.swatches {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+  gap: var(--rs-space-2);
+}
+
+.swatch {
+  display: flex;
+  gap: var(--rs-space-3);
+  align-items: center;
+  min-width: 0;
+}
+
+.chip {
+  flex-shrink: 0;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: var(--rs-radius-md);
+  box-shadow: inset 0 0 0 1px rgb(127 127 127 / 0.25);
+}
+
+.swatch-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.token {
+  overflow: hidden;
+  color: var(--rs-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.role {
+  color: var(--rs-text-muted);
+  font: var(--rs-text-body-sm);
+}
+
+.value {
+  color: var(--rs-text-subtle);
+  font-size: 0.6875rem;
+}
+
+.type-row {
+  display: grid;
+  grid-template-columns: 9rem minmax(0, 1fr);
+  gap: var(--rs-space-4);
+  align-items: baseline;
+  padding-block: var(--rs-space-2);
+  border-bottom: 1px solid var(--rs-border);
+
+  &:last-child {
+    border-bottom: 0;
+  }
+}
+
+.type-meta {
+  display: flex;
+  flex-direction: column;
+}
+
+.type-name {
+  font: var(--rs-text-body-strong);
+}
+
+.type-sample {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.space-row,
+.motion-row {
+  display: flex;
+  align-items: center;
+  gap: var(--rs-space-4);
+
+  .value {
+    width: 9.5rem;
+    flex-shrink: 0;
+  }
+}
+
+.space-bar {
+  height: 0.75rem;
+  border-radius: 2px;
+  background: var(--rs-accent);
+}
+
+.shape {
+  display: grid;
+  place-items: center;
+  width: 5.5rem;
+  height: 4rem;
+  border: 1px solid var(--rs-border-strong);
+  background: var(--rs-surface-sunken);
+  color: var(--rs-text-muted);
+}
+
+.elevated {
+  border-color: var(--rs-border);
+  border-radius: var(--rs-radius-lg);
+  background: var(--rs-surface-raised);
+}
+
+.break {
+  flex-basis: 100%;
+}
+
+.motion-value {
+  width: 3.5rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.motion-row .role {
+  flex: 1;
+}
+
+.track {
+  position: relative;
+  width: 6rem;
+  height: 0.5rem;
+  border-radius: var(--rs-radius-full);
+  background: var(--rs-surface-hover);
+}
+
+.ball {
+  position: absolute;
+  top: -0.125rem;
+  left: 0;
+  width: 0.75rem;
+  height: 0.75rem;
+  border-radius: 50%;
+  background: var(--rs-accent);
+  transition-property: transform;
+  transition-timing-function: var(--rs-ease-standard);
+}
+
+.motion-row:hover .ball {
+  transform: translateX(5.25rem);
+}
+
+@media (max-width: 47.99rem) {
+  .type-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--rs-space-1);
+  }
+
+  .motion-row .role,
+  .track {
+    display: none;
+  }
+}

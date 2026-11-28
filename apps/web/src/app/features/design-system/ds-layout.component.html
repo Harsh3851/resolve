@@ -1,0 +1,143 @@
+<rs-ds-section
+  sectionId="layout"
+  eyebrow="Components"
+  heading="Layout and data"
+  description="Containers and the data table pattern used for ticket lists, knowledge documents and settings."
+>
+  <rs-ds-specimen
+    label="Page header"
+    note="One h1 per page; actions on the right, wrapping on narrow screens."
+    layout="column"
+  >
+    <rs-page-header
+      [headingLevel]="2"
+      eyebrow="Workspace"
+      heading="Page title"
+      description="A sentence that explains what this page is for."
+    >
+      <button rsPageActions type="button" rsButton variant="secondary">Secondary</button>
+      <button rsPageActions type="button" rsButton variant="primary">
+        <rs-icon name="plus" /> Primary
+      </button>
+    </rs-page-header>
+  </rs-ds-specimen>
+
+  <rs-ds-specimen label="Cards" layout="grid">
+    <rs-card [headingLevel]="3" heading="Outlined" description="The default container.">
+      <rs-badge rsCardActions tone="accent">Default</rs-badge>
+      <p class="muted">Hairline border on the raised surface.</p>
+    </rs-card>
+    <rs-card
+      [headingLevel]="3"
+      heading="Raised"
+      description="For content that floats."
+      variant="raised"
+    >
+      <p class="muted">Adds a soft, tinted shadow.</p>
+    </rs-card>
+    <rs-card [headingLevel]="3" heading="Inset" description="For secondary wells." variant="inset">
+      <p class="muted">Sits below the surface instead of above it.</p>
+    </rs-card>
+  </rs-ds-specimen>
+
+  <rs-ds-specimen
+    label="Tabs"
+    note="Arrow keys move and select; Home and End jump."
+    layout="column"
+  >
+    <rs-tabs label="Specimen tabs" [(selected)]="tab">
+      <rs-tab id="overview" label="Overview">
+        <p class="panel">Panels are focusable and labelled by their tab.</p>
+      </rs-tab>
+      <rs-tab id="states" label="States" [count]="4">
+        <p class="panel">A count renders as a small neutral badge.</p>
+      </rs-tab>
+      <rs-tab id="disabled" label="Disabled" [disabled]="true">
+        <p class="panel">Not reachable.</p>
+      </rs-tab>
+    </rs-tabs>
+  </rs-ds-specimen>
+
+  <rs-ds-specimen
+    label="Data table"
+    note="The component inventory itself. Sort by a column header; toggle loading, empty and density."
+    layout="column"
+  >
+    <div class="table-controls">
+      <button
+        type="button"
+        rsButton
+        size="sm"
+        variant="secondary"
+        [attr.aria-pressed]="tableLoading()"
+        (click)="tableLoading.set(!tableLoading())"
+      >
+        Loading
+      </button>
+      <button
+        type="button"
+        rsButton
+        size="sm"
+        variant="secondary"
+        [attr.aria-pressed]="tableEmpty()"
+        (click)="tableEmpty.set(!tableEmpty())"
+      >
+        Empty
+      </button>
+      <button
+        type="button"
+        rsButton
+        size="sm"
+        variant="secondary"
+        [attr.aria-pressed]="compact()"
+        (click)="compact.set(!compact())"
+      >
+        Compact
+      </button>
+    </div>
+    <rs-data-table
+      caption="Component inventory"
+      [columns]="columns"
+      [rows]="tableEmpty() ? [] : inventory"
+      [rowKey]="rowKey"
+      [loading]="tableLoading()"
+      [density]="compact() ? 'compact' : 'comfortable'"
+      [(sort)]="sort"
+      emptyTitle="No components match"
+      emptyDescription="Empty tables explain why and what to do next."
+      emptyIcon="search-x"
+    >
+      <ng-template rsCell="selector" [rsCellOf]="inventory" let-row>
+        <code class="selector">{{ row.selector }}</code>
+      </ng-template>
+      <ng-template rsCell="category" [rsCellOf]="inventory" let-row>
+        <rs-badge>{{ row.category }}</rs-badge>
+      </ng-template>
+    </rs-data-table>
+  </rs-ds-specimen>
+
+  <rs-ds-specimen
+    label="Light and dark"
+    note="The same specimen forced into each theme, side by side."
+    layout="grid"
+  >
+    @for (mode of ['light', 'dark']; track mode) {
+      <div class="theme-frame" [class]="'rs-theme-' + mode">
+        <p class="theme-name">{{ mode === 'light' ? 'Light' : 'Dark' }}</p>
+        <div class="mini">
+          <div class="mini-head">
+            <span class="mini-title">Refund for duplicate charge</span>
+            <rs-status-badge value="open" />
+          </div>
+          <p class="muted">Priority, status and actions in context.</p>
+          <div class="mini-foot">
+            <rs-priority-badge value="high" />
+            <span class="spacer"></span>
+            <button type="button" rsButton size="sm" variant="secondary">Snooze</button>
+            <button type="button" rsButton size="sm" variant="primary">Reply</button>
+          </div>
+        </div>
+      </div>
+    }
+  </rs-ds-specimen>
+</rs-ds-section>

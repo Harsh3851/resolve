@@ -1,0 +1,100 @@
+<rs-ds-section
+  sectionId="foundations"
+  eyebrow="Foundations"
+  heading="Tokens"
+  description="Every colour, size and duration is a CSS custom property. Values below are read live from the current theme."
+>
+  <rs-ds-specimen
+    label="Colour roles"
+    note="Semantic, not literal: components ask for 'raised surface', never a hex value."
+    layout="column"
+  >
+    @for (group of colorGroups; track group.name) {
+      <div class="group">
+        <h4 class="group-name">{{ group.name }}</h4>
+        <div class="swatches">
+          @for (s of group.swatches; track s.token) {
+            <div class="swatch">
+              <span class="chip" [style.background]="'var(' + s.token + ')'"></span>
+              <span class="swatch-text">
+                <code class="token">{{ s.token }}</code>
+                <span class="role">{{ s.role }}</span>
+                <code class="value">{{ values()[s.token] }}</code>
+              </span>
+            </div>
+          }
+        </div>
+      </div>
+    }
+  </rs-ds-specimen>
+
+  <rs-ds-specimen
+    label="Typography"
+    note="Instrument Sans (variable, self-hosted) for UI; IBM Plex Mono for IDs and keys."
+    layout="column"
+  >
+    @for (t of typeScale; track t.token) {
+      <div class="type-row">
+        <span class="type-meta">
+          <span class="type-name">{{ t.name }}</span>
+          <code class="value">{{ t.spec }}</code>
+        </span>
+        <span class="type-sample" [style.font]="'var(' + t.token + ')'">{{ t.sample }}</span>
+      </div>
+    }
+  </rs-ds-specimen>
+
+  <rs-ds-specimen
+    label="Spacing"
+    note="4 px grid. Dense where people scan, generous where they read."
+    layout="column"
+  >
+    @for (s of spacing; track s) {
+      <div class="space-row">
+        <code class="value">--rs-space-{{ s }}</code>
+        <span class="space-bar" [style.width]="'var(--rs-space-' + s + ')'"></span>
+      </div>
+    }
+  </rs-ds-specimen>
+
+  <rs-ds-specimen
+    label="Radius and elevation"
+    note="Shadows are soft and tinted; dark mode adds a hairline highlight instead of heavier shadow."
+  >
+    @for (r of radii; track r) {
+      <div class="shape" [style.border-radius]="'var(--rs-radius-' + r + ')'">
+        <code>{{ r }}</code>
+      </div>
+    }
+    <span class="break"></span>
+    @for (s of shadows; track s) {
+      <div
+        class="shape elevated"
+        [style.box-shadow]="'var(--rs-shadow-' + s + '), var(--rs-highlight)'"
+      >
+        <code>shadow-{{ s }}</code>
+      </div>
+    }
+  </rs-ds-specimen>
+
+  <rs-ds-specimen
+    label="Motion"
+    [note]="
+      reducedMotion()
+        ? 'Reduced motion is ON for this device: every duration is 0 ms.'
+        : 'Easing: cubic-bezier(0.2, 0, 0, 1). Reduced motion sets every duration to 0.'
+    "
+    layout="column"
+  >
+    @for (m of motion; track m.token) {
+      <div class="motion-row">
+        <code class="value">{{ m.token }}</code>
+        <span class="motion-value">{{ values()[m.token] }}</span>
+        <span class="role">{{ m.use }}</span>
+        <span class="track"
+          ><span class="ball" [style.transition-duration]="'var(' + m.token + ')'"></span
+        ></span>
+      </div>
+    }
+  </rs-ds-specimen>
+</rs-ds-section>

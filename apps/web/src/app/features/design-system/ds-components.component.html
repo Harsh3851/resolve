@@ -1,0 +1,273 @@
+<rs-ds-section
+  sectionId="actions"
+  eyebrow="Components"
+  heading="Actions"
+  description="Native buttons and links with Resolve styling. One primary action per view; destructive actions confirm first."
+>
+  <rs-ds-specimen label="Button variants">
+    <button type="button" rsButton variant="primary"><rs-icon name="plus" /> New ticket</button>
+    <button type="button" rsButton variant="secondary">Secondary</button>
+    <button type="button" rsButton variant="soft">Soft</button>
+    <button type="button" rsButton variant="ghost">Ghost</button>
+    <button type="button" rsButton variant="danger"><rs-icon name="trash" /> Delete</button>
+    <button type="button" rsButton variant="link">Link button</button>
+  </rs-ds-specimen>
+
+  <rs-ds-specimen
+    label="Sizes and states"
+    note="Loading keeps width, sets aria-busy and blocks clicks."
+  >
+    <button type="button" rsButton variant="primary" size="sm">Small</button>
+    <button type="button" rsButton variant="primary">Medium</button>
+    <button type="button" rsButton variant="primary" size="lg">Large</button>
+    <button type="button" rsButton variant="secondary" [disabled]="true">Disabled</button>
+    <button
+      type="button"
+      rsButton
+      variant="primary"
+      [loading]="loading()"
+      (click)="simulateLoading()"
+    >
+      Click to load
+    </button>
+  </rs-ds-specimen>
+
+  <rs-ds-specimen
+    label="Icon buttons and tooltips"
+    note="The label is required and doubles as the tooltip."
+  >
+    <button type="button" rsIconButton label="Reply"><rs-icon name="reply" /></button>
+    <button type="button" rsIconButton label="Attach file"><rs-icon name="paperclip" /></button>
+    <button type="button" rsIconButton variant="secondary" label="Filter">
+      <rs-icon name="funnel" />
+    </button>
+    <button type="button" rsIconButton variant="soft" label="Ask AI">
+      <rs-icon name="sparkles" />
+    </button>
+    <button type="button" rsIconButton size="sm" label="More actions">
+      <rs-icon name="ellipsis" />
+    </button>
+    <span class="hint" matTooltip="Plain tooltip on any element" tabindex="0"
+      >Hover or focus me</span
+    >
+  </rs-ds-specimen>
+
+  <rs-ds-specimen
+    label="Dropdown menu"
+    note="Arrow keys, typeahead, Esc; disabled and destructive items."
+  >
+    <rs-menu label="Actions" [caret]="true" [items]="menuItems" (selected)="onMenu($event)" />
+    <rs-menu
+      icon="ellipsis"
+      [iconOnly]="true"
+      variant="ghost"
+      ariaLabel="More actions"
+      [items]="menuItems"
+      (selected)="onMenu($event)"
+    />
+    @if (lastMenuAction(); as action) {
+      <span class="hint" role="status">Selected: {{ action }}</span>
+    }
+  </rs-ds-specimen>
+
+  <rs-ds-specimen
+    label="Keyboard hints"
+    note="Mod renders as ⌘ on Apple devices and Ctrl elsewhere."
+  >
+    <rs-kbd keys="Mod+K" />
+    <rs-kbd keys="G I" />
+    <rs-kbd keys="Shift+Enter" />
+    <rs-kbd keys="Escape" />
+    <rs-kbd keys="[" [subtle]="true" />
+  </rs-ds-specimen>
+</rs-ds-section>
+
+<rs-ds-section
+  sectionId="forms"
+  eyebrow="Components"
+  heading="Form controls"
+  description="Typed Reactive Forms controls. Errors appear after a field is touched or the form is submitted, and say what to do."
+>
+  <rs-ds-specimen
+    label="Fields"
+    note="Label, hint, error, required marker, disabled, password reveal, counter."
+    layout="grid"
+  >
+    <form class="form-grid" [formGroup]="form" (ngSubmit)="validateForm()" novalidate>
+      <rs-text-field
+        formControlName="subject"
+        label="Subject"
+        placeholder="Short summary"
+        hint="Customers see this in the email subject."
+      />
+      <rs-text-field formControlName="email" label="Customer email" type="email" icon="mail" />
+      <rs-text-field formControlName="password" label="Password" type="password" />
+      <rs-select
+        formControlName="priority"
+        label="Priority"
+        placeholder="Choose a priority"
+        [options]="priorityOptions"
+      />
+      <rs-textarea
+        formControlName="note"
+        label="Internal note"
+        [maxLength]="280"
+        [optional]="true"
+        placeholder="Only your team can see this"
+      />
+      <rs-text-field formControlName="locked" label="Disabled field" />
+      <div class="form-actions">
+        <button type="submit" rsButton variant="primary">Validate</button>
+        <button type="button" rsButton variant="ghost" (click)="resetForm()">Reset</button>
+      </div>
+    </form>
+  </rs-ds-specimen>
+</rs-ds-section>
+
+<rs-ds-section
+  sectionId="status"
+  eyebrow="Components"
+  heading="Status and identity"
+  description="Ticket state uses colour, an icon and a text label together, so it never relies on colour alone."
+>
+  <rs-ds-specimen label="Badge tones">
+    @for (tone of tones; track tone) {
+      <rs-badge [tone]="tone">{{ tone }}</rs-badge>
+    }
+    <span class="break"></span>
+    @for (tone of tones; track tone) {
+      <rs-badge [tone]="tone" variant="outline" [dot]="true">{{ tone }}</rs-badge>
+    }
+  </rs-ds-specimen>
+
+  <rs-ds-specimen
+    label="Ticket state"
+    note="Priority, status, sentiment and SLA, with every value."
+    layout="column"
+  >
+    <div class="state-row">
+      <span class="state-label">Priority</span>
+      @for (p of priorities; track p) {
+        <rs-priority-badge [value]="p" />
+      }
+    </div>
+    <div class="state-row">
+      <span class="state-label">Status</span>
+      @for (s of statuses; track s) {
+        <rs-status-badge [value]="s" />
+      }
+    </div>
+    <div class="state-row">
+      <span class="state-label">Sentiment</span>
+      @for (s of sentiments; track s) {
+        <rs-sentiment-badge [value]="s" />
+      }
+    </div>
+    <div class="state-row">
+      <span class="state-label">SLA</span>
+      @for (s of slaStates; track s) {
+        <rs-sla-badge [value]="s" />
+      }
+      <rs-sla-badge value="at_risk" due="12m left" />
+    </div>
+  </rs-ds-specimen>
+
+  <rs-ds-specimen
+    label="Avatars"
+    note="Initials on a stable colour per name; image when available; presence dot."
+  >
+    @for (size of [20, 24, 28, 32, 40, 48]; track size) {
+      <rs-avatar [name]="roleNames[$index % roleNames.length] ?? 'Owner'" [size]="$any(size)" />
+    }
+    <rs-avatar name="Owner" presence="online" [size]="32" />
+    <rs-avatar name="Admin" presence="away" [size]="32" />
+    <rs-avatar name="Agent" presence="offline" [size]="32" />
+    <rs-avatar name="Resolve" shape="square" [size]="32" />
+    <rs-avatar-stack
+      [people]="[
+        { name: 'Owner' },
+        { name: 'Admin' },
+        { name: 'Agent' },
+        { name: 'Viewer' },
+        { name: 'Agent two' },
+      ]"
+    />
+  </rs-ds-specimen>
+</rs-ds-section>
+
+<rs-ds-section
+  sectionId="feedback"
+  eyebrow="Components"
+  heading="Feedback"
+  description="Inline callouts for context, toasts for confirmations, dialogs for decisions, skeletons and empty or error states for regions."
+>
+  <rs-ds-specimen label="Callouts" layout="column">
+    <rs-callout tone="info" heading="Information"
+      >Explains something about the content around it.</rs-callout
+    >
+    <rs-callout tone="success" heading="Success">Confirms a completed action in place.</rs-callout>
+    <rs-callout tone="warning" heading="Warning">Something may need attention soon.</rs-callout>
+    <rs-callout tone="danger" heading="Error">
+      Something failed and needs action.
+      <button rsCalloutActions type="button" rsButton size="sm" variant="secondary">Retry</button>
+    </rs-callout>
+  </rs-ds-specimen>
+
+  <rs-ds-specimen
+    label="Toasts"
+    note="Bottom right, three at most, polite or assertive live regions."
+  >
+    <button type="button" rsButton variant="secondary" (click)="showToast('success')">
+      Success
+    </button>
+    <button type="button" rsButton variant="secondary" (click)="showToast('info')">Info</button>
+    <button type="button" rsButton variant="secondary" (click)="showToast('error')">Error</button>
+    <button type="button" rsButton variant="secondary" (click)="showToast('action')">
+      With action
+    </button>
+  </rs-ds-specimen>
+
+  <rs-ds-specimen label="Confirm dialog" note="Focus starts on Cancel and returns to the trigger.">
+    <button type="button" rsButton variant="secondary" (click)="openConfirm('default')">
+      Confirm
+    </button>
+    <button type="button" rsButton variant="danger" (click)="openConfirm('danger')">
+      Destructive confirm
+    </button>
+  </rs-ds-specimen>
+
+  <rs-ds-specimen
+    label="Skeletons"
+    note="Mirror the final layout; the region carries aria-busy."
+    layout="column"
+  >
+    <div class="skeleton-row" aria-hidden="true">
+      <rs-skeleton shape="circle" width="2rem" height="2rem" />
+      <div class="skeleton-lines"><rs-skeleton [lines]="2" /></div>
+      <rs-skeleton shape="rect" width="4rem" height="1.25rem" />
+    </div>
+    <div class="skeleton-row" aria-hidden="true">
+      <rs-skeleton shape="circle" width="2rem" height="2rem" />
+      <div class="skeleton-lines"><rs-skeleton [lines]="2" /></div>
+      <rs-skeleton shape="rect" width="4rem" height="1.25rem" />
+    </div>
+  </rs-ds-specimen>
+
+  <rs-ds-specimen label="Empty, error and offline states" layout="grid">
+    <div class="state-card">
+      <rs-empty-state
+        size="sm"
+        icon="inbox"
+        heading="No open tickets"
+        description="When customers write in, their conversations appear here."
+      >
+        <button type="button" rsButton size="sm" variant="secondary">Connect a channel</button>
+      </rs-empty-state>
+    </div>
+    @for (e of errors; track e.label) {
+      <div class="state-card">
+        <rs-error-state [error]="e.error" />
+      </div>
+    }
+  </rs-ds-specimen>
+</rs-ds-section>
