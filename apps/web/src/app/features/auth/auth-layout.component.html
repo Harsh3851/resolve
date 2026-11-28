@@ -1,0 +1,49 @@
+<div class="layout">
+  <div class="form-col">
+    <header class="top">
+      <a class="brand" routerLink="/inbox">
+        <rs-brand-mark [size]="28" />
+        <span class="wordmark">Resolve</span>
+      </a>
+    </header>
+    <main class="form-wrap" id="main-content">
+      <router-outlet />
+    </main>
+    <footer class="foot">Resolve · AI support desk</footer>
+  </div>
+
+  <aside class="panel" aria-label="About Resolve">
+    <div class="panel-inner">
+      <p class="eyebrow">Support, resolved</p>
+      <h2 class="statement">Answer customers faster, with AI that shows its work.</h2>
+      <ul class="points" role="list">
+        @for (p of points; track p.title) {
+          <li>
+            <span class="point-icon" aria-hidden="true"><rs-icon [name]="p.icon" /></span>
+            <span>
+              <span class="point-title">{{ p.title }}</span>
+              <span class="point-text">{{ p.text }}</span>
+            </span>
+          </li>
+        }
+      </ul>
+      <div class="sketch" aria-hidden="true">
+        <div class="sketch-msg">
+          <span class="dot"></span>
+          <span class="lines"
+            ><span style="width: 70%"></span><span style="width: 92%"></span
+          ></span>
+        </div>
+        <div class="sketch-draft">
+          <span class="draft-label"
+            ><rs-icon name="sparkles" [size]="12" /> Draft · cites 2 sources</span
+          >
+          <span class="lines"
+            ><span style="width: 88%"></span><span style="width: 64%"></span
+          ></span>
+          <span class="chips"><span></span><span></span></span>
+        </div>
+      </div>
+    </div>
+  </aside>
+</div>

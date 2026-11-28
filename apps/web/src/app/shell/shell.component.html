@@ -1,0 +1,95 @@
+<button type="button" class="rs-skip-link" (click)="skipToContent()">Skip to content</button>
+
+<div
+  class="shell"
+  [class.collapsed]="state.collapsed()"
+  [class.mobile]="state.isMobile()"
+  [class.drawer-open]="state.drawerOpen()"
+>
+  <aside
+    id="rs-sidebar"
+    class="sidebar"
+    aria-label="Sidebar"
+    data-testid="sidebar"
+    [attr.inert]="state.isMobile() && !state.drawerOpen() ? '' : null"
+    [attr.role]="state.drawerOpen() ? 'dialog' : null"
+    [attr.aria-modal]="state.drawerOpen() ? 'true' : null"
+    [cdkTrapFocus]="state.drawerOpen()"
+  >
+    <rs-sidebar
+      [collapsed]="state.collapsed()"
+      [mobile]="state.isMobile()"
+      [counts]="counts()"
+      [workspace]="workspace()"
+      [workspaces]="workspaces()"
+      [user]="user()"
+      (closeDrawer)="state.closeDrawer()"
+      (navigated)="onNavigated()"
+      (switchWorkspace)="onSwitchWorkspace($event)"
+    />
+  </aside>
+
+  @if (state.drawerOpen()) {
+    <!-- Pointer convenience only; Esc and the close button are the keyboard paths. -->
+    <div class="scrim" aria-hidden="true" (click)="state.closeDrawer()"></div>
+  }
+
+  <div class="main">
+    <rs-topbar
+      class="topbar"
+      [title]="pageTitle()"
+      [collapsed]="state.collapsed()"
+      [mobile]="state.isMobile()"
+      [drawerOpen]="state.drawerOpen()"
+      (toggleSidebar)="state.toggleSidebar()"
+      (openPalette)="palette.open()"
+    />
+
+    @let error = apiError();
+    @if (!network.online()) {
+      <div class="banner">
+        <rs-callout
+          tone="warning"
+          icon="wifi-off"
+          heading="You are offline"
+          [live]="true"
+          data-testid="offline-banner"
+        >
+          Changes made now will not reach Resolve. The app reconnects automatically when your
+          connection returns.
+        </rs-callout>
+      </div>
+    } @else if (error) {
+      <div class="banner">
+        <rs-callout
+          tone="danger"
+          icon="cloud-off"
+          heading="Cannot reach Resolve"
+          [live]="true"
+          data-testid="api-banner"
+        >
+          {{ error.message }}
+          @if (error.requestId) {
+            <span class="request-id"
+              >Request ID <code>{{ error.requestId }}</code></span
+            >
+          }
+          <button
+            rsCalloutActions
+            type="button"
+            rsButton
+            size="sm"
+            variant="secondary"
+            (click)="retryApi()"
+          >
+            Retry
+          </button>
+        </rs-callout>
+      </div>
+    }
+
+    <main #main id="main-content" class="content" tabindex="-1">
+      <router-outlet />
+    </main>
+  </div>
+</div>

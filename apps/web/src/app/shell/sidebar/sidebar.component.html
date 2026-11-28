@@ -1,0 +1,72 @@
+<div class="head">
+  <a class="brand" routerLink="/inbox" (click)="navigated.emit()">
+    <rs-brand-mark [size]="26" />
+    <span class="wordmark" [class.rs-visually-hidden]="collapsed()">Resolve</span>
+  </a>
+  @if (mobile()) {
+    <button type="button" rsIconButton label="Close navigation" (click)="closeDrawer.emit()">
+      <rs-icon name="x" />
+    </button>
+  }
+</div>
+
+<div class="workspace">
+  <rs-workspace-switcher
+    [current]="workspace()"
+    [workspaces]="workspaces()"
+    [collapsed]="collapsed()"
+    (switchTo)="switchWorkspace.emit($event)"
+  />
+</div>
+
+<nav class="nav" aria-label="Main">
+  @for (group of groups(); track group.id) {
+    <div class="group">
+      @if (collapsed()) {
+        <div class="group-rule" aria-hidden="true"></div>
+      } @else {
+        <p class="group-label" [id]="'nav-group-' + group.id">{{ group.label }}</p>
+      }
+      <ul role="list" [attr.aria-labelledby]="collapsed() ? null : 'nav-group-' + group.id">
+        @for (item of group.items; track item.id) {
+          <li>
+            <a
+              class="link"
+              [routerLink]="item.path"
+              routerLinkActive="active"
+              ariaCurrentWhenActive="page"
+              [matTooltip]="collapsed() ? item.label : ''"
+              matTooltipPosition="right"
+              [attr.aria-label]="collapsed() ? item.label : null"
+              [attr.data-nav]="item.id"
+              (click)="navigated.emit()"
+            >
+              <rs-icon class="link-icon" [name]="item.icon" />
+              <span class="link-label">{{ item.label }}</span>
+              @if (countFor(item); as n) {
+                <span class="count" [attr.aria-label]="n + ' open'">{{ n }}</span>
+              } @else if (item.shortcut && !mobile()) {
+                <rs-kbd class="shortcut" [keys]="item.shortcut" [subtle]="true" />
+              }
+            </a>
+          </li>
+        }
+      </ul>
+    </div>
+  }
+</nav>
+
+<div class="foot">
+  <div
+    class="api"
+    data-testid="api-status"
+    role="status"
+    [attr.data-state]="apiStatus().state"
+    [matTooltip]="collapsed() ? apiLabel() : ''"
+    matTooltipPosition="right"
+  >
+    <span class="api-dot" aria-hidden="true"></span>
+    <span class="api-label" [class.rs-visually-hidden]="collapsed()">{{ apiLabel() }}</span>
+  </div>
+  <rs-user-menu [user]="user()" [collapsed]="collapsed()" (action)="userAction.emit($event)" />
+</div>

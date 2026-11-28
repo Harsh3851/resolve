@@ -1,0 +1,115 @@
+import { ChangeDetectionStrategy, Component, input, output } from '@angular/core';
+import { MatTooltip } from '@angular/material/tooltip';
+import { RouterLink } from '@angular/router';
+import { AvatarComponent } from '../../ui/avatar/avatar.component';
+import { IconComponent } from '../../ui/icon/icon.component';
+import { MenuComponent, type MenuItem } from '../../ui/menu/menu.component';
+
+export interface SessionUser {
+  readonly name: string;
+  readonly email: string;
+}
+
+export type UserMenuAction = 'profile' | 'sign-out';
+
+/** Signed-in user's menu; signed out, a sign-in link. Fed by the session from Phase 2. */
+@Component({
+  selector: 'rs-user-menu',
+  imports: [RouterLink, MatTooltip, AvatarComponent, IconComponent, MenuComponent],
+  template: `
+    @if (user(); as u) {
+      <rs-menu
+        variant="ghost"
+        triggerClass="user-trigger"
+        [ariaLabel]="'Account: ' + u.name"
+        [header]="u.email"
+        [items]="items"
+        (selected)="action.emit($event)"
+      >
+        <rs-avatar [name]="u.name" [size]="24" />
+        @if (!collapsed()) {
+          <span class="name">{{ u.name }}</span>
+        }
+      </rs-menu>
+    } @else {
+      <a
+        class="signin"
+        routerLink="/login"
+        [matTooltip]="collapsed() ? 'Sign in' : ''"
+        matTooltipPosition="right"
+        [attr.aria-label]="collapsed() ? 'Sign in' : null"
+      >
+        <span class="glyph"><rs-icon name="log-in" /></span>
+        @if (!collapsed()) {
+          <span class="text">
+            <span class="name">Sign in</span>
+            <span class="sub">Not signed in</span>
+          </span>
+        }
+      </a>
+    }
+  `,
+  styles: `
+    :host {
+      display: block;
+    }
+    rs-menu {
+      display: flex;
+    }
+    :host ::ng-deep .user-trigger,
+    .signin {
+      display: flex;
+      align-items: center;
+      justify-content: flex-start;
+      gap: var(--rs-space-2-5);
+      width: 100%;
+      height: 2.5rem;
+      padding: 0 var(--rs-space-2);
+      border-radius: var(--rs-radius-md);
+      color: var(--rs-text);
+      text-decoration: none;
+    }
+    :host(.collapsed) ::ng-deep .user-trigger,
+    :host(.collapsed) .signin {
+      justify-content: center;
+      padding: 0;
+    }
+    .signin:hover {
+      background: var(--rs-surface-hover);
+    }
+    .glyph {
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      width: 1.5rem;
+      height: 1.5rem;
+      border-radius: 50%;
+      background: var(--rs-surface-active);
+      color: var(--rs-text-muted);
+    }
+    .text {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+    .name {
+      font: var(--rs-text-body-strong);
+    }
+    .sub {
+      color: var(--rs-text-subtle);
+      font: var(--rs-text-caption);
+    }
+  `,
+  host: { '[class.collapsed]': 'collapsed()' },
+  changeDetection: ChangeDetectionStrategy.OnPush,
+})
+export class UserMenuComponent {
+  readonly user = input<SessionUser | null>(null);
+  readonly collapsed = input(false);
+  readonly action = output<UserMenuAction>();
+
+  protected readonly items: MenuItem<UserMenuAction>[] = [
+    { id: 'profile', label: 'Profile', icon: 'user' },
+    { id: 'sign-out', label: 'Sign out', icon: 'log-out', separatorBefore: true },
+  ];
+}

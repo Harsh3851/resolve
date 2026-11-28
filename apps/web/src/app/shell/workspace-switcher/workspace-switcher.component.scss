@@ -1,0 +1,71 @@
+:host {
+  display: block;
+  min-width: 0;
+}
+
+rs-menu {
+  display: flex;
+}
+
+:host ::ng-deep .ws-trigger,
+.ws-empty {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--rs-space-2-5);
+  width: 100%;
+  height: 2.75rem;
+  padding: 0 var(--rs-space-2);
+  border-radius: var(--rs-radius-md);
+  color: var(--rs-text);
+  text-align: start;
+}
+
+.ws-empty {
+  text-decoration: none;
+  transition: background-color var(--rs-duration-fast) var(--rs-ease-standard);
+
+  &:hover {
+    background: var(--rs-surface-hover);
+  }
+}
+
+.ws-empty-tile {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 1px dashed var(--rs-border-control);
+  border-radius: var(--rs-radius-sm);
+  color: var(--rs-text-muted);
+}
+
+.ws-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ws-name {
+  overflow: hidden;
+  font: var(--rs-text-body-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-plan {
+  color: var(--rs-text-subtle);
+  font: var(--rs-text-caption);
+}
+
+:host(.collapsed) ::ng-deep .ws-trigger,
+:host(.collapsed) .ws-empty {
+  justify-content: center;
+  padding: 0;
+}
+
+.ws-chevron {
+  color: var(--rs-text-subtle);
+}

@@ -1,0 +1,87 @@
+import { ChangeDetectionStrategy, Component, computed, inject, input, output } from '@angular/core';
+import { MatTooltip } from '@angular/material/tooltip';
+import { RouterLink, RouterLinkActive } from '@angular/router';
+import { ApiStatusService } from '../../core/api-status/api-status.service';
+import { BrandMarkComponent } from '../../ui/brand/brand-mark.component';
+import { IconButtonDirective } from '../../ui/button/button.directive';
+import { IconComponent } from '../../ui/icon/icon.component';
+import { KbdComponent } from '../../ui/kbd/kbd.component';
+import { NAV_ITEMS, type NavCounts, type NavItem } from '../navigation';
+import {
+  type WorkspaceSummary,
+  WorkspaceSwitcherComponent,
+} from '../workspace-switcher/workspace-switcher.component';
+import { type SessionUser, UserMenuComponent, type UserMenuAction } from './user-menu.component';
+
+const GROUP_LABELS: Record<NavItem['group'], string> = {
+  workspace: 'Workspace',
+  configure: 'Configure',
+  develop: 'Develop',
+};
+
+@Component({
+  selector: 'rs-sidebar',
+  imports: [
+    RouterLink,
+    RouterLinkActive,
+    MatTooltip,
+    BrandMarkComponent,
+    IconButtonDirective,
+    IconComponent,
+    KbdComponent,
+    WorkspaceSwitcherComponent,
+    UserMenuComponent,
+  ],
+  templateUrl: './sidebar.component.html',
+  styleUrl: './sidebar.component.scss',
+  host: {
+    '[class.collapsed]': 'collapsed()',
+    '[class.mobile]': 'mobile()',
+  },
+  changeDetection: ChangeDetectionStrategy.OnPush,
+})
+export class SidebarComponent {
+  readonly collapsed = input(false);
+  readonly mobile = input(false);
+  readonly counts = input<NavCounts>({});
+  readonly workspace = input<WorkspaceSummary | null>(null);
+  readonly workspaces = input<readonly WorkspaceSummary[]>([]);
+  readonly user = input<SessionUser | null>(null);
+
+  readonly closeDrawer = output();
+  readonly navigated = output();
+  readonly switchWorkspace = output<string>();
+  readonly userAction = output<UserMenuAction>();
+
+  protected readonly apiStatus = inject(ApiStatusService).status;
+
+  protected readonly groups = computed(() => {
+    const groups: { id: NavItem['group']; label: string; items: NavItem[] }[] = [];
+    for (const item of NAV_ITEMS) {
+      let g = groups.find((x) => x.id === item.group);
+      if (!g) {
+        g = { id: item.group, label: GROUP_LABELS[item.group], items: [] };
+        groups.push(g);
+      }
+      g.items.push(item);
+    }
+    return groups;
+  });
+
+  protected readonly apiLabel = computed(() => {
+    const s = this.apiStatus();
+    switch (s.state) {
+      case 'checking':
+        return 'Checking API';
+      case 'online':
+        return `API online · v${s.health.version}`;
+      case 'offline':
+        return 'API unreachable';
+    }
+  });
+
+  protected countFor(item: NavItem): number | null {
+    const n = this.counts()[item.id];
+    return n !== undefined && n > 0 ? n : null;
+  }
+}

@@ -1,0 +1,92 @@
+:host {
+  display: block;
+}
+
+.shell {
+  display: grid;
+  grid-template-columns: var(--rs-sidebar-width) minmax(0, 1fr);
+  min-height: 100dvh;
+  transition: grid-template-columns var(--rs-duration-base) var(--rs-ease-standard);
+
+  &.collapsed {
+    grid-template-columns: var(--rs-sidebar-rail) minmax(0, 1fr);
+  }
+}
+
+.sidebar {
+  position: sticky;
+  top: 0;
+  z-index: var(--rs-z-sidebar);
+  height: 100dvh;
+  min-width: 0;
+}
+
+.main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: var(--rs-z-topbar);
+}
+
+.banner {
+  padding: var(--rs-space-3) var(--rs-gutter) 0;
+}
+
+.request-id {
+  display: inline-block;
+  margin-inline-start: var(--rs-space-1);
+  color: var(--rs-text-muted);
+
+  code {
+    user-select: all;
+  }
+}
+
+.content {
+  flex: 1;
+  min-width: 0;
+  outline: none;
+}
+
+.scrim {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--rs-z-drawer) - 1);
+  background: var(--rs-scrim);
+  animation: fade-in var(--rs-duration-base) var(--rs-ease-standard);
+}
+
+// Mobile: the sidebar becomes an off-canvas drawer above the content.
+.shell.mobile {
+  grid-template-columns: minmax(0, 1fr);
+
+  .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: var(--rs-z-drawer);
+    width: min(19rem, 86vw);
+    box-shadow: var(--rs-shadow-4);
+    transform: translateX(-102%);
+    visibility: hidden;
+    transition:
+      transform var(--rs-duration-slow) var(--rs-ease-out),
+      visibility 0s linear var(--rs-duration-slow);
+  }
+
+  &.drawer-open .sidebar {
+    transform: none;
+    visibility: visible;
+    transition: transform var(--rs-duration-slow) var(--rs-ease-out);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}

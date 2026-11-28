@@ -1,0 +1,70 @@
+import { DEV_TOOLS_ENABLED } from '../dev-routes';
+import { type IconName } from '../ui/icon/icons';
+
+export type NavId = 'inbox' | 'knowledge' | 'analytics' | 'settings' | 'design-system';
+
+export interface NavItem {
+  readonly id: NavId;
+  readonly label: string;
+  readonly icon: IconName;
+  readonly path: string;
+  /** Two-key "go to" sequence, e.g. "G I". */
+  readonly shortcut: string | null;
+  readonly group: 'workspace' | 'configure' | 'develop';
+  readonly keywords: readonly string[];
+}
+
+/** Badge counts per nav item, fed by the realtime layer from Phase 3. Absent = no badge. */
+export type NavCounts = Partial<Record<NavId, number>>;
+
+const ITEMS: readonly NavItem[] = [
+  {
+    id: 'inbox',
+    label: 'Inbox',
+    icon: 'inbox',
+    path: '/inbox',
+    shortcut: 'G I',
+    group: 'workspace',
+    keywords: ['tickets', 'conversations', 'queue'],
+  },
+  {
+    id: 'knowledge',
+    label: 'Knowledge',
+    icon: 'book-open',
+    path: '/knowledge',
+    shortcut: 'G K',
+    group: 'workspace',
+    keywords: ['articles', 'docs', 'kb', 'sources'],
+  },
+  {
+    id: 'analytics',
+    label: 'Analytics',
+    icon: 'chart-column',
+    path: '/analytics',
+    shortcut: 'G A',
+    group: 'workspace',
+    keywords: ['reports', 'metrics', 'sla', 'csat'],
+  },
+  {
+    id: 'settings',
+    label: 'Settings',
+    icon: 'settings',
+    path: '/settings',
+    shortcut: 'G S',
+    group: 'configure',
+    keywords: ['workspace', 'members', 'channels', 'preferences'],
+  },
+  {
+    id: 'design-system',
+    label: 'Design system',
+    icon: 'palette',
+    path: '/design-system',
+    shortcut: 'G D',
+    group: 'develop',
+    keywords: ['components', 'tokens', 'gallery'],
+  },
+];
+
+export const NAV_ITEMS: readonly NavItem[] = ITEMS.filter(
+  (i) => i.group !== 'develop' || DEV_TOOLS_ENABLED,
+);

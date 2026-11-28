@@ -1,0 +1,110 @@
+<div class="rs-page">
+  <rs-page-header
+    heading="Settings"
+    description="Personal preferences apply to this browser. Workspace settings apply to everyone in the workspace."
+  />
+
+  <rs-tabs label="Settings sections" [(selected)]="tab">
+    <rs-tab id="appearance" label="Appearance">
+      <div class="panel">
+        <rs-card heading="Theme" description="Choose how Resolve looks on this device.">
+          <div class="themes" role="radiogroup" aria-label="Theme">
+            @for (t of themes; track t.id) {
+              <label class="theme" [class.selected]="theme.preference() === t.id">
+                <input
+                  type="radio"
+                  name="theme"
+                  class="rs-visually-hidden"
+                  [value]="t.id"
+                  [checked]="theme.preference() === t.id"
+                  (change)="theme.setPreference(t.id)"
+                />
+                <span class="swatch" aria-hidden="true">
+                  @for (mode of t.id === 'system' ? ['light', 'dark'] : [t.id]; track mode) {
+                    <span class="half swatch-{{ mode }}">
+                      <span class="swatch-side"></span>
+                      <span class="swatch-main">
+                        <span class="swatch-line"></span>
+                        <span class="swatch-line short"></span>
+                      </span>
+                    </span>
+                  }
+                </span>
+                <span class="theme-label">
+                  <rs-icon [name]="t.icon" [size]="14" />
+                  {{ t.label }}
+                </span>
+              </label>
+            }
+          </div>
+        </rs-card>
+
+        <rs-card
+          heading="Sidebar"
+          description="The sidebar can show icons only to give content more room."
+        >
+          <label class="switch-row">
+            <span>
+              <span class="row-title">Compact sidebar</span>
+              <span class="row-desc">Also available with the <rs-kbd keys="[" /> key.</span>
+            </span>
+            <input
+              type="checkbox"
+              role="switch"
+              class="switch"
+              [checked]="shell.collapsed()"
+              [disabled]="shell.isMobile()"
+              (change)="shell.setCollapsed($any($event.target).checked)"
+            />
+          </label>
+        </rs-card>
+      </div>
+    </rs-tab>
+
+    <rs-tab id="shortcuts" label="Shortcuts">
+      <div class="panel">
+        <rs-card
+          heading="Keyboard shortcuts"
+          description="Single-key shortcuts are ignored while you type in a field."
+          padding="none"
+        >
+          <dl class="shortcuts">
+            @for (s of shortcuts; track s.keys) {
+              <div class="shortcut">
+                <dt>{{ s.label }}</dt>
+                <dd><rs-kbd [keys]="s.keys" /></dd>
+              </div>
+            }
+          </dl>
+        </rs-card>
+      </div>
+    </rs-tab>
+
+    <rs-tab id="workspace" label="Workspace">
+      <div class="panel">
+        <div class="areas">
+          @for (area of areas; track area.id) {
+            <rs-card
+              variant="outlined"
+              [headingLevel]="3"
+              [heading]="area.heading"
+              [description]="area.text"
+            >
+              <rs-badge rsCardActions [dot]="true">Not connected yet</rs-badge>
+              <p class="who">
+                <rs-icon name="shield-check" [size]="14" />
+                Managed by {{ rolesFor(area.permission) }}
+              </p>
+            </rs-card>
+          }
+        </div>
+        <rs-empty-state
+          size="sm"
+          icon="log-in"
+          heading="Workspace settings need a signed-in admin"
+          description="Sign in to a workspace to manage its members, channels and AI. Accounts arrive in the next release."
+        />
+      </div>
+    </rs-tab>
+  </rs-tabs>
+</div>

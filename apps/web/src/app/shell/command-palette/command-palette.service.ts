@@ -1,0 +1,135 @@
+import { Dialog, DialogConfig, type DialogRef } from '@angular/cdk/dialog';
+import { Overlay } from '@angular/cdk/overlay';
+import { Injectable, computed, inject } from '@angular/core';
+import { Router } from '@angular/router';
+import { ThemeService } from '../../core/theme/theme.service';
+import { NAV_ITEMS } from '../navigation';
+import { ShellStateService } from '../shell-state.service';
+import { type Command } from './commands';
+
+type CommandPaletteComponentType = import('./command-palette.component').CommandPaletteComponent;
+
+/** Owns the ⌘K palette: the command list and opening/closing the dialog. */
+@Injectable({ providedIn: 'root' })
+export class CommandPaletteService {
+  private readonly dialog = inject(Dialog);
+  private readonly overlay = inject(Overlay);
+  private readonly router = inject(Router);
+  private readonly theme = inject(ThemeService);
+  private readonly shell = inject(ShellStateService);
+  private ref: DialogRef<unknown, CommandPaletteComponentType> | null = null;
+
+  readonly commands = computed<readonly Command[]>(() => {
+    const pref = this.theme.preference();
+    const nav: Command[] = NAV_ITEMS.map((item) => ({
+      id: `go-${item.id}`,
+      label: `Go to ${item.label}`,
+      group: 'Navigate',
+      icon: item.icon,
+      keywords: [item.label, ...item.keywords],
+      shortcut: item.shortcut,
+      run: () => void this.router.navigateByUrl(item.path),
+    }));
+    return [
+      ...nav,
+      {
+        id: 'theme-light',
+        label: 'Use light theme',
+        group: 'Preferences',
+        icon: 'sun',
+        keywords: ['appearance', 'mode', 'colour', 'color'],
+        hint: pref === 'light' ? 'Current' : null,
+        run: () => {
+          this.theme.setPreference('light');
+        },
+      },
+      {
+        id: 'theme-dark',
+        label: 'Use dark theme',
+        group: 'Preferences',
+        icon: 'moon',
+        keywords: ['appearance', 'mode', 'colour', 'color', 'night'],
+        hint: pref === 'dark' ? 'Current' : null,
+        run: () => {
+          this.theme.setPreference('dark');
+        },
+      },
+      {
+        id: 'theme-system',
+        label: 'Match system theme',
+        group: 'Preferences',
+        icon: 'monitor',
+        keywords: ['appearance', 'mode', 'auto', 'os'],
+        hint: pref === 'system' ? 'Current' : null,
+        run: () => {
+          this.theme.setPreference('system');
+        },
+      },
+      {
+        id: 'toggle-sidebar',
+        label: 'Toggle sidebar',
+        group: 'Preferences',
+        icon: 'panel-left-close',
+        keywords: ['collapse', 'expand', 'navigation', 'menu'],
+        shortcut: '[',
+        run: () => {
+          this.shell.toggleSidebar();
+        },
+      },
+      {
+        id: 'sign-in',
+        label: 'Sign in',
+        group: 'Account',
+        icon: 'log-in',
+        keywords: ['login', 'account'],
+        run: () => void this.router.navigateByUrl('/login'),
+      },
+      {
+        id: 'sign-up',
+        label: 'Create an account',
+        group: 'Account',
+        icon: 'user',
+        keywords: ['signup', 'register', 'workspace'],
+        run: () => void this.router.navigateByUrl('/signup'),
+      },
+    ];
+  });
+
+  isOpen(): boolean {
+    return this.ref !== null;
+  }
+
+  async open(): Promise<void> {
+    if (this.ref) return;
+    const { CommandPaletteComponent } = await import('./command-palette.component');
+    // A second trigger may have opened it while the chunk loaded.
+    if (this.isOpen()) return;
+    const config = Object.assign(
+      new DialogConfig<unknown, DialogRef<unknown, CommandPaletteComponentType>>(),
+      {
+        ariaLabel: 'Command palette',
+        width: '40rem',
+        maxWidth: 'calc(100vw - 2rem)',
+        panelClass: 'rs-palette-pane',
+        backdropClass: 'rs-backdrop',
+        autoFocus: 'first-tabbable',
+        restoreFocus: true,
+        positionStrategy: this.overlay.position().global().centerHorizontally().top('12vh'),
+      },
+    );
+    const ref = this.dialog.open(CommandPaletteComponent, config);
+    this.ref = ref;
+    ref.closed.subscribe(() => {
+      this.ref = null;
+    });
+  }
+
+  close(): void {
+    this.ref?.close();
+  }
+
+  toggle(): void {
+    if (this.ref) this.close();
+    else void this.open();
+  }
+}
