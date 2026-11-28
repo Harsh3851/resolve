@@ -1,0 +1,68 @@
+<div class="scroller" [attr.aria-busy]="loading() ? 'true' : null">
+  <table>
+    <caption [class.rs-visually-hidden]="!captionVisible()">
+      {{
+        caption()
+      }}
+    </caption>
+    <thead>
+      <tr>
+        @for (col of columns(); track col.key) {
+          <th
+            scope="col"
+            [class.end]="col.align === 'end'"
+            [class.mobile-hidden]="col.hideOnMobile"
+            [style.width]="col.width ?? null"
+            [attr.aria-sort]="ariaSort(col)"
+          >
+            @if (col.sortValue) {
+              <button type="button" class="sort" (click)="toggleSort(col)">
+                {{ col.header }}
+                <rs-icon class="sort-icon" [name]="sortIcon(col)" [size]="12" />
+              </button>
+            } @else {
+              {{ col.header }}
+            }
+          </th>
+        }
+      </tr>
+    </thead>
+    <tbody>
+      @if (loading()) {
+        @for (r of skeletonRows; track r) {
+          <tr class="skeleton-row">
+            @for (col of columns(); track col.key) {
+              <td [class.mobile-hidden]="col.hideOnMobile">
+                <rs-skeleton [width]="$index === 0 ? '70%' : '50%'" />
+              </td>
+            }
+          </tr>
+        }
+      } @else {
+        @for (row of sortedRows(); track rowKey()(row)) {
+          <tr>
+            @for (col of columns(); track col.key) {
+              <td [class.end]="col.align === 'end'" [class.mobile-hidden]="col.hideOnMobile">
+                @if (templates().get(col.key); as tpl) {
+                  <ng-container *ngTemplateOutlet="tpl; context: { $implicit: row }" />
+                } @else {
+                  {{ col.value ? col.value(row) : '' }}
+                }
+              </td>
+            }
+          </tr>
+        }
+      }
+    </tbody>
+  </table>
+  @if (loading()) {
+    <p class="rs-visually-hidden" role="status">Loading {{ caption() }}</p>
+  } @else if (rows().length === 0) {
+    <rs-empty-state
+      size="sm"
+      [icon]="emptyIcon()"
+      [heading]="emptyTitle()"
+      [description]="emptyDescription()"
+    />
+  }
+</div>
