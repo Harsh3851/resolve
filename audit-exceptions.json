@@ -1,0 +1,68 @@
+{
+  "$comment": "Production audit exceptions (npm audit --omit=dev --audit-level=high). Each entry needs a reason, the compensating control, an owner and an expiry (DD-MM-YYYY). Expired or unknown entries fail the gate. See docs/adr/0015-angular-19-compensating-controls.md.",
+  "exceptions": [
+    {
+      "id": "GHSA-48r7-hpm6-gfxm",
+      "package": "@angular/common",
+      "title": "DoS via OOM in date formatting",
+      "reason": "Angular 19 kept by product decision; no patched 19.x release.",
+      "control": "ESLint bans formatDate imports; DatePipe formats must be constants (code review). Impact limited to the user's own tab.",
+      "owner": "Frontend lead",
+      "expires": "28-02-2027"
+    },
+    {
+      "id": "GHSA-39pv-4j6c-2g6v",
+      "package": "@angular/common",
+      "title": "Weak cache key hashing in HttpTransferCache",
+      "reason": "HttpTransferCache only runs with SSR/hydration, which Resolve does not use.",
+      "control": "ESLint bans provideClientHydration, withHttpTransferCacheOptions and @angular/ssr imports.",
+      "owner": "Frontend lead",
+      "expires": "28-02-2027"
+    },
+    {
+      "id": "GHSA-jhpw-976m-542j",
+      "package": "@angular/common",
+      "title": "Cache-key ambiguity in HttpTransferCache",
+      "reason": "HttpTransferCache only runs with SSR/hydration, which Resolve does not use.",
+      "control": "ESLint bans provideClientHydration, withHttpTransferCacheOptions and @angular/ssr imports.",
+      "owner": "Frontend lead",
+      "expires": "28-02-2027"
+    },
+    {
+      "id": "GHSA-jj27-h5hq-8x99",
+      "package": "@angular/compiler, @angular/core",
+      "title": "i18n XSS via event-handler attributes",
+      "reason": "The app does not use Angular i18n; no patched 19.x release.",
+      "control": "CSP without 'unsafe-inline' scripts blocks inline handlers; Trusted Types enforced (deploy/nginx/security-headers.conf).",
+      "owner": "Frontend lead",
+      "expires": "28-02-2027"
+    },
+    {
+      "id": "GHSA-rgjc-h3x7-9mwg",
+      "package": "@angular/core",
+      "title": "Client hydration DOM clobbering and response-cache poisoning",
+      "reason": "Hydration is not used (CSR only).",
+      "control": "ESLint bans provideClientHydration and SSR packages.",
+      "owner": "Frontend lead",
+      "expires": "28-02-2027"
+    },
+    {
+      "id": "GHSA-ff3f-86qr-9cv3",
+      "package": "@angular/router",
+      "title": "SSR denial of service via numeric URL",
+      "reason": "Server-side rendering is not used.",
+      "control": "ESLint bans @angular/ssr and @angular/platform-server.",
+      "owner": "Frontend lead",
+      "expires": "28-02-2027"
+    },
+    {
+      "id": "GHSA-62vg-58rm-qff7",
+      "package": "@angular/router",
+      "title": "DoS via unmatched empty-path outlet routes",
+      "reason": "No patched 19.x release; client-side only (affects the visitor's own tab).",
+      "control": "Route configs must not declare empty-path named-outlet routes (code review); wildcard route redirects to a known page.",
+      "owner": "Frontend lead",
+      "expires": "28-02-2027"
+    }
+  ]
+}

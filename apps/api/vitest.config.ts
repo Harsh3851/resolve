@@ -17,8 +17,8 @@ export default defineConfig({
           testTimeout: 60_000,
           hookTimeout: 120_000,
           // Integration suites share real databases; run files one at a time.
-          pool: 'forks',
-          poolOptions: { forks: { singleFork: true } },
+          fileParallelism: false,
+          maxWorkers: 1,
         },
       },
     ],
