@@ -18,7 +18,7 @@
     "dev:mongo": "node scripts/dev-mongo.mjs",
     "build:shared": "npm run build -w @resolve/shared",
     "build": "npm run build:shared && npm run build -w @resolve/api && npm run build -w @resolve/web",
-    "lint": "eslint . --max-warnings=0",
+    "lint": "eslint . --max-warnings=0 && node scripts/check-nginx.mjs",
     "format": "prettier . --write",
     "format:check": "prettier . --check",
     "typecheck": "npm run build:shared && npm run typecheck -w @resolve/shared -w @resolve/api -w @resolve/web -w @resolve/e2e",
