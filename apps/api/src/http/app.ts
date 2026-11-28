@@ -1,4 +1,4 @@
-import express, { type Express } from 'express';
+import express, { type Express, type Router } from 'express';
 import type { Logger } from 'pino';
 import type { Config } from '../config/config.js';
 import type { ReadinessCheck } from '../infra/readiness.js';
@@ -8,12 +8,22 @@ import { requestContext } from './middleware/request-context.js';
 import { corsAllowlist, securityHeaders } from './middleware/security.js';
 import { healthRouter } from './routes/health.js';
 
+/** A router that must see the unparsed body (signed inbound webhooks). */
+export interface RawRoute {
+  path: string;
+  router: Router;
+}
+
 export interface AppDeps {
   config: Pick<Config, 'trustProxy' | 'corsOrigins' | 'rateLimit' | 'readinessTimeoutMs'>;
   logger: Logger;
   version: string;
   readiness: readonly ReadinessCheck[];
   isDraining: () => boolean;
+  /** Mounted before the global JSON parser; each router installs its own (raw) body parser. */
+  rawRoutes?: readonly RawRoute[];
+  /** Feature routers mounted under /api/v1 after JSON parsing. */
+  routes?: readonly RawRoute[];
 }
 
 export const JSON_BODY_LIMIT = '1mb';
@@ -27,7 +37,6 @@ export function createApp(deps: AppDeps): Express {
 
   app.use(requestContext(deps.logger));
   app.use(securityHeaders());
-  app.use(corsAllowlist(deps.config.corsOrigins));
 
   // Probes stay outside rate limiting and body parsing.
   app.use(
@@ -39,6 +48,7 @@ export function createApp(deps: AppDeps): Express {
     }),
   );
 
+  // Coarse per-IP DoS ceiling, before CORS so preflight floods are limited too (ADR-0012).
   app.use(
     createRateLimiter({
       name: 'ip',
@@ -46,10 +56,14 @@ export function createApp(deps: AppDeps): Express {
       limit: deps.config.rateLimit.maxPerIp,
     }),
   );
+  app.use(corsAllowlist(deps.config.corsOrigins));
+
+  for (const r of deps.rawRoutes ?? []) app.use(r.path, r.router);
+
   app.use(express.json({ limit: JSON_BODY_LIMIT }));
 
-  // Feature routers mount under /api/v1 from Phase 2 onwards.
   const api = express.Router();
+  for (const r of deps.routes ?? []) api.use(r.path, r.router);
   app.use('/api/v1', api);
 
   app.use(notFoundHandler);

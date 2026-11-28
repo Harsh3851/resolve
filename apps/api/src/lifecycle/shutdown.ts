@@ -8,6 +8,8 @@ export interface ShutdownDeps {
   graceMs: number;
   /** Flips readiness to "draining" so the load balancer stops routing new traffic. */
   markDraining: () => void;
+  /** Wait between markDraining and closing the listener, so the LB observes `draining`. */
+  drainDelayMs?: number;
   /** Resources closed after the HTTP server stops (DB pools, connections). */
   resources: readonly { name: string; close: () => Promise<void> }[];
   exit: (code: number) => void;
@@ -27,12 +29,20 @@ export function createShutdown(
       const { server, logger } = deps;
       logger.info({ reason }, 'shutdown started');
       deps.markDraining();
+      const drainDelay = deps.drainDelayMs ?? 0;
 
-      const hardStop = setTimeout(() => {
-        logger.error('shutdown exceeded hard deadline, exiting');
-        deps.exit(1);
-      }, deps.graceMs + 5_000);
+      const hardStop = setTimeout(
+        () => {
+          logger.error('shutdown exceeded hard deadline, exiting');
+          deps.exit(1);
+        },
+        drainDelay + deps.graceMs + 5_000,
+      );
       hardStop.unref();
+
+      if (drainDelay > 0) {
+        await new Promise((resolve) => setTimeout(resolve, drainDelay));
+      }
 
       const closed = new Promise<void>((resolve) => {
         server.close(() => {

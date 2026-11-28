@@ -1,15 +1,23 @@
 import type { Request, RequestHandler } from 'express';
-import { rateLimit, type Store } from 'express-rate-limit';
+import { ipKeyGenerator, rateLimit, type Store } from 'express-rate-limit';
 import { AppError } from '../errors.js';
+
+/** IPv6 clients usually control a /64 or /56; key them by /56 so one client is one bucket. */
+export const IPV6_SUBNET = 56;
 
 export interface RateLimitOptions {
   /** Limiter name, used as the key prefix so limiters never share counters. */
   name: string;
   windowMs: number;
   limit: number;
-  /** Derives the bucket key (IP, user id, workspace id). Defaults to the client IP. */
+  /** Derives the bucket key (user id, workspace id). Defaults to the client IP (/56 for IPv6). */
   key?: (req: Request) => string;
   store?: Store;
+}
+
+/** Client IP bucket key, collapsing IPv6 addresses to their /56 prefix. */
+export function clientIpKey(req: Request): string {
+  return ipKeyGenerator(req.ip ?? 'unknown', IPV6_SUBNET);
 }
 
 /**
@@ -18,6 +26,7 @@ export interface RateLimitOptions {
  * The default store is in-process; see ADR-0012 for the shared-store plan.
  */
 export function createRateLimiter(opts: RateLimitOptions): RequestHandler {
+  const key = opts.key ?? clientIpKey;
   return rateLimit({
     windowMs: opts.windowMs,
     limit: opts.limit,
@@ -25,9 +34,7 @@ export function createRateLimiter(opts: RateLimitOptions): RequestHandler {
     legacyHeaders: false,
     identifier: opts.name,
     ...(opts.store ? { store: opts.store } : {}),
-    ...(opts.key
-      ? { keyGenerator: (req: Request) => `${opts.name}:${opts.key?.(req) ?? ''}` }
-      : {}),
+    keyGenerator: (req: Request) => `${opts.name}:${key(req)}`,
     handler: (_req, _res, next) => {
       next(new AppError(429, 'RATE_LIMITED', 'Too many requests, retry later'));
     },

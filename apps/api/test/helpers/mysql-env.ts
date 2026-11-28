@@ -12,7 +12,11 @@ export function mysqlTestConfig(): Config['mysql'] | undefined {
   const host = env['MYSQL_HOST'];
   const user = env['MYSQL_USER'];
   const database = env['MYSQL_TEST_DATABASE'];
-  if (!host || !user || !database) return undefined;
+  if (!host || !user || !database) {
+    // In CI (or when explicitly required) a missing configuration is a failure, not a skip.
+    if (env['CI'] || env['REQUIRE_INTEGRATION'] === '1') throw new Error(MYSQL_SKIP_REASON);
+    return undefined;
+  }
   assertTestDatabase(database);
   return {
     host,
@@ -21,6 +25,7 @@ export function mysqlTestConfig(): Config['mysql'] | undefined {
     password: env['MYSQL_PASSWORD'] ?? '',
     database,
     poolSize: 4,
+    ssl: { mode: 'disabled' },
   };
 }
 

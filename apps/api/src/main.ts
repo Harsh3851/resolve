@@ -52,6 +52,7 @@ const shutdown = createShutdown({
   server,
   logger,
   graceMs: config.shutdownGraceMs,
+  drainDelayMs: config.drainDelayMs,
   markDraining: () => {
     draining = true;
   },

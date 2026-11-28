@@ -1,38 +1,44 @@
-import type { NextFunction, Request, Response } from 'express';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type * as z from 'zod';
 import { AppError } from '../errors.js';
 
-interface Schemas<B extends z.ZodType, Q extends z.ZodType, P extends z.ZodType> {
-  body?: B;
-  query?: Q;
-  params?: P;
+export interface RouteSchemas {
+  body?: z.ZodType;
+  query?: z.ZodType;
+  params?: z.ZodType;
+  headers?: z.ZodType;
 }
 
-export interface Validated<B, Q, P> {
-  body: B;
-  query: Q;
-  params: P;
+type Out<S> = S extends z.ZodType ? z.output<S> : undefined;
+
+/** Parsed request parts; types are inferred from the schemas passed to `route()`. */
+export interface RouteInput<S extends RouteSchemas> {
+  body: Out<S['body']>;
+  query: Out<S['query']>;
+  params: Out<S['params']>;
+  headers: Out<S['headers']>;
 }
+
+const PARTS = ['body', 'query', 'params', 'headers'] as const;
 
 /**
- * Validates body/query/params with zod and stores the parsed (typed, stripped) values on
- * `res.locals.validated`. Express 5 makes `req.query` read-only, so handlers must read the
- * parsed values from there, never the raw request.
+ * Builds a handler that validates body/query/params/headers with zod and passes the parsed,
+ * typed, stripped values to `handler`. Express 5 makes `req.query` read-only and raw values
+ * are untrusted, so handlers receive only the parsed input.
  */
-export function validate<
-  B extends z.ZodType = z.ZodUnknown,
-  Q extends z.ZodType = z.ZodUnknown,
-  P extends z.ZodType = z.ZodUnknown,
->(schemas: Schemas<B, Q, P>) {
-  return (req: Request, res: Response, next: NextFunction): void => {
+export function route<S extends RouteSchemas>(
+  schemas: S,
+  handler: (input: RouteInput<S>, req: Request, res: Response) => void | Promise<void>,
+): RequestHandler {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     const issues: { path: string; message: string }[] = [];
-    const out: Record<string, unknown> = {};
-    for (const part of ['body', 'query', 'params'] as const) {
+    const input: Record<string, unknown> = {};
+    for (const part of PARTS) {
       const schema = schemas[part];
       if (!schema) continue;
       const result = schema.safeParse(req[part]);
       if (result.success) {
-        out[part] = result.data;
+        input[part] = result.data;
       } else {
         for (const issue of result.error.issues) {
           issues.push({
@@ -46,13 +52,6 @@ export function validate<
       next(new AppError(400, 'VALIDATION_FAILED', 'Request validation failed', issues));
       return;
     }
-    res.locals['validated'] = out;
-    next();
+    await handler(input as unknown as RouteInput<S>, req, res);
   };
-}
-
-export function validated<B = unknown, Q = unknown, P = unknown>(
-  res: Response,
-): Validated<B, Q, P> {
-  return res.locals['validated'] as Validated<B, Q, P>;
 }

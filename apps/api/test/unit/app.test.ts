@@ -1,4 +1,5 @@
 import { apiErrorSchema, healthResponseSchema, readinessResponseSchema } from '@resolve/shared';
+import express from 'express';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { buildTestApp, failingCheck, passingCheck } from '../helpers/test-app.js';
@@ -51,10 +52,12 @@ describe('GET /ready', () => {
 });
 
 describe('error envelope', () => {
-  it('returns 404 NOT_FOUND for unknown routes with a request id', async () => {
-    const res = await request(buildTestApp()).get('/api/v1/nope').expect(404);
+  it('returns 404 NOT_FOUND for unknown routes with a request id and a static message', async () => {
+    const res = await request(buildTestApp()).get('/api/v1/<script>alert(1)</script>').expect(404);
     const body = apiErrorSchema.parse(res.body);
     expect(body.error.code).toBe('NOT_FOUND');
+    expect(body.error.message).toBe('Route not found');
+    expect(res.text).not.toContain('script');
     expect(body.error.requestId).toBe(res.headers['x-request-id']);
   });
 
@@ -106,13 +109,17 @@ describe('security headers', () => {
 
 describe('CORS allowlist', () => {
   it('allows listed origins with credentials', async () => {
-    const res = await request(buildTestApp()).get('/health').set('Origin', 'http://localhost:4200');
+    const res = await request(buildTestApp())
+      .get('/api/v1/anything')
+      .set('Origin', 'http://localhost:4200');
     expect(res.headers['access-control-allow-origin']).toBe('http://localhost:4200');
     expect(res.headers['access-control-allow-credentials']).toBe('true');
   });
 
   it('omits CORS headers for unlisted origins', async () => {
-    const res = await request(buildTestApp()).get('/health').set('Origin', 'https://evil.example');
+    const res = await request(buildTestApp())
+      .get('/api/v1/anything')
+      .set('Origin', 'https://evil.example');
     expect(res.headers['access-control-allow-origin']).toBeUndefined();
   });
 
@@ -142,8 +149,72 @@ describe('rate limiting', () => {
     expect(res.headers['retry-after']).toBeDefined();
   });
 
+  it('limits CORS preflights too (L1)', async () => {
+    const app = buildTestApp({}, { rateLimit: { windowMs: 60_000, maxPerIp: 2 } });
+    const preflight = () =>
+      request(app)
+        .options('/api/v1/tickets')
+        .set('Origin', 'http://localhost:4200')
+        .set('Access-Control-Request-Method', 'POST');
+    expect((await preflight()).status).toBe(204);
+    expect((await preflight()).status).toBe(204);
+    expect((await preflight()).status).toBe(429);
+  });
+
+  it('keys IPv6 clients by /56, so rotating addresses inside a /64 shares one bucket (M3)', async () => {
+    const app = buildTestApp({}, { trustProxy: 1, rateLimit: { windowMs: 60_000, maxPerIp: 2 } });
+    const from = (ip: string) => request(app).get('/api/v1/x').set('X-Forwarded-For', ip);
+    expect((await from('2001:db8:abcd:12::1')).status).toBe(404);
+    expect((await from('2001:db8:abcd:12::2')).status).toBe(404);
+    expect((await from('2001:db8:abcd:12:ffff::9')).status).toBe(429);
+    // A different /56 is a different client.
+    expect((await from('2001:db8:abcd:1200::1')).status).toBe(404);
+    // IPv4 stays per address.
+    expect((await from('198.51.100.7')).status).toBe(404);
+  });
+
   it('never rate limits probes', async () => {
     const app = buildTestApp({}, { rateLimit: { windowMs: 60_000, maxPerIp: 1 } });
     for (let i = 0; i < 5; i++) await request(app).get('/health').expect(200);
+  });
+});
+
+describe('raw-body routes (M5)', () => {
+  it('lets a pre-parser route read raw bytes beyond the JSON limit while JSON stays capped', async () => {
+    const inbound = express.Router();
+    inbound.post('/', express.raw({ type: '*/*', limit: '10mb' }), (req, res) => {
+      const raw = req.body as Buffer;
+      res.json({ bytes: raw.length, isBuffer: Buffer.isBuffer(raw) });
+    });
+    const app = buildTestApp({ rawRoutes: [{ path: '/api/v1/inbound/email', router: inbound }] });
+    const big = JSON.stringify({ blob: 'x'.repeat(2 * 1024 * 1024) });
+    const res = await request(app)
+      .post('/api/v1/inbound/email')
+      .set('Content-Type', 'application/json')
+      .send(big)
+      .expect(200);
+    expect(res.body).toEqual({ bytes: Buffer.byteLength(big), isBuffer: true });
+    await request(app)
+      .post('/api/v1/other')
+      .set('Content-Type', 'application/json')
+      .send(big)
+      .expect(413);
+  });
+});
+
+describe('readiness single-flight (L3)', () => {
+  it('shares one dependency run across concurrent probes and caches it briefly', async () => {
+    let calls = 0;
+    const slow = {
+      name: 'mysql',
+      check: async () => {
+        calls++;
+        await new Promise((r) => setTimeout(r, 30));
+      },
+    };
+    const app = buildTestApp({ readiness: [slow] });
+    await Promise.all([1, 2, 3, 4, 5].map(() => request(app).get('/ready').expect(200)));
+    await request(app).get('/ready').expect(200);
+    expect(calls).toBe(1);
   });
 });

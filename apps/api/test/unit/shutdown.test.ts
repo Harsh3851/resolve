@@ -69,3 +69,28 @@ describe('createShutdown', () => {
     expect(exit).toHaveBeenCalledWith(1);
   });
 });
+
+describe('drain delay (L4)', () => {
+  it('reports draining for DRAIN_DELAY_MS before the listener stops accepting', async () => {
+    const { srv, port } = await listen((_req, res) => res.end('ok'));
+    let draining = false;
+    const exit = vi.fn();
+    const done = createShutdown({
+      server: srv,
+      logger: silentLogger,
+      graceMs: 1_000,
+      drainDelayMs: 150,
+      markDraining: () => {
+        draining = true;
+      },
+      resources: [],
+      exit,
+    })('SIGTERM', 0);
+    expect(draining).toBe(true);
+    // Still accepting during the drain window (the LB is expected to stop routing).
+    await expect(fetch(`http://127.0.0.1:${port}/`).then((r) => r.text())).resolves.toBe('ok');
+    await done;
+    expect(exit).toHaveBeenCalledWith(0);
+    await expect(fetch(`http://127.0.0.1:${port}/`)).rejects.toThrow();
+  });
+});

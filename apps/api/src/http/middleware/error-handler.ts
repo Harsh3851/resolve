@@ -1,9 +1,9 @@
-import type { ApiError } from '@resolve/shared';
+import type { ApiError, ErrorCode } from '@resolve/shared';
 import type { ErrorRequestHandler, RequestHandler } from 'express';
 import { AppError } from '../errors.js';
 
-export const notFoundHandler: RequestHandler = (req, _res, next) => {
-  next(AppError.notFound(`Route ${req.method} ${req.path} not found`));
+export const notFoundHandler: RequestHandler = (_req, _res, next) => {
+  next(AppError.notFound('Route not found'));
 };
 
 interface HttpLikeError {
@@ -13,18 +13,27 @@ interface HttpLikeError {
   expose?: unknown;
 }
 
+/** Single mapping from http-errors statuses (body-parser etc.) to client-safe code + message. */
+const HTTP_ERROR_MAP: Readonly<
+  Record<number, { status: number; code: ErrorCode; message: string }>
+> = {
+  413: { status: 413, code: 'PAYLOAD_TOO_LARGE', message: 'Request body too large' },
+  415: { status: 415, code: 'UNSUPPORTED_MEDIA_TYPE', message: 'Unsupported content type' },
+};
+
 /** Maps errors raised by body-parser and other http-errors producers onto safe AppErrors. */
 function normalise(err: unknown): AppError | undefined {
   if (err instanceof AppError) return err;
   if (typeof err !== 'object' || err === null) return undefined;
   const e = err as HttpLikeError;
-  if (e.type === 'entity.parse.failed')
+  if (e.type === 'entity.parse.failed') {
     return new AppError(400, 'MALFORMED_JSON', 'Malformed JSON body');
-  if (e.type === 'entity.too.large')
-    return new AppError(413, 'PAYLOAD_TOO_LARGE', 'Request body too large');
+  }
   const status = typeof e.status === 'number' ? e.status : e.statusCode;
   if (typeof status === 'number' && status >= 400 && status < 500 && e.expose === true) {
-    return new AppError(status, 'BAD_REQUEST', 'Bad request');
+    const mapped = HTTP_ERROR_MAP[status];
+    if (mapped) return new AppError(mapped.status, mapped.code, mapped.message);
+    return new AppError(400, 'BAD_REQUEST', 'Bad request');
   }
   return undefined;
 }
