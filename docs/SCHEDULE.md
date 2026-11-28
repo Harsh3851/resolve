@@ -17,3 +17,12 @@ Every phase: independent review + QA (incl. negative tests) before dependants bu
 - ✅ MySQL credentials (28-11) · ✅ Groq + Gemini keys (28-11)
 - Hosting accounts (needed early, for a staging deploy well before Saturday)
 - Empty GitHub repo + push approval
+
+## Hosting decision (Harsh, 28-11): free, no card, everything must work
+- Web: Cloudflare Pages (static Angular build).
+- API (+ SSE, jobs): Render free web service (512 MB, 750 h/month). Kept warm by a scheduled ping every 10 min; cold start tested before release. Keep the API lean: no in-process ML in prod.
+- Embeddings: Cloudflare Workers AI (bge-small-en-v1.5, free daily neurons) behind the embeddings interface; local transformers.js stays the dev/test fallback. Vector dims must match (384).
+- MongoDB: Atlas M0. MySQL: TiDB Cloud Starter (MySQL-compatible, TLS required). Verify Kysely migrations on TiDB early.
+- LLM: Groq (default) + Gemini (opt-in per workspace).
+- Support email (no paid domain): dedicated Gmail inbox, plus-addressing `inbox+<workspace>@gmail.com`, polled via IMAP (or Gmail API) with idempotent message-id handling; outbound via Gmail SMTP app password (Brevo free as fallback). The inbound email design must support this adapter in addition to provider webhooks.
+- Accounts Harsh creates (by Thu 03-12): Cloudflare, Render, MongoDB Atlas, TiDB Cloud, dedicated Gmail with 2FA + app password.
