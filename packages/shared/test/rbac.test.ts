@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   canAssignRole,
+  canChangeRole,
   hasPermission,
   PERMISSIONS,
   ROLE_PERMISSIONS,
@@ -59,5 +60,45 @@ describe('canAssignRole', () => {
       expect(canAssignRole('agent', r)).toBe(false);
       expect(canAssignRole('viewer', r)).toBe(false);
     }
+  });
+});
+
+describe('canChangeRole', () => {
+  it('prevents an admin from demoting an owner or another admin (M9)', () => {
+    expect(canChangeRole('admin', 'owner', 'agent')).toBe(false);
+    expect(canChangeRole('admin', 'owner', 'viewer')).toBe(false);
+    expect(canChangeRole('admin', 'admin', 'agent')).toBe(false);
+    expect(canChangeRole('admin', 'admin', 'viewer')).toBe(false);
+  });
+
+  it('prevents an admin from promoting anyone to admin or owner', () => {
+    expect(canChangeRole('admin', 'agent', 'admin')).toBe(false);
+    expect(canChangeRole('admin', 'viewer', 'owner')).toBe(false);
+  });
+
+  it('lets an admin move members between roles below admin', () => {
+    expect(canChangeRole('admin', 'agent', 'viewer')).toBe(true);
+    expect(canChangeRole('admin', 'viewer', 'agent')).toBe(true);
+  });
+
+  it('lets an owner change any role (last-owner rule lives in the service)', () => {
+    for (const from of ROLES)
+      for (const to of ROLES) expect(canChangeRole('owner', from, to)).toBe(true);
+  });
+
+  it('denies agents and viewers', () => {
+    expect(canChangeRole('agent', 'viewer', 'viewer')).toBe(false);
+    expect(canChangeRole('viewer', 'viewer', 'viewer')).toBe(false);
+  });
+});
+
+describe('unknown roles (deny by default)', () => {
+  it('returns false instead of throwing', () => {
+    expect(hasPermission('superuser', 'tickets.read')).toBe(false);
+    expect(hasPermission('', 'tickets.read')).toBe(false);
+    expect(canAssignRole('owner', 'superuser')).toBe(false);
+    expect(canAssignRole('superuser', 'viewer')).toBe(false);
+    expect(canChangeRole('owner', 'superuser', 'viewer')).toBe(false);
+    expect(canChangeRole('owner', 'viewer', '__proto__')).toBe(false);
   });
 });

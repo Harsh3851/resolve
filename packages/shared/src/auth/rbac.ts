@@ -84,16 +84,39 @@ export const ROLE_PERMISSIONS: Readonly<Record<Role, ReadonlySet<Permission>>> =
   viewer: new Set(VIEWER),
 };
 
-export function hasPermission(role: Role, permission: Permission): boolean {
-  return ROLE_PERMISSIONS[role].has(permission);
+const isRole = (value: unknown): value is Role =>
+  typeof value === 'string' && (ROLES as readonly string[]).includes(value);
+
+/** Deny-by-default: unknown roles (e.g. a corrupt database value) hold no permissions. */
+export function hasPermission(role: string, permission: Permission): boolean {
+  return isRole(role) && ROLE_PERMISSIONS[role].has(permission);
+}
+
+/** True when `role` ranks strictly below `actor` in the hierarchy. */
+function below(actor: Role, role: Role): boolean {
+  return ROLES.indexOf(role) > ROLES.indexOf(actor);
 }
 
 /**
- * Role-assignment rule: an actor may grant or change only roles strictly below their own,
- * except an owner, who may also grant owner (ownership transfer / co-owner).
+ * Invites (no current role): an actor may grant only roles strictly below their own; an
+ * owner may grant any role, including owner.
  */
-export function canAssignRole(actor: Role, target: Role): boolean {
+export function canAssignRole(actor: string, target: string): boolean {
+  if (!isRole(actor) || !isRole(target)) return false;
   if (actor === 'owner') return true;
-  if (!hasPermission(actor, 'members.updateRole')) return false;
-  return ROLES.indexOf(target) > ROLES.indexOf(actor);
+  return hasPermission(actor, 'members.updateRole') && below(actor, target);
+}
+
+/**
+ * Changing an existing member's role: both the member's CURRENT role and the NEW role must
+ * be strictly below the actor (so an admin can neither promote to admin nor demote an
+ * owner/admin). Owners may change any role. The last-owner invariant is enforced by the
+ * members service, which knows how many owners remain.
+ */
+export function canChangeRole(actor: string, currentRole: string, newRole: string): boolean {
+  if (!isRole(actor) || !isRole(currentRole) || !isRole(newRole)) return false;
+  if (actor === 'owner') return true;
+  return (
+    hasPermission(actor, 'members.updateRole') && below(actor, currentRole) && below(actor, newRole)
+  );
 }
