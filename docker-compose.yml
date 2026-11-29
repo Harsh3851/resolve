@@ -1,6 +1,6 @@
 # Full local stack: docker compose up --build --wait
-# Requires a .env with MYSQL_PASSWORD, MYSQL_ROOT_PASSWORD, MONGO_ROOT_PASSWORD and
-# PROXY_SHARED_SECRET
+# Requires a .env with MYSQL_PASSWORD, MYSQL_ROOT_PASSWORD, MONGO_ROOT_PASSWORD,
+# PROXY_SHARED_SECRET, ACCESS_TOKEN_SECRET and CSRF_SECRET
 # (URL-safe characters). Web on http://localhost:8080, API proxied under /api.
 # Local/CI only: the explicit transport opt-outs below are acceptable on the private compose
 # network and are rejected by default in production config (ADR-0012/ARCHITECTURE 14).
@@ -23,6 +23,16 @@ x-api-env: &api-env
   MONGO_URI: mongodb://root:${MONGO_ROOT_PASSWORD:?set MONGO_ROOT_PASSWORD in .env}@mongo:27017/resolve?replicaSet=rs0&authSource=admin
   MONGO_ALLOW_PLAINTEXT: 'true'
   PROXY_SHARED_SECRET: ${PROXY_SHARED_SECRET:?set PROXY_SHARED_SECRET (>= 32 chars) in .env}
+  ACCESS_TOKEN_SECRET: ${ACCESS_TOKEN_SECRET:?set ACCESS_TOKEN_SECRET (>= 32 chars) in .env}
+  CSRF_SECRET: ${CSRF_SECRET:?set CSRF_SECRET (>= 32 chars, not the access secret) in .env}
+  APP_BASE_URL: ${APP_BASE_URL:-http://localhost:8080}
+  # Production config refuses the dev outbox transport. Without SMTP credentials in .env, sending
+  # fails loudly (invite 503, logged errors) instead of pretending to deliver.
+  MAIL_TRANSPORT: smtp
+  MAIL_FROM: ${MAIL_FROM:-Resolve <no-reply@localhost>}
+  SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
+  SMTP_USER: ${SMTP_USER:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
 
 services:
   mysql:
