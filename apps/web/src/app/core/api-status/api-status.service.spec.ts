@@ -40,6 +40,21 @@ describe('ApiStatusService', () => {
     if (s.state === 'offline') expect(s.error.kind).toBe('invalid-response');
   });
 
+  it('cancels an in-flight check when refreshed again', () => {
+    service.refresh();
+    const first = http.expectOne('/health');
+    service.refresh();
+    expect(first.cancelled).toBeTrue();
+    http.expectOne('/health').flush({
+      status: 'ok',
+      service: 'resolve-api',
+      version: '2.0.0',
+      uptimeSeconds: 1,
+      time: new Date().toISOString(),
+    });
+    expect(service.status().state).toBe('online');
+  });
+
   it('reports a proxy 502 as unreachable', () => {
     service.refresh();
     http.expectOne('/health').flush('bad gateway', { status: 502, statusText: 'Bad Gateway' });

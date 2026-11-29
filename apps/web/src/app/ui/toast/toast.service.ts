@@ -67,11 +67,14 @@ export class ToastService {
       duration,
     };
     const next = [...this._toasts(), toast];
-    // Oldest toasts beyond the visible limit are dropped, newest stay on screen.
-    for (const dropped of next.slice(0, Math.max(0, next.length - MAX_VISIBLE_TOASTS))) {
-      this.clearTimer(dropped.id);
+    // Over the limit, evict the oldest auto-dismissing toast first so an action such as
+    // "Undo" is not lost; persistent toasts go only when every visible toast is persistent.
+    while (next.length > MAX_VISIBLE_TOASTS) {
+      const idx = next.findIndex((t) => t.duration !== null && t.id !== toast.id);
+      const [dropped] = next.splice(idx === -1 ? 0 : idx, 1);
+      if (dropped) this.clearTimer(dropped.id);
     }
-    this._toasts.set(next.slice(-MAX_VISIBLE_TOASTS));
+    this._toasts.set(next);
     if (duration !== null) this.startTimer(toast.id, duration);
     return toast.id;
   }

@@ -60,6 +60,14 @@ describe('ThemeService', () => {
     expect(create().preference()).toBe('system');
   });
 
+  it('follows a theme change made in another tab', () => {
+    const theme = create();
+    theme.setPreference('light');
+    window.dispatchEvent(new StorageEvent('storage', { key: THEME_STORAGE_KEY, newValue: 'dark' }));
+    expect(theme.preference()).toBe('dark');
+    expect(root.dataset['theme']).toBe('dark');
+  });
+
   it('toggle flips the resolved theme and pins it', () => {
     const theme = create();
     theme.setPreference('light');

@@ -47,6 +47,14 @@ describe('ToastService', () => {
     expect(service.toasts().length).toBe(0);
   }));
 
+  it('evicts auto-dismissing toasts before a persistent one with an action', fakeAsync(() => {
+    service.show('Archived', { action: { label: 'Undo', run: () => undefined } });
+    service.info('One');
+    service.info('Two');
+    service.info('Three');
+    expect(service.toasts().map((t) => t.title)).toEqual(['Archived', 'Two', 'Three']);
+  }));
+
   it(`shows at most ${MAX_VISIBLE_TOASTS} toasts, dropping the oldest`, fakeAsync(() => {
     for (let i = 1; i <= MAX_VISIBLE_TOASTS + 2; i++)
       service.show(`Toast ${i}`, { duration: null });

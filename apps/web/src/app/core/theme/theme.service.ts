@@ -8,6 +8,8 @@ export type ResolvedTheme = 'light' | 'dark';
 /** Must match the key read by `public/theme-init.js` (applied before first paint). */
 export const THEME_STORAGE_KEY = 'rs.theme';
 const DARK_QUERY = '(prefers-color-scheme: dark)';
+/** Matches --rs-surface-base in each theme. */
+const THEME_COLOR: Record<ResolvedTheme, string> = { light: '#f7f8f7', dark: '#101312' };
 
 function isPreference(value: string | null): value is ThemePreference {
   return value === 'light' || value === 'dark' || value === 'system';
@@ -38,8 +40,19 @@ export class ThemeService {
       this.systemPrefersDark.set(e.matches);
       this.apply();
     };
+    // Another tab changed the theme: follow it.
+    const onStorage = (e: StorageEvent): void => {
+      if (e.key !== THEME_STORAGE_KEY) return;
+      this._preference.set(isPreference(e.newValue) ? e.newValue : 'system');
+      this.apply();
+    };
+    const win = this.doc.defaultView;
     this.media?.addEventListener('change', onChange);
-    inject(DestroyRef).onDestroy(() => this.media?.removeEventListener('change', onChange));
+    win?.addEventListener('storage', onStorage);
+    inject(DestroyRef).onDestroy(() => {
+      this.media?.removeEventListener('change', onChange);
+      win?.removeEventListener('storage', onStorage);
+    });
     this.apply();
   }
 
@@ -64,5 +77,10 @@ export class ThemeService {
     const root = this.doc.documentElement;
     root.dataset['theme'] = theme;
     root.style.colorScheme = theme;
+    // Mobile browser chrome follows the chosen theme, not only the OS setting.
+    for (const meta of Array.from(this.doc.querySelectorAll('meta[name="theme-color"]'))) {
+      meta.setAttribute('content', THEME_COLOR[theme]);
+      meta.removeAttribute('media');
+    }
   }
 }

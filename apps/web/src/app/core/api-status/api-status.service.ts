@@ -1,4 +1,5 @@
 import { Injectable, inject, signal } from '@angular/core';
+import { type Subscription } from 'rxjs';
 import { healthResponseSchema, type HealthResponse } from '@resolve/shared';
 import { ApiClient } from '../api/api-client';
 import { type AppError, toAppError } from '../api/app-error';
@@ -15,9 +16,13 @@ export class ApiStatusService {
   private readonly _status = signal<ApiStatus>({ state: 'checking' });
   readonly status = this._status.asReadonly();
 
+  private inFlight: Subscription | null = null;
+
+  /** Starts a fresh check; an older in-flight check is cancelled so results never race. */
   refresh(): void {
+    this.inFlight?.unsubscribe();
     this._status.set({ state: 'checking' });
-    this.api.get('/health', healthResponseSchema).subscribe({
+    this.inFlight = this.api.get('/health', healthResponseSchema).subscribe({
       next: (health) => {
         this._status.set({ state: 'online', health });
       },

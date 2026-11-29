@@ -40,6 +40,8 @@ export interface AvatarPerson {
       border-radius: var(--rs-radius-full);
       background: var(--rs-neutral-bg);
       color: var(--rs-neutral-fg);
+      outline: 1px solid var(--rs-border-control);
+      outline-offset: -1px;
       font: 600 max(10px, calc(var(--_size) * 0.4)) / 1 var(--rs-font-sans);
     }
   `,
