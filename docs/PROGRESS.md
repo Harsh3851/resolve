@@ -61,7 +61,7 @@ Dates DD-MM-YYYY.
 | 0 Foundation                       | Re-review fixes (N1-N9) landed, awaiting re-review (29-11-2026)                                                          | Architecture + DevOps             | Re-review: CHANGES REQUIRED (narrowed: N1 high; N2, N3, N4, N6 medium), see docs/reviews/phase-0.md                        | Green CI run incl. compose-smoke needs a remote (M17); deferred review items listed below                                                                                                                                                                                |
 | 1 Design system + app shell        | Review fixes landed, awaiting re-review (29-11-2026)                                                                     | UI/UX + Frontend                  | APPROVED WITH CONDITIONS (0 critical / 2 high / 10 medium / 15 low); all highs and mediums fixed except M8 (Phase 0 owner) | See docs/reviews/phase-1.md Resolution: M8 (Architecture + DevOps), L10/L11 (Phase 9), L13 glyph size (Phase 3); CSP `unsafe-hashes` removal (Architecture + DevOps); visual baselines Linux/Chromium only; Phase 3 replaces UI ticket-state unions with shared schemas. |
 | 2 Auth, tenancy, RBAC              | Backend: review fixes landed, awaiting re-review (29-11-2026); web: review fixes landed (29-11-2026), awaiting re-review | Backend (identity) + Frontend     | Backend review: CHANGES REQUIRED (0/1/9/12), resolution in docs/reviews/phase-2.md                                         | M9 TiDB run (DevOps), L10, L9 purge job, M3 lockout notice, codegen check                                                                                                                                                                                                |
-| 3 Tickets, inbound email, realtime | Not started                                                                                                              | Backend (core) + Frontend         | -                                                                                                                          | -                                                                                                                                                                                                                                                                        |
+| 3 Tickets, inbound email, realtime | Backend in review (29-11-2026); web board not started                                                                    | Backend (core) + Frontend         | Pending                                                                                                                    | See "Phase 3 backend" below: Gmail credentials, SafeHttpClient, attachment storage, SSE soak test, board UI                                                                                                                                                              |
 | 4 Knowledge base + RAG             | Backend in review (29-11-2026); KB web UI not started                                                                    | Backend (AI/data)                 | Pending                                                                                                                    | See "Phase 4 backend" below: Workers AI credentials, URL import (needs SafeHttpClient), KB retry policy on the shared queue, `kb.document.changed` SSE event, KB UI                                                                                                      |
 | 5 AI layer, triage, drafts, tools  | Not started                                                                                                              | Backend (AI) + Frontend           | -                                                                                                                          | -                                                                                                                                                                                                                                                                        |
 | 6 Outbound webhooks + analytics    | Not started                                                                                                              | Backend (integrations) + Frontend | -                                                                                                                          | -                                                                                                                                                                                                                                                                        |
@@ -354,3 +354,57 @@ Phase 4 open items:
 | `$text` dominates search latency at 20 000 chunks; consider Atlas Search or a smaller lexical candidate set                                                                                                                 | Backend (AI/data) + Perf    | 9              |
 | Cold cache load copies Mongo buffers then the matrix (transient 2x); stream into a pre-sized matrix                                                                                                                         | Backend (AI/data)           | 9              |
 | KB UI (list, upload, status, preview chunks, debugger)                                                                                                                                                                      | Frontend                    | 4 (web)        |
+
+## Phase 3 backend (29-11-2026)
+
+Delivered (API + `packages/shared` only; the ticket board UI is the Phase 3 web step):
+
+- Contracts: `packages/shared/src/api/tickets.ts`, `ticket-contracts.ts` (18 workspace routes +
+  the inbound webhook), `sse-events.ts` (event catalogue, per-event permissions, incl.
+  `kb.document.changed` for Phase 4). `ApiContract` gained `put`, `stream` and `rawBody`.
+- Mongo: `tickets`, `messages`, `customers`, `events` (per-workspace seq, 24 h TTL),
+  `inbound_receipts`, `inbound_webhook_tokens`, `imap_checkpoints`, `counters`, `jobs`; indexes
+  ensured explicitly at start (production runs with autoIndex off). MySQL: `channels`,
+  `sla_policies` (migrations `202611291900`/`1901`, after Phase 2's).
+- Ticket API: list (filters, full-text search, 4 sorts, cursor pages), get with thread, create
+  (member or API key), reply (queued email), internal note, assign, update status/priority/tags/
+  category, merge, bulk (status/priority/assign/tags), retry a dead-lettered reply; SLA policy CRUD;
+  email channels (create, rotate secrets, delete). Every mutation is audited (MySQL changes in the
+  same transaction, Mongo changes through an outbox `audit.record` job) and emits an SSE event.
+- Transactional outbox with in-transaction seq, per-workspace local serialisation and bounded
+  conflict retries; shared Mongo job queue (`infra/jobs/queue.ts`, used with Phase 4's runner):
+  fair claiming, fencing, equal-jitter retries, dead letter, keyed replay; KB ingestion shares it
+  (`kb.ingest` retry policy 5 s / 5 min registered).
+- Inbound: Gmail IMAP adapter (read-only EXAMINE, UIDVALIDITY + last-UID checkpoint, recurring
+  per-slot poll job, Gmail dot-insensitive plus-address routing, reply-token threading, 15 MB cap)
+  and Postmark/SendGrid/Mailgun webhooks (route key + basic auth before the body, Mailgun HMAC +
+  5 min window + token replay cache, 10 MB cap); allowlist HTML sanitising; bounce, auto-reply,
+  loop and flood filtering; Message-ID idempotency.
+- Outbound: `mail.send` jobs with Message-ID/In-Reply-To/References and a plus-addressed Reply-To;
+  optional Brevo SMTP fallback; ticket replies get their own per-recipient caps in the Phase 2 mail
+  guard (`MAIL_REPLY_PER_RECIPIENT_HOUR` 20, `_DAY` 60) inside the daily budget and its reserve.
+- SSE: replay by Last-Event-ID, `ready`/`reset` frames, heartbeats, per-event role filter,
+  per-user/workspace/instance caps, slow-consumer cut-off, token-expiry and revocation closes on
+  every instance, gap-safe change-stream resume, drain on shutdown.
+- `runAsSystem(..., { routine: true })`: queue polling is still audited but logged at debug.
+
+Verification (local, MySQL `resolve_test_tickets` + Mongo memory replica sets):
+
+| Check            | Result                                                                                                                                     |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| lint / typecheck | clean (Phase 3 files, shared, compose/config) / OK                                                                                         |
+| Phase 3 tests    | 178: unit 11; integration tickets 12, authz matrix 120, SLA + channels 7, webhooks 7, IMAP 7, SSE 10, job queue 3, 10 k list performance 1 |
+| Full API suite   | 801 passed, 2 skipped; 7 `kb-ingestion` failures on one loaded run (timing), 11/11 on rerun                                                |
+| List performance | p95 < 250 ms on a 10 000-ticket workspace (board, filters, search, deep pages)                                                             |
+
+Phase 3 open items:
+
+| Item                                                                                                                                                                                                                      | Owner                   | Target         |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------- | -------------- |
+| Enable Gmail: `IMAP_ENABLED=true`, `IMAP_USER`/`IMAP_PASSWORD` (app password), `MAIL_TRANSPORT=smtp`, `SMTP_USER`/`SMTP_PASSWORD`, `MAIL_FROM`; `.env.example` and `render.yaml` still list none of the Phase 3 variables | DevOps                  | Before staging |
+| SafeHttpClient (ARCHITECTURE 7.3) not built: Phase 3 makes no tenant-directed HTTP calls; Phase 4 URL import and Phase 5/6 need it                                                                                        | Backend (integrations)  | 5/6            |
+| Attachment content storage + download (metadata only today; needs an object store, Render disk is ephemeral)                                                                                                              | Backend (core) + DevOps | 7/9            |
+| Optional per-provider source-IP allowlist for webhooks                                                                                                                                                                    | Backend (core)          | 9              |
+| Durable `mail.send` for sign-up/forgot mail (still in-process); mail bodies carry tokens, so payload scrubbing is needed                                                                                                  | Backend (identity)      | 9              |
+| 30 min SSE soak test (Realtime review gate), HTTP/2 multi-tab test through the Pages proxy                                                                                                                                | Backend (core) + DevOps | Gate / staging |
+| Ticket board/list/detail UI with live updates                                                                                                                                                                             | Frontend                | 3 (web)        |
