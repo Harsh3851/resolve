@@ -73,7 +73,8 @@ beforeAll(async () => {
   model = localEmbeddings();
   emb = new ControlledEmbeddings(model);
   inst = startInstance(stores, {
-    kb: { embeddings: emb, runnerOptions: { pollMs: 50 } },
+    kb: { embeddings: emb },
+    ticketing: { runnerOptions: { pollMs: 50 } },
   });
   owner = await createUser(inst);
   agent = await addMember(inst, owner, owner.workspaceId, 'agent');

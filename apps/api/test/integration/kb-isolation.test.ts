@@ -49,7 +49,8 @@ beforeAll(async () => {
   stores = await startStores();
   emb = new ControlledEmbeddings(new HashEmbeddings());
   inst = startInstance(stores, {
-    kb: { embeddings: emb, runnerOptions: { pollMs: 50 } },
+    kb: { embeddings: emb },
+    ticketing: { runnerOptions: { pollMs: 50 } },
   });
   a = await createUser(inst);
   b = await createUser(inst);

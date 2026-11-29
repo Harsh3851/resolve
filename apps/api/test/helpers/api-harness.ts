@@ -10,6 +10,7 @@ import { composeApi, type ComposedApi } from '../../src/compose.js';
 import { createApp } from '../../src/http/app.js';
 import type { AuthLimits } from '../../src/http/middleware/auth-limits.js';
 import type { KbComposeOptions } from '../../src/modules/kb/compose.js';
+import type { TicketingComposeOptions } from '../../src/modules/tickets/compose.js';
 import type { MailLimits } from '../../src/infra/mail/guarded-mailer.js';
 import type { QuotaStore } from '../../src/infra/quota/quota-store.js';
 import type { InviteLimits } from '../../src/modules/workspaces/invites.service.js';
@@ -36,6 +37,8 @@ export const API = '/api/v1';
 export const FAST_ARGON2 = { memoryCost: 1024, timeCost: 1, parallelism: 1 };
 
 const IDENTITY_TABLES = [
+  'channels',
+  'sla_policies',
   'audit_logs',
   'api_keys',
   'email_tokens',
@@ -128,6 +131,8 @@ export function startInstance(
     csrfSecret?: string;
     /** Knowledge base wiring (embeddings provider, queue/runner options). */
     kb?: KbComposeOptions;
+    /** Phase 3 wiring (clock, job runner, IMAP connector, SSE limits). */
+    ticketing?: TicketingComposeOptions;
   } = {},
 ): Instance {
   const outbox = join(s.outboxDir, `outbox-${String(++instanceCounter)}.jsonl`);
@@ -151,6 +156,7 @@ export function startInstance(
     passwords: opts.passwords ?? new PasswordHasher(FAST_ARGON2),
     authLimits: { ...RELAXED_LIMITS, ...opts.limits },
     ...(opts.kb ? { kb: opts.kb } : {}),
+    ...(opts.ticketing ? { ticketing: opts.ticketing } : {}),
     ...(opts.quotas ? { quotas: opts.quotas } : {}),
     // Production per-recipient caps; a large global budget so suites never share it by accident.
     mailLimits: { dailyBudget: 1_000_000, priorityReserve: 100, ...opts.mailLimits },

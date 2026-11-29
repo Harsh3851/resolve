@@ -110,7 +110,9 @@ beforeAll(async () => {
     retryPolicies: { [KB_INGEST_JOB]: { baseMs: 20, capMs: 40 } },
   });
   inst = startInstance(stores, {
-    // KB runner on a queue with fast retries.
+    // KB-only runner on a queue with fast retries; the ticketing runner stays off so it never
+    // claims KB jobs.
+    ticketing: { runJobs: false },
     kb: {
       embeddings: emb,
       queue,
