@@ -6,12 +6,17 @@ import { describe, expect, it } from 'vitest';
 import { BackgroundTasks } from '../../src/infra/background.js';
 import { ulid } from '../../src/infra/ids.js';
 import { MailDeliveryError, OutboxMailer, SmtpMailer } from '../../src/infra/mail/mailer.js';
-import { linkWithToken, mailTemplates } from '../../src/infra/mail/templates.js';
+import { inertName, linkWithToken, mailTemplates } from '../../src/infra/mail/templates.js';
 import type { SystemEvent } from '../../src/infra/mongo/system-events.js';
-import { AppendOnlyPlugin } from '../../src/infra/mysql/append-only.js';
+import { AppendOnlyPlugin, AUDIT_RETENTION_REASON } from '../../src/infra/mysql/append-only.js';
+import { GuardedMailer, MailQuotaError } from '../../src/infra/mail/guarded-mailer.js';
+import { MemoryQuotaStore } from '../../src/infra/quota/quota-store.js';
+import { errorHandler } from '../../src/http/middleware/error-handler.js';
+import express from 'express';
+import request from 'supertest';
 import { networkPrefix } from '../../src/infra/security/ip-prefix.js';
 import { PasswordHasher } from '../../src/infra/security/passwords.js';
-import { Semaphore } from '../../src/infra/security/semaphore.js';
+import { CapacityError, Semaphore } from '../../src/infra/security/semaphore.js';
 import { hmacSha256, randomToken, safeEqual, sha256 } from '../../src/infra/security/tokens.js';
 import { runAsSystem, TenantScopeError } from '../../src/infra/tenancy/context.js';
 import { TtlCache } from '../../src/infra/ttl-cache.js';
@@ -237,7 +242,125 @@ describe('AppendOnlyPlugin', () => {
     expect(() => db.selectFrom('audit_logs').selectAll().compile()).not.toThrow();
     expect(() => db.updateTable('users').set({ id: 'x' }).compile()).not.toThrow();
     expect(() =>
-      runAsSystem('retention purge', () => db.deleteFrom('audit_logs').compile()),
+      runAsSystem(AUDIT_RETENTION_REASON, () => db.deleteFrom('audit_logs').compile()),
     ).not.toThrow();
+  });
+});
+
+describe('review fixes (Phase 2): primitives', () => {
+  it('GuardedMailer caps per recipient and keeps a reserve for verify/reset mail (H1)', async () => {
+    const sent: string[] = [];
+    const inner = {
+      send: (m: { tag: string }) => {
+        sent.push(m.tag);
+        return Promise.resolve();
+      },
+    };
+    const store = new MemoryQuotaStore();
+    const mailer = new GuardedMailer(
+      inner,
+      store,
+      { perRecipientHour: 2, perRecipientDay: 10, dailyBudget: 4, priorityReserve: 2 },
+      silentLogger,
+    );
+    const msg = (to: string, tag: 'invite' | 'reset_password') => ({
+      to,
+      tag,
+      subject: 's',
+      text: 't',
+      html: 'h',
+    });
+    await mailer.send(msg('a@example.com', 'invite'));
+    await mailer.send(msg('A@Example.com ', 'invite')); // same recipient after canonicalising
+    await expect(mailer.send(msg('a@example.com', 'reset_password'))).rejects.toMatchObject({
+      quota: 'recipient',
+    });
+    // Global: 2 sent; invites may use budget - reserve = 2, so the next invite is refused...
+    await expect(mailer.send(msg('b@example.com', 'invite'))).rejects.toMatchObject({
+      quota: 'budget',
+    });
+    // ...while reset mail still has the reserve, and refused sends consumed nothing.
+    await mailer.send(msg('b@example.com', 'reset_password'));
+    await mailer.send(msg('c@example.com', 'reset_password'));
+    await expect(mailer.send(msg('d@example.com', 'reset_password'))).rejects.toBeInstanceOf(
+      MailQuotaError,
+    );
+    expect(sent).toEqual(['invite', 'invite', 'reset_password', 'reset_password']);
+  });
+
+  it('inertName defangs links and caps length (H1)', () => {
+    expect(inertName('Visit http://evil.example/login now')).toBe(
+      'Visit http[:]//evil[.]example/login now',
+    );
+    expect(inertName('www.evil.example')).toBe('www[.]evil[.]example');
+    expect(inertName('mail me@evil.example')).toBe('mail me[at]evil[.]example');
+    expect(inertName('Acme Inc.')).toBe('Acme Inc.');
+    expect(inertName('x'.repeat(100))).toHaveLength(60);
+  });
+
+  it('Semaphore fails fast when its queue is full or a wait times out (M5)', async () => {
+    const s = new Semaphore(1, { maxQueue: 1, maxWaitMs: 50 });
+    let release: () => void = () => undefined;
+    const holder = s.run(() => new Promise<void>((r) => (release = r)));
+    const waiter = s.run(() => Promise.resolve('ran'));
+    await expect(s.run(() => Promise.resolve('x'))).rejects.toBeInstanceOf(CapacityError);
+    await expect(waiter).rejects.toBeInstanceOf(CapacityError); // timed out after 50 ms
+    release();
+    await holder;
+    await expect(s.run(() => Promise.resolve('ok'))).resolves.toBe('ok');
+    expect(s.queued).toBe(0);
+  });
+
+  it('CapacityError becomes 503 with Retry-After (M5)', async () => {
+    const app = express();
+    app.use((req, _res, next) => {
+      req.log = silentLogger;
+      next();
+    });
+    app.get('/busy', () => {
+      throw new CapacityError('full', 7);
+    });
+    app.use(errorHandler);
+    const res = await request(app).get('/busy');
+    expect(res.status).toBe(503);
+    expect(res.headers['retry-after']).toBe('7');
+    expect((res.body as { error: { code: string } }).error.code).toBe('SERVICE_UNAVAILABLE');
+  });
+
+  it('PasswordHasher accepts composed and decomposed spellings (L8)', async () => {
+    const h = new PasswordHasher({ memoryCost: 1024, timeCost: 1, parallelism: 1 });
+    const hash = await h.hash('café passphrase');
+    expect((await h.verify(hash, 'café passphrase')).ok).toBe(true);
+  });
+});
+
+describe('AppendOnlyPlugin hardening (M6)', () => {
+  const db = new Kysely<{ audit_logs: { id: string } }>({
+    dialect: {
+      createAdapter: () => new MysqlAdapter(),
+      createDriver: () => new DummyDriver(),
+      createIntrospector: (k) => new MysqlIntrospector(k),
+      createQueryCompiler: () => new MysqlQueryCompiler(),
+    },
+    plugins: [new AppendOnlyPlugin()],
+  });
+
+  it('rejects REPLACE, upserts and INSERT IGNORE in every scope', () => {
+    const attempts = [
+      () => db.replaceInto('audit_logs').values({ id: 'x' }).compile(),
+      () =>
+        db.insertInto('audit_logs').values({ id: 'x' }).onDuplicateKeyUpdate({ id: 'y' }).compile(),
+      () => db.insertInto('audit_logs').ignore().values({ id: 'x' }).compile(),
+    ];
+    for (const a of attempts) {
+      expect(a).toThrow(TenantScopeError);
+      expect(() => runAsSystem('audit retention', a)).toThrow(TenantScopeError);
+    }
+  });
+
+  it('allows UPDATE/DELETE only under the dedicated audit-retention system reason', () => {
+    const del = () => db.deleteFrom('audit_logs').compile();
+    expect(() => runAsSystem('some other maintenance', del)).toThrow(TenantScopeError);
+    expect(() => runAsSystem(AUDIT_RETENTION_REASON, del)).not.toThrow();
   });
 });

@@ -98,6 +98,7 @@ describe('loadConfig', () => {
     MAIL_TRANSPORT: 'smtp',
     SMTP_USER: 'support@example.com',
     SMTP_PASSWORD: 'app-password',
+    MAIL_FROM: 'Resolve <support@example.com>',
   };
 
   it('accepts a hardened production configuration', () => {
@@ -231,6 +232,26 @@ describe('loadConfig', () => {
     const c = loadConfig(prod);
     expect(c.auth.ephemeralSecrets).toBe(false);
     expect(c.mail).toMatchObject({ transport: 'smtp', host: 'smtp.gmail.com', port: 465 });
+  });
+
+  it('rejects SMTP misconfiguration at boot in production (L11) and a reserve >= budget', () => {
+    expect(issuesOf({ ...prod, SMTP_USER: undefined, SMTP_PASSWORD: undefined })).toEqual([
+      'SMTP_USER: required in production (with SMTP_PASSWORD)',
+    ]);
+    expect(issuesOf({ ...prod, MAIL_FROM: 'Resolve <no-reply@localhost>' })).toEqual([
+      'MAIL_FROM: must be a real sender address in production',
+    ]);
+    expect(issuesOf({ ...prod, SMTP_PORT: '587' })).toEqual([
+      'SMTP_PORT: SMTP_SECURE=true expects port 465',
+    ]);
+    expect(loadConfig({ ...prod, SMTP_PORT: '587', SMTP_SECURE: 'false' }).mail).toMatchObject({
+      port: 587,
+      secure: false,
+    });
+    expect(issuesOf({ ...base, MAIL_DAILY_BUDGET: '10', MAIL_PRIORITY_RESERVE: '10' })).toEqual([
+      'MAIL_PRIORITY_RESERVE: must be smaller than MAIL_DAILY_BUDGET',
+    ]);
+    expect(loadConfig(base).mailLimits).toEqual({ dailyBudget: 400, priorityReserve: 100 });
   });
 
   it('generates per-process auth secrets outside production', () => {

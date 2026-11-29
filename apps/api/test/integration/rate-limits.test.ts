@@ -180,6 +180,32 @@ describe('authenticated traffic limits (ADR-0012)', () => {
 });
 
 describe('enumeration-safe timing', () => {
+  it('sign-up for a registered and a new email: median difference < 10 ms (review L1)', async () => {
+    await withInstance({ passwords: new PasswordHasher() }, async (inst) => {
+      const user = await createUser(inst);
+      const sample = async (email: string) => {
+        const t = performance.now();
+        const r = await request(inst.app)
+          .post(`${API}/auth/signup`)
+          .send({ email, password: PASSWORD, displayName: 'T', workspaceName: 'W' });
+        expect(r.status).toBe(202);
+        const elapsed = performance.now() - t;
+        await inst.api.background.drain(); // keep background work out of the next sample
+        return elapsed;
+      };
+      for (let i = 0; i < 3; i++) await sample(uniqueEmail('warm'));
+      const existing: number[] = [];
+      const fresh: number[] = [];
+      for (let i = 0; i < 40; i++) {
+        existing.push(await sample(user.email));
+        fresh.push(await sample(uniqueEmail('new')));
+      }
+      const median = (xs: number[]) =>
+        [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)] ?? 0;
+      expect(Math.abs(median(existing) - median(fresh))).toBeLessThan(10);
+    });
+  }, 120_000);
+
   it('unknown email and wrong password: median difference < 10 ms over 200 samples (production argon2)', async () => {
     await withInstance({ passwords: new PasswordHasher() }, async (inst) => {
       const user = await createUser(inst);

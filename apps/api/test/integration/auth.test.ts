@@ -41,8 +41,12 @@ beforeEach(async () => {
   await resetDatabase(stores.db);
 });
 
-const signup = (body: Record<string, unknown>) =>
-  request(inst.app).post(`${API}/auth/signup`).set('User-Agent', UA).send(body);
+/** Sign-up answers 202 at once and writes in the background; wait for that work. */
+async function signup(body: Record<string, unknown>) {
+  const res = await request(inst.app).post(`${API}/auth/signup`).set('User-Agent', UA).send(body);
+  await inst.api.background.drain();
+  return res;
+}
 
 const signupBody = (email: string) => ({
   email,

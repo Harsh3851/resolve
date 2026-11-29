@@ -9,6 +9,9 @@ import type { Response } from 'supertest';
 import { composeApi, type ComposedApi } from '../../src/compose.js';
 import { createApp } from '../../src/http/app.js';
 import type { AuthLimits } from '../../src/http/middleware/auth-limits.js';
+import type { MailLimits } from '../../src/infra/mail/guarded-mailer.js';
+import type { QuotaStore } from '../../src/infra/quota/quota-store.js';
+import type { InviteLimits } from '../../src/modules/workspaces/invites.service.js';
 import { OutboxMailer, type Mailer, type MailMessage } from '../../src/infra/mail/mailer.js';
 import { createMongo, type MongoHandle } from '../../src/infra/mongo/connection.js';
 import { createMysql, type MysqlDb } from '../../src/infra/mysql/db.js';
@@ -116,6 +119,10 @@ export function startInstance(
     mailer?: Mailer;
     passwords?: PasswordHasher;
     trustProxy?: boolean | number | string[];
+    mailLimits?: Partial<MailLimits>;
+    inviteLimits?: Partial<InviteLimits>;
+    /** Isolated counters (budget tests); defaults to the shared Mongo store. */
+    quotas?: QuotaStore;
     accessTokenSecret?: string;
     csrfSecret?: string;
   } = {},
@@ -140,6 +147,15 @@ export function startInstance(
     mailer: opts.mailer ?? new OutboxMailer(outbox, 'Resolve <test@localhost>', silentLogger),
     passwords: opts.passwords ?? new PasswordHasher(FAST_ARGON2),
     authLimits: { ...RELAXED_LIMITS, ...opts.limits },
+    ...(opts.quotas ? { quotas: opts.quotas } : {}),
+    // Production per-recipient caps; a large global budget so suites never share it by accident.
+    mailLimits: { dailyBudget: 1_000_000, priorityReserve: 100, ...opts.mailLimits },
+    inviteLimits: {
+      perSenderHour: 1_000,
+      newSenderHour: 1_000,
+      perWorkspaceDay: 1_000,
+      ...opts.inviteLimits,
+    },
   });
   api.start();
   const app = createApp({
@@ -254,6 +270,7 @@ export async function createUser(
       workspaceName: opts.workspaceName ?? 'Acme Support',
     });
   if (res.status !== 202) throw new Error(`signup failed: ${String(res.status)} ${res.text}`);
+  await inst.api.background.drain(); // sign-up writes run in the background (review L1)
   if (opts.verify !== false) {
     const token = await tokenFromOutbox(inst, 'verify_email', email);
     const v = await request(inst.app).post(`${API}/auth/email/verify`).send({ token });
@@ -263,7 +280,7 @@ export async function createUser(
   const me = await request(inst.app)
     .get(`${API}/auth/me`)
     .set('Authorization', `Bearer ${session.accessToken}`);
-  const workspaceId = (me.body as { workspaces: { id: string }[] }).workspaces[0]?.id;
+  const workspaceId = (me.body as { workspaces?: { id: string }[] }).workspaces?.[0]?.id;
   if (!workspaceId) throw new Error(`signup created no workspace: ${String(me.status)} ${me.text}`);
   return { email, workspaceId, ...session };
 }
