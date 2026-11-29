@@ -1,0 +1,553 @@
+/* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-call -- supertest response bodies are untyped JSON; each value is asserted with expect() */
+import request from 'supertest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { JobQueue, LeaseLostError, type JobDoc } from '../../src/infra/jobs/queue.js';
+import { JobRunner, type JobContext } from '../../src/infra/jobs/runner.js';
+import {
+  runAsSystem,
+  runInTenant,
+  toWorkspaceId,
+  type WorkspaceId,
+} from '../../src/infra/tenancy/context.js';
+import {
+  EMBEDDING_DIMENSIONS,
+  type EmbeddingProvider,
+} from '../../src/modules/kb/embeddings/provider.js';
+import { createIngestHandler, KB_INGEST_JOB } from '../../src/modules/kb/ingest/pipeline.js';
+import {
+  API,
+  bearer,
+  createUser,
+  eventually,
+  startInstance,
+  startStores,
+  stopStores,
+  type Instance,
+  type Stores,
+  type TestUser,
+} from '../helpers/api-harness.js';
+import { silentLogger } from '../helpers/test-app.js';
+import { ControlledEmbeddings, HashEmbeddings, unavailable } from '../helpers/kb-harness.js';
+
+/**
+ * Ingestion robustness: provider failures with retries and the dead-letter state, the chunk
+ * budget, model mismatch and re-embedding, lease fencing, concurrent and superseded runs,
+ * the dimension guard, PII minimisation of ticket queries and per-workspace job fairness.
+ */
+let stores: Stores;
+let inst: Instance;
+let emb: ControlledEmbeddings;
+let queue: JobQueue;
+let owner: TestUser;
+let ws: WorkspaceId;
+
+const kb = (id: string) => `${API}/workspaces/${id}/kb`;
+const MAX_CHUNKS = 6;
+
+async function create(
+  t: TestUser,
+  title: string,
+  body: string,
+  status = 'published',
+): Promise<string> {
+  const res = await request(inst.app)
+    .post(`${kb(t.workspaceId)}/documents`)
+    .set(bearer(t.accessToken))
+    .send({ title, body, status });
+  if (res.status !== 201) throw new Error(`create failed ${String(res.status)} ${res.text}`);
+  return res.body.document.id as string;
+}
+
+async function docOf(t: TestUser, id: string): Promise<any> {
+  return (
+    await request(inst.app)
+      .get(`${kb(t.workspaceId)}/documents/${id}`)
+      .set(bearer(t.accessToken))
+  ).body;
+}
+
+async function waitState(
+  t: TestUser,
+  id: string,
+  states: string[],
+  timeout = 20_000,
+): Promise<any> {
+  let doc: any;
+  await eventually(async () => {
+    doc = await docOf(t, id);
+    return states.includes(doc.index?.state);
+  }, timeout);
+  return doc;
+}
+
+const inWs = <T>(fn: () => Promise<T>) => runInTenant({ workspaceId: ws }, fn);
+
+/** New content version written straight through the repository (no job is queued). */
+async function bumpWithoutJob(id: string, body: string): Promise<number> {
+  const repo = inst.api.kb.repo;
+  return inWs(() =>
+    repo.transaction(async (session) => {
+      const cur = await repo.findDocument(ws, id, session);
+      if (!cur) throw new Error('missing document');
+      const d = await repo.updateDocumentIfVersion(
+        ws,
+        id,
+        cur.version,
+        { body, 'index.state': 'queued' },
+        true,
+        session,
+      );
+      if (!d) throw new Error('version race');
+      return d.version;
+    }),
+  );
+}
+
+beforeAll(async () => {
+  stores = await startStores();
+  emb = new ControlledEmbeddings(new HashEmbeddings());
+  queue = new JobQueue(stores.mongo.connection, {
+    retryPolicies: { [KB_INGEST_JOB]: { baseMs: 20, capMs: 40 } },
+  });
+  inst = startInstance(stores, {
+    // KB runner on a queue with fast retries.
+    kb: {
+      embeddings: emb,
+      queue,
+      runnerOptions: { pollMs: 25 },
+      config: {
+        embeddings: {
+          provider: 'local',
+          fallback: 'none',
+          cloudflare: null,
+          modelCacheDir: null,
+          allowModelDownload: false,
+          timeoutMs: 1_000,
+          batchSize: 8,
+          maxRequestsPerMinute: 1_000,
+        },
+        vectorCacheBytes: 8 * 1024 * 1024,
+        maxChunksPerWorkspace: MAX_CHUNKS,
+        jobsConcurrency: 4,
+      },
+    },
+  });
+  owner = await createUser(inst);
+  ws = toWorkspaceId(owner.workspaceId);
+}, 120_000);
+
+afterAll(async () => {
+  await inst.api.stop();
+  await stopStores(stores);
+});
+
+describe('provider failures, retries and the dead letter', () => {
+  it('retries while the provider is down, then marks the document failed with a clear error', async () => {
+    emb.failWith = unavailable();
+    const id = await create(owner, 'Outage', '# Outage\n\nThe provider is down.');
+    const failed = await waitState(owner, id, ['failed']);
+    expect(failed.index.error).toBe('provider down (test)');
+    expect(failed.index.attempts).toBe(5);
+    expect(failed.index.indexedVersion).toBeNull();
+    const dead = await runAsSystem('test', () =>
+      queue.model
+        .findOne({ workspaceId: owner.workspaceId, type: KB_INGEST_JOB, status: 'dead' })
+        .lean<JobDoc>(),
+    );
+    expect(dead?.attempts).toBe(5);
+    expect(dead?.lastError).toContain('provider down');
+
+    // Search degrades to text-only instead of failing.
+    const s = await request(inst.app)
+      .get(`${kb(owner.workspaceId)}/search`)
+      .query({ q: 'provider' })
+      .set(bearer(owner.accessToken));
+    expect(s.status).toBe(200);
+    expect(s.body.degraded).toBe(true);
+
+    // Recovery: the provider is back and a re-index (backfill of failed documents) succeeds.
+    emb.failWith = null;
+    const re = await request(inst.app)
+      .post(`${kb(owner.workspaceId)}/reindex`)
+      .set(bearer(owner.accessToken))
+      .send({ scope: 'stale' });
+    expect(re.body.queued).toBe(1);
+    const ready = await waitState(owner, id, ['ready']);
+    expect(ready.index).toMatchObject({ indexedVersion: 1, error: null });
+  });
+
+  it('a provider returning vectors of the wrong dimension never reaches storage', async () => {
+    const bad: EmbeddingProvider = {
+      name: 'bad',
+      model: emb.model,
+      dimensions: EMBEDDING_DIMENSIONS,
+      embed: (texts) => Promise.resolve(texts.map(() => new Float32Array(383).fill(0.1))),
+      circuitState: () => 'closed',
+      close: () => Promise.resolve(),
+    };
+    const id = await create(owner, 'Dims', '# Dims\n\nA dimension mismatch guard test.');
+    await waitState(owner, id, ['ready']);
+    const handler = createIngestHandler({
+      repo: inst.api.kb.repo,
+      embeddings: bad,
+      events: { publish: () => Promise.resolve() },
+      logger: silentLogger,
+      maxChunksPerWorkspace: 100,
+    });
+    const version = await bumpWithoutJob(id, '# Dims\n\nChanged text that needs a new embedding.');
+    await expect(
+      inWs(() => handler(jobContext({ documentId: id, version }, { final: true }))),
+    ).rejects.toThrow(/384-dimensional/);
+    const after = await docOf(owner, id);
+    expect(after.index.state).toBe('failed');
+    expect(after.index.error).toMatch(/384-dimensional/);
+    const dims = await inWs(() =>
+      inst.api.kb.repo.m.chunks.distinct('dims', { workspaceId: ws, documentId: id }),
+    );
+    expect(dims).toEqual([384]);
+  });
+});
+
+function jobContext(
+  payload: Record<string, unknown>,
+  opts: { final?: boolean; assertLease?: () => Promise<void>; attempt?: number } = {},
+): JobContext {
+  return {
+    id: 'test-job',
+    type: KB_INGEST_JOB,
+    workspaceId: ws,
+    payload,
+    attempt: opts.attempt ?? 1,
+    maxAttempts: 5,
+    finalAttempt: opts.final ?? false,
+    signal: new AbortController().signal,
+    assertLease: opts.assertLease ?? (() => Promise.resolve()),
+  };
+}
+
+describe('fencing, concurrency and superseded runs', () => {
+  const handler = () =>
+    createIngestHandler({
+      repo: inst.api.kb.repo,
+      embeddings: emb,
+      events: { publish: () => Promise.resolve() },
+      logger: silentLogger,
+      maxChunksPerWorkspace: 100,
+    });
+
+  it('a worker that lost its lease cannot make its result live', async () => {
+    await inst.api.kb.runner.idle();
+    const id = await inWs(async () => {
+      const res = await request(inst.app)
+        .post(`${kb(owner.workspaceId)}/documents`)
+        .set(bearer(owner.accessToken))
+        .send({ title: 'Fenced', body: '# Fenced\n\nLease fencing protects the flip.' });
+      return res.body.document.id as string;
+    });
+    await waitState(owner, id, ['ready']);
+    const before = await docOf(owner, id);
+    // A new version whose ingestion runs by hand with a lost lease.
+    const patched = {
+      body: { version: await bumpWithoutJob(id, '# Fenced\n\nChanged after the lease was lost.') },
+    };
+    await expect(
+      inWs(() =>
+        handler()(
+          jobContext(
+            { documentId: id, version: patched.body.version },
+            { assertLease: () => Promise.reject(new LeaseLostError('test-job')) },
+          ),
+        ),
+      ),
+    ).rejects.toBeInstanceOf(LeaseLostError);
+    const after = await docOf(owner, id);
+    expect(after.index.indexedVersion).toBe(before.version); // still the old version
+    expect(after.index.state).not.toBe('ready');
+    // The legitimate owner of the lease then completes it.
+    await inWs(() => handler()(jobContext({ documentId: id, version: patched.body.version })));
+    expect((await docOf(owner, id)).index).toMatchObject({
+      state: 'ready',
+      indexedVersion: patched.body.version,
+    });
+  });
+
+  it('two simultaneous runs of the same version end in one consistent index', async () => {
+    const id = await create(owner, 'Twice', '# Twice\n\nRun me twice at the same time.');
+    await waitState(owner, id, ['ready']);
+    const doc = await docOf(owner, id);
+    await Promise.all([
+      inWs(() => handler()(jobContext({ documentId: id, version: doc.version, force: true }))),
+      inWs(() => handler()(jobContext({ documentId: id, version: doc.version, force: true }))),
+    ]);
+    const chunks = await inWs(() =>
+      inst.api.kb.repo.m.chunks.countDocuments({ workspaceId: ws, documentId: id }),
+    );
+    const after = await docOf(owner, id);
+    expect(after.index.state).toBe('ready');
+    expect(chunks).toBe(after.index.chunkCount);
+  });
+
+  it('an edit during ingestion supersedes the running version without orphans', async () => {
+    emb.delayMs = 300;
+    try {
+      const id = await create(owner, 'Moving target', '# Moving\n\nFirst version text.');
+      await eventually(async () => (await docOf(owner, id)).index.state === 'processing', 10_000);
+      const res = await request(inst.app)
+        .patch(`${kb(owner.workspaceId)}/documents/${id}`)
+        .set(bearer(owner.accessToken))
+        .send({ version: 1, body: '# Moving\n\nSecond version text.' });
+      expect(res.status).toBe(200);
+      emb.delayMs = 0;
+      await eventually(async () => {
+        const d = await docOf(owner, id);
+        return d.index.state === 'ready' && d.index.indexedVersion === 2;
+      }, 20_000);
+      await inst.api.kb.runner.idle();
+      const versions = await inWs(() =>
+        inst.api.kb.repo.m.chunks.distinct('docVersion', { workspaceId: ws, documentId: id }),
+      );
+      expect(versions).toEqual([2]);
+    } finally {
+      emb.delayMs = 0;
+    }
+  });
+
+  it('a delete during ingestion leaves no chunks behind', async () => {
+    emb.delayMs = 300;
+    try {
+      const id = await create(owner, 'Short lived', '# Short\n\nDeleted while indexing.');
+      await eventually(async () => (await docOf(owner, id)).index?.state === 'processing', 10_000);
+      const del = await request(inst.app)
+        .delete(`${kb(owner.workspaceId)}/documents/${id}`)
+        .set(bearer(owner.accessToken));
+      expect(del.status).toBe(204);
+      emb.delayMs = 0;
+      await inst.api.kb.runner.idle();
+      const left = await inWs(() =>
+        inst.api.kb.repo.m.chunks.countDocuments({ workspaceId: ws, documentId: id }),
+      );
+      expect(left).toBe(0);
+    } finally {
+      emb.delayMs = 0;
+    }
+  });
+});
+
+describe('model mismatch and re-embedding', () => {
+  it('chunks of another model are excluded from vector search, reported stale and re-embedded on backfill', async () => {
+    await inst.api.kb.runner.idle();
+    const docs = (
+      await request(inst.app)
+        .get(`${kb(owner.workspaceId)}/documents`)
+        .set(bearer(owner.accessToken))
+    ).body.documents;
+    const target = docs.find((d: any) => d.index.state === 'ready');
+    // Simulate vectors left over from an older model.
+    await inWs(() =>
+      inst.api.kb.repo.m.chunks.updateMany(
+        { workspaceId: ws, documentId: target.id },
+        { $set: { embeddingModel: 'old/model:v0' } },
+      ),
+    );
+    await inWs(() => inst.api.kb.repo.bumpGeneration(ws));
+    const status = await request(inst.app)
+      .get(`${kb(owner.workspaceId)}/status`)
+      .set(bearer(owner.accessToken));
+    expect(status.body.chunks.stale).toBeGreaterThan(0);
+    const m = await inWs(() => inst.api.kb.search.matrix(ws));
+    expect(m.rowDoc).not.toContain(target.id);
+    // Backfill treats the document as stale (model id differs) only once its index says so.
+    await inWs(() =>
+      inst.api.kb.repo.setDocumentFields(ws, target.id, { 'index.embeddingModel': 'old/model:v0' }),
+    );
+    const before = emb.texts;
+    const re = await request(inst.app)
+      .post(`${kb(owner.workspaceId)}/reindex`)
+      .set(bearer(owner.accessToken))
+      .send({ scope: 'stale' });
+    expect(re.body.queued).toBeGreaterThanOrEqual(1);
+    await eventually(
+      async () => (await docOf(owner, target.id)).index.embeddingModel === emb.model,
+      20_000,
+    );
+    await inst.api.kb.runner.idle();
+    expect(emb.texts).toBeGreaterThan(before); // vectors of the old model are never reused
+    const after = await request(inst.app)
+      .get(`${kb(owner.workspaceId)}/status`)
+      .set(bearer(owner.accessToken));
+    expect(after.body.chunks.stale).toBe(0);
+  });
+});
+
+describe('chunk budget (ADR-0011 ingestion block)', () => {
+  it('blocks ingestion above the workspace limit with a clear error, then refuses new documents', async () => {
+    const t = await createUser(inst);
+    const big = Array.from(
+      { length: MAX_CHUNKS + 2 },
+      (_, i) => `## Section ${String(i)}\n\nParagraph number ${String(i)} of the large document.`,
+    ).join('\n\n');
+    const small = await create(t, 'Small', '# Small\n\nFits in the budget.');
+    await waitState(t, small, ['ready']);
+    const id = await create(t, 'Too big', `# Big\n\n${big}`);
+    const failed = await waitState(t, id, ['failed']);
+    expect(failed.index.error).toMatch(/Knowledge base limit reached: 6 chunks per workspace/);
+    expect(failed.index.attempts).toBe(1); // permanent: not retried
+    // Fill the budget exactly, then creation is refused up front.
+    const fill = Array.from(
+      { length: MAX_CHUNKS - 1 },
+      (_, i) => `## Part ${String(i)}\n\nFiller ${String(i)}.`,
+    ).join('\n\n');
+    const filler = await create(t, 'Filler', `# Filler\n\n${fill}`);
+    await waitState(t, filler, ['ready']);
+    const res = await request(inst.app)
+      .post(`${kb(t.workspaceId)}/documents`)
+      .set(bearer(t.accessToken))
+      .send({ title: 'One more', body: 'x' });
+    expect(res.status).toBe(409);
+    expect(res.body.error.reason).toBe('KB_LIMIT_REACHED');
+  });
+});
+
+describe('retrieveForTicket (Phase 5 entry point)', () => {
+  let t: TestUser;
+  let tws: WorkspaceId;
+  let publicId = '';
+
+  beforeAll(async () => {
+    t = await createUser(inst); // fresh workspace: the owner's is at the small chunk budget
+    tws = toWorkspaceId(t.workspaceId);
+    const res = await request(inst.app)
+      .post(`${kb(t.workspaceId)}/documents`)
+      .set(bearer(t.accessToken))
+      .send({
+        title: 'Reset FAQ',
+        body: '# Reset FAQ\n\nCustomers reset a password from the sign-in page.',
+        status: 'published',
+        visibility: 'public',
+      });
+    publicId = res.body.document.id as string;
+    await waitState(t, publicId, ['ready']);
+  });
+
+  it('embeds only PII-minimised ticket text and returns published passages', async () => {
+    const id = await create(
+      t,
+      'Password reset',
+      '# Password reset\n\nUse the Forgot password link on the sign-in page to reset your password.',
+    );
+    await waitState(t, id, ['ready']);
+    emb.received = [];
+    const out = await inst.api.kb.search.retrieveForTicket(
+      tws,
+      {
+        subject: 'Cannot reset password',
+        text: 'Hi, I am jane.doe@example.com, phone +44 20 7946 0958, card 4111 1111 1111 1111. How do I reset my password?\n\nOn Mon, Bob wrote:\n> old quoted text with bob@example.com',
+      },
+      { minScore: 0 },
+    );
+    expect(out.citations.map((c) => c.documentId)).toContain(id);
+    const sent = emb.received.join('\n');
+    expect(sent).toContain('[EMAIL_1]');
+    expect(sent).toContain('[PHONE_1]');
+    expect(sent).toContain('[CARD_1]');
+    expect(sent).not.toMatch(/jane\.doe|7946|4111|bob@example|quoted/);
+    expect(out.query).not.toContain('jane.doe');
+  });
+
+  it('customer audience only sees public documents', async () => {
+    const out = await inst.api.kb.search.retrieveForTicket(
+      tws,
+      { text: 'reset my password' },
+      { audience: 'customer', minScore: 0 },
+    );
+    expect(out.citations.map((c) => c.documentId)).toEqual([publicId]);
+  });
+});
+
+describe('job fairness (noisy neighbour, ADR-0009)', () => {
+  it("one tenant's thousands of bulk jobs do not delay another tenant's work", async () => {
+    // Only this test's runner may claim (the instance runner has no handler for test jobs).
+    await inst.api.kb.runner.stop();
+    const fairQueue = new JobQueue(stores.mongo.connection, { workspaceCap: 2 });
+    const runner = new JobRunner(fairQueue, silentLogger, {
+      concurrency: 3,
+      interactiveReserve: 1,
+      pollMs: 20,
+    });
+    const started = new Map<string, number>();
+    let bulkDoneA = 0;
+    runner.register('test.bulk', async (job) => {
+      started.set(String(job.payload['tag']), Date.now());
+      await new Promise((r) => setTimeout(r, 5));
+      if (job.workspaceId === noisy) bulkDoneA++;
+    });
+    runner.register('test.interactive', (job) => {
+      started.set(String(job.payload['tag']), Date.now());
+      return Promise.resolve();
+    });
+    const noisy = '01JDZ0000000000000000NZSYA';
+    const quiet = '01JDZ0000000000000000QVTET';
+    const now = new Date();
+    const base = {
+      status: 'queued',
+      runAt: now,
+      attempts: 0,
+      maxAttempts: 3,
+      lockedBy: null,
+      leaseToken: null,
+      lockedUntil: null,
+      lastError: null,
+      idempotencyKey: null,
+      requestId: null,
+      createdAt: now,
+      updatedAt: now,
+      finishedAt: null,
+    };
+    await runAsSystem('test', () =>
+      fairQueue.model.insertMany(
+        Array.from({ length: 2_000 }, (_, i) => ({
+          ...base,
+          type: 'test.bulk',
+          priorityClass: 'bulk',
+          workspaceId: noisy,
+          payload: { tag: `a${String(i)}` },
+        })),
+      ),
+    );
+    runner.start();
+    await eventually(() => Promise.resolve(bulkDoneA >= 20), 10_000);
+    const enqueuedAt = Date.now();
+    await runAsSystem('test', () =>
+      fairQueue.model.insertMany([
+        {
+          ...base,
+          runAt: new Date(),
+          type: 'test.interactive',
+          priorityClass: 'interactive',
+          workspaceId: quiet,
+          payload: { tag: 'b-interactive' },
+        },
+        {
+          ...base,
+          runAt: new Date(),
+          type: 'test.bulk',
+          priorityClass: 'bulk',
+          workspaceId: quiet,
+          payload: { tag: 'b-bulk' },
+        },
+      ]),
+    );
+    await eventually(
+      () => Promise.resolve(started.has('b-interactive') && started.has('b-bulk')),
+      10_000,
+    );
+    await runner.stop();
+    const interactiveDelay = (started.get('b-interactive') ?? 0) - enqueuedAt;
+    const bulkDelay = (started.get('b-bulk') ?? 0) - enqueuedAt;
+    expect(interactiveDelay).toBeLessThan(1_000);
+    expect(bulkDelay).toBeLessThan(2_000);
+    // B's bulk job ran long before A's backlog drained (round-robin across workspaces).
+    expect(bulkDoneA).toBeLessThan(1_000);
+    await runAsSystem('test', () => fairQueue.model.deleteMany({ type: /^test\./ }));
+  }, 60_000);
+});

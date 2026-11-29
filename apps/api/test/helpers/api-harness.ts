@@ -9,6 +9,7 @@ import type { Response } from 'supertest';
 import { composeApi, type ComposedApi } from '../../src/compose.js';
 import { createApp } from '../../src/http/app.js';
 import type { AuthLimits } from '../../src/http/middleware/auth-limits.js';
+import type { KbComposeOptions } from '../../src/modules/kb/compose.js';
 import type { MailLimits } from '../../src/infra/mail/guarded-mailer.js';
 import type { QuotaStore } from '../../src/infra/quota/quota-store.js';
 import type { InviteLimits } from '../../src/modules/workspaces/invites.service.js';
@@ -125,6 +126,8 @@ export function startInstance(
     quotas?: QuotaStore;
     accessTokenSecret?: string;
     csrfSecret?: string;
+    /** Knowledge base wiring (embeddings provider, queue/runner options). */
+    kb?: KbComposeOptions;
   } = {},
 ): Instance {
   const outbox = join(s.outboxDir, `outbox-${String(++instanceCounter)}.jsonl`);
@@ -147,6 +150,7 @@ export function startInstance(
     mailer: opts.mailer ?? new OutboxMailer(outbox, 'Resolve <test@localhost>', silentLogger),
     passwords: opts.passwords ?? new PasswordHasher(FAST_ARGON2),
     authLimits: { ...RELAXED_LIMITS, ...opts.limits },
+    ...(opts.kb ? { kb: opts.kb } : {}),
     ...(opts.quotas ? { quotas: opts.quotas } : {}),
     // Production per-recipient caps; a large global budget so suites never share it by accident.
     mailLimits: { dailyBudget: 1_000_000, priorityReserve: 100, ...opts.mailLimits },
