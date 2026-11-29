@@ -35,6 +35,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: '${{ env.NODE_VERSION }}', cache: npm }
       - run: npm ci
+      - run: npm run build:shared
       - run: npm run format:check
       - run: npm run lint
       - run: npm run typecheck
@@ -94,6 +95,7 @@ jobs:
           path: ~/.cache/mongodb-binaries
           key: mongodb-binaries-${{ runner.os }}-${{ env.MONGOMS_VERSION }}
       - run: npm ci
+      - run: npm run build:shared
       - name: Grant the app user the main schema too (migrations smoke)
         run: >-
           mysql -h 127.0.0.1 -uroot -pci-root-password -e
