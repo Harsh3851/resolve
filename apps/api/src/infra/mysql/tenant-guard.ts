@@ -67,9 +67,37 @@ function walk(node: unknown, visit: (n: Node) => void): void {
     walk(node['column'], visit);
     return;
   }
+  // Kysely encodes an ORDER BY direction as RawNode('asc' | 'desc'). Only that exact,
+  // parameter-free keyword is accepted in the direction slot (structural allowlist keyed on
+  // the parent node); the ordered expression and collation are still walked (review M7).
+  if (node.kind === 'OrderByItemNode') {
+    const dir = node['direction'];
+    if (dir !== undefined && !isSafeDirection(dir)) {
+      throw new TenantScopeError('order direction must be asc or desc');
+    }
+    walk(node['orderBy'], visit);
+    walk(node['collation'], visit);
+    return; // `nulls` is a plain 'first' | 'last' string in Kysely 0.28, not a node
+  }
   for (const value of Object.values(node)) {
     if (Array.isArray(value) || isNode(value)) walk(value, visit);
   }
+}
+
+const ORDER_DIRECTION = /^(asc|desc)$/i;
+
+/** A parameterless RawNode holding exactly `asc` or `desc` (what orderBy(ref, dir) builds). */
+function isSafeDirection(node: unknown): boolean {
+  if (!isNode(node) || node.kind !== 'RawNode') return false;
+  const fragments = node['sqlFragments'];
+  const params = node['parameters'];
+  return (
+    Array.isArray(fragments) &&
+    fragments.length === 1 &&
+    ORDER_DIRECTION.test(String(fragments[0]).trim()) &&
+    Array.isArray(params) &&
+    params.length === 0
+  );
 }
 
 interface TableRef {
