@@ -1,87 +1,81 @@
 import { ChangeDetectionStrategy, Component } from '@angular/core';
+import { BadgeComponent } from '../../ui/badge/badge.component';
+import { type DataTableColumn, DataTableComponent } from '../../ui/data-table/data-table.component';
+import { IconComponent } from '../../ui/icon/icon.component';
+import { type IconName } from '../../ui/icon/icons';
 import { PageHeaderComponent } from '../../ui/page-header/page-header.component';
-import { type Capability, FeaturePreviewComponent } from '../placeholder/feature-preview.component';
 
+interface KbDocument {
+  readonly id: string;
+  readonly title: string;
+}
+
+/**
+ * Knowledge before the knowledge base is connected: the supported source formats (from
+ * docs/ARCHITECTURE.md section 10) and the real, empty document table.
+ */
 @Component({
   selector: 'rs-knowledge-page',
-  imports: [PageHeaderComponent, FeaturePreviewComponent],
+  imports: [BadgeComponent, DataTableComponent, IconComponent, PageHeaderComponent],
   template: `
-    <div class="rs-page">
+    <div class="rs-page rs-page--wide">
       <rs-page-header
         heading="Knowledge"
         description="The articles and documents AI drafts are grounded in. If it is not here, Resolve will not claim it."
-      />
-      <rs-feature-preview
-        heading="Your knowledge base will live here"
-        description="Import help-centre articles and internal docs. Resolve splits them into passages, indexes them inside your workspace, and cites them in every draft."
-        [capabilities]="capabilities"
       >
-        <div rsBlueprint class="bp bp-fade kb-bp">
-          <div class="bp-row bp-row--spread">
-            <span class="bp-bar bp-bar--strong" style="width: 8rem"></span>
-            <span class="bp-pill"></span>
-          </div>
-          <div class="cols head">
-            @for (col of columns; track col) {
-              <span class="bp-label">{{ col }}</span>
+        <rs-badge rsPageActions [dot]="true">Not connected yet</rs-badge>
+      </rs-page-header>
+
+      <div class="layout">
+        <aside class="sources" aria-labelledby="sources-title">
+          <h2 id="sources-title">Sources you can add</h2>
+          <ul role="list">
+            @for (s of sources; track s.label) {
+              <li>
+                <span class="src-icon" aria-hidden="true"><rs-icon [name]="s.icon" /></span>
+                <span class="src-text">
+                  <span class="src-label">{{ s.label }}</span>
+                  <span class="src-desc">{{ s.text }}</span>
+                </span>
+              </li>
             }
-          </div>
-          @for (row of rows; track $index) {
-            <div class="bp-panel cols">
-              <span class="bp-row">
-                <span class="doc" aria-hidden="true"></span>
-                <span class="bp-bar bp-bar--strong" [style.width.%]="row"></span>
-              </span>
-              <span class="bp-pill"></span>
-              <span class="bp-bar" style="width: 2rem"></span>
-              <span class="bp-pill"></span>
-            </div>
-          }
-        </div>
-      </rs-feature-preview>
+          </ul>
+          <p class="note">
+            <rs-icon name="link" [size]="14" />
+            Drafts cite the exact passages they use; with no good match they ask for a human answer.
+          </p>
+        </aside>
+
+        <rs-data-table
+          caption="Documents"
+          [captionVisible]="true"
+          [columns]="columns"
+          [rows]="documents"
+          [rowKey]="rowKey"
+          emptyIcon="book-open"
+          emptyTitle="No documents yet"
+          emptyDescription="Imported documents are split into passages and indexed inside your workspace only."
+        />
+      </div>
     </div>
   `,
-  styles: `
-    .kb-bp {
-      min-height: 22rem;
-    }
-    .cols {
-      display: grid;
-      grid-template-columns: minmax(0, 2.5fr) 4rem 3rem 4rem;
-      align-items: center;
-      gap: var(--rs-space-4);
-    }
-    .head {
-      padding-inline: var(--rs-space-3);
-    }
-    .doc {
-      width: 1.125rem;
-      height: 1.375rem;
-      flex-shrink: 0;
-      border: 1px solid var(--rs-border-strong);
-      border-radius: 3px;
-    }
-  `,
+  styleUrl: './knowledge.page.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class KnowledgePageComponent {
-  protected readonly columns = ['Document', 'Source', 'Passages', 'Status'];
-  protected readonly rows = [72, 58, 80, 46, 64];
-  protected readonly capabilities: readonly Capability[] = [
-    {
-      icon: 'file-text',
-      title: 'Bring your sources',
-      text: 'Markdown, HTML, plain text or a public URL, up to 2 MB per document.',
-    },
-    {
-      icon: 'link',
-      title: 'Cited, not invented',
-      text: 'Drafts must cite retrieved passages; with no good match, they ask for a human answer.',
-    },
-    {
-      icon: 'refresh-cw',
-      title: 'Stays current',
-      text: 'Re-importing a changed document re-indexes it; unchanged content is skipped.',
-    },
+  protected readonly documents: readonly KbDocument[] = [];
+  protected readonly rowKey = (d: KbDocument): string => d.id;
+  protected readonly columns: readonly DataTableColumn<KbDocument>[] = [
+    { key: 'title', header: 'Document', value: (d) => d.title },
+    { key: 'source', header: 'Source', hideOnMobile: true },
+    { key: 'passages', header: 'Passages', align: 'end', hideOnMobile: true },
+    { key: 'status', header: 'Status' },
+    { key: 'updated', header: 'Updated', hideOnMobile: true },
+  ];
+  protected readonly sources: readonly { icon: IconName; label: string; text: string }[] = [
+    { icon: 'file-text', label: 'Markdown', text: 'Help-centre exports and docs-as-code' },
+    { icon: 'layers', label: 'HTML', text: 'Sanitised to text, headings kept' },
+    { icon: 'pencil', label: 'Plain text', text: 'Policies, macros, internal notes' },
+    { icon: 'link', label: 'Public URL', text: 'Fetched once and re-imported on change' },
   ];
 }

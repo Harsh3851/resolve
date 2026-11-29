@@ -1,0 +1,73 @@
+<div class="inbox">
+  <header class="bar">
+    <div class="title">
+      <h1>Inbox</h1>
+      <rs-badge [dot]="true">Not connected yet</rs-badge>
+    </div>
+    <p class="lede">Email and chat conversations in one live queue.</p>
+  </header>
+
+  <div class="split">
+    <section class="list" aria-label="Conversation list (layout preview)">
+      <div class="list-head" aria-hidden="true">
+        @for (view of views; track view; let first = $first) {
+          <span class="view" [class.current]="first">{{ view }}</span>
+        }
+      </div>
+      <div class="rows" aria-hidden="true">
+        @for (row of rows; track $index; let first = $first) {
+          <div class="row" [class.selected]="first">
+            <span class="bp-dot"></span>
+            <span class="lines">
+              <span class="line-top">
+                <span class="bp-bar bp-bar--strong" [style.width.%]="row[0]"></span>
+                <span class="bp-bar time"></span>
+              </span>
+              <span class="bp-bar" [style.width.%]="row[1]"></span>
+              <span class="pills"
+                ><span class="bp-pill"></span><span class="bp-pill short"></span
+              ></span>
+            </span>
+          </div>
+        }
+      </div>
+      <p class="list-foot"><rs-icon name="layers" [size]="14" /> Layout preview, no data</p>
+    </section>
+
+    <section class="detail" aria-labelledby="inbox-setup">
+      <div class="detail-inner">
+        <div class="glyph" aria-hidden="true"><rs-icon name="inbox" [size]="22" /></div>
+        <h2 id="inbox-setup">Conversations will stream in here</h2>
+        <p class="detail-text">
+          Each ticket arrives triaged with a category, priority, sentiment and summary, next to an
+          AI-drafted reply you approve before anything is sent.
+        </p>
+        <ol class="steps">
+          @for (step of steps; track step.title; let i = $index) {
+            <li class="step">
+              <span class="step-num" aria-hidden="true">{{ i + 1 }}</span>
+              <span class="step-text">
+                <span class="step-title">{{ step.title }}</span>
+                <span class="step-desc">{{ step.text }}</span>
+              </span>
+              <a
+                rsButton
+                size="sm"
+                variant="secondary"
+                [routerLink]="step.link"
+                [queryParams]="step.query ?? null"
+              >
+                {{ step.action }}
+              </a>
+            </li>
+          }
+        </ol>
+        <ul class="caps" role="list" aria-label="What the inbox will do">
+          @for (cap of capabilities; track cap.label) {
+            <li><rs-icon [name]="cap.icon" [size]="14" />{{ cap.label }}</li>
+          }
+        </ul>
+      </div>
+    </section>
+  </div>
+</div>
