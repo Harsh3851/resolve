@@ -222,3 +222,66 @@ Coordination note: at the Phase 1 review's request, the CSP no longer allows the
 switching `inlineCritical` off in `angular.json`; until that lands, production builds keep the
 inline `onload` handler and the stylesheet stays `media=print` under the CSP. The nginx
 header E2E now also asserts that no `[onload]` attribute is present.
+
+## Final check (29-11-2026)
+
+Scope: commits `7ac5dcf..b05f363`, checked on a clean `git archive b05f363` with a fresh `npm ci`. The working tree's uncommitted Phase 2 and UI work was not used.
+
+Run results:
+
+- **format:check, typecheck, build:** green.
+- **Tests:** shared 20, web 48, api 119 of 120. The one failure is environmental (F4).
+- **Lint:** fails on a fresh checkout and passes only after `build:shared` (F2).
+
+I also probed the following directly:
+
+- The N3 fix, in Mongoose.
+- The `resolveThenEnterTenant` helper, in Mongoose.
+- The built SPA, in Chromium, under the `_headers` CSP.
+
+**Verified fixed**
+
+- **N1, proxy security:** the Pages Function proxy is sound:
+  - It forwards to a fixed upstream origin, so there is no SSRF or host control.
+  - Client-sent `x-forwarded-*`, `x-resolve-*`, `cf-*`, `forwarded` and `x-real-ip` are stripped. The client IP comes only from `CF-Connecting-IP`.
+  - The shared secret is never forwarded from the client. The API gate compares it in constant time (on SHA-256 digests) and rejects direct traffic to Render.
+  - `redirect: 'manual'`.
+  - The body cap is checked both on Content-Length and while streaming.
+  - The timeout only covers the wait for headers, so SSE bodies stream without being cut.
+  - Multiple `Set-Cookie` headers are preserved.
+  - `_headers` is generated from the nginx snippet and kept in sync by lint.
+- **N2:** a CTE named like a registered table is rejected, with a test.
+- **N3:** a hydrated foreign `_id` + `save()` now fails with `DocumentNotFoundError` (verified). Own-document `deleteOne()` and `updateOne()` work.
+- **N6:** production accepts only `verify-identity`, or `disabled` with an explicit opt-out. mysql2 honours `verifyIdentity` together with `servername`.
+- **N5, N7, N8, N9:** fixed. The `M4` row is now in PROGRESS, and `$vectorSearch` / `$search` with a workspace filter are accepted as a first stage.
+
+**Findings**
+
+| ID  | Severity | Area                  | File:line                                                                                      | Issue                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Concrete fix                                                                                                                                                                                                                                                                    |
+| --- | -------- | --------------------- | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F1  | high     | Web / CSP regression  | apps/web/angular.json:40-58; apps/web/public/_headers; deploy/nginx/security-headers.conf      | The CSP hash for the critical-CSS `onload` handler was removed. Commit `202669c` says inlining "is turned off by the UI team", but the production configuration has no `inlineCritical: false`: the build still emits `<link ... media="print" onload="this.media='all'">`. In Chromium under the shipped CSP this produced a `script-src-attr` violation and the global stylesheet stayed `media=print`, so production renders without global styles and theme tokens. The existing M6 E2E check would catch this, but it only runs in CI, which has never run. | Set `"optimization": { "scripts": true, "styles": { "minify": true, "inlineCritical": false }, "fonts": true }` in the production configuration. Run `security-headers.spec.ts` against a locally served build in the normal E2E job, not only under `E2E_EXTERNAL`.            |
+| F2  | medium   | CI                    | package.json (`lint`); .github/workflows/ci.yml (static job)                                   | The static job runs `npm run lint` right after `npm ci`, before `@resolve/shared` is built. Type-aware ESLint cannot resolve the package, giving 133 errors on a clean checkout (verified). Lint is green locally only because `dist/` already exists, so the first CI run will be red.                                                                                                                                                                                                                                                                          | Change the script to `"lint": "npm run build:shared && eslint . --max-warnings=0 && node scripts/check-headers.mjs"`, or build shared before lint in CI.                                                                                                                        |
+| F3  | medium   | Tenancy (N4 residual) | apps/api/src/infra/tenancy/system-lookup.ts:9-25; eslint.config.mjs                            | `resolveThenEnterTenant(reason, lookup, fn)` can be imported anywhere and runs an **arbitrary** `lookup` callback in system scope. That routes around the `runAsSystem` lint restriction: a lookup doing `T.find({})` read every tenant's documents (verified). The audit `caller` is always `system-lookup.js:9`, never the real call site, so the trail cannot attribute the call.                                                                                                                                                                             | Make the lookup declarative (for example `{ table: 'api_keys', column: 'key_hash', value }`, executed internally and returning only `workspace_id`), or lint-restrict the helper as well. Record the caller one frame higher. Add a test that a lookup cannot read tenant data. |
+| F4  | low      | Test isolation        | apps/api/test/integration/mysql.test.ts ("applies the application migration registry cleanly") | Fails locally because the shared `resolve_test` already records Phase 2 migrations from another branch ("previously executed migration ... is missing"). Integration tests depend on mutable state that is shared across branches and worktrees. Not a defect of `b05f363`.                                                                                                                                                                                                                                                                                      | Use a per-run schema (`resolve_test_<runId>`, created and dropped by the suite), or migrator table names unique to the run.                                                                                                                                                     |
+| F5  | low      | Proxy operations      | apps/web/functions/_lib/proxy.ts:96-118, 163-174                                               | On the free plan, Pages Functions invocations count against the daily Workers request quota, so a flood on `/api/*` exhausts it and takes the API path down. There is a single proxy secret with no rotation overlap. Upstream 3xx `Location` headers pass through unchanged and reveal the Render origin.                                                                                                                                                                                                                                                       | Add a Cloudflare rate-limiting rule on `/api/*`. Let the gate accept a current and a next secret. Rewrite or strip upstream `Location` values that point at `API_ORIGIN`.                                                                                                       |
+
+**Final verdict: APPROVED WITH CONDITIONS.** The tenancy (N2, N3), TLS (N6) and proxy work holds up under independent probing. Phase 0 is accepted once these **blocking** conditions are met:
+
+1. F1 fixed and verified by the CSP/stylesheet E2E check.
+2. F2 fixed.
+3. The first green CI run, including `compose-smoke` (M17).
+
+F3 must be fixed before Phase 2 merges any code that calls `resolveThenEnterTenant`. F4 and F5 may be tracked in PROGRESS with an owner phase. New in this round: 0 critical, 1 high, 2 medium, 2 low.
+
+**F3 resolution (Backend identity, Phase 2, 29-11-2026).** `resolveThenEnterTenant(db, lookup, fn)`
+now takes a declarative lookup `{ by: 'apiKeyHash' | 'inviteTokenHash' | 'workspaceSlug', value,
+reason }`; the helper runs the matching single-column select itself in system scope and returns
+only the workspace id, then calls `fn(workspaceId)` inside that workspace's TENANT scope, where
+both guards apply (no caller code runs in system scope any more). Imports are lint-restricted to
+`src/infra/**` and `*system-repository.ts` like `runAsSystem`. The audit entry records the
+reason and the real caller (`runAsSystem` gained an internal `caller` option; `callSite(framesUp)`
+is exported for infra helpers). Tests: `test/unit/system-scope.test.ts` (audited caller is the
+test file, wrong value types and empty reasons rejected), `test/unit/lint-guards.test.ts`
+(import allow-list), `test/integration/system-lookup.test.ts` (a callback reading without the
+scope or reading another tenant throws `TenantScopeError`; unknown values and soft-deleted slugs
+resolve to undefined). F4 resolves with the committed identity migrations.
