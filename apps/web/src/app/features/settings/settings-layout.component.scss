@@ -93,6 +93,15 @@
     margin-inline: calc(var(--rs-gutter) * -1);
     padding: 0 var(--rs-gutter) var(--rs-space-1);
     scrollbar-width: none;
+    scroll-snap-type: x proximity;
+    // Edge fade hints that the section list scrolls sideways.
+    mask-image: linear-gradient(
+      90deg,
+      transparent 0,
+      #000 var(--rs-gutter),
+      #000 calc(100% - 2.5rem),
+      transparent
+    );
   }
 
   .group {
@@ -101,5 +110,6 @@
 
   .item {
     flex-shrink: 0;
+    scroll-snap-align: start;
   }
 }

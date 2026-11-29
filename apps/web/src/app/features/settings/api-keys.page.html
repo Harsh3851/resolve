@@ -7,7 +7,7 @@
   <section class="section secret-panel" aria-labelledby="secret-title" data-testid="api-key-secret">
     <div class="section-head">
       <div>
-        <h2 id="secret-title">Copy the secret for "{{ key.name }}" now</h2>
+        <h2 id="secret-title" tabindex="-1">Copy the secret for "{{ key.name }}" now</h2>
         <p>
           This is the only time it is shown. Store it in your secret manager; Resolve keeps only a
           hash.
@@ -27,6 +27,11 @@
           copied() ? 'Secret copied to the clipboard' : ''
         }}</span>
       </div>
+      @if (copyFailed()) {
+        <p class="copy-failed" role="alert" data-testid="copy-failed">
+          Copying did not work in this browser. Select the secret above and copy it by hand.
+        </p>
+      }
     </div>
   </section>
 }

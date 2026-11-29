@@ -11,6 +11,7 @@ import { EmptyStateComponent } from '../../ui/empty-state/empty-state.component'
 import { ErrorStateComponent } from '../../ui/error-state/error-state.component';
 import { PageHeaderComponent } from '../../ui/page-header/page-header.component';
 import { SkeletonComponent } from '../../ui/skeleton/skeleton.component';
+import { ToastService } from '../../ui/toast/toast.service';
 
 const PAGE_SIZE = 50;
 
@@ -43,6 +44,7 @@ function actionTone(action: AuditAction): BadgeTone {
 export class AuditLogPageComponent implements OnInit {
   private readonly auth = inject(AuthService);
   private readonly api = inject(WorkspaceApi);
+  private readonly toast = inject(ToastService);
 
   protected readonly actions = AUDIT_ACTIONS;
   protected readonly actionLabel = actionLabel;
@@ -94,10 +96,14 @@ export class AuditLogPageComponent implements OnInit {
     if (before) await this.fetch(before);
   }
 
+  /** Only the newest request may apply its result (quick filter changes). */
+  private fetchSeq = 0;
+
   private async fetch(before: string | undefined): Promise<void> {
     const id = this.auth.activeWorkspace()?.id;
     if (!id) return;
-    this.loadError.set(null);
+    const seq = ++this.fetchSeq;
+    if (!before) this.loadError.set(null);
     this.loadingMore.set(before !== undefined);
     try {
       const action = this.filter();
@@ -108,12 +114,17 @@ export class AuditLogPageComponent implements OnInit {
           ...(action ? { action } : {}),
         }),
       );
+      if (seq !== this.fetchSeq) return;
       this.entries.update((list) => [...(before ? (list ?? []) : []), ...page.entries]);
       this.nextBefore.set(page.nextBefore);
     } catch (err: unknown) {
-      this.loadError.set(toAppError(err));
+      if (seq !== this.fetchSeq) return;
+      const error = toAppError(err);
+      // A failed "load older" keeps what is already shown.
+      if (before) this.toast.error('Could not load older entries', { description: error.message });
+      else this.loadError.set(error);
     } finally {
-      this.loadingMore.set(false);
+      if (seq === this.fetchSeq) this.loadingMore.set(false);
     }
   }
 

@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, signal } from '@angular/core';
 import { NonNullableFormBuilder, ReactiveFormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { AuthService } from '../../core/identity/auth.service';
@@ -23,6 +23,10 @@ const NOTICES: Record<string, { tone: 'info' | 'success' | 'warning'; text: stri
     tone: 'success',
     text: 'Password updated. Every session was signed out, so sign in with the new password.',
   },
+  'logout-pending': {
+    tone: 'warning',
+    text: 'You are signed out here, but Resolve could not be reached to end the session on the server. It is ended automatically the next time this device connects.',
+  },
 };
 
 @Component({
@@ -34,9 +38,22 @@ const NOTICES: Record<string, { tone: 'info' | 'success' | 'warning'; text: stri
       <p class="sub">Welcome back. Sign in to your workspace.</p>
     </div>
     @if (notice(); as n) {
-      <rs-callout class="notice" [tone]="n.tone" data-testid="login-notice">{{
-        n.text
-      }}</rs-callout>
+      <rs-callout class="notice" [tone]="n.tone" [live]="true" data-testid="login-notice">
+        {{ n.text }}
+        @if (reason() === 'logout-pending') {
+          <button
+            rsCalloutActions
+            type="button"
+            rsButton
+            size="sm"
+            variant="secondary"
+            [loading]="retrying()"
+            (click)="retryLogout()"
+          >
+            Retry now
+          </button>
+        }
+      </rs-callout>
     }
     <form [formGroup]="form" (ngSubmit)="submit()" novalidate>
       <rs-text-field
@@ -90,6 +107,18 @@ export class LoginPageComponent extends AuthFormBase {
     email: ['', [required, email]],
     password: ['', [required]],
   });
+
+  protected readonly retrying = signal(false);
+
+  /** Retries the server sign-out that failed (the refresh cookie may still be valid). */
+  protected async retryLogout(): Promise<void> {
+    this.retrying.set(true);
+    const ended = await this.auth.serverLogout();
+    this.retrying.set(false);
+    if (ended) {
+      await this.router.navigate([], { queryParams: { reason: 'signed-out' }, replaceUrl: true });
+    }
+  }
 
   protected submit(): Promise<void> {
     return this.attemptSubmit(this.form, async () => {

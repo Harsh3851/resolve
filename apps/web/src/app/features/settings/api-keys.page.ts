@@ -1,4 +1,14 @@
-import { ChangeDetectionStrategy, Component, OnInit, inject, signal } from '@angular/core';
+import { LiveAnnouncer } from '@angular/cdk/a11y';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  ElementRef,
+  Injector,
+  type OnInit,
+  afterNextRender,
+  inject,
+  signal,
+} from '@angular/core';
 import { Clipboard } from '@angular/cdk/clipboard';
 import { NonNullableFormBuilder, ReactiveFormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
@@ -72,6 +82,10 @@ export class ApiKeysPageComponent implements OnInit {
   protected readonly scopeError = signal(false);
   protected readonly created = signal<{ name: string; secret: string } | null>(null);
   protected readonly copied = signal(false);
+  protected readonly copyFailed = signal(false);
+  private readonly announcer = inject(LiveAnnouncer);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly injector = inject(Injector);
   protected readonly revoking = signal<string | null>(null);
   protected readonly nextBefore = signal<string | null>(null);
   protected readonly loadingMore = signal(false);
@@ -82,6 +96,9 @@ export class ApiKeysPageComponent implements OnInit {
     name: ['', [required, maxLength(100)]],
   });
 
+  /** Only the newest load may apply its result (no stale responses after quick changes). */
+  private loadSeq = 0;
+
   ngOnInit(): void {
     void this.load();
   }
@@ -90,13 +107,15 @@ export class ApiKeysPageComponent implements OnInit {
     const id = this.auth.activeWorkspace()?.id;
     if (!id) return;
     this.loadError.set(null);
+    const seq = ++this.loadSeq;
     try {
       // Newest first, as the API pages them; revoked keys show their state inline.
       const page = await firstValueFrom(this.api.apiKeys(id));
+      if (seq !== this.loadSeq) return;
       this.keys.set(page.apiKeys);
       this.nextBefore.set(page.nextBefore ?? null);
     } catch (err: unknown) {
-      this.loadError.set(toAppError(err));
+      if (seq === this.loadSeq) this.loadError.set(toAppError(err));
     }
   }
 
@@ -143,6 +162,18 @@ export class ApiKeysPageComponent implements OnInit {
       );
       this.created.set({ name: result.apiKey.name, secret: result.secret });
       this.copied.set(false);
+      this.copyFailed.set(false);
+      // The secret is shown once: take focus there and say so.
+      afterNextRender(
+        () => {
+          this.host.nativeElement.querySelector<HTMLElement>('#secret-title')?.focus();
+        },
+        { injector: this.injector },
+      );
+      void this.announcer.announce(
+        `Key ${result.apiKey.name} created. Copy the secret now; it is shown only once.`,
+        'assertive',
+      );
       this.keys.update((list) => [result.apiKey, ...(list ?? [])]);
       this.form.reset();
       this.selectedScopes.set(new Set(['workspace.read']));
@@ -155,7 +186,10 @@ export class ApiKeysPageComponent implements OnInit {
 
   protected copySecret(): void {
     const secret = this.created()?.secret;
-    if (secret) this.copied.set(this.clipboard.copy(secret));
+    if (!secret) return;
+    const ok = this.clipboard.copy(secret);
+    this.copied.set(ok);
+    this.copyFailed.set(!ok);
   }
 
   protected dismissSecret(): void {

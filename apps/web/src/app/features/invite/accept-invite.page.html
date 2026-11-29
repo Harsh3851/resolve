@@ -81,6 +81,23 @@
             Sign out and switch account
           </button>
         }
+      } @else if (auth.status() === 'authenticated') {
+        <!-- Creating the invitee's account would leave this person's session running. -->
+        <rs-callout class="notice" tone="warning" heading="You are signed in as someone else">
+          This invitation is for {{ invite.email }}, which has no account yet. Sign out first, then
+          create the account for that address.
+        </rs-callout>
+        <button
+          type="button"
+          rsButton
+          variant="secondary"
+          size="lg"
+          [block]="true"
+          data-testid="invite-sign-out-first"
+          (click)="switchAccount()"
+        >
+          Sign out and continue
+        </button>
       } @else {
         <form [formGroup]="form" (ngSubmit)="createAccount()" novalidate>
           <rs-text-field formControlName="displayName" label="Your name" autocomplete="name" />

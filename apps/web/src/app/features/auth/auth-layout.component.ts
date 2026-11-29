@@ -1,6 +1,15 @@
 import { LiveAnnouncer } from '@angular/cdk/a11y';
-import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
-import { RouterLink, RouterOutlet } from '@angular/router';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  ElementRef,
+  Injector,
+  afterNextRender,
+  inject,
+} from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { NavigationEnd, Router, RouterLink, RouterOutlet } from '@angular/router';
+import { filter } from 'rxjs';
 import { BrandMarkComponent } from '../../ui/brand/brand-mark.component';
 import { IconComponent } from '../../ui/icon/icon.component';
 
@@ -18,6 +27,33 @@ export class AuthLayoutComponent {
    * announcements (form results, banners) fill an existing region: reliable across readers.
    */
   private readonly liveRegion = inject(LiveAnnouncer);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly injector = inject(Injector);
+
+  constructor() {
+    // Moving between auth pages (sign in -> create account) focuses the new heading, as the shell does.
+    let previous: string | null = null;
+    inject(Router)
+      .events.pipe(
+        filter((e): e is NavigationEnd => e instanceof NavigationEnd),
+        takeUntilDestroyed(),
+      )
+      .subscribe((e) => {
+        const path = e.urlAfterRedirects.split(/[?#]/)[0] ?? '';
+        const changed = previous !== null && path !== previous;
+        previous = path;
+        if (!changed) return;
+        afterNextRender(
+          () => {
+            const h1 = this.host.nativeElement.querySelector<HTMLElement>('main h1');
+            if (!h1) return;
+            if (!h1.hasAttribute('tabindex')) h1.setAttribute('tabindex', '-1');
+            h1.focus({ preventScroll: true });
+          },
+          { injector: this.injector },
+        );
+      });
+  }
 
   protected readonly points = [
     {

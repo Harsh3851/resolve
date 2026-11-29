@@ -64,3 +64,13 @@
   color: var(--rs-text-muted);
   text-decoration: line-through;
 }
+
+.copy-failed {
+  margin-top: var(--rs-space-2);
+  color: var(--rs-danger-fg);
+  font: var(--rs-text-body-sm);
+}
+
+#secret-title {
+  outline: none;
+}

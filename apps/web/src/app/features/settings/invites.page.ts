@@ -92,6 +92,9 @@ export class InvitesPageComponent implements OnInit {
     role: ['agent', [required]],
   });
 
+  /** Only the newest load may apply its result (no stale responses after quick changes). */
+  private loadSeq = 0;
+
   ngOnInit(): void {
     this.form.controls.role.valueChanges.subscribe((role) => {
       this.roleHint.set(role in ROLE_DESCRIPTIONS ? ROLE_DESCRIPTIONS[role as Role] : '');
@@ -107,12 +110,14 @@ export class InvitesPageComponent implements OnInit {
     const id = this.auth.activeWorkspace()?.id;
     if (!id) return;
     this.loadError.set(null);
+    const seq = ++this.loadSeq;
     try {
       const page = await firstValueFrom(this.api.invites(id));
+      if (seq !== this.loadSeq) return;
       this.invites.set(page.invites);
       this.nextBefore.set(page.nextBefore ?? null);
     } catch (err: unknown) {
-      this.loadError.set(toAppError(err));
+      if (seq === this.loadSeq) this.loadError.set(toAppError(err));
     }
   }
 

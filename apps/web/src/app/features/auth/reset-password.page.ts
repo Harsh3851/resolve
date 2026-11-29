@@ -4,6 +4,7 @@ import { Router, RouterLink } from '@angular/router';
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '@resolve/shared';
 import { firstValueFrom } from 'rxjs';
 import { AuthApi } from '../../core/identity/auth-api';
+import { AuthService } from '../../core/identity/auth.service';
 import { ButtonDirective } from '../../ui/button/button.directive';
 import { CalloutComponent } from '../../ui/callout/callout.component';
 import { IconComponent } from '../../ui/icon/icon.component';
@@ -79,6 +80,7 @@ import { takeFragmentToken } from './fragment-token';
 export class ResetPasswordPageComponent extends AuthFormBase {
   private readonly api = inject(AuthApi);
   private readonly router = inject(Router);
+  private readonly auth = inject(AuthService);
   protected readonly token = takeFragmentToken();
   protected readonly passwordMin = PASSWORD_MIN_LENGTH;
   protected readonly done = signal(false);
@@ -105,6 +107,11 @@ export class ResetPasswordPageComponent extends AuthFormBase {
       await firstValueFrom(
         this.api.resetPassword({ token, password: this.form.getRawValue().password }),
       );
+      if (this.auth.status() === 'authenticated') {
+        // The reset revoked every session, including this tab's: end it here and in other tabs.
+        this.auth.endLocalSession('password-reset');
+        return;
+      }
       await this.router.navigate(['/auth/login'], { queryParams: { reason: 'password-reset' } });
     });
   }
