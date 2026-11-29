@@ -20,6 +20,9 @@ export interface AuditRecord {
   target?: { type: string; id: string };
   meta?: Record<string, unknown>;
   request?: RequestMeta;
+  /** Pre-assigned id and time (entries relayed from the Mongo outbox are idempotent by id). */
+  id?: string;
+  at?: Date;
 }
 
 export function actorOf(principal: Principal): AuditActor {
@@ -39,7 +42,7 @@ export class AuditService {
    */
   async record(entry: AuditRecord, executor: Kysely<Database> = this.db): Promise<void> {
     const row = {
-      id: ulid(),
+      id: entry.id ?? ulid(),
       workspace_id: entry.workspaceId ?? null,
       actor_type: entry.actor.type,
       actor_id: 'id' in entry.actor ? entry.actor.id : null,
@@ -50,7 +53,7 @@ export class AuditService {
       ip: entry.request?.ip ?? null,
       user_agent: entry.request?.userAgent?.slice(0, 255) ?? null,
       request_id: entry.request?.requestId ?? null,
-      created_at: new Date(),
+      created_at: entry.at ?? new Date(),
     };
     const scope = currentScope();
     if (row.workspace_id && scope?.kind === 'tenant' && scope.workspaceId === row.workspace_id) {

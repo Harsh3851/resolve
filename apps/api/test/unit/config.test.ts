@@ -251,7 +251,11 @@ describe('loadConfig', () => {
     expect(issuesOf({ ...base, MAIL_DAILY_BUDGET: '10', MAIL_PRIORITY_RESERVE: '10' })).toEqual([
       'MAIL_PRIORITY_RESERVE: must be smaller than MAIL_DAILY_BUDGET',
     ]);
-    expect(loadConfig(base).mailLimits).toEqual({ dailyBudget: 400, priorityReserve: 100 });
+    expect(loadConfig(base).mailLimits).toEqual({
+      dailyBudget: 400,
+      priorityReserve: 100,
+      perClass: { ticket_reply: { perRecipientHour: 20, perRecipientDay: 60 } },
+    });
   });
 
   it('accepts AUTH_RATE_LIMIT_SCALE only when NODE_ENV=test', () => {

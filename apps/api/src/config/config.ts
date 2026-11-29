@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { isIP } from 'node:net';
 import * as z from 'zod';
+import { parseEncryptionKeys, type EncryptionKey } from '../infra/security/encryption.js';
 import { parseKbConfig, type KbConfig } from './kb-config.js';
 
 const port = z.coerce.number().int().min(1).max(65535);
@@ -150,6 +151,44 @@ const envSchema = z
     MAIL_PRIORITY_RESERVE: nonNegativeInt.default(100),
     /** Test-only multiplier for the auth route limits (E2E suites); refused outside NODE_ENV=test. */
     AUTH_RATE_LIMIT_SCALE: z.coerce.number().positive().max(10_000).optional(),
+    /** Optional fallback SMTP relay (Brevo: smtp-relay.brevo.com:587), used when the primary fails. */
+    SMTP_FALLBACK_HOST: z.string().min(1).optional(),
+    SMTP_FALLBACK_PORT: port.default(587),
+    SMTP_FALLBACK_SECURE: bool.default(false),
+    SMTP_FALLBACK_USER: z.string().optional(),
+    SMTP_FALLBACK_PASSWORD: z.string().optional(),
+    /** Right-hand side of generated Message-IDs; defaults to the APP_BASE_URL host. */
+    MAIL_MESSAGE_ID_DOMAIN: z
+      .string()
+      .regex(/^[a-z0-9.-]+$/i, 'a domain name')
+      .optional(),
+    /** Per-customer caps for ticket replies (a support thread has many); inside the daily budget. */
+    MAIL_REPLY_PER_RECIPIENT_HOUR: positiveInt.max(1_000).default(20),
+    MAIL_REPLY_PER_RECIPIENT_DAY: positiveInt.max(10_000).default(60),
+    /** Delivery attempts for a ticket reply before it is dead-lettered. */
+    MAIL_SEND_MAX_ATTEMPTS: positiveInt.max(30).default(8),
+    /** all (HTTP + jobs, default) | http (no job runner) | worker (jobs; HTTP serves probes). */
+    ROLE: z.enum(['all', 'http', 'worker']).default('all'),
+    /** AES-256-GCM keys for *_enc columns: `kid:base64(32 bytes)[,...]`, first one encrypts. */
+    ENCRYPTION_KEYS: z.string().optional(),
+    /** Shared support inbox whose plus-addresses route mail to channels (defaults to IMAP_USER). */
+    INBOUND_ADDRESS: z.email().optional(),
+    /** Poll the shared inbox over IMAP (production adapter on the free plan, ADR-0016). */
+    IMAP_ENABLED: bool.default(false),
+    IMAP_HOST: z.string().min(1).default('imap.gmail.com'),
+    IMAP_PORT: port.default(993),
+    IMAP_SECURE: bool.default(true),
+    IMAP_USER: z.string().optional(),
+    /** Gmail: an app password (2FA account). Never logged. */
+    IMAP_PASSWORD: z.string().optional(),
+    IMAP_MAILBOX: z.string().min(1).default('INBOX'),
+    IMAP_POLL_INTERVAL_MS: positiveInt.min(5_000).default(60_000),
+    IMAP_TLS_REJECT_UNAUTHORIZED: bool.default(true),
+    /** SSE (ADR-0008): heartbeat comment interval and connection caps. */
+    SSE_HEARTBEAT_MS: positiveInt.default(25_000),
+    SSE_MAX_PER_USER: positiveInt.default(5),
+    SSE_MAX_PER_WORKSPACE: positiveInt.default(500),
+    SSE_MAX_PER_INSTANCE: positiveInt.default(2_000),
   })
   .superRefine((env, ctx) => {
     if (env.MAIL_TRANSPORT === 'smtp' && Boolean(env.SMTP_USER) !== Boolean(env.SMTP_PASSWORD)) {
@@ -157,6 +196,29 @@ const envSchema = z
         code: 'custom',
         path: ['SMTP_PASSWORD'],
         message: 'SMTP_USER and SMTP_PASSWORD must be set together',
+      });
+    }
+    if (Boolean(env.SMTP_FALLBACK_USER) !== Boolean(env.SMTP_FALLBACK_PASSWORD)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['SMTP_FALLBACK_PASSWORD'],
+        message: 'SMTP_FALLBACK_USER and SMTP_FALLBACK_PASSWORD must be set together',
+      });
+    }
+    if (env.IMAP_ENABLED && (!env.IMAP_USER || !env.IMAP_PASSWORD)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['IMAP_PASSWORD'],
+        message: 'IMAP_USER and IMAP_PASSWORD are required when IMAP_ENABLED=true',
+      });
+    }
+    try {
+      parseEncryptionKeys(env.ENCRYPTION_KEYS);
+    } catch (err) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['ENCRYPTION_KEYS'],
+        message: err instanceof Error ? err.message : 'invalid',
       });
     }
     if (env.AUTH_RATE_LIMIT_SCALE !== undefined && env.NODE_ENV !== 'test') {
@@ -211,6 +273,9 @@ const envSchema = z
           `SMTP_SECURE=${String(env.SMTP_SECURE)} expects port ${String(tlsPort)}`,
         );
       }
+    }
+    if (env.IMAP_ENABLED && (!env.IMAP_SECURE || !env.IMAP_TLS_REJECT_UNAUTHORIZED)) {
+      issue('IMAP_SECURE', 'IMAP must use verified TLS in production');
     }
     if (env.MYSQL_PASSWORD.length === 0) issue('MYSQL_PASSWORD', 'required in production');
     if (!env.PROXY_SHARED_SECRET) {
@@ -281,7 +346,12 @@ export interface Config {
     /** True when the secrets above were generated (sessions do not survive a restart). */
     ephemeralSecrets: boolean;
   };
-  mailLimits: { dailyBudget: number; priorityReserve: number };
+  mailLimits: {
+    dailyBudget: number;
+    priorityReserve: number;
+    /** Per-recipient caps per mail class (ticket replies, Phase 3). */
+    perClass: Readonly<Record<string, { perRecipientHour: number; perRecipientDay: number }>>;
+  };
   /** Multiplier for the auth route limits (1 outside tests). */
   authRateLimitScale: number;
   mail:
@@ -294,9 +364,42 @@ export interface Config {
         secure: boolean;
         user?: string;
         password?: string;
+        /** Fallback relay (Brevo) tried when the primary rejects a message. */
+        fallback?: {
+          host: string;
+          port: number;
+          secure: boolean;
+          user?: string;
+          password?: string;
+        };
       };
+  /** all | http | worker (ARCHITECTURE 1, runtime units). */
+  role: 'all' | 'http' | 'worker';
+  encryptionKeys: readonly EncryptionKey[];
+  ticketing: TicketingConfig;
   /** Knowledge base and embeddings (Phase 4, see kb-config.ts). */
   kb: KbConfig;
+}
+
+/** Phase 3 settings (tickets, inbound/outbound mail, realtime). */
+export interface TicketingConfig {
+  messageIdDomain: string;
+  mailMaxAttempts: number;
+  /** Shared inbox base address for plus-addressing; null when no inbox is configured. */
+  inboundAddress: string | null;
+  imap:
+    | {
+        host: string;
+        port: number;
+        secure: boolean;
+        user: string;
+        password: string;
+        mailbox: string;
+        rejectUnauthorized: boolean;
+        pollIntervalMs: number;
+      }
+    | undefined;
+  sse: { heartbeatMs: number; maxPerUser: number; maxPerWorkspace: number; maxPerInstance: number };
 }
 
 export class ConfigError extends Error {
@@ -353,7 +456,16 @@ export function loadConfig(source: NodeJS.ProcessEnv): Config {
       csrfSecret: e.CSRF_SECRET ?? randomBytes(32).toString('base64url'),
       ephemeralSecrets: !e.ACCESS_TOKEN_SECRET || !e.CSRF_SECRET,
     },
-    mailLimits: { dailyBudget: e.MAIL_DAILY_BUDGET, priorityReserve: e.MAIL_PRIORITY_RESERVE },
+    mailLimits: {
+      dailyBudget: e.MAIL_DAILY_BUDGET,
+      priorityReserve: e.MAIL_PRIORITY_RESERVE,
+      perClass: {
+        ticket_reply: {
+          perRecipientHour: e.MAIL_REPLY_PER_RECIPIENT_HOUR,
+          perRecipientDay: e.MAIL_REPLY_PER_RECIPIENT_DAY,
+        },
+      },
+    },
     authRateLimitScale: e.AUTH_RATE_LIMIT_SCALE ?? 1,
     mail:
       e.MAIL_TRANSPORT === 'outbox'
@@ -366,7 +478,47 @@ export function loadConfig(source: NodeJS.ProcessEnv): Config {
             secure: e.SMTP_SECURE,
             ...(e.SMTP_USER ? { user: e.SMTP_USER } : {}),
             ...(e.SMTP_PASSWORD ? { password: e.SMTP_PASSWORD } : {}),
+            ...(e.SMTP_FALLBACK_HOST
+              ? {
+                  fallback: {
+                    host: e.SMTP_FALLBACK_HOST,
+                    port: e.SMTP_FALLBACK_PORT,
+                    secure: e.SMTP_FALLBACK_SECURE,
+                    ...(e.SMTP_FALLBACK_USER ? { user: e.SMTP_FALLBACK_USER } : {}),
+                    ...(e.SMTP_FALLBACK_PASSWORD ? { password: e.SMTP_FALLBACK_PASSWORD } : {}),
+                  },
+                }
+              : {}),
           },
+    role: e.ROLE,
+    encryptionKeys: parseEncryptionKeys(e.ENCRYPTION_KEYS),
+    ticketing: {
+      messageIdDomain:
+        e.MAIL_MESSAGE_ID_DOMAIN ??
+        new URL(e.APP_BASE_URL ?? e.CORS_ORIGINS[0] ?? 'http://localhost').hostname,
+      mailMaxAttempts: e.MAIL_SEND_MAX_ATTEMPTS,
+      inboundAddress:
+        e.INBOUND_ADDRESS ?? (e.IMAP_ENABLED && e.IMAP_USER?.includes('@') ? e.IMAP_USER : null),
+      imap:
+        e.IMAP_ENABLED && e.IMAP_USER && e.IMAP_PASSWORD
+          ? {
+              host: e.IMAP_HOST,
+              port: e.IMAP_PORT,
+              secure: e.IMAP_SECURE,
+              user: e.IMAP_USER,
+              password: e.IMAP_PASSWORD,
+              mailbox: e.IMAP_MAILBOX,
+              rejectUnauthorized: e.IMAP_TLS_REJECT_UNAUTHORIZED,
+              pollIntervalMs: e.IMAP_POLL_INTERVAL_MS,
+            }
+          : undefined,
+      sse: {
+        heartbeatMs: e.SSE_HEARTBEAT_MS,
+        maxPerUser: e.SSE_MAX_PER_USER,
+        maxPerWorkspace: e.SSE_MAX_PER_WORKSPACE,
+        maxPerInstance: e.SSE_MAX_PER_INSTANCE,
+      },
+    },
     kb: kb.config,
   };
 }

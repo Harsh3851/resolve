@@ -12,6 +12,7 @@ import {
   createUsers,
   createWorkspaces,
 } from './identity.js';
+import { createChannels, createSlaPolicies } from './ticketing.js';
 
 /**
  * Ordered registry of MySQL migrations. Keys are `YYYYMMDDHHmm_snake_case_name` and sort
@@ -31,4 +32,6 @@ export const migrations: Readonly<Record<string, Migration>> = {
   '202611291400_refresh_tokens_family_live_index': addRefreshFamilyLiveIndex,
   '202611291800_invites_workspace_id_index': addInvitesWorkspaceIdIndex,
   '202611291801_api_keys_workspace_id_index': addApiKeysWorkspaceIdIndex,
+  '202611291900_create_channels': createChannels,
+  '202611291901_create_sla_policies': createSlaPolicies,
 };

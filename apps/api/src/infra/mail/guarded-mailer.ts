@@ -14,6 +14,11 @@ export interface MailLimits {
   dailyBudget: number;
   /** Part of the daily budget only verification and reset mail may use. */
   priorityReserve: number;
+  /**
+   * Per-recipient caps for specific mail classes, replacing the two above for that class. Ticket
+   * replies (Phase 3) are a conversation, not account mail: a thread can have many replies.
+   */
+  perClass?: Readonly<Record<string, { perRecipientHour: number; perRecipientDay: number }>>;
 }
 
 export const DEFAULT_MAIL_LIMITS: MailLimits = {
@@ -21,6 +26,7 @@ export const DEFAULT_MAIL_LIMITS: MailLimits = {
   perRecipientDay: 10,
   dailyBudget: 400,
   priorityReserve: 100,
+  perClass: { ticket_reply: { perRecipientHour: 20, perRecipientDay: 60 } },
 };
 
 /**
@@ -87,11 +93,12 @@ export class GuardedMailer implements Mailer {
         },
       );
 
+    const caps = this.limits.perClass?.[cls] ?? this.limits;
     const recipientOk =
       (message.tag !== 'account_exists' ||
         (await take(`mail:exists:d:${rcpt}`, DAY, ACCOUNT_EXISTS_PER_DAY))) &&
-      (await take(`mail:${cls}:h:${rcpt}`, HOUR, this.limits.perRecipientHour)) &&
-      (await take(`mail:${cls}:d:${rcpt}`, DAY, this.limits.perRecipientDay));
+      (await take(`mail:${cls}:h:${rcpt}`, HOUR, caps.perRecipientHour)) &&
+      (await take(`mail:${cls}:d:${rcpt}`, DAY, caps.perRecipientDay));
     if (!recipientOk) {
       await refundAll();
       this.logger.warn({ mailTag: message.tag }, 'mail refused: per-recipient cap reached');

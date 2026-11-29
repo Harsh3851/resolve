@@ -10,7 +10,9 @@ import {
 } from './queue.js';
 
 /** Queue bookkeeping reads every workspace's jobs: audited system scope (ADR-0007). */
-const asSystem = <T>(fn: () => Promise<T>): Promise<T> => runAsSystem('job runner', fn);
+/** Claims, heartbeats and lease bookkeeping: routine, so audited at debug (main.ts auditor). */
+const asSystem = <T>(fn: () => Promise<T>): Promise<T> =>
+  runAsSystem('job runner', fn, { routine: true });
 
 export interface JobContext {
   readonly id: string;

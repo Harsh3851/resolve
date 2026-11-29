@@ -78,6 +78,8 @@ export interface SystemScopeAudit {
   requestId?: string;
   /** Workspace of the enclosing tenant scope, if system scope was entered from one. */
   outerWorkspaceId?: string;
+  /** A routine, high-frequency entry (job-queue polling): still audited, at a lower log level. */
+  routine?: boolean;
 }
 
 export type SystemScopeAuditor = (entry: SystemScopeAudit) => void;
@@ -118,6 +120,8 @@ export function runAsSystem<T>(
     requestId?: string;
     /** Real call site when entered through an audited infra helper (system-lookup.ts). */
     caller?: string;
+    /** Marks routine polling (job claims, lease heartbeats); the auditor may log it at debug. */
+    routine?: boolean;
   } = {},
 ): Scoped<T> {
   if (reason.trim().length < 3) throw new TenantScopeError('system scope requires a reason');
@@ -128,6 +132,7 @@ export function runAsSystem<T>(
     caller: options.caller ?? callSite(),
     ...(requestId ? { requestId } : {}),
     ...(outer?.kind === 'tenant' ? { outerWorkspaceId: outer.workspaceId } : {}),
+    ...(options.routine ? { routine: true } : {}),
   });
   return runScoped({ kind: 'system', reason }, fn);
 }

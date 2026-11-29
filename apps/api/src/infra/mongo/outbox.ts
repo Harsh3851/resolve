@@ -1,0 +1,294 @@
+/* eslint-disable @typescript-eslint/no-unsafe-class-instance-assignment -- Mongoose types SchemaTypeOptions (and the driver WriteConcern) as classes; schema definitions are plain option objects by design */
+import { setTimeout as sleep } from 'node:timers/promises';
+import mongoose, { Schema, type ClientSession, type Connection, type Model } from 'mongoose';
+import type { SseActor, SseEventType } from '@resolve/shared';
+import type { JobQueue, JobSpec } from '../jobs/queue.js';
+import { currentScope, TenantScopeError, type WorkspaceId } from '../tenancy/context.js';
+import { markSystemSchema } from './tenancy-plugin.js';
+
+/*
+ * Transactional outbox (ADR-0008, ADR-0009). A domain change, the realtime events describing it
+ * and the jobs it triggers commit in ONE Mongo transaction. Each workspace's event `seq` is
+ * allocated inside that transaction from the `counters` document `<ws>:events`, so writes within
+ * a workspace serialise on it and commit order equals seq order: replay by seq never skips an
+ * event that committed late.
+ */
+
+// ------------------------------------------------------------------ counters (system collection)
+
+interface CounterDoc {
+  _id: string;
+  seq: number;
+}
+
+const counterSchema = markSystemSchema(
+  new Schema<CounterDoc>(
+    { _id: { type: String, required: true }, seq: { type: Number, required: true } },
+    { collection: 'counters', versionKey: false },
+  ),
+);
+
+export function counterModel(connection: Connection): Model<CounterDoc> {
+  return (
+    (connection.models['Counter'] as Model<CounterDoc> | undefined) ??
+    connection.model<CounterDoc>('Counter', counterSchema)
+  );
+}
+
+function tenantScope(what: string): WorkspaceId {
+  const scope = currentScope();
+  if (scope?.kind !== 'tenant') throw new TenantScopeError(`${what} needs a tenant scope`);
+  return scope.workspaceId;
+}
+
+/**
+ * Reserves `n` values of the current workspace's counter `name` and returns the first. The key
+ * is derived from the tenant scope, so a caller can never touch another workspace's counter.
+ */
+export async function allocateSequence(
+  connection: Connection,
+  name: 'events' | 'tickets',
+  n: number,
+  session?: ClientSession,
+): Promise<number> {
+  const ws = tenantScope('allocateSequence');
+  const doc = await counterModel(connection)
+    .findOneAndUpdate(
+      { _id: `${ws}:${name}` },
+      { $inc: { seq: n } },
+      { upsert: true, new: true, ...(session ? { session } : {}) },
+    )
+    .lean<CounterDoc>();
+  return doc.seq - n + 1;
+}
+
+/** Current value of the workspace's counter (0 when nothing was allocated yet). */
+export async function currentSequence(
+  connection: Connection,
+  name: 'events' | 'tickets',
+): Promise<number> {
+  const ws = tenantScope('currentSequence');
+  const doc = await counterModel(connection).findById(`${ws}:${name}`).lean<CounterDoc>();
+  return doc?.seq ?? 0;
+}
+
+// ------------------------------------------------------------------ events (tenant collection)
+
+export interface EventDoc {
+  _id: mongoose.Types.ObjectId;
+  workspaceId: string;
+  seq: number;
+  type: SseEventType;
+  data: unknown;
+  actor: SseActor;
+  createdAt: Date;
+}
+
+/** Replay window (ADR-0008): 24 h, enforced by the TTL index. */
+export const EVENT_RETENTION_SECONDS = 86_400;
+
+const eventSchema = new Schema<EventDoc>(
+  {
+    workspaceId: { type: String, required: true },
+    seq: { type: Number, required: true },
+    type: { type: String, required: true },
+    data: { type: Schema.Types.Mixed, required: true },
+    actor: {
+      type: { type: String, required: true },
+      id: { type: String, default: null },
+    },
+    createdAt: { type: Date, required: true },
+  },
+  { collection: 'events', versionKey: false, minimize: false },
+);
+eventSchema.index({ workspaceId: 1, seq: 1 }, { unique: true });
+// TTL indexes must be single-field; it is never used to answer queries, so it cannot widen one.
+eventSchema.index({ createdAt: 1 }, { expireAfterSeconds: EVENT_RETENTION_SECONDS });
+
+export function eventModel(connection: Connection): Model<EventDoc> {
+  return (
+    (connection.models['Event'] as Model<EventDoc> | undefined) ??
+    connection.model<EventDoc>('Event', eventSchema)
+  );
+}
+
+export const EVENTS_COLLECTION = 'events';
+
+// ------------------------------------------------------------------ transactions
+
+export interface PendingEvent {
+  type: SseEventType;
+  data: unknown;
+  actor: SseActor;
+}
+
+export interface OutboxTx {
+  readonly session: ClientSession;
+  /** Records a realtime event; seq is allocated at commit time. */
+  emit(type: SseEventType, data: unknown, actor: SseActor): void;
+  /** Enqueues a job that exists only if the transaction commits. */
+  enqueue(job: JobSpec): void;
+}
+
+export interface OutboxResult<T> {
+  result: T;
+  events: EventDoc[];
+}
+
+export class TransactionConflictError extends Error {
+  constructor(cause: unknown) {
+    super('transaction kept conflicting; retry later', { cause });
+    this.name = 'TransactionConflictError';
+  }
+}
+
+interface LabelledError {
+  hasErrorLabel?: (label: string) => boolean;
+  errorLabels?: string[];
+}
+
+function hasLabel(err: unknown, label: string): boolean {
+  if (typeof err !== 'object' || err === null) return false;
+  const e = err as LabelledError;
+  if (typeof e.hasErrorLabel === 'function') return e.hasErrorLabel(label);
+  return Array.isArray(e.errorLabels) && e.errorLabels.includes(label);
+}
+
+export interface OutboxOptions {
+  /** Attempts for TransientTransactionError (write conflicts), with jitter. Default 5. */
+  maxAttempts?: number;
+  now?: () => Date;
+  random?: () => number;
+}
+
+/**
+ * Runs `fn` in a Mongo transaction in the current tenant scope, then appends its events (one
+ * contiguous seq block, allocated last so the counter is held as briefly as possible) and its
+ * jobs before committing. Write conflicts are retried a bounded number of times with jitter;
+ * `fn` must therefore be safe to re-run (do all writes through `tx.session`).
+ */
+export async function runOutboxTransaction<T>(
+  connection: Connection,
+  jobs: JobQueue,
+  fn: (tx: OutboxTx) => Promise<T>,
+  opts: OutboxOptions = {},
+): Promise<OutboxResult<T>> {
+  const workspaceId = tenantScope('runOutboxTransaction');
+  return serialised(workspaceId, () => runTransaction(connection, jobs, workspaceId, fn, opts));
+}
+
+/*
+ * Every transaction of a workspace increments the same `<ws>:events` counter, so concurrent ones
+ * conflict and all but one abort. Queuing them per workspace in this process removes local
+ * conflicts entirely (they would serialise on the counter anyway); conflicts between instances
+ * remain and get the bounded retries below.
+ */
+const tails = new Map<string, Promise<unknown>>();
+
+function serialised<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const previous = tails.get(key) ?? Promise.resolve();
+  const run = previous.then(fn, fn);
+  const tail = run.catch(() => undefined);
+  tails.set(key, tail);
+  void tail.then(() => {
+    if (tails.get(key) === tail) tails.delete(key);
+  });
+  return run;
+}
+
+async function runTransaction<T>(
+  connection: Connection,
+  jobs: JobQueue,
+  workspaceId: WorkspaceId,
+  fn: (tx: OutboxTx) => Promise<T>,
+  opts: OutboxOptions,
+): Promise<OutboxResult<T>> {
+  const maxAttempts = opts.maxAttempts ?? 5;
+  const random = opts.random ?? Math.random;
+  const now = opts.now ?? (() => new Date());
+  const session = await connection.startSession();
+  try {
+    for (let attempt = 1; ; attempt++) {
+      const pending: PendingEvent[] = [];
+      const pendingJobs: JobSpec[] = [];
+      const tx: OutboxTx = {
+        session,
+        emit: (type, data, actor) => pending.push({ type, data, actor }),
+        enqueue: (job) => pendingJobs.push(job),
+      };
+      session.startTransaction({
+        readConcern: { level: 'snapshot' },
+        writeConcern: { w: 'majority' },
+      });
+      try {
+        const result = await fn(tx);
+        let events: EventDoc[] = [];
+        if (pending.length > 0) {
+          const first = await allocateSequence(connection, 'events', pending.length, session);
+          const createdAt = now();
+          const docs = pending.map((e, i) => ({
+            _id: new mongoose.Types.ObjectId(),
+            workspaceId,
+            seq: first + i,
+            type: e.type,
+            data: e.data,
+            actor: e.actor,
+            createdAt,
+          }));
+          await eventModel(connection).insertMany(docs, { session });
+          events = docs;
+        }
+        for (const job of pendingJobs) await jobs.enqueue(job, session);
+        await commitWithRetry(session);
+        if (pendingJobs.length > 0) jobs.wake();
+        return { result, events };
+      } catch (err) {
+        if (session.inTransaction()) await session.abortTransaction().catch(() => undefined);
+        if (!hasLabel(err, 'TransientTransactionError')) throw err;
+        if (attempt >= maxAttempts) throw new TransactionConflictError(err);
+        await sleep(Math.round(Math.min(200, 5 * 2 ** attempt) * (0.5 + random())));
+      }
+    }
+  } finally {
+    await session.endSession();
+  }
+}
+
+/**
+ * Appends events inside a transaction the CALLER owns (another module's own outbox-style write,
+ * e.g. the KB): seq is allocated from `<ws>:events` in that session, so the events commit or roll
+ * back with the caller's change. Tenant scope required.
+ */
+export async function appendEventsInSession(
+  connection: Connection,
+  session: ClientSession,
+  events: readonly PendingEvent[],
+  now: Date,
+): Promise<EventDoc[]> {
+  const workspaceId = tenantScope('appendEventsInSession');
+  if (events.length === 0) return [];
+  const first = await allocateSequence(connection, 'events', events.length, session);
+  const docs = events.map((e, i) => ({
+    _id: new mongoose.Types.ObjectId(),
+    workspaceId,
+    seq: first + i,
+    type: e.type,
+    data: e.data,
+    actor: e.actor,
+    createdAt: now,
+  }));
+  await eventModel(connection).insertMany(docs, { session });
+  return docs;
+}
+
+async function commitWithRetry(session: ClientSession): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await session.commitTransaction();
+      return;
+    } catch (err) {
+      if (hasLabel(err, 'UnknownTransactionCommitResult') && attempt < 3) continue;
+      throw err;
+    }
+  }
+}

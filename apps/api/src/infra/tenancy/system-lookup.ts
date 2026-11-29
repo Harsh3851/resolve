@@ -13,11 +13,19 @@ import {
 /**
  * Declarative resolution keys. Each names one unique column whose value identifies exactly one
  * workspace: `apiKeyHash` (api_keys.key_hash), `inviteTokenHash` (invites.token_hash),
- * `workspaceSlug` (workspaces.slug, live workspaces only). The helper runs the lookup itself and
- * returns ONLY the workspace id, so no caller code executes in system scope (Phase 0 final check
- * F3). New keys are added here, in reviewed infra code.
+ * `workspaceSlug` (workspaces.slug, live workspaces only), `channelRouteKeyHash`
+ * (channels.route_key_hash: inbound webhooks) and `channelAddressKey` (channels.address_key:
+ * IMAP plus-address routing); both channel keys match enabled channels only. The helper runs the
+ * lookup itself and returns ONLY the workspace id, so no caller code executes in system scope
+ * (Phase 0 final check F3). New keys are added here, in reviewed infra code.
  */
-export const WORKSPACE_LOOKUP_KEYS = ['apiKeyHash', 'inviteTokenHash', 'workspaceSlug'] as const;
+export const WORKSPACE_LOOKUP_KEYS = [
+  'apiKeyHash',
+  'inviteTokenHash',
+  'workspaceSlug',
+  'channelRouteKeyHash',
+  'channelAddressKey',
+] as const;
 export type WorkspaceLookupKey = (typeof WORKSPACE_LOOKUP_KEYS)[number];
 
 export interface WorkspaceLookup {
@@ -33,7 +41,7 @@ async function lookupWorkspaceId(
   db: Kysely<Database>,
   l: WorkspaceLookup,
 ): Promise<string | undefined> {
-  // Typed per key so the compiled SQL can only ever be one of the three registered selects.
+  // Typed per key so the compiled SQL can only ever be one of the registered selects.
   let row: LookupRow;
   switch (l.by) {
     case 'apiKeyHash':
@@ -61,6 +69,26 @@ async function lookupWorkspaceId(
         .select('workspaces.id as workspace_id')
         .where('workspaces.slug', '=', l.value)
         .where('workspaces.deleted_at', 'is', null)
+        .executeTakeFirst();
+      break;
+    case 'channelRouteKeyHash':
+      if (!Buffer.isBuffer(l.value))
+        throw new TenantScopeError('channelRouteKeyHash lookup needs a hash');
+      row = await db
+        .selectFrom('channels')
+        .select('channels.workspace_id')
+        .where('channels.route_key_hash', '=', l.value)
+        .where('channels.enabled', '=', 1)
+        .executeTakeFirst();
+      break;
+    case 'channelAddressKey':
+      if (typeof l.value !== 'string')
+        throw new TenantScopeError('channelAddressKey lookup needs a key');
+      row = await db
+        .selectFrom('channels')
+        .select('channels.workspace_id')
+        .where('channels.address_key', '=', l.value)
+        .where('channels.enabled', '=', 1)
         .executeTakeFirst();
       break;
   }
