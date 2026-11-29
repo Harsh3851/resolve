@@ -99,6 +99,9 @@ export class MembersPageComponent implements OnInit {
     });
   });
 
+  /** Only the newest load may apply its result (no stale responses after quick changes). */
+  private loadSeq = 0;
+
   ngOnInit(): void {
     void this.load();
   }
@@ -107,8 +110,10 @@ export class MembersPageComponent implements OnInit {
     const id = this.auth.activeWorkspace()?.id;
     if (!id) return;
     this.loadError.set(null);
+    const seq = ++this.loadSeq;
     try {
       const { members } = await firstValueFrom(this.api.members(id));
+      if (seq !== this.loadSeq) return;
       const order = (r: Role) => ROLE_ORDER.indexOf(r);
       this.members.set(
         [...members].sort(
@@ -116,25 +121,60 @@ export class MembersPageComponent implements OnInit {
         ),
       );
     } catch (err: unknown) {
-      this.loadError.set(toAppError(err));
+      if (seq === this.loadSeq) this.loadError.set(toAppError(err));
     }
   }
 
-  protected async changeRole(row: MemberRow, event: Event): Promise<void> {
-    const select = event.target as HTMLSelectElement;
-    const role = select.value as Role;
+  /** Role picked in a row's select but not saved yet (keyboard browsing never saves). */
+  protected readonly staged = signal<ReadonlyMap<string, Role>>(new Map());
+
+  protected stagedRole(row: MemberRow): Role {
+    return this.staged().get(row.member.userId) ?? row.member.role;
+  }
+
+  protected stage(row: MemberRow, event: Event): void {
+    const role = (event.target as HTMLSelectElement).value as Role;
+    this.staged.update((map) => {
+      const next = new Map(map);
+      if (role === row.member.role) next.delete(row.member.userId);
+      else next.set(row.member.userId, role);
+      return next;
+    });
+  }
+
+  protected cancelStaged(row: MemberRow): void {
+    this.staged.update((map) => {
+      const next = new Map(map);
+      next.delete(row.member.userId);
+      return next;
+    });
+  }
+
+  /**
+   * Saves a staged role. Promotions to owner, any change that touches an owner, and every
+   * demotion ask first; the API still enforces the rules (last owner, roles below the caller).
+   */
+  protected async saveRole(row: MemberRow): Promise<void> {
+    const role = this.staged().get(row.member.userId);
     const workspaceId = this.auth.activeWorkspace()?.id;
-    if (!workspaceId || role === row.member.role) return;
-    if (role === 'owner') {
+    if (!workspaceId || !role || role === row.member.role || this.busy()) return;
+    const from = ROLE_LABELS[row.member.role];
+    const to = ROLE_LABELS[role];
+    const demotion = ROLE_ORDER.indexOf(role) > ROLE_ORDER.indexOf(row.member.role);
+    const ownerImpact = role === 'owner' || row.member.role === 'owner';
+    if (demotion || ownerImpact) {
+      this.busy.set(row.member.userId);
       const ok = await this.confirm.ask({
-        title: `Make ${row.member.displayName} an owner?`,
-        message: 'Owners can do everything, including deleting the workspace and removing you.',
-        confirmLabel: 'Make owner',
+        title: `Change ${row.member.displayName} from ${from} to ${to}?`,
+        message:
+          role === 'owner'
+            ? 'Owners can do everything, including deleting the workspace and removing you.'
+            : `${row.member.displayName} keeps access but can no longer do what ${from}s can. ${ROLE_DESCRIPTIONS[role]}`,
+        confirmLabel: `Make ${to}`,
+        tone: demotion ? 'danger' : 'default',
       });
-      if (!ok) {
-        select.value = row.member.role;
-        return;
-      }
+      this.busy.set(null);
+      if (!ok) return;
     }
     this.busy.set(row.member.userId);
     try {
@@ -144,10 +184,11 @@ export class MembersPageComponent implements OnInit {
       this.members.update(
         (list) => list?.map((m) => (m.userId === updated.userId ? updated : m)) ?? null,
       );
+      this.cancelStaged(row);
       this.toast.success(`${updated.displayName} is now ${ROLE_LABELS[updated.role]}`);
     } catch (err: unknown) {
-      select.value = row.member.role;
       this.toast.error('Role not changed', { description: toAppError(err).message });
+      this.cancelStaged(row);
       await this.load();
     } finally {
       this.busy.set(null);
@@ -156,7 +197,7 @@ export class MembersPageComponent implements OnInit {
 
   protected async remove(row: MemberRow): Promise<void> {
     const workspaceId = this.auth.activeWorkspace()?.id;
-    if (!workspaceId) return;
+    if (!workspaceId || this.busy()) return;
     const ok = await this.confirm.ask({
       title: `Remove ${row.member.displayName}?`,
       message: `${row.member.email} loses access to ${this.auth.activeWorkspace()?.name ?? 'this workspace'} immediately. You can invite them again later.`,

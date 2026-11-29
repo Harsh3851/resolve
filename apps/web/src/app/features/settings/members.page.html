@@ -55,24 +55,45 @@
                 class="native-select"
                 [attr.aria-label]="'Role for ' + row.member.displayName"
                 [disabled]="busy() === row.member.userId"
-                (change)="changeRole(row, $event)"
+                [value]="stagedRole(row)"
+                (change)="stage(row, $event)"
               >
                 @for (role of row.roleOptions; track role) {
-                  <option
-                    [value]="role"
-                    [selected]="role === row.member.role"
-                    [title]="roleDescriptions[role]"
-                  >
+                  <option [value]="role" [selected]="role === stagedRole(row)">
                     {{ roleLabels[role] }}
                   </option>
                 }
               </select>
+              @if (stagedRole(row) !== row.member.role) {
+                <button
+                  type="button"
+                  rsButton
+                  size="sm"
+                  variant="primary"
+                  [loading]="busy() === row.member.userId"
+                  [attr.aria-label]="
+                    'Save role ' + roleLabels[stagedRole(row)] + ' for ' + row.member.displayName
+                  "
+                  (click)="saveRole(row)"
+                >
+                  Save role
+                </button>
+                <button
+                  type="button"
+                  rsButton
+                  size="sm"
+                  variant="ghost"
+                  (click)="cancelStaged(row)"
+                >
+                  Cancel
+                </button>
+              }
             } @else {
-              <rs-badge
-                [tone]="row.member.role === 'owner' ? 'accent' : 'neutral'"
-                [attr.title]="row.lockedReason"
-              >
+              <rs-badge [tone]="row.member.role === 'owner' ? 'accent' : 'neutral'">
                 {{ roleLabels[row.member.role] }}
+                @if (row.lockedReason) {
+                  <span class="rs-visually-hidden">. {{ row.lockedReason }}</span>
+                }
               </rs-badge>
             }
             @if (row.canRemove) {
