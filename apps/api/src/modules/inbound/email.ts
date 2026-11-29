@@ -1,0 +1,342 @@
+import { createHash } from 'node:crypto';
+import PostalMime, { addressParser, type Address } from 'postal-mime';
+import sanitizeHtml from 'sanitize-html';
+
+/*
+ * Provider-neutral inbound email (ARCHITECTURE 7.1). IMAP (raw MIME), Postmark (JSON), SendGrid
+ * and Mailgun (form posts) all normalise to `InboundEmail`, which the pipeline threads, filters
+ * and persists. Sizes are capped here; HTML is sanitised before it is ever stored.
+ */
+
+export type InboundProvider = 'imap' | 'postmark' | 'sendgrid' | 'mailgun';
+
+export interface InboundAddress {
+  address: string;
+  name: string | null;
+}
+
+export interface InboundAttachment {
+  name: string;
+  size: number;
+  contentType: string;
+  sha256: string | null;
+}
+
+export interface InboundEmail {
+  provider: InboundProvider;
+  /** RFC 5322 Message-ID without angle brackets (synthesised when the sender omitted it). */
+  messageId: string;
+  inReplyTo: string | null;
+  references: string[];
+  from: InboundAddress | null;
+  to: InboundAddress[];
+  cc: InboundAddress[];
+  /** Envelope / delivery recipients (Delivered-To, X-Original-To, provider envelope). */
+  deliveredTo: string[];
+  subject: string;
+  text: string;
+  /** Allowlist-sanitised HTML, or null. */
+  html: string | null;
+  attachments: InboundAttachment[];
+  attachmentsOmitted: number;
+  /** Lower-cased header name -> first value (for loop/auto-reply detection). */
+  headers: ReadonlyMap<string, string>;
+}
+
+/** Total attachment bytes kept per message (ARCHITECTURE 7.1: 10 MB). */
+export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+export const MAX_TEXT_CHARS = 100_000;
+export const MAX_HTML_CHARS = 200_000;
+const MAX_REFERENCES = 50;
+
+const MESSAGE_ID = /^[^\s<>]{1,500}$/;
+
+/** `<abc@x>` -> `abc@x`; null when empty or malformed. */
+export function normaliseMessageId(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const inner = /<([^<>]+)>/.exec(raw)?.[1] ?? raw;
+  const id = inner.trim();
+  return MESSAGE_ID.test(id) ? id : null;
+}
+
+/** All `<id>` tokens of a References / In-Reply-To header, oldest first, capped. */
+export function parseMessageIdList(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  const ids = [...raw.matchAll(/<([^<>\s]+)>/g)]
+    .map((m) => m[1] ?? '')
+    .filter((id) => MESSAGE_ID.test(id));
+  if (ids.length === 0) {
+    const single = normaliseMessageId(raw);
+    return single ? [single] : [];
+  }
+  return [...new Set(ids)].slice(-MAX_REFERENCES);
+}
+
+const canonical = (address: string) => address.trim().normalize('NFC').toLowerCase();
+
+function flatten(list: readonly Address[] | undefined): InboundAddress[] {
+  const out: InboundAddress[] = [];
+  for (const a of list ?? []) {
+    if (a.group) {
+      for (const m of a.group) {
+        if (m.address) out.push({ address: canonical(m.address), name: m.name || null });
+      }
+    } else if (a.address) {
+      out.push({ address: canonical(a.address), name: a.name || null });
+    }
+  }
+  return out.slice(0, 100);
+}
+
+/** Parses a header value such as `"Ann" <ann@x.com>, bob@y.com`. */
+export function parseAddressList(raw: string | null | undefined): InboundAddress[] {
+  if (!raw) return [];
+  return flatten(addressParser(raw));
+}
+
+const SANITIZE_OPTIONS: sanitizeHtml.IOptions = {
+  allowedTags: [
+    'a',
+    'b',
+    'blockquote',
+    'br',
+    'code',
+    'div',
+    'em',
+    'h1',
+    'h2',
+    'h3',
+    'h4',
+    'h5',
+    'h6',
+    'hr',
+    'i',
+    'li',
+    'ol',
+    'p',
+    'pre',
+    's',
+    'small',
+    'span',
+    'strong',
+    'sub',
+    'sup',
+    'table',
+    'tbody',
+    'td',
+    'tfoot',
+    'th',
+    'thead',
+    'tr',
+    'u',
+    'ul',
+  ],
+  allowedAttributes: {
+    a: ['href', 'title', 'rel', 'target'],
+    td: ['colspan', 'rowspan'],
+    th: ['colspan', 'rowspan'],
+  },
+  allowedSchemes: ['http', 'https', 'mailto'],
+  allowProtocolRelative: false,
+  // Content of these is dropped entirely, not unwrapped into text.
+  nonTextTags: [
+    'script',
+    'style',
+    'textarea',
+    'option',
+    'noscript',
+    'title',
+    'head',
+    'iframe',
+    'object',
+  ],
+  disallowedTagsMode: 'discard',
+  transformTags: {
+    a: sanitizeHtml.simpleTransform('a', { rel: 'noopener noreferrer nofollow', target: '_blank' }),
+  },
+};
+
+/**
+ * Allowlist sanitiser for customer and agent HTML: no scripts, styles, event handlers, images
+ * (tracking pixels), iframes, forms or non-http(s)/mailto links. Returns null for empty output.
+ */
+export function sanitizeEmailHtml(html: string | null | undefined): string | null {
+  if (!html) return null;
+  const clean = sanitizeHtml(html.slice(0, MAX_HTML_CHARS * 2), SANITIZE_OPTIONS).trim();
+  return clean.length > 0 ? clean.slice(0, MAX_HTML_CHARS) : null;
+}
+
+const ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  '#39': "'",
+  apos: "'",
+  nbsp: ' ',
+};
+
+/** Plain text from HTML (for messages without a text part). */
+export function htmlToText(html: string): string {
+  const withBreaks = html
+    .replace(/<\s*br\s*\/?>/gi, '\n')
+    .replace(/<\/\s*(p|div|li|tr|h[1-6]|blockquote)\s*>/gi, '\n');
+  const stripped = sanitizeHtml(withBreaks, {
+    allowedTags: [],
+    allowedAttributes: {},
+    nonTextTags: ['script', 'style', 'head', 'title'],
+  });
+  return stripped
+    .replace(/&(amp|lt|gt|quot|#39|apos|nbsp);/g, (_m, e: string) => ENTITIES[e] ?? '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/** Keeps attachments in order while their total stays within the cap. */
+export function capAttachments(
+  list: readonly InboundAttachment[],
+  cap = MAX_ATTACHMENT_BYTES,
+): { kept: InboundAttachment[]; omitted: number } {
+  const kept: InboundAttachment[] = [];
+  let total = 0;
+  let omitted = 0;
+  for (const a of list) {
+    if (total + a.size > cap || kept.length >= 50) {
+      omitted++;
+      continue;
+    }
+    total += a.size;
+    kept.push(a);
+  }
+  return { kept, omitted };
+}
+
+export function sha256Hex(data: Uint8Array | string): string {
+  return createHash('sha256').update(data).digest('hex');
+}
+
+/** Stable id for mail without a Message-ID, so redeliveries still deduplicate. */
+export function synthesiseMessageId(parts: readonly (string | null | undefined)[]): string {
+  return `missing-${sha256Hex(parts.map((p) => p ?? '').join('\u0000')).slice(0, 40)}@resolve.invalid`;
+}
+
+/** Builds the normalised email from its parts (shared by every adapter). */
+export function buildInboundEmail(input: {
+  provider: InboundProvider;
+  messageId: string | null;
+  inReplyTo: string | null;
+  references: string[];
+  from: InboundAddress | null;
+  to: InboundAddress[];
+  cc: InboundAddress[];
+  deliveredTo: string[];
+  subject: string | null;
+  text: string | null;
+  html: string | null;
+  attachments: InboundAttachment[];
+  attachmentsOmitted?: number;
+  headers: ReadonlyMap<string, string>;
+  date?: string | null;
+}): InboundEmail {
+  const html = sanitizeEmailHtml(input.html);
+  const rawText = input.text?.trim() ? input.text : html ? htmlToText(html) : '';
+  const text = rawText.replace(/\r\n?/g, '\n').slice(0, MAX_TEXT_CHARS).trim();
+  const subject = (input.subject ?? '')
+    .replace(/[\r\n]+/g, ' ')
+    .trim()
+    .slice(0, 250);
+  const { kept, omitted } = capAttachments(input.attachments);
+  return {
+    provider: input.provider,
+    messageId:
+      input.messageId ??
+      synthesiseMessageId([input.from?.address, input.date, subject, text.slice(0, 2_000)]),
+    inReplyTo: input.inReplyTo,
+    references: input.references,
+    from: input.from,
+    to: input.to,
+    cc: input.cc,
+    deliveredTo: input.deliveredTo.map(canonical),
+    subject: subject || '(no subject)',
+    text: text || '(empty message)',
+    html,
+    attachments: kept,
+    attachmentsOmitted: omitted + (input.attachmentsOmitted ?? 0),
+    headers: input.headers,
+  };
+}
+
+function headerMap(entries: Iterable<readonly [string, string]>): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const [k, v] of entries) {
+    const key = k.toLowerCase();
+    if (!map.has(key)) map.set(key, v.slice(0, 2_000));
+  }
+  return map;
+}
+
+/** Parses a raw header block (`Name: value` lines with folding) into a header map. */
+export function parseHeaderBlock(block: string): Map<string, string> {
+  const unfolded = block.replace(/\r?\n[ \t]+/g, ' ');
+  const entries: [string, string][] = [];
+  for (const line of unfolded.split(/\r?\n/)) {
+    const i = line.indexOf(':');
+    if (i > 0) entries.push([line.slice(0, i).trim(), line.slice(i + 1).trim()]);
+  }
+  return headerMap(entries);
+}
+
+export { headerMap };
+
+/** Parses a full RFC 822 message (IMAP source, SendGrid raw mode). */
+export async function parseMime(
+  raw: Buffer | string,
+  provider: InboundProvider,
+  opts: { headersOnly?: boolean; omittedForSize?: number } = {},
+): Promise<InboundEmail> {
+  const mail = await PostalMime.parse(raw, {
+    attachmentEncoding: 'arraybuffer',
+    maxNestingDepth: 50,
+    maxPartCount: 500,
+  });
+  const headers = headerMap(mail.headers.map((h) => [h.key, h.value] as const));
+  const from = flatten(mail.from ? [mail.from] : [])[0] ?? null;
+  const deliveredTo = [
+    ...mail.headers
+      .filter(
+        (h) => h.key === 'delivered-to' || h.key === 'x-original-to' || h.key === 'envelope-to',
+      )
+      .flatMap((h) => parseAddressList(h.value).map((a) => a.address)),
+  ];
+  const attachments: InboundAttachment[] = mail.attachments.map((a, i) => {
+    const content =
+      typeof a.content === 'string' ? Buffer.from(a.content, 'utf8') : new Uint8Array(a.content);
+    return {
+      name: (a.filename ?? `attachment-${String(i + 1)}`).slice(0, 255),
+      size: content.byteLength,
+      contentType: a.mimeType.slice(0, 127),
+      sha256: sha256Hex(content),
+    };
+  });
+  const tooLarge =
+    opts.headersOnly === true
+      ? `[This message was ${String(opts.omittedForSize ?? 0)} bytes, over the import limit; only its headers were imported.]`
+      : null;
+  return buildInboundEmail({
+    provider,
+    messageId: normaliseMessageId(mail.messageId),
+    inReplyTo: normaliseMessageId(mail.inReplyTo),
+    references: parseMessageIdList(mail.references),
+    from,
+    to: flatten(mail.to),
+    cc: flatten(mail.cc),
+    deliveredTo: [...deliveredTo, ...(mail.deliveredTo ? [mail.deliveredTo] : [])],
+    subject: mail.subject ?? null,
+    text: tooLarge ?? mail.text ?? null,
+    html: tooLarge ? null : (mail.html ?? null),
+    attachments: tooLarge ? [] : attachments,
+    attachmentsOmitted: tooLarge ? 1 : 0,
+    headers,
+    date: mail.date ?? null,
+  });
+}

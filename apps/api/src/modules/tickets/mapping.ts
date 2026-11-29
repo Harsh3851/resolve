@@ -1,0 +1,76 @@
+import type { Message, Ticket } from '@resolve/shared';
+import type { MessageDoc, TicketDoc } from '../../infra/mongo/models/ticketing.js';
+
+const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
+
+export function toTicket(t: TicketDoc): Ticket {
+  return {
+    id: String(t._id),
+    number: t.number,
+    subject: t.subject,
+    status: t.status,
+    priority: t.priority,
+    category: t.category,
+    sentiment: t.sentiment,
+    aiStatus: t.aiStatus,
+    channel: t.channel,
+    customer: { id: String(t.customer.id), email: t.customer.email, name: t.customer.name },
+    assigneeId: t.assigneeId,
+    tags: [...t.tags],
+    sla: {
+      firstResponseDueAt: iso(t.sla.firstResponseDueAt),
+      resolutionDueAt: iso(t.sla.resolutionDueAt),
+      firstResponseBreachedAt: iso(t.sla.firstResponseBreachedAt),
+      resolutionBreachedAt: iso(t.sla.resolutionBreachedAt),
+      nextDueAt: iso(t.slaDueAt),
+      breached: t.slaBreached,
+    },
+    firstResponseAt: iso(t.firstResponseAt),
+    resolvedAt: iso(t.resolvedAt),
+    closedAt: iso(t.closedAt),
+    lastMessageAt: t.lastMessageAt.toISOString(),
+    counts: { inbound: t.counts.inbound, outbound: t.counts.outbound, notes: t.counts.notes },
+    mergedIntoId: t.mergedIntoId ? String(t.mergedIntoId) : null,
+    createdAt: t.createdAt.toISOString(),
+    updatedAt: t.updatedAt.toISOString(),
+  };
+}
+
+export function toMessage(m: MessageDoc): Message {
+  return {
+    id: String(m._id),
+    ticketId: String(m.ticketId),
+    direction: m.direction,
+    authorType: m.authorType,
+    authorId: m.authorId,
+    text: m.text,
+    html: m.htmlSanitized,
+    email: m.email
+      ? {
+          messageId: m.email.messageId,
+          inReplyTo: m.email.inReplyTo,
+          references: [...m.email.references],
+          from: m.email.from,
+          to: [...m.email.to],
+          cc: [...m.email.cc],
+          subject: m.email.subject,
+        }
+      : null,
+    attachments: m.attachments.map((a) => ({
+      name: a.name,
+      size: a.size,
+      contentType: a.contentType,
+      sha256: a.sha256,
+    })),
+    attachmentsOmitted: m.attachmentsOmitted,
+    delivery: m.delivery
+      ? {
+          status: m.delivery.status,
+          attempts: m.delivery.attempts,
+          lastError: m.delivery.lastError,
+          sentAt: iso(m.delivery.sentAt),
+        }
+      : null,
+    createdAt: m.createdAt.toISOString(),
+  };
+}

@@ -30,7 +30,9 @@ const config = bootConfig();
 const logger = createLogger(config.logLevel, { env: config.env });
 const version = readVersion();
 setSystemScopeAuditor((entry) => {
-  logger.info({ systemScope: entry }, 'system scope entered');
+  // Routine queue polling is audited at debug; every other entry stays at info.
+  if (entry.routine) logger.debug({ systemScope: entry }, 'system scope entered');
+  else logger.info({ systemScope: entry }, 'system scope entered');
 });
 
 const mysql = createMysql(config.mysql);
@@ -52,6 +54,11 @@ const api = composeApi({
   mysql,
   mongo: mongo.connection,
   kb: { config: config.kb },
+  ticketing: {
+    config: config.ticketing,
+    encryptionKeys: config.encryptionKeys,
+    runJobs: config.role !== 'http',
+  },
 });
 
 let draining = false;
@@ -76,6 +83,8 @@ const shutdown = createShutdown({
   drainDelayMs: config.drainDelayMs,
   markDraining: () => {
     draining = true;
+    // End SSE streams first so clients reconnect elsewhere instead of holding the drain open.
+    api.ticketing.beginDrain();
   },
   resources: [
     { name: 'api', close: () => api.stop() },

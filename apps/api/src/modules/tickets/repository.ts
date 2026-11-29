@@ -1,0 +1,329 @@
+import mongoose, { type ClientSession, type Connection, type UpdateQuery } from 'mongoose';
+import type { TicketListQuery } from '@resolve/shared';
+import {
+  isMongoDuplicate,
+  ticketingModels,
+  type CustomerDoc,
+  type InboundReceiptDoc,
+  type MessageDoc,
+  type TicketDoc,
+  type TicketingModels,
+} from '../../infra/mongo/models/ticketing.js';
+import { allocateSequence } from '../../infra/mongo/outbox.js';
+import { op } from '../../infra/mongo/trusted.js';
+
+/*
+ * Tenant-bound access to tickets, messages, customers and inbound receipts (ADR-0007). A
+ * repository is created for one workspace and every method adds `workspaceId` itself; the
+ * Mongoose tenancy plugin re-checks it against the request's scope. Writes take the outbox
+ * session so they commit atomically with their events and jobs.
+ */
+
+type ObjectId = mongoose.Types.ObjectId;
+export const toObjectId = (id: string): ObjectId => new mongoose.Types.ObjectId(id);
+
+const opts = (session?: ClientSession) => (session ? { session } : {});
+
+const SORT_FIELD = {
+  lastMessageAt: 'lastMessageAt',
+  createdAt: 'createdAt',
+  slaDueAt: 'slaDueAt',
+  number: 'number',
+} as const;
+
+type CursorValue = number;
+
+export function encodeCursor(value: CursorValue, id: string): string {
+  return Buffer.from(JSON.stringify([value, id]), 'utf8').toString('base64url');
+}
+
+export function decodeCursor(cursor: string): { value: CursorValue; id: string } | null {
+  try {
+    const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as unknown;
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === 2 &&
+      typeof parsed[0] === 'number' &&
+      Number.isFinite(parsed[0]) &&
+      typeof parsed[1] === 'string' &&
+      /^[a-f0-9]{24}$/.test(parsed[1])
+    ) {
+      return { value: parsed[0], id: parsed[1] };
+    }
+  } catch {
+    // fall through
+  }
+  return null;
+}
+
+export interface ListFilters extends TicketListQuery {
+  /** Resolved value of `assignee=me`. */
+  meUserId?: string;
+}
+
+export function ticketsRepository(connection: Connection, workspaceId: string) {
+  const m: TicketingModels = ticketingModels(connection);
+  const ws = { workspaceId };
+
+  return {
+    workspaceId,
+
+    nextTicketNumber(session?: ClientSession): Promise<number> {
+      return allocateSequence(connection, 'tickets', 1, session);
+    },
+
+    async insertTicket(
+      doc: Omit<TicketDoc, '_id' | 'workspaceId'> & { _id?: ObjectId },
+      session?: ClientSession,
+    ): Promise<TicketDoc> {
+      const [created] = await m.tickets.create([{ ...doc, ...ws }], opts(session));
+      if (!created) throw new Error('ticket insert returned nothing');
+      return created.toObject();
+    },
+
+    findTicket(id: string | ObjectId, session?: ClientSession): Promise<TicketDoc | null> {
+      return m.tickets
+        .findOne({ ...ws, _id: typeof id === 'string' ? toObjectId(id) : id })
+        .session(session ?? null)
+        .lean<TicketDoc>()
+        .exec();
+    },
+
+    findTickets(ids: readonly ObjectId[], session?: ClientSession): Promise<TicketDoc[]> {
+      return m.tickets
+        .find({ ...ws, _id: op({ $in: [...ids] }) })
+        .session(session ?? null)
+        .lean<TicketDoc[]>()
+        .exec();
+    },
+
+    findTicketByReplyToken(token: string): Promise<TicketDoc | null> {
+      return m.tickets
+        .findOne({ ...ws, replyToken: token })
+        .lean<TicketDoc>()
+        .exec();
+    },
+
+    updateTicket(
+      id: ObjectId,
+      update: UpdateQuery<TicketDoc>,
+      session?: ClientSession,
+    ): Promise<TicketDoc | null> {
+      return m.tickets
+        .findOneAndUpdate({ ...ws, _id: id }, update, { new: true, ...opts(session) })
+        .lean<TicketDoc>()
+        .exec();
+    },
+
+    async list(f: ListFilters, limit: number): Promise<TicketDoc[]> {
+      const and: Record<string, unknown>[] = [];
+      const filter: Record<string, unknown> = { ...ws };
+      if (f.status) filter['status'] = op({ $in: f.status });
+      if (f.priority) filter['priority'] = op({ $in: f.priority });
+      if (f.assignee === 'none') filter['assigneeId'] = null;
+      else if (f.assignee === 'me') filter['assigneeId'] = f.meUserId ?? '';
+      else if (f.assignee) filter['assigneeId'] = f.assignee;
+      if (f.tag) filter['tags'] = f.tag;
+      if (f.channel) filter['channel'] = f.channel;
+      if (f.customerEmail) filter['customer.email'] = f.customerEmail;
+      if (f.breached) filter['slaBreached'] = f.breached === 'true';
+      if (f.q) {
+        const number = /^#?(\d{1,9})$/.exec(f.q)?.[1];
+        if (number) filter['number'] = Number(number);
+        else filter['$text'] = op({ $search: f.q });
+      }
+      const field = SORT_FIELD[f.sort];
+      if (field === 'slaDueAt') and.push({ slaDueAt: op({ $ne: null }) });
+      const dir = f.order === 'desc' ? -1 : 1;
+      const cmp = dir === -1 ? '$lt' : '$gt';
+      const cursor = f.cursor ? decodeCursor(f.cursor) : null;
+      if (cursor) {
+        const value = field === 'number' ? cursor.value : new Date(cursor.value);
+        const id = toObjectId(cursor.id);
+        and.push({
+          $or: [{ [field]: op({ [cmp]: value }) }, { [field]: value, _id: op({ [cmp]: id }) }],
+        });
+      }
+      if (and.length > 0) filter['$and'] = and;
+      return m.tickets
+        .find(filter)
+        .sort({ [field]: dir, _id: dir })
+        .limit(limit)
+        .lean<TicketDoc[]>()
+        .exec();
+    },
+
+    cursorFor(t: TicketDoc, sort: TicketListQuery['sort']): string {
+      const field = SORT_FIELD[sort];
+      const raw = t[field];
+      const value = raw instanceof Date ? raw.getTime() : typeof raw === 'number' ? raw : 0;
+      return encodeCursor(value, String(t._id));
+    },
+
+    // ---------------------------------------------------------------- messages
+
+    async insertMessage(
+      doc: Omit<MessageDoc, '_id' | 'workspaceId'> & { _id?: ObjectId },
+      session?: ClientSession,
+    ): Promise<MessageDoc> {
+      const [created] = await m.messages.create([{ ...doc, ...ws }], opts(session));
+      if (!created) throw new Error('message insert returned nothing');
+      return created.toObject();
+    },
+
+    listMessages(ticketId: ObjectId, limit: number): Promise<MessageDoc[]> {
+      return m.messages
+        .find({ ...ws, ticketId })
+        .sort({ createdAt: 1, _id: 1 })
+        .limit(limit)
+        .lean<MessageDoc[]>()
+        .exec();
+    },
+
+    findMessage(
+      ticketId: ObjectId,
+      messageId: ObjectId,
+      session?: ClientSession,
+    ): Promise<MessageDoc | null> {
+      return m.messages
+        .findOne({ ...ws, ticketId, _id: messageId })
+        .session(session ?? null)
+        .lean<MessageDoc>()
+        .exec();
+    },
+
+    findMessageById(messageId: ObjectId, session?: ClientSession): Promise<MessageDoc | null> {
+      return m.messages
+        .findOne({ ...ws, _id: messageId })
+        .session(session ?? null)
+        .lean<MessageDoc>()
+        .exec();
+    },
+
+    updateMessage(
+      messageId: ObjectId,
+      update: UpdateQuery<MessageDoc>,
+      session?: ClientSession,
+    ): Promise<MessageDoc | null> {
+      return m.messages
+        .findOneAndUpdate({ ...ws, _id: messageId }, update, { new: true, ...opts(session) })
+        .lean<MessageDoc>()
+        .exec();
+    },
+
+    async moveMessages(
+      from: readonly ObjectId[],
+      to: ObjectId,
+      session?: ClientSession,
+    ): Promise<number> {
+      const r = await m.messages.updateMany(
+        { ...ws, ticketId: op({ $in: [...from] }) },
+        { $set: { ticketId: to } },
+        opts(session),
+      );
+      return r.modifiedCount;
+    },
+
+    /** The newest message (any direction) whose Message-ID is one of `ids`. */
+    findByEmailIds(ids: readonly string[]): Promise<MessageDoc | null> {
+      if (ids.length === 0) return Promise.resolve(null);
+      return m.messages
+        .findOne({ ...ws, 'email.messageId': op({ $in: [...ids] }) })
+        .sort({ createdAt: -1 })
+        .lean<MessageDoc>()
+        .exec();
+    },
+
+    /** Message-IDs of the thread, oldest first (for References), and the latest inbound one. */
+    async threadEmailIds(
+      ticketId: ObjectId,
+      session?: ClientSession,
+    ): Promise<{ references: string[]; lastInbound: string | null }> {
+      const rows = await m.messages
+        .find({ ...ws, ticketId, 'email.messageId': op({ $type: 'string' }) })
+        .select({ email: 1, direction: 1, createdAt: 1, workspaceId: 1 })
+        .sort({ createdAt: 1, _id: 1 })
+        .session(session ?? null)
+        .lean<Pick<MessageDoc, 'email' | 'direction'>[]>()
+        .exec();
+      const ids = rows.flatMap((r) => (r.email ? [r.email.messageId] : []));
+      const lastInbound = rows.filter((r) => r.direction === 'in').at(-1)?.email?.messageId ?? null;
+      return { references: ids.slice(-20), lastInbound };
+    },
+
+    countRecentInbound(customerId: string, since: Date): Promise<number> {
+      return m.messages
+        .countDocuments({ ...ws, authorId: customerId, createdAt: op({ $gte: since }) })
+        .exec();
+    },
+
+    // ---------------------------------------------------------------- customers
+
+    async upsertCustomer(
+      email: string,
+      name: string | null,
+      now: Date,
+      newTicket: boolean,
+      session?: ClientSession,
+    ): Promise<CustomerDoc> {
+      const doc = await m.customers
+        .findOneAndUpdate(
+          { ...ws, email },
+          {
+            // workspaceId and email come from the equality filter on insert (the guard forbids
+            // setting workspaceId in an update document).
+            $setOnInsert: { createdAt: now },
+            $set: { lastSeenAt: now, updatedAt: now, ...(name ? { name } : {}) },
+            $inc: { ticketCount: newTicket ? 1 : 0 },
+          },
+          { upsert: true, new: true, ...opts(session) },
+        )
+        .lean<CustomerDoc>()
+        .exec();
+      return doc;
+    },
+
+    findCustomerByEmail(email: string): Promise<CustomerDoc | null> {
+      return m.customers
+        .findOne({ ...ws, email })
+        .lean<CustomerDoc>()
+        .exec();
+    },
+
+    // ---------------------------------------------------------------- inbound receipts
+
+    receiptExists(providerMessageId: string): Promise<boolean> {
+      return m.receipts
+        .countDocuments({ ...ws, providerMessageId })
+        .exec()
+        .then((n) => n > 0);
+    },
+
+    /** Inserts the idempotency receipt; false when this Message-ID was already received. */
+    async insertReceipt(
+      doc: Omit<InboundReceiptDoc, '_id' | 'workspaceId'>,
+      session?: ClientSession,
+    ): Promise<boolean> {
+      try {
+        await m.receipts.create([{ ...doc, ...ws }], opts(session));
+        return true;
+      } catch (err) {
+        if (isMongoDuplicate(err)) return false;
+        throw err;
+      }
+    },
+
+    /** Mailgun replay cache: false when the token was seen before. */
+    async rememberWebhookToken(provider: string, token: string, now: Date): Promise<boolean> {
+      try {
+        await m.webhookTokens.create([{ ...ws, provider, token, createdAt: now }]);
+        return true;
+      } catch (err) {
+        if (isMongoDuplicate(err)) return false;
+        throw err;
+      }
+    },
+  };
+}
+
+export type TicketsRepository = ReturnType<typeof ticketsRepository>;

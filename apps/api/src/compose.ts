@@ -42,6 +42,11 @@ import {
 import { registerWorkspaceRoutes } from './modules/workspaces/router.js';
 import { WorkspacesService } from './modules/workspaces/service.js';
 import { composeKb, type KbComposeOptions, type KbModule } from './modules/kb/compose.js';
+import {
+  composeTicketing,
+  type TicketingComposeOptions,
+  type TicketingModule,
+} from './modules/tickets/compose.js';
 
 export interface ComposeOptions {
   config: Pick<Config, 'env' | 'corsOrigins' | 'appBaseUrl' | 'auth' | 'mail'> & {
@@ -62,8 +67,10 @@ export interface ComposeOptions {
   /** Durable shared counters; defaults to the Mongo-backed store on `mongo`. */
   quotas?: QuotaStore;
   cacheTtlMs?: number;
-  /** Knowledge base wiring (config, embeddings provider, job queue/runner). */
+  /** Knowledge base wiring (config, embeddings provider, shared job queue/runner). */
   kb?: KbComposeOptions;
+  /** Tickets, inbound/outbound mail, SLA and realtime wiring (Phase 3). */
+  ticketing?: TicketingComposeOptions;
 }
 
 export interface ComposedApi {
@@ -82,6 +89,7 @@ export interface ComposedApi {
   events: SystemEventBus;
   background: BackgroundTasks;
   kb: KbModule;
+  ticketing: TicketingModule;
   /** Starts the system-event stream (call once Mongo is connecting). */
   start(): void;
   /** Stops the stream and waits for background work. */
@@ -163,29 +171,50 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
   const guards = createAuthGuards({ tokens, auth, apiKeys, workspaces });
   const router = Router();
   const bound = new Set<string>();
-  const bind = createBinder(
-    router,
-    {
-      guards,
-      principalLimiter: limiters.principal,
-      workspaceLimiter: limiters.workspace,
-      originCheck: requireAllowedOrigin(config.corsOrigins),
-    },
-    bound,
-  );
+  const binderDeps = {
+    guards,
+    principalLimiter: limiters.principal,
+    workspaceLimiter: limiters.workspace,
+    originCheck: requireAllowedOrigin(config.corsOrigins),
+  };
+  const bind = createBinder(router, binderDeps, bound);
   registerAuthRoutes(bind, auth, limiters);
   registerWorkspaceRoutes(bind, workspaces, invites, auth, limiters);
   registerApiKeyRoutes(bind, apiKeys);
   registerAuditRoutes(bind, audit);
+  const ticketing = composeTicketing({
+    mongo: opts.mongo,
+    db,
+    logger,
+    audit,
+    workspaces,
+    systemEvents: events,
+    mailer,
+    mailFrom: config.mail.from,
+    appBaseUrl: config.appBaseUrl,
+    binder: binderDeps,
+    bound,
+    ...(opts.ticketing ? { options: opts.ticketing } : {}),
+  });
+  ticketing.register(bind);
+
+  // One job queue and one runner per process: KB ingestion shares ticketing's, so no runner
+  // ever claims a job type it has no handler for. A test that injects its own KB queue gets a
+  // KB-only runner (and turns the ticketing runner off).
   const kb = composeKb({
     mongo: opts.mongo,
     logger,
     audit,
-    ...(opts.kb ? { options: opts.kb } : {}),
+    options: {
+      ...opts.kb,
+      queue: opts.kb?.queue ?? ticketing.queue,
+      events: opts.kb?.events ?? ticketing.kbEvents,
+      ...(opts.kb?.queue ? {} : { runner: opts.kb?.runner ?? ticketing.runner }),
+    },
   });
   kb.register(bind);
 
-  const rawRoutes: RawRoute[] = [];
+  const rawRoutes: RawRoute[] = [...ticketing.rawRoutes];
   if (config.env !== 'production') {
     // Development aid only: the committed apps/api/openapi.json is the published contract.
     const docs = Router();
@@ -205,11 +234,14 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     events,
     background,
     kb,
+    ticketing,
     start: () => {
       events.start();
       kb.start();
+      ticketing.start();
     },
     stop: async () => {
+      await ticketing.stop();
       await events.stop();
       await kb.stop();
       await background.drain();

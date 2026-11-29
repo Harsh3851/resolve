@@ -1,0 +1,346 @@
+import { Router } from 'express';
+import type { Kysely } from 'kysely';
+import type { Connection } from 'mongoose';
+import type { Logger } from 'pino';
+import type { TicketingConfig } from '../../config/config.js';
+import { createBinder, type BinderDeps } from '../../http/contract-route.js';
+import type { RawRoute } from '../../http/app.js';
+import type { Bind } from '../../http/contract-route.js';
+import { systemClock, type Clock } from '../../infra/clock.js';
+import { JobQueue } from '../../infra/jobs/queue.js';
+import { JobRunner, type RunnerOptions } from '../../infra/jobs/runner.js';
+import {
+  imapCheckpoints,
+  imapConnector,
+  type MailboxConnector,
+} from '../../infra/mail/imap-client.js';
+import { addressOf, type Mailer } from '../../infra/mail/mailer.js';
+import {
+  createEventStream,
+  type EventStream,
+  type WatchFn,
+} from '../../infra/mongo/event-stream.js';
+import { ensureIndexes } from '../../infra/mongo/indexes.js';
+import { ticketingModels } from '../../infra/mongo/models/ticketing.js';
+import { counterModel, eventModel } from '../../infra/mongo/outbox.js';
+import type { SystemEventBus } from '../../infra/mongo/system-events.js';
+import type { Database } from '../../infra/mysql/db.js';
+import { SecretBox, type EncryptionKey } from '../../infra/security/encryption.js';
+import { runInTenant, toWorkspaceId } from '../../infra/tenancy/context.js';
+import type { AuditService } from '../audit/service.js';
+import { registerChannelRoutes } from '../channels/router.js';
+import type { KbEventSink } from '../kb/events.js';
+import { KB_INGEST_JOB, KB_INGEST_RETRY } from '../kb/ingest/pipeline.js';
+import { ChannelsService } from '../channels/service.js';
+import { ImapPoller } from '../inbound/imap-poller.js';
+import { InboundPipeline } from '../inbound/pipeline.js';
+import { registerInboundWebhookRoutes } from '../inbound/webhooks/router.js';
+import { RealtimeHub } from '../realtime/hub.js';
+import { RealtimePublisher, SYSTEM_ACTOR } from '../realtime/publisher.js';
+import { registerRealtimeRoutes } from '../realtime/router.js';
+import { registerSlaRoutes } from '../sla/router.js';
+import { SlaService } from '../sla/service.js';
+import type { WorkspacesService } from '../workspaces/service.js';
+import { auditRecordHandler, mailSendHandler, slaCheckHandler } from './jobs.js';
+import { registerTicketRoutes } from './router.js';
+import { AUDIT_RECORD_JOB, MAIL_SEND_JOB, TicketsService } from './service.js';
+import { SLA_CHECK_JOB } from './sla-timers.js';
+
+export const IMAP_POLL_JOB = 'imap.poll';
+
+export const DEFAULT_TICKETING_CONFIG: TicketingConfig = {
+  messageIdDomain: 'resolve.localhost',
+  mailMaxAttempts: 8,
+  inboundAddress: null,
+  imap: undefined,
+  sse: { heartbeatMs: 25_000, maxPerUser: 5, maxPerWorkspace: 500, maxPerInstance: 2_000 },
+};
+
+export interface TicketingComposeOptions {
+  config?: Partial<TicketingConfig>;
+  encryptionKeys?: readonly EncryptionKey[];
+  clock?: Clock;
+  /** Mail retry backoff (tests shorten it). */
+  mailRetry?: { baseMs: number; capMs: number };
+  runnerOptions?: RunnerOptions;
+  /** Start the job runner (false for ROLE=http and for tests that drive jobs explicitly). */
+  runJobs?: boolean;
+  /** Injected IMAP transport (tests); defaults to imapflow with `config.imap`. */
+  imapConnector?: MailboxConnector;
+  /** Change-stream factory override (fault-injection tests). */
+  watch?: WatchFn;
+  inboundPerIpPerMinute?: number;
+}
+
+export interface TicketingModule {
+  tickets: TicketsService;
+  channels: ChannelsService;
+  sla: SlaService;
+  hub: RealtimeHub;
+  publisher: RealtimePublisher;
+  pipeline: InboundPipeline;
+  poller: ImapPoller | null;
+  queue: JobQueue;
+  runner: JobRunner;
+  eventStream: EventStream;
+  /** Realtime sink for the knowledge base (`kb.document.changed`, outbox-backed). */
+  kbEvents: KbEventSink;
+  clock: Clock;
+  rawRoutes: RawRoute[];
+  register(bind: Bind): void;
+  start(): void;
+  /** Refuse new event streams and end open ones (graceful shutdown). */
+  beginDrain(): void;
+  stop(): Promise<void>;
+}
+
+/** Builds the Phase 3 modules (tickets, channels, SLA, realtime, inbound/outbound mail). */
+export function composeTicketing(deps: {
+  mongo: Connection;
+  db: Kysely<Database>;
+  logger: Logger;
+  audit: AuditService;
+  workspaces: WorkspacesService;
+  systemEvents: SystemEventBus;
+  mailer: Mailer;
+  mailFrom: string;
+  appBaseUrl: string;
+  binder: BinderDeps;
+  bound: Set<string>;
+  options?: TicketingComposeOptions;
+}): TicketingModule {
+  const opts = deps.options ?? {};
+  const config: TicketingConfig = {
+    ...DEFAULT_TICKETING_CONFIG,
+    ...opts.config,
+    sse: { ...DEFAULT_TICKETING_CONFIG.sse, ...opts.config?.sse },
+  };
+  const logger = deps.logger.child({ module: 'ticketing' });
+  const clock = opts.clock ?? systemClock;
+  const queue = new JobQueue(deps.mongo, {
+    clock,
+    retryPolicies: {
+      [MAIL_SEND_JOB]: opts.mailRetry ?? { baseMs: 30_000, capMs: 30 * 60_000 },
+      [AUDIT_RECORD_JOB]: { baseMs: 5_000, capMs: 10 * 60_000 },
+      [SLA_CHECK_JOB]: { baseMs: 15_000, capMs: 10 * 60_000 },
+      [IMAP_POLL_JOB]: { baseMs: 10_000, capMs: 60_000 },
+      // The knowledge base shares this queue and runner (compose.ts).
+      [KB_INGEST_JOB]: KB_INGEST_RETRY,
+    },
+  });
+  const runner = new JobRunner(queue, deps.logger, { concurrency: 4, ...opts.runnerOptions });
+  // Collections + indexes are ensured once before the first transaction (see ensureIndexes).
+  let readyPromise: Promise<void> | undefined;
+  const ready = (): Promise<void> => {
+    const models = ticketingModels(deps.mongo);
+    readyPromise ??= ensureIndexes(deps.mongo, [
+      models.tickets,
+      models.messages,
+      models.customers,
+      models.receipts,
+      models.webhookTokens,
+      models.imapCheckpoints,
+      eventModel(deps.mongo),
+      counterModel(deps.mongo),
+      queue.model,
+    ] as unknown as never[]).catch((err: unknown) => {
+      readyPromise = undefined;
+      throw err;
+    });
+    return readyPromise;
+  };
+  const publisher = new RealtimePublisher(deps.mongo, queue, clock, ready);
+  const channels = new ChannelsService({
+    db: deps.db,
+    audit: deps.audit,
+    realtime: publisher,
+    secrets: new SecretBox(opts.encryptionKeys ?? []),
+    appBaseUrl: deps.appBaseUrl,
+    inboundAddress: config.inboundAddress,
+    logger,
+  });
+  const sla = new SlaService(deps.db, deps.audit, publisher, logger);
+  const tickets = new TicketsService({
+    connection: deps.mongo,
+    jobs: queue,
+    clock,
+    sla,
+    workspaces: deps.workspaces,
+    logger,
+    messageIdDomain: config.messageIdDomain,
+    mailFrom: deps.mailFrom,
+    mailMaxAttempts: config.mailMaxAttempts,
+    ready,
+  });
+  const ownAddresses = [
+    addressOf(deps.mailFrom),
+    ...(config.inboundAddress ? [config.inboundAddress] : []),
+  ].map((a) => a.trim().toLowerCase());
+  const pipeline = new InboundPipeline(tickets, ownAddresses, logger);
+
+  const hub = new RealtimeHub({
+    logger,
+    limits: {
+      perUser: config.sse.maxPerUser,
+      perWorkspace: config.sse.maxPerWorkspace,
+      perInstance: config.sse.maxPerInstance,
+      heartbeatMs: config.sse.heartbeatMs,
+    },
+    resolveRole: (workspaceId, userId) => {
+      const ws = toWorkspaceId(workspaceId);
+      return runInTenant({ workspaceId: ws }, () => deps.workspaces.membershipRole(ws, userId));
+    },
+  });
+  deps.systemEvents.subscribe((e) => {
+    hub.onSystemEvent(e);
+  });
+  const eventStream = createEventStream({
+    connection: deps.mongo,
+    logger,
+    onEvent: (e) => {
+      hub.dispatch(e);
+    },
+    onGap: () => {
+      hub.closeAll('stream_gap');
+    },
+    ...(opts.watch ? { watch: opts.watch } : {}),
+  });
+
+  const jobDeps = {
+    tickets,
+    channels,
+    audit: deps.audit,
+    mailer: deps.mailer,
+    inboundAddress: config.inboundAddress,
+    logger,
+  };
+  runner.register(MAIL_SEND_JOB, mailSendHandler(jobDeps));
+  runner.register(SLA_CHECK_JOB, slaCheckHandler(jobDeps));
+  runner.register(AUDIT_RECORD_JOB, auditRecordHandler(jobDeps));
+
+  let poller: ImapPoller | null = null;
+  const imap = config.imap;
+  const connector =
+    opts.imapConnector ??
+    (imap
+      ? imapConnector({
+          host: imap.host,
+          port: imap.port,
+          secure: imap.secure,
+          user: imap.user,
+          password: imap.password,
+          mailbox: imap.mailbox,
+          rejectUnauthorized: imap.rejectUnauthorized,
+        })
+      : undefined);
+  const pollInterval = imap?.pollIntervalMs ?? 60_000;
+  const slotJob = (at: number) => {
+    const slot = Math.floor(at / pollInterval);
+    return {
+      type: IMAP_POLL_JOB,
+      workspaceId: null,
+      runAt: new Date(slot * pollInterval),
+      // Per mailbox and slot: every instance enqueues the same key, exactly one claims it.
+      idempotencyKey: `imap.poll:${connector?.id ?? 'none'}:${String(slot)}`,
+      maxAttempts: 3,
+    };
+  };
+  if (connector && config.inboundAddress) {
+    const p = new ImapPoller({
+      connector,
+      checkpoints: imapCheckpoints(deps.mongo),
+      channels,
+      pipeline,
+      inboxAddress: config.inboundAddress,
+      clock,
+      logger,
+    });
+    poller = p;
+    // Recurring poll: the next slot is scheduled BEFORE polling, so a failing poll (retried with
+    // backoff, then dead-lettered) never stops the schedule. Keys per slot make it cluster-wide
+    // single-flight: every instance enqueues the same key, one claims it.
+    runner.register(IMAP_POLL_JOB, async (job) => {
+      const now = clock.now().getTime();
+      await queue.enqueue(slotJob(now + pollInterval));
+      const stats = await p.pollOnce(job.signal);
+      if (stats.more) {
+        await queue.enqueue({
+          ...slotJob(now),
+          idempotencyKey: `imap.poll:${connector.id}:more:${String(now)}`,
+          runAt: clock.now(),
+        });
+      }
+    });
+  }
+
+  const rawRouter = Router();
+  const bindRaw = createBinder(rawRouter, deps.binder, deps.bound);
+  registerInboundWebhookRoutes(bindRaw, {
+    channels,
+    tickets,
+    pipeline,
+    clock,
+    logger,
+    ...(opts.inboundPerIpPerMinute ? { perIpPerMinute: opts.inboundPerIpPerMinute } : {}),
+  });
+
+  return {
+    tickets,
+    channels,
+    sla,
+    hub,
+    publisher,
+    pipeline,
+    poller,
+    queue,
+    runner,
+    eventStream,
+    kbEvents: {
+      publish: (workspaceId, event, session) =>
+        runInTenant({ workspaceId }, () =>
+          publisher.publishInSession(
+            'kb.document.changed',
+            {
+              documentId: event.documentId,
+              action: event.action,
+              version: event.version,
+              indexState: event.indexState,
+            },
+            SYSTEM_ACTOR,
+            session,
+          ),
+        ),
+    },
+    clock,
+    rawRoutes: [{ path: '/api/v1', router: rawRouter }],
+    register: (bind) => {
+      registerTicketRoutes(bind, tickets);
+      registerSlaRoutes(bind, sla);
+      registerChannelRoutes(bind, channels);
+      registerRealtimeRoutes(bind, { hub, connection: deps.mongo, logger });
+    },
+    start: () => {
+      ready().catch((err: unknown) => {
+        logger.error({ err }, 'ticketing collections/indexes could not be ensured');
+      });
+      eventStream.start();
+      hub.start();
+      if (opts.runJobs !== false) {
+        runner.start();
+        if (poller) {
+          queue.enqueueSystem(slotJob(clock.now().getTime())).catch((err: unknown) => {
+            logger.warn({ err }, 'could not schedule the IMAP poll');
+          });
+        }
+      }
+    },
+    beginDrain: () => {
+      hub.beginDrain();
+    },
+    stop: async () => {
+      hub.stop();
+      await eventStream.stop();
+      await runner.stop();
+    },
+  };
+}

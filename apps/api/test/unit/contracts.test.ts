@@ -53,8 +53,12 @@ describe('API contracts', () => {
   it('mounts exactly one route per contract, with the contract method and path', () => {
     const contracts = Object.values(CONTRACTS) as ApiContract[];
     expect([...api.boundOperations].sort()).toEqual(contracts.map((c) => c.operationId).sort());
-    const router = api.routes[0]?.router as unknown as { stack: Layer[] };
-    const mounted = router.stack
+    // JSON routes plus the raw-body routes mounted under /api/v1 before the JSON parser.
+    const routers = [...api.routes, ...api.rawRoutes.filter((r) => r.path === '/api/v1')].map(
+      (r) => r.router as unknown as { stack: Layer[] },
+    );
+    const mounted = routers
+      .flatMap((router) => router.stack)
       .filter((l) => l.route)
       .flatMap((l) =>
         Object.keys(l.route?.methods ?? {}).map((m) => `${m} /api/v1${l.route?.path ?? ''}`),
@@ -130,7 +134,7 @@ describe('API contracts', () => {
       mysql,
       mongo,
     });
-    expect(prod.rawRoutes).toEqual([]);
+    expect(prod.rawRoutes.map((r) => r.path)).not.toContain('/api/docs');
     await prod.stop();
   });
 });
