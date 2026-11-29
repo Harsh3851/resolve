@@ -71,6 +71,14 @@ export const ERROR_REASONS = [
   'FILE_UNREADABLE',
   /** KB: the collection still contains documents. */
   'COLLECTION_NOT_EMPTY',
+  /** Channels: the plus-address key is already used by another channel. */
+  'ADDRESS_KEY_TAKEN',
+  /** Tickets: the ticket was merged into another one and is read-only. */
+  'TICKET_MERGED',
+  /** Tickets: the merge is not allowed (self, already merged, or a closed target). */
+  'MERGE_NOT_ALLOWED',
+  /** Tickets: only a reply whose delivery failed can be retried. */
+  'DELIVERY_NOT_FAILED',
 ] as const;
 
 export const errorReasonSchema = z.enum(ERROR_REASONS);

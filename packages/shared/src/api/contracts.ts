@@ -15,6 +15,7 @@ import type { Permission } from '../auth/rbac.js';
 import { KB_CONTRACTS } from './knowledge.js';
 import { auditLogQuerySchema, auditLogResponseSchema } from '../audit/audit.schemas.js';
 import { acceptedResponseSchema, listPageQuerySchema } from '../common/primitives.js';
+import { TICKETING_CONTRACTS } from './ticket-contracts.js';
 import {
   apiKeyListResponseSchema,
   apiKeyParamsSchema,
@@ -52,7 +53,7 @@ import {
  * - `refreshCookie`: `__Secure-rs_rt` cookie + `X-CSRF-Token` header + allowlisted `Origin`.
  */
 export type AuthMode = 'none' | 'bearer' | 'bearerOrApiKey' | 'refreshCookie';
-export type HttpMethod = 'get' | 'post' | 'patch' | 'delete';
+export type HttpMethod = 'get' | 'post' | 'put' | 'patch' | 'delete';
 
 export interface ApiContract {
   readonly operationId: string;
@@ -60,7 +61,19 @@ export interface ApiContract {
   /** Express-style path from the server root, e.g. `/api/v1/workspaces/:workspaceId`. */
   readonly path: string;
   readonly summary: string;
-  readonly tag: 'auth' | 'workspaces' | 'members' | 'invites' | 'api-keys' | 'audit' | 'kb';
+  readonly tag:
+    | 'auth'
+    | 'workspaces'
+    | 'members'
+    | 'invites'
+    | 'api-keys'
+    | 'audit'
+    | 'kb'
+    | 'tickets'
+    | 'sla'
+    | 'channels'
+    | 'realtime'
+    | 'inbound';
   readonly auth: AuthMode;
   /** Workspace permission required (workspace-scoped routes only). */
   readonly permission?: Permission;
@@ -76,6 +89,10 @@ export interface ApiContract {
   readonly responses: Readonly<Record<number, z.ZodType | null>>;
   /** Error statuses specific to this route, beyond the ones implied by auth/validation. */
   readonly errors?: readonly number[];
+  /** The 200 response is a stream of this media type (SSE) instead of JSON. */
+  readonly stream?: 'text/event-stream';
+  /** The route reads the unparsed body itself (signed webhooks); accepted media types. */
+  readonly rawBody?: readonly string[];
 }
 
 function contract<const C extends ApiContract>(c: C): C {
@@ -468,6 +485,7 @@ export const CONTRACTS = {
     responses: { 200: auditLogResponseSchema },
   }),
   ...KB_CONTRACTS,
+  ...TICKETING_CONTRACTS,
 } as const satisfies Record<string, ApiContract>;
 
 export type ContractName = keyof typeof CONTRACTS;

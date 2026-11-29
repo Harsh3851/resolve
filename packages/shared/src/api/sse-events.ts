@@ -1,0 +1,114 @@
+import * as z from 'zod';
+import type { Permission } from '../auth/rbac.js';
+import { isoDateTimeSchema } from '../common/primitives.js';
+import { kbIndexStateSchema } from '../kb/kb.schemas.js';
+import {
+  messageDeliverySchema,
+  messageSchema,
+  objectIdSchema,
+  slaKindSchema,
+  ticketPrioritySchema,
+  ticketSchema,
+} from './tickets.js';
+
+/*
+ * Realtime events (ADR-0008). Each SSE frame is
+ *   id: <per-workspace seq>\nevent: <type>\ndata: <JSON SseEventEnvelope>\n\n
+ * Control frames: `ready` (id = current head seq, sent on every connect so a client always has a
+ * Last-Event-ID to resume from) and `reset` (the requested history is gone; refetch lists).
+ */
+
+export const SSE_EVENT_TYPES = [
+  'ticket.created',
+  'ticket.updated',
+  'ticket.merged',
+  'message.created',
+  'message.updated',
+  'sla.breached',
+  'sla_policy.changed',
+  'channel.changed',
+  'kb.document.changed',
+] as const;
+export const sseEventTypeSchema = z.enum(SSE_EVENT_TYPES);
+export type SseEventType = z.infer<typeof sseEventTypeSchema>;
+
+/** Permission a member needs to receive each event type (per-event filter on the stream). */
+export const SSE_EVENT_PERMISSIONS: Readonly<Record<SseEventType, Permission>> = {
+  'ticket.created': 'tickets.read',
+  'ticket.updated': 'tickets.read',
+  'ticket.merged': 'tickets.read',
+  'message.created': 'tickets.read',
+  'message.updated': 'tickets.read',
+  'sla.breached': 'tickets.read',
+  'sla_policy.changed': 'workspace.read',
+  'channel.changed': 'channels.manage',
+  'kb.document.changed': 'kb.read',
+};
+
+export const SSE_EVENT_DATA = {
+  'ticket.created': z.object({ ticket: ticketSchema }),
+  /** `changes` names the fields that changed (status, priority, assigneeId, tags, ...). */
+  'ticket.updated': z.object({ ticket: ticketSchema, changes: z.array(z.string()) }),
+  'ticket.merged': z.object({ targetId: objectIdSchema, sourceIds: z.array(objectIdSchema) }),
+  'message.created': z.object({ ticketId: objectIdSchema, message: messageSchema }),
+  'message.updated': z.object({
+    ticketId: objectIdSchema,
+    messageId: objectIdSchema,
+    delivery: messageDeliverySchema,
+  }),
+  'sla.breached': z.object({
+    ticketId: objectIdSchema,
+    number: z.number().int(),
+    kind: slaKindSchema,
+    dueAt: isoDateTimeSchema,
+  }),
+  'sla_policy.changed': z.object({ priority: ticketPrioritySchema }),
+  'channel.changed': z.object({
+    channelId: z.string(),
+    action: z.enum(['created', 'rotated', 'deleted']),
+  }),
+  /** Knowledge base document lifecycle and indexing state (Phase 4). */
+  'kb.document.changed': z.object({
+    documentId: z.string(),
+    action: z.enum([
+      'created',
+      'updated',
+      'deleted',
+      'published',
+      'unpublished',
+      'index_queued',
+      'index_started',
+      'indexed',
+      'index_failed',
+    ]),
+    version: z.number().int().nullable(),
+    indexState: kbIndexStateSchema.nullable(),
+  }),
+} as const satisfies Record<SseEventType, z.ZodType>;
+
+export type SseEventData<T extends SseEventType> = z.infer<(typeof SSE_EVENT_DATA)[T]>;
+
+export const sseActorSchema = z.object({
+  type: z.enum(['user', 'api_key', 'system']),
+  id: z.string().nullable(),
+});
+export type SseActor = z.infer<typeof sseActorSchema>;
+
+/** JSON carried in the `data:` line of every domain event. */
+export const sseEventEnvelopeSchema = z.object({
+  seq: z.number().int().positive(),
+  type: sseEventTypeSchema,
+  data: z.unknown(),
+  actor: sseActorSchema,
+  createdAt: isoDateTimeSchema,
+});
+export type SseEventEnvelope = z.infer<typeof sseEventEnvelopeSchema>;
+
+/** `ready` control frame data: the head seq when the stream (re)opened. */
+export const sseReadySchema = z.object({ headSeq: z.number().int().nonnegative() });
+
+/** `reset` control frame data: replay is impossible; refetch and continue from `headSeq`. */
+export const sseResetSchema = z.object({
+  reason: z.enum(['retention', 'ahead_of_head']),
+  headSeq: z.number().int().nonnegative(),
+});

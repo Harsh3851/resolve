@@ -72,12 +72,17 @@ export function buildOpenApiDocument(
     const path = c.path.replace(/:([A-Za-z]+)/g, '{$1}');
     const responses: Record<string, JsonObject> = {};
     for (const [status, schema] of Object.entries(c.responses)) {
-      responses[status] = schema
+      responses[status] = c.stream
         ? {
-            description: 'Success',
-            content: { 'application/json': { schema: jsonSchema(schema, 'output') } },
+            description: 'Event stream',
+            content: { [c.stream]: { schema: { type: 'string' } } },
           }
-        : { description: 'Success (no content)' };
+        : schema
+          ? {
+              description: 'Success',
+              content: { 'application/json': { schema: jsonSchema(schema, 'output') } },
+            }
+          : { description: 'Success (no content)' };
     }
     for (const status of errorStatuses(c)) {
       responses[String(status)] = {
@@ -117,6 +122,13 @@ export function buildOpenApiDocument(
           },
         },
       };
+    } else if (c.rawBody) {
+      operation['requestBody'] = {
+        required: true,
+        content: Object.fromEntries(
+          c.rawBody.map((type) => [type, { schema: { type: 'object' } }]),
+        ),
+      };
     } else if (c.body) {
       operation['requestBody'] = {
         required: true,
@@ -142,6 +154,11 @@ export function buildOpenApiDocument(
       { name: 'api-keys' },
       { name: 'audit' },
       { name: 'kb' },
+      { name: 'tickets' },
+      { name: 'sla' },
+      { name: 'channels' },
+      { name: 'realtime' },
+      { name: 'inbound' },
     ],
     paths,
     components: {

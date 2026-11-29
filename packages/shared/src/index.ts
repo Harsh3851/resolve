@@ -10,4 +10,6 @@ export * from './audit/audit.schemas.js';
 export * from './kb/kb.schemas.js';
 export * from './api/contracts.js';
 export * from './api/knowledge.js';
+export * from './api/tickets.js';
+export * from './api/sse-events.js';
 export * from './api/openapi.js';

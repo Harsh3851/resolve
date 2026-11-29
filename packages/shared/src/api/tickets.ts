@@ -1,0 +1,424 @@
+import * as z from 'zod';
+import {
+  emailSchema,
+  isoDateTimeSchema,
+  labelSchema,
+  slugSchema,
+  ulidSchema,
+} from '../common/primitives.js';
+
+/*
+ * Phase 3 ticketing contracts: tickets, messages, SLA policies and email channels.
+ * Tickets and messages live in MongoDB, so their ids are 24-hex ObjectIds; everything
+ * that crosses into MySQL (workspace, user, channel ids) stays a ULID (ADR-0005).
+ */
+
+/** MongoDB ObjectId as serialised by the API (24 lower-case hex characters). */
+export const objectIdSchema = z
+  .string()
+  .regex(/^[a-f0-9]{24}$/, 'must be a 24-character hex id')
+  .meta({ example: '6748a1f2c3d4e5f6a7b8c9d0' });
+
+export const TICKET_STATUSES = ['open', 'pending', 'resolved', 'closed'] as const;
+export const ticketStatusSchema = z.enum(TICKET_STATUSES);
+export type TicketStatus = z.infer<typeof ticketStatusSchema>;
+
+export const TICKET_PRIORITIES = ['low', 'normal', 'high', 'urgent'] as const;
+export const ticketPrioritySchema = z.enum(TICKET_PRIORITIES);
+export type TicketPriority = z.infer<typeof ticketPrioritySchema>;
+
+export const TICKET_CHANNELS = ['email', 'widget', 'api'] as const;
+export const ticketChannelSchema = z.enum(TICKET_CHANNELS);
+export type TicketChannel = z.infer<typeof ticketChannelSchema>;
+
+export const MESSAGE_DIRECTIONS = ['in', 'out', 'internal'] as const;
+export const messageDirectionSchema = z.enum(MESSAGE_DIRECTIONS);
+export type MessageDirection = z.infer<typeof messageDirectionSchema>;
+
+export const MESSAGE_AUTHOR_TYPES = ['customer', 'agent', 'ai', 'system'] as const;
+export const messageAuthorTypeSchema = z.enum(MESSAGE_AUTHOR_TYPES);
+
+export const DELIVERY_STATUSES = ['queued', 'sent', 'failed'] as const;
+export const deliveryStatusSchema = z.enum(DELIVERY_STATUSES);
+export type DeliveryStatus = z.infer<typeof deliveryStatusSchema>;
+
+/** Tag: trimmed, lower-cased, 1-40 of letters, digits, space, `-`, `_`, `:`. */
+export const tagSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(/^[\p{L}\p{N}][\p{L}\p{N} _:-]{0,39}$/u, 'use 1-40 letters, digits, spaces, - _ :');
+
+const tagListSchema = z
+  .array(tagSchema)
+  .max(20)
+  .transform((tags) => [...new Set(tags)]);
+
+/** Free text written by an agent or customer (plain text; HTML is sanitised server-side). */
+export const messageTextSchema = z
+  .string()
+  .max(50_000)
+  .refine((v) => v.trim().length > 0, 'must not be empty');
+
+export const SLA_KINDS = ['first_response', 'resolution'] as const;
+export const slaKindSchema = z.enum(SLA_KINDS);
+export type SlaKind = z.infer<typeof slaKindSchema>;
+
+export const ticketSlaSchema = z.object({
+  firstResponseDueAt: isoDateTimeSchema.nullable(),
+  resolutionDueAt: isoDateTimeSchema.nullable(),
+  firstResponseBreachedAt: isoDateTimeSchema.nullable(),
+  resolutionBreachedAt: isoDateTimeSchema.nullable(),
+  /** Earliest pending (unmet, unbreached) deadline; null when no timer runs. */
+  nextDueAt: isoDateTimeSchema.nullable(),
+  breached: z.boolean(),
+});
+export type TicketSla = z.infer<typeof ticketSlaSchema>;
+
+export const customerRefSchema = z.object({
+  id: objectIdSchema,
+  email: z.string(),
+  name: z.string().nullable(),
+});
+export type CustomerRef = z.infer<typeof customerRefSchema>;
+
+export const ticketSchema = z.object({
+  id: objectIdSchema,
+  /** Per-workspace sequence number shown to people (#42). */
+  number: z.number().int().positive(),
+  subject: z.string(),
+  status: ticketStatusSchema,
+  priority: ticketPrioritySchema,
+  category: z.string().nullable(),
+  /** Filled by AI triage (Phase 5); -1 (negative) to 1 (positive). */
+  sentiment: z.number().min(-1).max(1).nullable(),
+  aiStatus: z.string().nullable(),
+  channel: ticketChannelSchema,
+  customer: customerRefSchema,
+  assigneeId: ulidSchema.nullable(),
+  tags: z.array(z.string()),
+  sla: ticketSlaSchema,
+  firstResponseAt: isoDateTimeSchema.nullable(),
+  resolvedAt: isoDateTimeSchema.nullable(),
+  closedAt: isoDateTimeSchema.nullable(),
+  lastMessageAt: isoDateTimeSchema,
+  counts: z.object({
+    inbound: z.number().int(),
+    outbound: z.number().int(),
+    notes: z.number().int(),
+  }),
+  /** Set when this ticket was merged into another (it is then closed). */
+  mergedIntoId: objectIdSchema.nullable(),
+  createdAt: isoDateTimeSchema,
+  updatedAt: isoDateTimeSchema,
+});
+export type Ticket = z.infer<typeof ticketSchema>;
+
+export const attachmentSchema = z.object({
+  name: z.string(),
+  size: z.number().int().nonnegative(),
+  contentType: z.string(),
+  /** Hex SHA-256 of the content (content storage is a later phase; metadata only). */
+  sha256: z.string().nullable(),
+});
+export type Attachment = z.infer<typeof attachmentSchema>;
+
+export const messageEmailSchema = z.object({
+  messageId: z.string(),
+  inReplyTo: z.string().nullable(),
+  references: z.array(z.string()),
+  from: z.string().nullable(),
+  to: z.array(z.string()),
+  cc: z.array(z.string()),
+  subject: z.string().nullable(),
+});
+
+export const messageDeliverySchema = z.object({
+  status: deliveryStatusSchema,
+  attempts: z.number().int().nonnegative(),
+  lastError: z.string().nullable(),
+  sentAt: isoDateTimeSchema.nullable(),
+});
+export type MessageDelivery = z.infer<typeof messageDeliverySchema>;
+
+export const messageSchema = z.object({
+  id: objectIdSchema,
+  ticketId: objectIdSchema,
+  direction: messageDirectionSchema,
+  authorType: messageAuthorTypeSchema,
+  /** Member id (agent), API key id, or customer id, depending on authorType. */
+  authorId: z.string().nullable(),
+  text: z.string(),
+  /** Allowlist-sanitised HTML of inbound mail or agent replies; null for plain text. */
+  html: z.string().nullable(),
+  email: messageEmailSchema.nullable(),
+  attachments: z.array(attachmentSchema),
+  /** Attachments dropped because the message exceeded the size cap. */
+  attachmentsOmitted: z.number().int().nonnegative(),
+  /** Outbound mail delivery state; null for inbound messages and notes. */
+  delivery: messageDeliverySchema.nullable(),
+  createdAt: isoDateTimeSchema,
+});
+export type Message = z.infer<typeof messageSchema>;
+
+// ------------------------------------------------------------------ params
+
+export const ticketParamsSchema = z.object({ workspaceId: ulidSchema, ticketId: objectIdSchema });
+export const ticketMessageParamsSchema = z.object({
+  workspaceId: ulidSchema,
+  ticketId: objectIdSchema,
+  messageId: objectIdSchema,
+});
+
+// ------------------------------------------------------------------ list
+
+const csvOf = <T extends string>(values: readonly [T, ...T[]]) =>
+  z
+    .string()
+    .max(200)
+    .transform((s) =>
+      s
+        .split(',')
+        .map((v) => v.trim())
+        .filter(Boolean),
+    )
+    .pipe(z.array(z.enum(values)).min(1));
+
+export const TICKET_SORTS = ['lastMessageAt', 'createdAt', 'slaDueAt', 'number'] as const;
+
+export const ticketListQuerySchema = z.object({
+  /** Comma-separated statuses, e.g. `open,pending`. */
+  status: csvOf(TICKET_STATUSES).optional(),
+  priority: csvOf(TICKET_PRIORITIES).optional(),
+  /** `me` (the caller), `none` (unassigned) or a member id. */
+  assignee: z.union([z.literal('me'), z.literal('none'), ulidSchema]).optional(),
+  tag: tagSchema.optional(),
+  channel: ticketChannelSchema.optional(),
+  customerEmail: emailSchema.optional(),
+  /** `#42` / `42` matches the ticket number; otherwise full-text search on subject and customer. */
+  q: z.string().trim().min(1).max(200).optional(),
+  breached: z.enum(['true', 'false']).optional(),
+  /** `slaDueAt` lists only tickets with a running SLA timer. */
+  sort: z.enum(TICKET_SORTS).default('lastMessageAt'),
+  order: z.enum(['asc', 'desc']).default('desc'),
+  /** Opaque cursor from the previous page's `nextCursor`. */
+  cursor: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,512}$/)
+    .optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+});
+export type TicketListQuery = z.infer<typeof ticketListQuerySchema>;
+
+export const ticketListResponseSchema = z.object({
+  tickets: z.array(ticketSchema),
+  nextCursor: z.string().nullable(),
+});
+export type TicketListResponse = z.infer<typeof ticketListResponseSchema>;
+
+export const ticketDetailResponseSchema = z.object({
+  ticket: ticketSchema,
+  /** Thread in chronological order (at most 500 messages). */
+  messages: z.array(messageSchema),
+  hasMoreMessages: z.boolean(),
+});
+export type TicketDetailResponse = z.infer<typeof ticketDetailResponseSchema>;
+
+// ------------------------------------------------------------------ mutations
+
+export const createTicketRequestSchema = z.object({
+  subject: labelSchema(250),
+  customer: z.object({ email: emailSchema, name: labelSchema(100).optional() }),
+  /** The customer's request, recorded as the first (inbound) message. */
+  text: messageTextSchema,
+  priority: ticketPrioritySchema.default('normal'),
+  tags: tagListSchema.default([]),
+  assigneeId: ulidSchema.nullable().default(null),
+});
+export type CreateTicketRequest = z.infer<typeof createTicketRequestSchema>;
+
+export const replyRequestSchema = z.object({
+  text: messageTextSchema,
+  /** Optional rich version; sanitised with the same allowlist as inbound mail. */
+  html: z.string().max(200_000).optional(),
+  /** Status after the reply (default `pending`: waiting on the customer). */
+  status: z.enum(['open', 'pending', 'resolved']).default('pending'),
+});
+export type ReplyRequest = z.infer<typeof replyRequestSchema>;
+
+export const noteRequestSchema = z.object({ text: messageTextSchema });
+export type NoteRequest = z.infer<typeof noteRequestSchema>;
+
+export const messageResultSchema = z.object({ message: messageSchema, ticket: ticketSchema });
+export type MessageResult = z.infer<typeof messageResultSchema>;
+
+export const updateTicketRequestSchema = z
+  .object({
+    subject: labelSchema(250).optional(),
+    status: ticketStatusSchema.optional(),
+    priority: ticketPrioritySchema.optional(),
+    /** Replaces the tag list. */
+    tags: tagListSchema.optional(),
+    category: labelSchema(60).nullable().optional(),
+  })
+  .refine((v) => Object.keys(v).length > 0, 'provide at least one field');
+export type UpdateTicketRequest = z.infer<typeof updateTicketRequestSchema>;
+
+export const assignTicketRequestSchema = z.object({ assigneeId: ulidSchema.nullable() });
+export type AssignTicketRequest = z.infer<typeof assignTicketRequestSchema>;
+
+export const mergeTicketsRequestSchema = z.object({
+  sourceTicketIds: z
+    .array(objectIdSchema)
+    .min(1)
+    .max(10)
+    .refine((ids) => new Set(ids).size === ids.length, 'ids must be unique'),
+});
+export type MergeTicketsRequest = z.infer<typeof mergeTicketsRequestSchema>;
+
+export const bulkActionSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('status'), status: ticketStatusSchema }),
+  z.object({ type: z.literal('priority'), priority: ticketPrioritySchema }),
+  z.object({ type: z.literal('assign'), assigneeId: ulidSchema.nullable() }),
+  z.object({ type: z.literal('addTags'), tags: tagListSchema.pipe(z.array(z.string()).min(1)) }),
+  z.object({
+    type: z.literal('removeTags'),
+    tags: tagListSchema.pipe(z.array(z.string()).min(1)),
+  }),
+]);
+export type BulkAction = z.infer<typeof bulkActionSchema>;
+
+export const bulkTicketsRequestSchema = z.object({
+  ticketIds: z
+    .array(objectIdSchema)
+    .min(1)
+    .max(100)
+    .refine((ids) => new Set(ids).size === ids.length, 'ids must be unique'),
+  action: bulkActionSchema,
+});
+export type BulkTicketsRequest = z.infer<typeof bulkTicketsRequestSchema>;
+
+export const bulkTicketsResponseSchema = z.object({
+  results: z.array(
+    z.object({
+      id: objectIdSchema,
+      outcome: z.enum(['updated', 'unchanged', 'not_found']),
+    }),
+  ),
+});
+export type BulkTicketsResponse = z.infer<typeof bulkTicketsResponseSchema>;
+
+// ------------------------------------------------------------------ SLA policies
+
+export const slaPolicySchema = z.object({
+  priority: ticketPrioritySchema,
+  firstResponseMins: z.number().int().positive(),
+  resolutionMins: z.number().int().positive(),
+  updatedAt: isoDateTimeSchema,
+});
+export type SlaPolicy = z.infer<typeof slaPolicySchema>;
+
+export const slaPolicyListResponseSchema = z.object({ policies: z.array(slaPolicySchema) });
+export type SlaPolicyListResponse = z.infer<typeof slaPolicyListResponseSchema>;
+
+const MINUTES_PER_YEAR = 525_600;
+export const upsertSlaPolicyRequestSchema = z
+  .object({
+    firstResponseMins: z.number().int().min(1).max(MINUTES_PER_YEAR),
+    resolutionMins: z.number().int().min(1).max(MINUTES_PER_YEAR),
+  })
+  .refine((v) => v.resolutionMins >= v.firstResponseMins, {
+    error: 'resolution target must not be shorter than the first-response target',
+    path: ['resolutionMins'],
+  });
+export type UpsertSlaPolicyRequest = z.infer<typeof upsertSlaPolicyRequestSchema>;
+
+export const slaPolicyParamsSchema = z.object({
+  workspaceId: ulidSchema,
+  priority: ticketPrioritySchema,
+});
+
+// ------------------------------------------------------------------ email channels
+
+export const WEBHOOK_PROVIDERS = ['postmark', 'sendgrid', 'mailgun'] as const;
+export const webhookProviderSchema = z.enum(WEBHOOK_PROVIDERS);
+export type WebhookProvider = z.infer<typeof webhookProviderSchema>;
+
+/** Public plus-address key: lower-case letters, digits and single hyphens (no dots). */
+export const addressKeySchema = slugSchema;
+
+export const channelSchema = z.object({
+  id: ulidSchema,
+  name: z.string(),
+  type: z.literal('email'),
+  /** Key in the plus-address of the shared inbox: `inbox+<addressKey>@domain`. */
+  addressKey: z.string(),
+  /** The customer-facing support address (plus-addressed shared inbox), when IMAP is configured. */
+  address: z.string().nullable(),
+  /** Paid-provider webhook this channel accepts, if any. */
+  webhookProvider: webhookProviderSchema.nullable(),
+  /** Address configured at the webhook provider, used as Reply-To for webhook channels. */
+  providerAddress: z.string().nullable(),
+  basicAuthUser: z.string().nullable(),
+  hasSigningKey: z.boolean(),
+  enabled: z.boolean(),
+  createdAt: isoDateTimeSchema,
+});
+export type Channel = z.infer<typeof channelSchema>;
+
+export const channelListResponseSchema = z.object({ channels: z.array(channelSchema) });
+export type ChannelListResponse = z.infer<typeof channelListResponseSchema>;
+
+export const createChannelRequestSchema = z
+  .object({
+    name: labelSchema(100),
+    /** Custom plus-address key (e.g. the workspace slug); a random one when omitted. */
+    addressKey: addressKeySchema.optional(),
+    webhookProvider: webhookProviderSchema.nullable().default(null),
+    providerAddress: emailSchema.optional(),
+    /** Mailgun account HTTP webhook signing key (stored encrypted). */
+    mailgunSigningKey: z.string().min(16).max(256).optional(),
+    /** SendGrid: also require HTTP basic auth (always on for Postmark). */
+    basicAuth: z.boolean().default(false),
+  })
+  .superRefine((v, ctx) => {
+    if (v.webhookProvider === 'mailgun' && !v.mailgunSigningKey) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['mailgunSigningKey'],
+        message: 'required for mailgun',
+      });
+    }
+    if (v.webhookProvider !== 'mailgun' && v.mailgunSigningKey) {
+      ctx.addIssue({ code: 'custom', path: ['mailgunSigningKey'], message: 'mailgun only' });
+    }
+  });
+export type CreateChannelRequest = z.infer<typeof createChannelRequestSchema>;
+
+/** Secrets are shown exactly once (creation and rotation); only hashes/ciphertext are stored. */
+export const channelSecretsSchema = z.object({
+  /** Webhook URL (path + secret route key) to configure at the provider; null for IMAP-only. */
+  webhookUrl: z.string().nullable(),
+  basicAuth: z.object({ username: z.string(), password: z.string() }).nullable(),
+});
+export type ChannelSecrets = z.infer<typeof channelSecretsSchema>;
+
+export const channelWithSecretsResponseSchema = z.object({
+  channel: channelSchema,
+  secrets: channelSecretsSchema,
+});
+export type ChannelWithSecretsResponse = z.infer<typeof channelWithSecretsResponseSchema>;
+
+export const channelParamsSchema = z.object({ workspaceId: ulidSchema, channelId: ulidSchema });
+
+// ------------------------------------------------------------------ inbound webhooks
+
+export const inboundEmailParamsSchema = z.object({
+  provider: webhookProviderSchema,
+  routeKey: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+});
+
+export const inboundEmailResponseSchema = z.object({
+  status: z.enum(['accepted', 'duplicate', 'ignored']),
+});
+export type InboundEmailResponse = z.infer<typeof inboundEmailResponseSchema>;
