@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { anonymousTest, expect, test } from './support/fixtures.js';
 import { freshPreferences } from './support/app.js';
 
 test.describe('connection and error states', () => {
@@ -62,33 +62,30 @@ test.describe('connection and error states', () => {
   });
 });
 
-test.describe('auth shells', () => {
-  test('validate inputs and never fake success', async ({ page }) => {
+anonymousTest.describe('auth forms', () => {
+  anonymousTest('validate on the client before calling the API', async ({ page }) => {
     const apiCalls: string[] = [];
     page.on('request', (r) => {
-      if (r.url().includes('/api/')) apiCalls.push(r.url());
+      if (r.url().includes('/api/v1/auth/')) apiCalls.push(r.url());
     });
-    await page.goto('/login');
+    await page.goto('/auth/login');
     await page.getByRole('button', { name: 'Sign in' }).click();
     await expect(page.getByText('Enter work email')).toBeVisible();
     await expect(page.getByLabel('Work email')).toBeFocused();
     await expect(page.getByLabel('Work email')).toHaveAttribute('aria-invalid', 'true');
 
-    await page.getByLabel('Work email').fill('agent@example.com');
-    await page.getByRole('textbox', { name: 'Password', exact: true }).fill('a-long-password');
-    await page.getByRole('button', { name: 'Sign in' }).click();
-    await expect(page.getByTestId('not-connected')).toContainText('not connected yet');
-    await expect(page).toHaveURL(/\/login$/);
-
-    await page.goto('/signup');
+    await page.goto('/auth/signup');
     await page.getByRole('textbox', { name: 'Password', exact: true }).fill('short');
     await page.getByRole('button', { name: 'Create account' }).click();
     await expect(page.getByText('Use at least 10 characters')).toBeVisible();
+    await page.getByRole('textbox', { name: 'Password', exact: true }).fill('password123');
+    await expect(page.getByText('This password is too common')).toBeVisible();
 
-    await page.goto('/forgot-password');
+    await page.goto('/auth/forgot-password');
     await page.getByLabel('Work email').fill('not-an-email');
     await page.getByRole('button', { name: 'Send reset link' }).click();
     await expect(page.getByText('name@company.com')).toBeVisible();
-    expect(apiCalls).toEqual([]);
+    // The refresh probe on load is the only auth call: nothing was submitted.
+    expect(apiCalls.filter((u) => !u.endsWith('/auth/refresh'))).toEqual([]);
   });
 });

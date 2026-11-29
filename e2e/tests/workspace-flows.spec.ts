@@ -1,0 +1,250 @@
+import { type APIRequestContext, type Page } from '@playwright/test';
+import { anonymousTest as test, expect } from './support/fixtures.js';
+import {
+  type TestAccount,
+  PASSWORD,
+  accessToken,
+  apiContext,
+  createAccount,
+  mailToken,
+  randomIp,
+  signIn,
+  uniqueEmail,
+} from './support/identity.js';
+
+// Phase 2 web: workspaces, invitations, roles and permissions, API keys and sessions through
+// the UI, against the real API. Direct API calls are used only to prove server enforcement.
+
+interface Me {
+  user: { id: string };
+  workspaces: { id: string; name: string; role: string }[];
+}
+
+async function me(api: APIRequestContext, token: string): Promise<Me> {
+  const res = await api.get('/api/v1/auth/me', { headers: { Authorization: `Bearer ${token}` } });
+  expect(res.status()).toBe(200);
+  return (await res.json()) as Me;
+}
+
+async function openSwitcher(page: Page): Promise<void> {
+  await page.getByTestId('workspace-switcher').click();
+}
+
+async function confirmDialog(page: Page, label: string): Promise<void> {
+  await page.getByRole('alertdialog').getByRole('button', { name: label }).click();
+}
+
+test('owner and invitee: workspaces, invitations, roles, permissions, API keys, sign out', async ({
+  page,
+  browser,
+}) => {
+  test.slow();
+  const owner = await createAccount({ displayName: 'Olive Owner', workspaceName: 'Acme Help' });
+  const inviteeEmail = uniqueEmail('invitee');
+  const api = await apiContext();
+  const inviteeContext = await browser.newContext({
+    extraHTTPHeaders: { 'X-Forwarded-For': randomIp() },
+  });
+  const invitee = await inviteeContext.newPage();
+
+  try {
+    await signIn(page, owner);
+    await page.goto('/inbox');
+
+    await test.step('create a second workspace from the switcher, then switch back', async () => {
+      await openSwitcher(page);
+      await page.getByRole('menuitem', { name: 'Create workspace' }).click();
+      await expect(page).toHaveURL(/\/workspaces\/new$/);
+      await page.getByLabel('Workspace name').fill('Acme Labs');
+      await page.getByRole('button', { name: 'Create workspace' }).click();
+      await expect(page).toHaveURL(/\/inbox$/);
+      await expect(page.getByTestId('workspace-switcher')).toContainText('Acme Labs');
+
+      await openSwitcher(page);
+      await page.getByRole('menuitemradio', { name: 'Acme Help' }).click();
+      await expect(
+        page.getByTestId('toast').filter({ hasText: 'Switched to Acme Help' }),
+      ).toBeVisible();
+      await expect(page.getByTestId('workspace-switcher')).toContainText('Acme Help');
+    });
+
+    const since = Date.now() - 1000;
+    await test.step('invite a new person as Agent', async () => {
+      await page.goto('/settings/invites');
+      await page.getByLabel('Email address').fill(inviteeEmail);
+      await page.getByLabel('Role').selectOption('agent');
+      await page.getByRole('button', { name: 'Send invitation' }).click();
+      const row = page.locator(`[data-testid="invite-row"][data-email="${inviteeEmail}"]`);
+      await expect(row).toContainText('pending');
+    });
+
+    await test.step('the invitee creates an account from the email link and lands in the workspace', async () => {
+      const token = await mailToken(inviteeEmail, 'invite', since);
+      await invitee.goto(`/invite#token=${token}`);
+      await expect(
+        invitee.getByRole('heading', { level: 1, name: 'Join Acme Help' }),
+      ).toBeVisible();
+      await invitee.getByLabel('Your name').fill('Ivy Invitee');
+      await invitee.getByRole('textbox', { name: 'Choose a password', exact: true }).fill(PASSWORD);
+      await invitee.getByRole('button', { name: 'Create account and join' }).click();
+      await expect(invitee).toHaveURL(/\/inbox$/);
+      await expect(invitee.getByTestId('workspace-switcher')).toContainText('Acme Help');
+      await expect(invitee.getByTestId('workspace-switcher')).toContainText('Agent');
+    });
+
+    await test.step('the owner sees the invite accepted and changes the role to Viewer', async () => {
+      await page.goto('/settings/members');
+      const row = page.locator(`[data-testid="member-row"][data-email="${inviteeEmail}"]`);
+      await expect(row).toContainText('Ivy Invitee');
+      await row.getByLabel('Role for Ivy Invitee').selectOption('viewer');
+      await expect(
+        page.getByTestId('toast').filter({ hasText: 'Ivy Invitee is now Viewer' }),
+      ).toBeVisible();
+      // The owner's own row offers no role control (nobody changes their own role).
+      const self = page.locator(`[data-testid="member-row"][data-email="${owner.email}"]`);
+      await expect(self.locator('select')).toHaveCount(0);
+    });
+
+    await test.step('the viewer gets permission-denied UI, and the API agrees', async () => {
+      await invitee.goto('/settings/api-keys');
+      await expect(invitee.getByTestId('no-access')).toContainText(
+        'Your role in Acme Help is Viewer',
+      );
+      await invitee.goto('/settings/members');
+      await expect(invitee.getByTestId('member-row')).toHaveCount(2);
+      await expect(invitee.locator('[data-testid="member-row"] select')).toHaveCount(0);
+      await expect(invitee.getByRole('button', { name: /^Remove / })).toHaveCount(0);
+      await expect(invitee.getByRole('link', { name: 'Invite people' })).toHaveCount(0);
+      await expect(invitee.locator('[data-settings="invites"]')).toContainText('requires Admin');
+
+      const viewer: TestAccount = { ...owner, email: inviteeEmail, displayName: 'Ivy Invitee' };
+      const viewerToken = await accessToken(api, viewer);
+      const ownerToken = await accessToken(api, owner);
+      const ownerMe = await me(api, ownerToken);
+      const workspace = ownerMe.workspaces.find((w) => w.name === 'Acme Help');
+      expect(workspace).toBeDefined();
+      const denied = await api.patch(
+        `/api/v1/workspaces/${workspace?.id ?? ''}/members/${ownerMe.user.id}`,
+        { headers: { Authorization: `Bearer ${viewerToken}` }, data: { role: 'viewer' } },
+      );
+      expect([403, 404]).toContain(denied.status());
+    });
+
+    await test.step('create an API key: the secret is shown once, works, then stops after revoke', async () => {
+      await page.goto('/settings/api-keys');
+      await page.getByLabel('Key name').fill('CI bot');
+      await page.getByRole('button', { name: 'Create key' }).click();
+      const secret = (await page.getByTestId('api-key-secret-value').textContent())?.trim() ?? '';
+      expect(secret).toMatch(/^rs_sk_/);
+      await page.getByRole('button', { name: 'Copy secret' }).click();
+      await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible();
+
+      const ownerToken = await accessToken(api, owner);
+      const ws = (await me(api, ownerToken)).workspaces.find((w) => w.name === 'Acme Help');
+      const path = `/api/v1/workspaces/${ws?.id ?? ''}`;
+      expect(
+        (await api.get(path, { headers: { Authorization: `Bearer ${secret}` } })).status(),
+      ).toBe(200);
+
+      await page.getByRole('button', { name: 'I have stored it' }).click();
+      await expect(page.getByTestId('api-key-secret')).toHaveCount(0);
+      await page.reload();
+      await expect(page.getByTestId('api-key-secret')).toHaveCount(0);
+      const row = page.locator('[data-testid="api-key-row"][data-name="CI bot"]');
+      await row.getByRole('button', { name: 'Revoke key CI bot' }).click();
+      await confirmDialog(page, 'Revoke key');
+      await expect(row).toContainText('Revoked');
+      expect(
+        (await api.get(path, { headers: { Authorization: `Bearer ${secret}` } })).status(),
+      ).toBe(401);
+    });
+
+    await test.step('the audit log shows what happened, newest first', async () => {
+      await page.goto('/settings/audit');
+      const actions = page.getByTestId('audit-row');
+      await expect(actions.first()).toHaveAttribute('data-action', 'api_key.revoked');
+      await expect(page.locator('[data-action="member.role_changed"]')).toHaveCount(1);
+      await expect(page.locator('[data-action="invite.accepted"]')).toHaveCount(1);
+    });
+
+    await test.step('the last owner cannot leave', async () => {
+      await page.goto('/settings/danger');
+      await expect(page.getByTestId('leave-workspace')).toBeDisabled();
+      await expect(page.getByText('You are the only owner')).toBeVisible();
+    });
+
+    await test.step('sign out from the user menu', async () => {
+      await page.getByTestId('user-menu').click();
+      await page.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
+      await expect(page).toHaveURL(/\/auth\/login/);
+    });
+  } finally {
+    await inviteeContext.close();
+    await api.dispose();
+  }
+});
+
+test('an existing user signs in to accept an invitation', async ({ page }) => {
+  const owner = await createAccount({ displayName: 'Omar Owner', workspaceName: 'Globex Care' });
+  const member = await createAccount({ displayName: 'Erin Existing', workspaceName: 'Erin Home' });
+  const api = await apiContext();
+  try {
+    const ownerToken = await accessToken(api, owner);
+    const ws = (await me(api, ownerToken)).workspaces[0];
+    const since = Date.now() - 1000;
+    const created = await api.post(`/api/v1/workspaces/${ws?.id ?? ''}/invites`, {
+      headers: { Authorization: `Bearer ${ownerToken}` },
+      data: { email: member.email, role: 'agent' },
+    });
+    expect(created.status(), await created.text()).toBe(201);
+    const token = await mailToken(member.email, 'invite', since);
+
+    await page.goto(`/invite#token=${token}`);
+    await expect(page.getByRole('heading', { level: 1, name: 'Join Globex Care' })).toBeVisible();
+    await page.getByRole('button', { name: 'Sign in to accept' }).click();
+    await expect(page).toHaveURL(/\/auth\/login\?returnUrl=%2Finvite/);
+    await page.getByLabel('Work email').fill(member.email);
+    await page.getByRole('textbox', { name: 'Password', exact: true }).fill(member.password);
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await expect(page).toHaveURL(/\/invite$/);
+    await page.getByTestId('accept-invite').click();
+    await expect(page).toHaveURL(/\/inbox$/);
+    await expect(page.getByTestId('workspace-switcher')).toContainText('Globex Care');
+    await expect(
+      page.getByTestId('toast').filter({ hasText: 'You joined Globex Care' }),
+    ).toBeVisible();
+
+    // The link worked once.
+    await page.goto(`/invite#token=${token}`);
+    await expect(page.getByTestId('invite-invalid')).toBeVisible();
+  } finally {
+    await api.dispose();
+  }
+});
+
+test('deleting a workspace needs the exact URL name and the password', async ({ page }) => {
+  const owner = await createAccount({ displayName: 'Dana Delete', workspaceName: 'Doomed Desk' });
+  await signIn(page, owner);
+  await page.goto('/settings/workspace');
+  const slug = await page.getByLabel('Workspace URL name').inputValue();
+  expect(slug).not.toBe('');
+
+  await page.goto('/settings/danger');
+  const form = page.getByTestId('delete-form');
+  await form.getByLabel(`Type ${slug} to confirm`).fill('wrong-slug');
+  await form.getByRole('textbox', { name: 'Your password', exact: true }).fill(owner.password);
+  await form.getByRole('button', { name: 'Delete workspace' }).click();
+  await expect(form.getByText(`Type ${slug} exactly to confirm.`)).toBeVisible();
+
+  await form.getByLabel(`Type ${slug} to confirm`).fill(slug);
+  await form.getByRole('textbox', { name: 'Your password', exact: true }).fill('wrong-password-9');
+  await form.getByRole('button', { name: 'Delete workspace' }).click();
+  await confirmDialog(page, 'Delete workspace');
+  await expect(form.getByText('The password is not correct.')).toBeVisible();
+
+  await form.getByRole('textbox', { name: 'Your password', exact: true }).fill(owner.password);
+  await form.getByRole('button', { name: 'Delete workspace' }).click();
+  await confirmDialog(page, 'Delete workspace');
+  await expect(page).toHaveURL(/\/workspaces\/new$/);
+  await expect(page.getByText('You are not a member of any workspace')).toBeVisible();
+});

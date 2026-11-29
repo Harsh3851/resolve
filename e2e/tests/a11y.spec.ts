@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test } from '@playwright/test';
+import { anonymousTest, expect, test } from './support/fixtures.js';
 import { AUTH_ROUTES, EXTERNAL, SHELL_ROUTES, freshPreferences } from './support/app.js';
 
 const TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
@@ -12,12 +12,10 @@ const PAGES = [
 
 for (const theme of ['light', 'dark'] as const) {
   test.describe(`axe (${theme})`, () => {
-    test.beforeEach(async ({ page }) => {
-      await freshPreferences(page, { 'rs.theme': theme, 'rs.sidebar': 'expanded' });
-    });
-
     for (const path of PAGES) {
-      test(`${path} has no WCAG A/AA violations`, async ({ page }) => {
+      const runner = AUTH_ROUTES.includes(path) ? anonymousTest : test;
+      runner(`${path} has no WCAG A/AA violations`, async ({ page }) => {
+        await freshPreferences(page, { 'rs.theme': theme, 'rs.sidebar': 'expanded' });
         // No entrance animations: contrast is measured on final colours without sleeping.
         await page.emulateMedia({ reducedMotion: 'reduce' });
         await page.goto(path);

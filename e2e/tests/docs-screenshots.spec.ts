@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { anonymousTest, expect, test } from './support/fixtures.js';
 import { fileURLToPath } from 'node:url';
 import { EXTERNAL, freshPreferences } from './support/app.js';
 
@@ -6,12 +6,21 @@ import { EXTERNAL, freshPreferences } from './support/app.js';
 //   DOCS_SCREENSHOTS=1 npm run e2e -- docs-screenshots
 test.skip(process.env['DOCS_SCREENSHOTS'] !== '1' || EXTERNAL, 'set DOCS_SCREENSHOTS=1 to refresh');
 
-const OUT = fileURLToPath(new URL('../../docs/screenshots/phase-1/', import.meta.url));
+const OUT = fileURLToPath(
+  new URL(
+    `../../docs/screenshots/${process.env['DOCS_SCREENSHOTS_DIR'] ?? 'phase-2'}/`,
+    import.meta.url,
+  ),
+);
 const SHOTS = [
   { name: 'shell', path: '/inbox', fullPage: false },
   { name: 'design-system', path: '/design-system', fullPage: true },
-  { name: 'settings', path: '/settings', fullPage: false },
-  { name: 'login', path: '/login', fullPage: false },
+  { name: 'settings', path: '/settings/preferences', fullPage: false },
+  { name: 'members', path: '/settings/members', fullPage: false },
+  { name: 'account', path: '/settings/account', fullPage: false },
+  { name: 'api-keys', path: '/settings/api-keys', fullPage: false },
+  { name: 'login', path: '/auth/login', fullPage: false },
+  { name: 'signup', path: '/auth/signup', fullPage: false },
 ];
 const SIZES = [
   { label: 'desktop-1440', width: 1440, height: 900 },
@@ -21,7 +30,8 @@ const SIZES = [
 for (const theme of ['light', 'dark'] as const) {
   for (const size of SIZES) {
     for (const shot of SHOTS) {
-      test(`${shot.name} ${size.label} ${theme}`, async ({ page }) => {
+      const runner = shot.path.startsWith('/auth') ? anonymousTest : test;
+      runner(`${shot.name} ${size.label} ${theme}`, async ({ page }) => {
         await freshPreferences(page, { 'rs.theme': theme, 'rs.sidebar': 'expanded' });
         await page.setViewportSize({ width: size.width, height: size.height });
         await page.goto(shot.path);

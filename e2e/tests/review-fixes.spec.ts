@@ -1,41 +1,42 @@
-import { expect, test } from '@playwright/test';
+import { anonymousTest, expect, test } from './support/fixtures.js';
 import { EXTERNAL, freshPreferences } from './support/app.js';
 
 // Regression tests for the Phase 1 review findings (docs/reviews/phase-1.md).
 
-test.describe('H1 theme on cold load', () => {
-  test('a stored dark theme is the first styled paint, with no deferred stylesheet', async ({
-    page,
-  }) => {
-    await freshPreferences(page, { 'rs.theme': 'dark' });
-    // Slow stylesheets expose any light-theme critical CSS painted before them.
-    await page.route('**/*.css', async (route) => {
-      await new Promise((r) => setTimeout(r, 800));
-      await route.continue();
-    });
-    await page.goto('/login');
-    // Every stylesheet is render-blocking (no media="print" + onload swap).
-    expect(await page.locator('link[rel="stylesheet"][media="print"]').count()).toBe(0);
-    // No inlined critical CSS that could hold only the light tokens.
-    expect(
-      await page.evaluate(() =>
-        Array.from(document.querySelectorAll('style')).some((s) =>
-          (s.textContent ?? '').includes('--rs-surface-base:'),
+anonymousTest.describe('H1 theme on cold load', () => {
+  anonymousTest(
+    'a stored dark theme is the first styled paint, with no deferred stylesheet',
+    async ({ page }) => {
+      await freshPreferences(page, { 'rs.theme': 'dark' });
+      // Slow stylesheets expose any light-theme critical CSS painted before them.
+      await page.route('**/*.css', async (route) => {
+        await new Promise((r) => setTimeout(r, 800));
+        await route.continue();
+      });
+      await page.goto('/auth/login');
+      // Every stylesheet is render-blocking (no media="print" + onload swap).
+      expect(await page.locator('link[rel="stylesheet"][media="print"]').count()).toBe(0);
+      // No inlined critical CSS that could hold only the light tokens.
+      expect(
+        await page.evaluate(() =>
+          Array.from(document.querySelectorAll('style')).some((s) =>
+            (s.textContent ?? '').includes('--rs-surface-base:'),
+          ),
         ),
-      ),
-    ).toBe(false);
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-    expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(
-      'rgb(16, 19, 18)',
-    );
-  });
+      ).toBe(false);
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+      expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(
+        'rgb(16, 19, 18)',
+      );
+    },
+  );
 });
 
 test.describe('H2 single-key shortcuts can be turned off', () => {
   test('the Settings switch disables /, [ and G sequences and persists', async ({ page }) => {
     await freshPreferences(page, { 'rs.sidebar': 'expanded' });
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto('/settings?section=shortcuts');
+    await page.goto('/settings/preferences?section=shortcuts');
     const toggle = page.getByRole('switch', { name: /single-key shortcuts/i });
     await expect(toggle).toBeChecked();
     await toggle.uncheck();
@@ -116,15 +117,18 @@ test.describe('M1/M2 confirm dialog (dev gallery)', () => {
   });
 });
 
-test.describe('M4 announcements', () => {
-  test('form results are announced through the persistent live region', async ({ page }) => {
-    await page.goto('/login');
-    const region = page.locator('.cdk-live-announcer-element');
-    await expect(region).toHaveCount(1);
-    await expect(region).toHaveText('');
-    await page.getByLabel('Work email').fill('agent@example.com');
-    await page.getByRole('textbox', { name: 'Password', exact: true }).fill('a-long-password');
-    await page.getByRole('button', { name: 'Sign in' }).click();
-    await expect(region).toContainText('Sign-in is not connected yet');
-  });
+anonymousTest.describe('M4 announcements', () => {
+  anonymousTest(
+    'form results are announced through the persistent live region',
+    async ({ page }) => {
+      await page.goto('/auth/login');
+      const region = page.locator('.cdk-live-announcer-element');
+      await expect(region).toHaveCount(1);
+      await expect(region).toHaveText('');
+      await page.getByLabel('Work email').fill('nobody-here@example.com');
+      await page.getByRole('textbox', { name: 'Password', exact: true }).fill('a-long-password');
+      await page.getByRole('button', { name: 'Sign in' }).click();
+      await expect(region).toContainText('email and password do not match');
+    },
+  );
 });

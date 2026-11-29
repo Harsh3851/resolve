@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { anonymousTest, expect, test } from './support/fixtures.js';
 import {
   AUTH_ROUTES,
   SHELL_ROUTES,
@@ -12,9 +12,18 @@ test.describe('mobile layout', () => {
   });
 
   for (const width of [375, 360]) {
-    test(`no horizontal scroll at ${width}px on any page`, async ({ page }) => {
+    test(`no horizontal scroll at ${width}px on any app page`, async ({ page }) => {
       await page.setViewportSize({ width, height: 800 });
-      for (const path of [...SHELL_ROUTES, ...AUTH_ROUTES, '/not-a-page']) {
+      for (const path of [...SHELL_ROUTES, '/not-a-page']) {
+        await page.goto(path);
+        await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+        await expectNoHorizontalScroll(page);
+      }
+    });
+
+    anonymousTest(`no horizontal scroll at ${width}px on the auth pages`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      for (const path of AUTH_ROUTES) {
         await page.goto(path);
         await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
         await expectNoHorizontalScroll(page);

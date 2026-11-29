@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './support/fixtures.js';
 import { EXTERNAL, SHELL_ROUTES, freshPreferences, trackConsole } from './support/app.js';
 
 test.describe('app shell', () => {

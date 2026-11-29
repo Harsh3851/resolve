@@ -1,8 +1,20 @@
 import { defineConfig, devices } from '@playwright/test';
+import { fileURLToPath } from 'node:url';
 
 const CI = Boolean(process.env['CI']);
-const API_URL = process.env['E2E_API_URL'] ?? 'http://127.0.0.1:3000';
-const WEB_URL = process.env['E2E_WEB_URL'] ?? 'http://127.0.0.1:4200';
+/**
+ * E2E gets its own API and web dev server (ports 3210/4210) so runs never reuse a dev API whose
+ * in-memory rate-limit counters (ADR-0012) are already partly used, and mail goes to its own
+ * outbox file that the tests read.
+ */
+const API_URL = process.env['E2E_API_URL'] ?? 'http://127.0.0.1:3210';
+const WEB_URL = process.env['E2E_WEB_URL'] ?? 'http://127.0.0.1:4210';
+/** Private MySQL schema and Mongo instance for the web E2E team (never the shared dev data). */
+const MYSQL_DATABASE = process.env['E2E_MYSQL_DATABASE'] ?? 'resolve_test_web';
+const MONGO_PORT = process.env['E2E_MONGO_PORT'] ?? '27218';
+const MAIL_OUTBOX =
+  process.env['E2E_MAIL_OUTBOX'] ??
+  fileURLToPath(new URL('../.data/e2e-mail-outbox.jsonl', import.meta.url));
 /** E2E_EXTERNAL=1: test an already running stack (CI compose: nginx + API images); start nothing. */
 const EXTERNAL = process.env['E2E_EXTERNAL'] === '1';
 
@@ -30,33 +42,44 @@ export default defineConfig({
           name: 'mongo',
           command: 'node scripts/dev-mongo.mjs',
           cwd: '..',
-          port: 27018,
+          port: Number(MONGO_PORT),
+          env: { DEV_MONGO_PORT: MONGO_PORT, DEV_MONGO_DBPATH: '.data/mongo-e2e-web' },
           reuseExistingServer: !CI,
           timeout: 120_000,
         },
         {
           name: 'api',
-          command: 'npx tsx apps/api/src/main.ts',
+          // Migrations first: e2e drives the real MySQL schema.
+          command: 'npx tsx apps/api/src/scripts/migrate.ts latest && npx tsx apps/api/src/main.ts',
           cwd: '..',
           url: `${API_URL}/health`,
           reuseExistingServer: !CI,
-          timeout: 60_000,
+          timeout: 90_000,
           env: {
             NODE_ENV: 'test',
             LOG_LEVEL: 'warn',
+            PORT: new URL(API_URL).port,
+            MYSQL_DATABASE,
+            // Each test simulates its own client address (X-Forwarded-For) so the per-IP auth
+            // limits do not couple tests; the rate-limit tests pin one address on purpose.
+            TRUST_PROXY: 'true',
+            MAIL_TRANSPORT: 'outbox',
+            MAIL_OUTBOX_PATH: MAIL_OUTBOX,
+            APP_BASE_URL: WEB_URL,
             MONGO_URI:
               process.env['MONGO_URI'] ??
-              'mongodb://127.0.0.1:27018/resolve_e2e?replicaSet=rs0&directConnection=true',
+              `mongodb://127.0.0.1:${MONGO_PORT}/resolve_e2e_web?replicaSet=rs0&directConnection=true`,
             CORS_ORIGINS: WEB_URL,
           },
         },
         {
           name: 'web',
-          command: 'npm run start -w @resolve/web',
+          command: `npm run start -w @resolve/web -- --port ${new URL(WEB_URL).port}`,
           cwd: '..',
           url: WEB_URL,
           reuseExistingServer: !CI,
           timeout: 180_000,
+          env: { API_PROXY_TARGET: API_URL },
         },
       ],
 });

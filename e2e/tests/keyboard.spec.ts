@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './support/fixtures.js';
 import { freshPreferences } from './support/app.js';
 
 test.describe('keyboard', () => {
@@ -91,7 +91,7 @@ test.describe('keyboard', () => {
     await page.locator('#main-content').focus();
     await page.keyboard.press('g');
     await page.keyboard.press('s');
-    await expect(page).toHaveURL(/\/settings$/);
+    await expect(page).toHaveURL(/\/settings\/workspace$/);
     await page.keyboard.press('[');
     await expect(page.getByTestId('sidebar-toggle')).toHaveAttribute('aria-expanded', 'false');
     await page.keyboard.press('/');
@@ -99,7 +99,7 @@ test.describe('keyboard', () => {
   });
 
   test('menus and tabs work with the keyboard', async ({ page }) => {
-    await page.goto('/settings');
+    await page.goto('/settings/preferences');
     const tabs = page.getByRole('tab');
     await tabs.first().focus();
     await page.keyboard.press('ArrowRight');

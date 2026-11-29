@@ -1,7 +1,8 @@
 import { expect, test } from '@playwright/test';
+import { test as signedInTest } from './support/fixtures.js';
 import { healthResponseSchema, readinessResponseSchema } from '@resolve/shared';
 
-const API_URL = process.env['E2E_API_URL'] ?? 'http://127.0.0.1:3000';
+const API_URL = process.env['E2E_API_URL'] ?? 'http://127.0.0.1:3210';
 
 test('API is live and becomes ready (MySQL + Mongo reachable)', async ({ request }) => {
   const health = await request.get(`${API_URL}/health`);
@@ -17,7 +18,13 @@ test('API is live and becomes ready (MySQL + Mongo reachable)', async ({ request
   expect(ready.checks['mongo']?.status).toBe('up');
 });
 
-test('web app loads and reaches the API through the dev proxy', async ({ page }) => {
+test('signed-out visitors land on sign-in', async ({ page }) => {
+  await page.goto('/');
+  await expect(page).toHaveTitle('Sign in · Resolve');
+  await expect(page).toHaveURL(/\/auth\/login\?returnUrl=%2Finbox/);
+});
+
+signedInTest('web app loads and reaches the API through the dev proxy', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto('/');

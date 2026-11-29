@@ -37,7 +37,22 @@ export const SHELL_ROUTES = [
   '/inbox',
   '/knowledge',
   '/analytics',
-  '/settings',
   '/tickets/01JDEMO0000000000000000000',
+  '/workspaces/new',
+  '/settings/account',
+  '/settings/preferences',
+  '/settings/workspace',
+  '/settings/members',
+  '/settings/invites',
+  '/settings/api-keys',
+  '/settings/audit',
+  '/settings/danger',
 ];
-export const AUTH_ROUTES = ['/login', '/signup', '/forgot-password'];
+export const AUTH_ROUTES = [
+  '/auth/login',
+  '/auth/signup',
+  '/auth/forgot-password',
+  '/auth/reset-password',
+  '/auth/verify-email',
+  '/invite',
+];
