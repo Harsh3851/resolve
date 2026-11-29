@@ -1,8 +1,9 @@
 import { Injectable, InjectionToken, inject, signal } from '@angular/core';
-import { Observable } from 'rxjs';
+import { Observable, share } from 'rxjs';
 import { type SseMessage, SseParser } from './sse-parser';
 
-export type SseState = 'idle' | 'connecting' | 'open' | 'reconnecting' | 'closed';
+/** `unauthorized` is terminal: credentials could not be renewed (sign in again). */
+export type SseState = 'idle' | 'connecting' | 'open' | 'reconnecting' | 'closed' | 'unauthorized';
 
 /** `fetch` is injected so tests can drive the client with a mocked stream. */
 export const SSE_FETCH = new InjectionToken<typeof fetch>('SSE_FETCH', {
@@ -10,22 +11,28 @@ export const SSE_FETCH = new InjectionToken<typeof fetch>('SSE_FETCH', {
   factory: () => globalThis.fetch.bind(globalThis),
 });
 
+/** ADR-0008: the server sends a heartbeat comment every 25 s. */
+export const HEARTBEAT_INTERVAL_MS = 25_000;
+
 export interface SseConnectOptions {
   /** Headers for each (re)connect, e.g. the current bearer token. Never put tokens in URLs. */
   readonly headers?: () => Record<string, string>;
   /**
-   * Called on 401. Resolve `true` after refreshing credentials to reconnect immediately;
-   * `false` ends the stream with an error.
+   * Called on 401. Resolve `true` after refreshing credentials to retry once; `false` (or a
+   * second consecutive 401 after a refresh) ends the stream in the `unauthorized` state.
    */
   readonly onUnauthorized?: () => Promise<boolean>;
   /** Default reconnect delay before the server sends `retry:` (ADR-0008: 3000 ms). */
   readonly baseDelayMs?: number;
   readonly maxDelayMs?: number;
+  /** Reconnect when nothing (not even a heartbeat) arrives for this long. Default 2.5 heartbeats. */
+  readonly idleTimeoutMs?: number;
   /** Source of jitter; injectable for deterministic tests. */
   readonly random?: () => number;
 }
 
 export interface SseConnection {
+  /** Hot and shared: subscribers share one connection; the last unsubscribe closes it. */
   readonly events: Observable<SseMessage>;
   readonly state: () => SseState;
 }
@@ -39,8 +46,9 @@ export class SseHttpError extends Error {
 
 /**
  * Fetch-based EventSource (ADR-0008): bearer header auth, `Last-Event-ID` resumption,
- * reconnect with exponential backoff plus jitter, refresh-and-retry on 401, and a clean
- * stop on HTTP 204. Subscribing opens the stream; unsubscribing aborts it.
+ * reconnect with exponential backoff plus jitter, one refresh-and-retry on 401 then a
+ * terminal `unauthorized` state, an idle watchdog fed by heartbeats, a content-type check,
+ * and a clean stop on HTTP 204.
  */
 @Injectable({ providedIn: 'root' })
 export class SseClient {
@@ -51,13 +59,18 @@ export class SseClient {
     const fetchFn = this.fetchFn;
     const random = options.random ?? Math.random;
     const maxDelay = options.maxDelayMs ?? 30_000;
+    const idleTimeout = options.idleTimeoutMs ?? HEARTBEAT_INTERVAL_MS * 2.5;
 
     const events = new Observable<SseMessage>((subscriber) => {
       const parser = new SseParser();
       let controller: AbortController | null = null;
       let timer: ReturnType<typeof setTimeout> | null = null;
+      let watchdog: ReturnType<typeof setTimeout> | null = null;
       let failures = 0;
+      let refreshedSinceOpen = false;
       let stopped = false;
+      // Read through a function: these flags change in callbacks TypeScript cannot follow.
+      const isStopped = (): boolean => stopped;
 
       const delayFor = (): number => {
         const base = parser.retryMs ?? options.baseDelayMs ?? 3000;
@@ -65,22 +78,39 @@ export class SseClient {
         return Math.round(exp * (0.5 + random() * 0.5));
       };
 
+      const clearWatchdog = (): void => {
+        if (watchdog) clearTimeout(watchdog);
+        watchdog = null;
+      };
+
       const schedule = (): void => {
+        clearWatchdog();
         if (stopped) return;
         state.set('reconnecting');
         timer = setTimeout(() => void open(), delayFor());
       };
 
-      const fail = (err: unknown): void => {
+      const fail = (err: unknown, terminal: SseState = 'closed'): void => {
         stopped = true;
-        state.set('closed');
+        clearWatchdog();
+        state.set(terminal);
         subscriber.error(err);
       };
 
       const open = async (): Promise<void> => {
         if (stopped) return;
         state.set(failures === 0 && parser.lastEventId === null ? 'connecting' : 'reconnecting');
-        controller = new AbortController();
+        parser.resetForReconnect();
+        const current = new AbortController();
+        controller = current;
+        const watch = { idled: false };
+        const armWatchdog = (): void => {
+          clearWatchdog();
+          watchdog = setTimeout(() => {
+            watch.idled = true;
+            current.abort();
+          }, idleTimeout);
+        };
         const headers: Record<string, string> = {
           Accept: 'text/event-stream',
           ...(options.headers?.() ?? {}),
@@ -88,24 +118,33 @@ export class SseClient {
         if (parser.lastEventId !== null) headers['Last-Event-ID'] = parser.lastEventId;
 
         try {
-          const res = await fetchFn(url, { headers, signal: controller.signal, cache: 'no-store' });
+          armWatchdog();
+          const res = await fetchFn(url, { headers, signal: current.signal, cache: 'no-store' });
           if (res.status === 204) {
             stopped = true;
+            clearWatchdog();
             state.set('closed');
             subscriber.complete();
             return;
           }
           if (res.status === 401) {
-            const refreshed = options.onUnauthorized ? await options.onUnauthorized() : false;
-            if (refreshed) {
+            clearWatchdog();
+            // One refresh-and-retry per successful open; a repeat 401 is terminal, so a
+            // revoked membership cannot spin against the refresh and stream endpoints.
+            const refreshed =
+              !refreshedSinceOpen && options.onUnauthorized
+                ? await options.onUnauthorized()
+                : false;
+            if (refreshed && !isStopped()) {
+              refreshedSinceOpen = true;
               void open();
             } else {
-              fail(new SseHttpError(401));
+              fail(new SseHttpError(401), 'unauthorized');
             }
             return;
           }
           if (!res.ok || !res.body) {
-            // 4xx other than 401 will not heal by retrying; 5xx/503 caps might.
+            // 4xx other than 401/429 will not heal by retrying; 5xx and 503 caps might.
             if (res.status >= 400 && res.status < 500 && res.status !== 429) {
               fail(new SseHttpError(res.status));
               return;
@@ -114,11 +153,20 @@ export class SseClient {
             schedule();
             return;
           }
+          if (!(res.headers.get('content-type') ?? '').includes('text/event-stream')) {
+            // Usually an SPA fallback or proxy error page: retry with backoff.
+            void res.body.cancel();
+            failures++;
+            schedule();
+            return;
+          }
 
           state.set('open');
           failures = 0;
+          refreshedSinceOpen = false;
           const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
           for (;;) {
+            armWatchdog();
             const { value, done } = await reader.read();
             if (done) break;
             for (const msg of parser.feed(value)) subscriber.next(msg);
@@ -126,7 +174,8 @@ export class SseClient {
           failures++;
           schedule();
         } catch (err: unknown) {
-          if (stopped || (err instanceof DOMException && err.name === 'AbortError')) return;
+          const aborted = err instanceof DOMException && err.name === 'AbortError';
+          if (isStopped() || (aborted && !watch.idled)) return;
           failures++;
           schedule();
         }
@@ -137,10 +186,11 @@ export class SseClient {
       return () => {
         stopped = true;
         if (timer) clearTimeout(timer);
+        clearWatchdog();
         controller?.abort();
-        state.set('closed');
+        if (state() !== 'unauthorized') state.set('closed');
       };
-    });
+    }).pipe(share());
 
     return { events, state: state.asReadonly() };
   }

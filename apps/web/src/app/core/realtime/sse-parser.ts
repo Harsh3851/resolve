@@ -22,6 +22,18 @@ export class SseParser {
   /** Reconnection delay requested by the server via `retry:`, in ms. */
   retryMs: number | null = null;
 
+  /**
+   * Called before each reconnect. Per the WHATWG spec only the last event id and the retry
+   * delay survive a dropped connection; a half-received event must not merge into the next.
+   */
+  resetForReconnect(): void {
+    this.buffer = '';
+    this.pendingCr = false;
+    this.data = [];
+    this.eventType = '';
+    this.hasData = false;
+  }
+
   feed(chunk: string): SseMessage[] {
     const out: SseMessage[] = [];
     let text = chunk;

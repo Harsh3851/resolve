@@ -30,4 +30,13 @@ describe('SseParser', () => {
     p.feed('retry: soon\n\n');
     expect(p.retryMs).toBe(1500);
   });
+
+  it('resetForReconnect discards partial input but keeps id and retry', () => {
+    const p = new SseParser();
+    p.feed('retry: 900\nid: 4\n\nevent: x\ndata: par');
+    p.resetForReconnect();
+    expect(p.feed('tial\n\n')).toEqual([]);
+    expect(p.feed('data: new\n\n')).toEqual([{ id: '4', event: 'message', data: 'new' }]);
+    expect(p.retryMs).toBe(900);
+  });
 });

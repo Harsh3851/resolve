@@ -2,19 +2,35 @@ import { TestBed } from '@angular/core/testing';
 import { type SseMessage } from './sse-parser';
 import { SSE_FETCH, SseClient, SseHttpError } from './sse-client';
 
-function streamResponse(chunks: string[], status = 200): Response {
+function streamResponse(
+  chunks: string[],
+  {
+    status = 200,
+    contentType = 'text/event-stream',
+    keepOpen = false,
+    signal,
+  }: {
+    status?: number;
+    contentType?: string;
+    keepOpen?: boolean;
+    signal?: AbortSignal | null;
+  } = {},
+): Response {
   const encoder = new TextEncoder();
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
       for (const c of chunks) controller.enqueue(encoder.encode(c));
-      controller.close();
+      if (!keepOpen) controller.close();
+      signal?.addEventListener('abort', () => {
+        controller.error(new DOMException('Aborted', 'AbortError'));
+      });
     },
   });
-  return new Response(body, { status, headers: { 'Content-Type': 'text/event-stream' } });
+  return new Response(body, { status, headers: { 'Content-Type': contentType } });
 }
 
 describe('SseClient (mocked stream)', () => {
-  let responses: (() => Response)[];
+  let responses: ((signal?: AbortSignal | null) => Response)[];
   let calls: { url: string; headers: Record<string, string> }[];
 
   beforeEach(() => {
@@ -24,7 +40,7 @@ describe('SseClient (mocked stream)', () => {
       const headers = (init?.headers ?? {}) as Record<string, string>;
       calls.push({ url: input, headers: { ...headers } });
       const next = responses.shift();
-      return next ? Promise.resolve(next()) : new Promise<Response>(() => undefined);
+      return next ? Promise.resolve(next(init?.signal)) : new Promise<Response>(() => undefined);
     };
     TestBed.configureTestingModule({
       providers: [{ provide: SSE_FETCH, useValue: fakeFetch }],
@@ -101,5 +117,100 @@ describe('SseClient (mocked stream)', () => {
       client.connect('/s').events.subscribe({ error: resolve });
     });
     expect(err instanceof SseHttpError && err.status === 403).toBeTrue();
+  });
+
+  it('stops in the unauthorized state when 401 repeats after a successful refresh', async () => {
+    responses.push(
+      () => new Response(null, { status: 401 }),
+      () => new Response(null, { status: 401 }),
+      () => streamResponse(['data: never\n\n']),
+    );
+    const client = TestBed.inject(SseClient);
+    let refreshes = 0;
+    const conn = client.connect('/s', {
+      onUnauthorized: () => {
+        refreshes++;
+        return Promise.resolve(true);
+      },
+    });
+    const err = await new Promise<unknown>((resolve) => {
+      conn.events.subscribe({ error: resolve });
+    });
+    expect(err instanceof SseHttpError && err.status === 401).toBeTrue();
+    expect(refreshes).toBe(1);
+    expect(calls.length).toBe(2);
+    expect(conn.state()).toBe('unauthorized');
+  });
+
+  it('drops a half-received event when the connection breaks', async () => {
+    responses.push(
+      () => streamResponse(['retry: 5\nid: 1\ndata: complete\n\n', 'event: stale\ndata: half']),
+      () => streamResponse(['data: fresh\n\n']),
+    );
+    const client = TestBed.inject(SseClient);
+    const got: SseMessage[] = [];
+    await new Promise<void>((resolve) => {
+      const sub = client.connect('/s', { random: () => 1 }).events.subscribe((m) => {
+        got.push(m);
+        if (got.length === 2) {
+          sub.unsubscribe();
+          resolve();
+        }
+      });
+    });
+    expect(got.map((m) => `${m.event}:${m.data}`)).toEqual(['message:complete', 'message:fresh']);
+  });
+
+  it('reconnects when the stream goes silent past the idle timeout', async () => {
+    responses.push(
+      (signal) => streamResponse(['retry: 5\n: heartbeat\n\n'], { keepOpen: true, signal }),
+      () => streamResponse(['data: after-watchdog\n\n']),
+    );
+    const client = TestBed.inject(SseClient);
+    const msg = await new Promise<SseMessage>((resolve) => {
+      const sub = client
+        .connect('/s', { idleTimeoutMs: 40, random: () => 1 })
+        .events.subscribe((m) => {
+          sub.unsubscribe();
+          resolve(m);
+        });
+    });
+    expect(msg.data).toBe('after-watchdog');
+    expect(calls.length).toBe(2);
+  });
+
+  it('retries a 200 that is not an event stream', async () => {
+    responses.push(
+      () => streamResponse(['<!doctype html>'], { contentType: 'text/html' }),
+      () => streamResponse(['data: ok\n\n']),
+    );
+    const client = TestBed.inject(SseClient);
+    const msg = await new Promise<SseMessage>((resolve) => {
+      const sub = client
+        .connect('/s', { baseDelayMs: 5, random: () => 1 })
+        .events.subscribe((m) => {
+          sub.unsubscribe();
+          resolve(m);
+        });
+    });
+    expect(msg.data).toBe('ok');
+    expect(calls.length).toBe(2);
+  });
+
+  it('shares one connection between subscribers', async () => {
+    responses.push(() => streamResponse(['data: one\n\n'], { keepOpen: true }));
+    const conn = TestBed.inject(SseClient).connect('/s');
+    const a = new Promise<string>((resolve) => {
+      conn.events.subscribe((m) => {
+        resolve(m.data);
+      });
+    });
+    const b = new Promise<string>((resolve) => {
+      conn.events.subscribe((m) => {
+        resolve(m.data);
+      });
+    });
+    expect(await Promise.all([a, b])).toEqual(['one', 'one']);
+    expect(calls.length).toBe(1);
   });
 });
