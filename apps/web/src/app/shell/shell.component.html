@@ -48,7 +48,30 @@
     />
 
     @let error = apiError();
-    @if (!network.online()) {
+    @if (tokens.connection() === 'reconnecting') {
+      <div class="banner">
+        <rs-callout
+          tone="warning"
+          icon="refresh-cw"
+          heading="Reconnecting to Resolve"
+          [live]="true"
+          data-testid="reconnecting-banner"
+        >
+          We could not renew your session because Resolve did not answer. You are still signed in;
+          we retry automatically.
+          <button
+            rsCalloutActions
+            type="button"
+            rsButton
+            size="sm"
+            variant="secondary"
+            (click)="tokens.retryNow()"
+          >
+            Try now
+          </button>
+        </rs-callout>
+      </div>
+    } @else if (!network.online()) {
       <div class="banner">
         <rs-callout
           tone="warning"
@@ -120,7 +143,11 @@
     }
 
     <main #main id="main-content" class="content" tabindex="-1">
-      <router-outlet />
+      <!-- Keyed on the workspace: switching recreates the page, so no data from the previous
+           workspace survives (even when the URL does not change). -->
+      @for (ws of activeWorkspaceKey(); track ws) {
+        <router-outlet />
+      }
     </main>
   </div>
 </div>

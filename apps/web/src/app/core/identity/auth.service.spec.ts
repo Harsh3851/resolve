@@ -98,14 +98,62 @@ describe('AuthService', () => {
     expect(tokens.token).toBeNull();
   });
 
+  it('waits through a transient refresh failure instead of signing out (cold start 503)', async () => {
+    spyOn(tokens, 'hasSessionCookie').and.returnValue(true);
+    const restored = auth.ensureRestored();
+    await new Promise((r) => setTimeout(r));
+    backend
+      .expectOne('/api/v1/auth/refresh')
+      .flush(
+        { error: { code: 'SERVICE_UNAVAILABLE', message: 'x' } },
+        { status: 503, statusText: 'Service Unavailable', headers: { 'Retry-After': '0' } },
+      );
+    await new Promise((r) => setTimeout(r, 10));
+    expect(auth.status()).toBe('unknown');
+    expect(tokens.connection()).toBe('reconnecting');
+    tokens.retryNow();
+    await new Promise((r) => setTimeout(r));
+    backend.expectOne('/api/v1/auth/refresh').flush(session('t3'));
+    await flushMe();
+    await restored;
+    expect(auth.status()).toBe('authenticated');
+    expect(tokens.connection()).toBe('ok');
+  });
+
+  it('never restores while a server sign-out is still pending', async () => {
+    localStorage.setItem('rs.logoutPending', '1');
+    spyOn(tokens, 'hasSessionCookie').and.returnValue(true);
+    const restored = auth.ensureRestored();
+    await new Promise((r) => setTimeout(r));
+    backend.expectOne('/api/v1/auth/logout').flush(null, { status: 204, statusText: 'No Content' });
+    await restored;
+    expect(auth.status()).toBe('anonymous');
+    expect(localStorage.getItem('rs.logoutPending')).toBeNull();
+  });
+
+  it('keeps a pending flag when sign-out cannot reach the server', async () => {
+    const login = auth.login({ email: USER.email, password: 'x' });
+    backend.expectOne('/api/v1/auth/login').flush(session('t4'));
+    await flushMe(null);
+    await login;
+    const out = auth.logout();
+    backend.expectOne('/api/v1/auth/logout').error(new ProgressEvent('error'));
+    await out;
+    expect(auth.status()).toBe('anonymous');
+    expect(localStorage.getItem('rs.logoutPending')).toBe('1');
+    localStorage.removeItem('rs.logoutPending');
+  });
+
   it('logs in, keeps the token in memory only, and signs out', async () => {
     const login = auth.login({ email: USER.email, password: 'x' });
     backend.expectOne('/api/v1/auth/login').flush(session('t2'));
     await flushMe(null);
     await login;
     expect(auth.activeWorkspace()?.name).toBe('Alpha');
-    expect(localStorage.getItem('rs.token')).toBeNull();
-    expect(sessionStorage.length).toBe(0);
+    const stored = [localStorage, sessionStorage]
+      .flatMap((store) => Object.keys(store).map((k) => store.getItem(k) ?? ''))
+      .join(' ');
+    expect(stored).not.toContain('t2');
 
     const out = auth.logout();
     backend.expectOne('/api/v1/auth/logout').flush(null, { status: 204, statusText: 'No Content' });

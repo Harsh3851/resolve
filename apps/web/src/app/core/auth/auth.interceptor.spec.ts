@@ -3,7 +3,7 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { TestBed } from '@angular/core/testing';
 import { firstValueFrom } from 'rxjs';
 import { authInterceptor } from './auth.interceptor';
-import { SessionTokens } from './session-tokens';
+import { type RefreshAttempt, SessionTokens } from './session-tokens';
 
 describe('authInterceptor', () => {
   let http: HttpClient;
@@ -11,7 +11,8 @@ describe('authInterceptor', () => {
   let tokens: SessionTokens;
   let refreshCalls: number;
   let lost: number;
-  let nextToken: string | null;
+  let next: RefreshAttempt;
+  let forbidden: number;
 
   beforeEach(() => {
     TestBed.configureTestingModule({
@@ -25,17 +26,19 @@ describe('authInterceptor', () => {
     tokens = TestBed.inject(SessionTokens);
     refreshCalls = 0;
     lost = 0;
-    nextToken = 'fresh';
+    forbidden = 0;
+    next = { kind: 'token', token: 'fresh' };
     tokens.register(
       () => {
         refreshCalls++;
         return new Promise((resolve) => {
           setTimeout(() => {
-            resolve(nextToken);
+            resolve(next);
           }, 5);
         });
       },
       () => (lost += 1),
+      () => (forbidden += 1),
     );
     tokens.set('stale');
   });
@@ -92,8 +95,8 @@ describe('authInterceptor', () => {
     expect(await b).toEqual({ ok: true });
   });
 
-  it('gives up after one retry and reports the session as lost when refresh fails', async () => {
-    nextToken = null;
+  it('gives up after one retry and reports the session as lost when the server ends it', async () => {
+    next = { kind: 'ended' };
     const done = firstValueFrom(http.get('/api/v1/auth/me')).catch((e: unknown) => e);
     await Promise.resolve();
     backend.expectOne('/api/v1/auth/me').flush({}, { status: 401, statusText: 'Unauthorized' });
@@ -107,6 +110,37 @@ describe('authInterceptor', () => {
     const done = firstValueFrom(http.post('/api/v1/auth/login', {})).catch((e: unknown) => e);
     backend.expectOne('/api/v1/auth/login').flush({}, { status: 401, statusText: 'Unauthorized' });
     await done;
+    expect(refreshCalls).toBe(0);
+  });
+
+  it('keeps the session on a transient refresh failure and reconnects in the background', async () => {
+    const transient = { status: 503 };
+    next = { kind: 'transient', error: transient, retryAfterMs: 20 };
+    const done = firstValueFrom(http.get('/api/v1/auth/me')).catch((e: unknown) => e);
+    await Promise.resolve();
+    backend.expectOne('/api/v1/auth/me').flush({}, { status: 401, statusText: 'Unauthorized' });
+    expect(await done).toBe(transient);
+    expect(lost).toBe(0);
+    expect(tokens.connection()).toBe('reconnecting');
+    expect(tokens.token).toBe('stale');
+
+    next = { kind: 'token', token: 'recovered' };
+    expect(tokens.nextRetryAt()).not.toBeNull();
+    tokens.retryNow();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(refreshCalls).toBe(2);
+    expect(tokens.connection()).toBe('ok');
+    expect(tokens.token).toBe('recovered');
+  });
+
+  it('reports a 403 so role hints can be reloaded', async () => {
+    const done = firstValueFrom(http.get('/api/v1/workspaces/x/members')).catch((e: unknown) => e);
+    await Promise.resolve();
+    backend
+      .expectOne('/api/v1/workspaces/x/members')
+      .flush({}, { status: 403, statusText: 'Forbidden' });
+    await done;
+    expect(forbidden).toBe(1);
     expect(refreshCalls).toBe(0);
   });
 });

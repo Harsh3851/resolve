@@ -30,8 +30,10 @@ function withBearer(req: HttpRequest<unknown>, token: string | null): HttpReques
 /**
  * Bearer auth with silent refresh (ADR-0006): waits for a running refresh, sends the current
  * access token, and on a 401 refreshes once (single-flight, shared by concurrent requests)
- * and retries the request with the new token. If the refresh fails the session is lost and
- * the original error propagates.
+ * and retries the request with the new token. If the server ends the session the original
+ * 401 propagates (and AuthService signs out); if the refresh failed transiently the request
+ * fails with that error while the session is kept and reconnects in the background. A 403
+ * prompts AuthService to reload role hints.
  */
 export const authInterceptor: HttpInterceptorFn = (req, next) => {
   const path = pathOf(req.url);
@@ -51,12 +53,19 @@ export const authInterceptor: HttpInterceptorFn = (req, next) => {
       return next(withBearer(req, sent));
     }),
     catchError((err: HttpErrorResponse) => {
+      if (err.status === 403) tokens.notifyForbidden();
       if (err.status !== 401) return throwError(() => err);
       // Another request already refreshed while this one was in flight: just retry.
       const current = tokens.token;
       if (current && current !== sent) return next(withBearer(req, current));
       return from(tokens.refresh()).pipe(
-        switchMap((fresh) => (fresh ? next(withBearer(req, fresh)) : throwError(() => err))),
+        switchMap((attempt) => {
+          if (attempt.kind === 'token') return next(withBearer(req, attempt.token));
+          // Transient: surface the refresh failure (offline, 503...) instead of "signed out";
+          // the session is kept and a background reconnect is running.
+          if (attempt.kind === 'transient') return throwError(() => attempt.error);
+          return throwError(() => err);
+        }),
       );
     }),
   );

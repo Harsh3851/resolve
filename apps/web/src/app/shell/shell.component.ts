@@ -6,6 +6,8 @@ import {
   Component,
   DestroyRef,
   ElementRef,
+  Injector,
+  afterNextRender,
   computed,
   effect,
   inject,
@@ -13,11 +15,12 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
-import { toSignal } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { type ActivatedRouteSnapshot, NavigationEnd, Router, RouterOutlet } from '@angular/router';
 import { filter, firstValueFrom, map } from 'rxjs';
 import { ApiStatusService } from '../core/api-status/api-status.service';
 import { NetworkStatusService } from '../core/network/network-status.service';
+import { SessionTokens } from '../core/auth/session-tokens';
 import { ShortcutPreferencesService } from '../core/shortcuts/shortcut-preferences.service';
 import { ButtonDirective } from '../ui/button/button.directive';
 import { CalloutComponent } from '../ui/callout/callout.component';
@@ -88,11 +91,17 @@ export class ShellComponent {
   protected readonly network = inject(NetworkStatusService);
   private readonly router = inject(Router);
   private readonly doc = inject(DOCUMENT);
+  private readonly injector = inject(Injector);
   private readonly dialogs = inject(Dialog);
   private readonly shortcuts = inject(ShortcutPreferencesService);
   private readonly main = viewChild.required<ElementRef<HTMLElement>>('main');
 
   protected readonly auth = inject(AuthService);
+  protected readonly tokens = inject(SessionTokens);
+  private readonly announcer = inject(LiveAnnouncer);
+  protected readonly activeWorkspaceKey = computed(() => [
+    this.auth.activeWorkspace()?.id ?? 'none',
+  ]);
   private readonly confirm = inject(ConfirmService);
   private readonly toast = inject(ToastService);
   private readonly authApi = inject(AuthApi);
@@ -148,6 +157,27 @@ export class ShellComponent {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
   constructor() {
+    // M4: after an in-app navigation, move focus to the new page's heading and announce it,
+    // so keyboard and screen-reader users know the page changed (not on the first load).
+    let previousPath: string | null = null;
+    this.router.events
+      .pipe(
+        filter((e): e is NavigationEnd => e instanceof NavigationEnd),
+        takeUntilDestroyed(),
+      )
+      .subscribe((e) => {
+        const path = e.urlAfterRedirects.split(/[?#]/)[0] ?? '';
+        const changed = previousPath !== null && path !== previousPath;
+        previousPath = path;
+        if (!changed) return;
+        afterNextRender(
+          () => {
+            this.focusPageHeading();
+          },
+          { injector: this.injector },
+        );
+      });
+
     this.apiStatus.refresh();
 
     // Re-check the API whenever connectivity comes back.
@@ -185,6 +215,18 @@ export class ShellComponent {
     inject(DestroyRef).onDestroy(() => {
       this.palette.close();
     });
+  }
+
+  private focusPageHeading(): void {
+    const main = this.main().nativeElement;
+    const heading = main.querySelector<HTMLElement>('h1');
+    if (heading) {
+      if (!heading.hasAttribute('tabindex')) heading.setAttribute('tabindex', '-1');
+      heading.focus({ preventScroll: true });
+    } else {
+      main.focus({ preventScroll: true });
+    }
+    void this.announcer.announce(this.doc.title.replace(/ · Resolve$/, ''), 'polite');
   }
 
   protected skipToContent(): void {

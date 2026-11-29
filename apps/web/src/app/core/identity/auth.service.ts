@@ -1,6 +1,5 @@
 import { DOCUMENT } from '@angular/common';
 import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
-import { Router } from '@angular/router';
 import {
   type LoginRequest,
   type MeResponse,
@@ -12,13 +11,60 @@ import {
   type WorkspaceSummary,
 } from '@resolve/shared';
 import { firstValueFrom } from 'rxjs';
-import { SessionTokens } from '../auth/session-tokens';
+import { type ActivatedRouteSnapshot, Router } from '@angular/router';
+import { type AppError, toAppError } from '../api/app-error';
+import { type RefreshAttempt, SessionTokens } from '../auth/session-tokens';
+import { PreferenceStore } from '../storage/preference-store';
 import { AuthApi } from './auth-api';
 import { WorkspaceApi } from './workspace-api';
 
 export type SessionStatus = 'unknown' | 'authenticated' | 'anonymous';
 /** Why the user is on the sign-in page; shown as a notice there. */
-export type SignedOutReason = 'expired' | 'signed-out' | 'signed-out-everywhere';
+export type SignedOutReason =
+  'expired' | 'signed-out' | 'signed-out-everywhere' | 'password-reset' | 'logout-pending';
+
+/**
+ * Set when sign-out could not reach the server, so the refresh cookie may still be valid. While
+ * set, a reload never restores the session; it retries the server sign-out instead (shared
+ * computers: "Sign out" must not be undone by the next visitor reloading).
+ */
+export const LOGOUT_PENDING_KEY = 'rs.logoutPending';
+
+/** Server answers that mean the session itself is over (not that the server is unwell). */
+const SESSION_ENDED_REASONS = new Set(['SESSION_REVOKED', 'CSRF_FAILED', 'ORIGIN_NOT_ALLOWED']);
+
+/** Transient = the server could not answer properly; the session may still be valid. */
+export function isTransient(error: AppError): boolean {
+  return (
+    error.kind === 'offline' ||
+    error.kind === 'unreachable' ||
+    error.kind === 'server' ||
+    error.code === 'RATE_LIMITED'
+  );
+}
+
+/** Refresh outcome: only 401/403 (and 400 malformed cookies) with no transient cause end it. */
+export function classifyRefreshError(error: AppError): RefreshAttempt {
+  if (isTransient(error)) {
+    return {
+      kind: 'transient',
+      error: null,
+      retryAfterMs: error.retryAfterSeconds !== null ? error.retryAfterSeconds * 1000 : null,
+    };
+  }
+  const ended =
+    error.status === 401 ||
+    error.status === 403 ||
+    error.status === 400 ||
+    (error.reason !== null && SESSION_ENDED_REASONS.has(error.reason));
+  return ended ? { kind: 'ended' } : { kind: 'transient', error: null, retryAfterMs: null };
+}
+
+function deepest(snapshot: ActivatedRouteSnapshot): ActivatedRouteSnapshot {
+  let route = snapshot;
+  while (route.firstChild) route = route.firstChild;
+  return route;
+}
 
 const CHANNEL = 'rs-auth';
 /** Refresh this long before the access token expires (it lives 15 minutes). */
@@ -36,6 +82,7 @@ export class AuthService {
   private readonly tokens = inject(SessionTokens);
   private readonly router = inject(Router);
   private readonly doc = inject(DOCUMENT);
+  private readonly store = inject(PreferenceStore);
 
   private readonly _status = signal<SessionStatus>('unknown');
   private readonly _user = signal<User | null>(null);
@@ -56,11 +103,16 @@ export class AuthService {
   private readonly channel: BroadcastChannel | null =
     typeof BroadcastChannel === 'function' ? new BroadcastChannel(CHANNEL) : null;
 
+  private authzTimer: ReturnType<typeof setTimeout> | null = null;
+
   constructor() {
     this.tokens.register(
       () => this.refreshAccessToken(),
       () => {
         this.sessionLost('expired');
+      },
+      () => {
+        this.scheduleAuthorizationRefresh();
       },
     );
     const onMessage = (e: MessageEvent<unknown>): void => {
@@ -93,6 +145,8 @@ export class AuthService {
 
   async login(credentials: LoginRequest): Promise<void> {
     const session = await firstValueFrom(this.api.login(credentials));
+    // A new sign-in starts a new refresh family; any earlier pending sign-out is moot.
+    this.store.remove(LOGOUT_PENDING_KEY);
     await this.startSession(session);
   }
 
@@ -128,12 +182,31 @@ export class AuthService {
   }
 
   async logout(returnUrl?: string): Promise<void> {
+    const ended = await this.serverLogout();
+    this.signedOut(ended ? 'signed-out' : 'logout-pending', returnUrl);
+  }
+
+  /**
+   * Ends the refresh family on the server. Returns false only when the server could not be
+   * reached; then the pending flag makes the next load retry instead of restoring.
+   */
+  async serverLogout(): Promise<boolean> {
     try {
       await firstValueFrom(this.api.logout());
-    } catch {
-      // The cookie may already be gone; signing out locally is what matters.
+    } catch (err: unknown) {
+      if (isTransient(toAppError(err))) {
+        this.store.set(LOGOUT_PENDING_KEY, '1');
+        return false;
+      }
+      // 401/403: the family is already gone server-side.
     }
-    this.signedOut('signed-out', returnUrl);
+    this.store.remove(LOGOUT_PENDING_KEY);
+    return true;
+  }
+
+  /** Ends the in-memory session after a change that revoked it server-side (password reset). */
+  endLocalSession(reason: SignedOutReason): void {
+    this.signedOut(reason);
   }
 
   async logoutEverywhere(): Promise<void> {
@@ -153,10 +226,43 @@ export class AuthService {
       return;
     }
     this.clear();
-    const returnUrl = this.router.url;
+    const returnUrl = this.currentPathWithoutFragment();
+    const keep = !returnUrl.startsWith('/auth') && !returnUrl.startsWith('/invite');
     void this.router.navigate(['/auth/login'], {
-      queryParams: { reason, ...(returnUrl.startsWith('/auth') ? {} : { returnUrl }) },
+      queryParams: { reason, ...(keep ? { returnUrl } : {}) },
     });
+  }
+
+  /** The URL without its fragment, so a `#token=` can never travel into `returnUrl`. */
+  private currentPathWithoutFragment(): string {
+    const tree = this.router.parseUrl(this.router.url);
+    tree.fragment = null;
+    return this.router.serializeUrl(tree);
+  }
+
+  /**
+   * A 403 may mean the caller's role changed elsewhere: reload `/me` (debounced) and, if the
+   * current page now needs a permission the role lacks, move to the no-access page.
+   */
+  private scheduleAuthorizationRefresh(): void {
+    if (this._status() !== 'authenticated' || this.authzTimer) return;
+    this.authzTimer = setTimeout(() => {
+      this.authzTimer = null;
+      void this.refreshAuthorization();
+    }, 300);
+  }
+
+  async refreshAuthorization(): Promise<void> {
+    try {
+      await this.loadMe();
+    } catch {
+      return;
+    }
+    const route = deepest(this.router.routerState.snapshot.root);
+    const needed = route.data['permission'] as Permission | undefined;
+    if (needed && !this.can(needed)) {
+      await this.router.navigate(['/settings/no-access'], { queryParams: { need: needed } });
+    }
   }
 
   private signedOut(reason: SignedOutReason, returnUrl?: string): void {
@@ -168,32 +274,58 @@ export class AuthService {
   }
 
   private async restore(): Promise<void> {
+    // A sign-out that never reached the server: finish it now, never restore.
+    if (this.store.get(LOGOUT_PENDING_KEY) === '1') {
+      if (this.tokens.hasSessionCookie()) await this.serverLogout();
+      else this.store.remove(LOGOUT_PENDING_KEY);
+      this._status.set('anonymous');
+      return;
+    }
     // No CSRF cookie means no refresh family in this browser: skip the network round trip.
     if (!this.tokens.hasSessionCookie()) {
       this._status.set('anonymous');
       return;
     }
-    const token = await this.tokens.refresh();
+    const first = await this.tokens.refresh();
+    // A transient failure keeps waiting on the reconnect screen instead of signing out.
+    const token =
+      first.kind === 'token'
+        ? first.token
+        : first.kind === 'ended'
+          ? null
+          : await this.tokens.untilSettled();
     if (!token) {
       this._status.set('anonymous');
       return;
     }
-    try {
-      await this.loadMe();
-      this._status.set('authenticated');
-    } catch {
-      this.clear();
+    for (let failures = 0; ; failures++) {
+      try {
+        await this.loadMe();
+        this.tokens.reportRecovered();
+        this._status.set('authenticated');
+        return;
+      } catch (err: unknown) {
+        const error = toAppError(err);
+        if (!isTransient(error)) {
+          this.clear();
+          return;
+        }
+        const delay = Math.min(30_000, 1_000 * 2 ** failures);
+        this.tokens.reportTransient(delay);
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
     }
   }
 
-  private async refreshAccessToken(): Promise<string | null> {
+  private async refreshAccessToken(): Promise<RefreshAttempt> {
     try {
       const session = await firstValueFrom(this.api.refresh());
       this.applyToken(session);
       this._user.set(session.user);
-      return session.accessToken;
-    } catch {
-      return null;
+      return { kind: 'token', token: session.accessToken };
+    } catch (err: unknown) {
+      const result = classifyRefreshError(toAppError(err));
+      return result.kind === 'transient' ? { ...result, error: err } : result;
     }
   }
 

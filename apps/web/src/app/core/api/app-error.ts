@@ -111,7 +111,10 @@ function retryAfter(err: HttpErrorResponse): number | null {
   const raw = err.headers.get('retry-after');
   if (!raw) return null;
   const n = Number(raw);
-  return Number.isFinite(n) && n >= 0 ? n : null;
+  if (Number.isFinite(n) && n >= 0) return n;
+  // HTTP-date form (RFC 9110).
+  const at = Date.parse(raw);
+  return Number.isNaN(at) ? null : Math.max(0, Math.ceil((at - Date.now()) / 1000));
 }
 
 /** Normalises anything thrown by HttpClient (or a schema failure) into an AppError. */
