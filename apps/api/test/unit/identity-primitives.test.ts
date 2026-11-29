@@ -12,6 +12,7 @@ import { AppendOnlyPlugin, AUDIT_RETENTION_REASON } from '../../src/infra/mysql/
 import { GuardedMailer, MailQuotaError } from '../../src/infra/mail/guarded-mailer.js';
 import { MemoryQuotaStore } from '../../src/infra/quota/quota-store.js';
 import { errorHandler } from '../../src/http/middleware/error-handler.js';
+import { DEFAULT_AUTH_LIMITS, scaleAuthLimits } from '../../src/http/middleware/auth-limits.js';
 import express from 'express';
 import request from 'supertest';
 import { networkPrefix } from '../../src/infra/security/ip-prefix.js';
@@ -272,20 +273,92 @@ describe('review fixes (Phase 2): primitives', () => {
     });
     await mailer.send(msg('a@example.com', 'invite'));
     await mailer.send(msg('A@Example.com ', 'invite')); // same recipient after canonicalising
-    await expect(mailer.send(msg('a@example.com', 'reset_password'))).rejects.toMatchObject({
+    // Notices are capped per recipient (2/h here)...
+    await expect(mailer.send(msg('a@example.com', 'invite'))).rejects.toMatchObject({
       quota: 'recipient',
     });
-    // Global: 2 sent; invites may use budget - reserve = 2, so the next invite is refused...
+    // ...but cannot consume the recipient's own reset capacity (separate class, RM1).
+    await mailer.send(msg('a@example.com', 'reset_password'));
+    // Notices may use only budget - reserve = 2 of the daily budget of 4.
     await expect(mailer.send(msg('b@example.com', 'invite'))).rejects.toMatchObject({
       quota: 'budget',
     });
-    // ...while reset mail still has the reserve, and refused sends consumed nothing.
-    await mailer.send(msg('b@example.com', 'reset_password'));
+    // Reset mail still has the reserve; refused sends consumed nothing.
     await mailer.send(msg('c@example.com', 'reset_password'));
     await expect(mailer.send(msg('d@example.com', 'reset_password'))).rejects.toBeInstanceOf(
       MailQuotaError,
     );
     expect(sent).toEqual(['invite', 'invite', 'reset_password', 'reset_password']);
+  });
+
+  it('GuardedMailer refunds every unit when the transport fails', async () => {
+    const store = new MemoryQuotaStore();
+    let fail = true;
+    const mailer = new GuardedMailer(
+      {
+        send: () => (fail ? Promise.reject(new Error('smtp down')) : Promise.resolve()),
+      },
+      store,
+      { perRecipientHour: 1, perRecipientDay: 1, dailyBudget: 2, priorityReserve: 1 },
+      silentLogger,
+    );
+    const m = { to: 'x@example.com', tag: 'invite' as const, subject: 's', text: 't', html: 'h' };
+    await expect(mailer.send(m)).rejects.toThrow('smtp down');
+    fail = false;
+    await expect(mailer.send(m)).resolves.toBeUndefined(); // capacity was refunded
+  });
+
+  it('QuotaStore.reserve never exceeds the limit (memory store)', async () => {
+    const store = new MemoryQuotaStore();
+    const results = await Promise.all(
+      Array.from({ length: 50 }, () => store.reserve('k', 60_000, 7)),
+    );
+    expect(results.filter(Boolean)).toHaveLength(7);
+    await store.refund('k', 60_000);
+    expect(await store.reserve('k', 60_000, 7)).toBe(true);
+    expect(await store.reserve('k', 60_000, 7)).toBe(false);
+  });
+
+  it('PasswordHasher: a saturated moment never poisons unknown-account checks (RH1)', async () => {
+    const h = new PasswordHasher({ memoryCost: 1024, timeCost: 1, parallelism: 1 }, 1, {
+      maxQueue: 0,
+    });
+    const stored = await h.hash('a long passphrase');
+    // Saturate: one running, everything else refused at once, known and unknown alike.
+    const burst = await Promise.allSettled([
+      h.verify(stored, 'wrong one'),
+      h.verifyDummy('wrong two'),
+      h.verify(stored, 'wrong three'),
+      h.verifyDummy('wrong four'),
+    ]);
+    const refused = burst.filter((r) => r.status === 'rejected');
+    expect(refused.length).toBeGreaterThan(0);
+    for (const r of refused)
+      expect(r.reason).toBeInstanceOf(CapacityError);
+    // Idle again: both paths behave identically (no cached failure).
+    await expect(h.verifyDummy('anything')).resolves.toBeUndefined();
+    expect((await h.verify(stored, 'nope')).ok).toBe(false);
+  });
+
+  it('scaleAuthLimits multiplies limits and keeps windows (test-only switch)', () => {
+    const scaled = scaleAuthLimits(DEFAULT_AUTH_LIMITS, 10);
+    expect(scaled.loginPerIpEmail).toEqual({ windowMs: 15 * 60_000, limit: 100 });
+    expect(scaleAuthLimits(DEFAULT_AUTH_LIMITS, 1)).toBe(DEFAULT_AUTH_LIMITS);
+  });
+
+  it('mysql2 pool queue overflow becomes 503 with Retry-After (RL4)', async () => {
+    const app = express();
+    app.use((req, _res, next) => {
+      req.log = silentLogger;
+      next();
+    });
+    app.get('/pool', () => {
+      throw new Error('Queue limit reached.');
+    });
+    app.use(errorHandler);
+    const res = await request(app).get('/pool');
+    expect(res.status).toBe(503);
+    expect(res.headers['retry-after']).toBe('2');
   });
 
   it('inertName defangs links and caps length (H1)', () => {

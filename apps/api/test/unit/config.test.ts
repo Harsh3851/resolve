@@ -254,6 +254,19 @@ describe('loadConfig', () => {
     expect(loadConfig(base).mailLimits).toEqual({ dailyBudget: 400, priorityReserve: 100 });
   });
 
+  it('accepts AUTH_RATE_LIMIT_SCALE only when NODE_ENV=test', () => {
+    expect(
+      loadConfig({ ...base, NODE_ENV: 'test', AUTH_RATE_LIMIT_SCALE: '50' }).authRateLimitScale,
+    ).toBe(50);
+    expect(loadConfig(base).authRateLimitScale).toBe(1);
+    expect(issuesOf({ ...base, AUTH_RATE_LIMIT_SCALE: '50' })).toEqual([
+      'AUTH_RATE_LIMIT_SCALE: is a test-only switch; allowed only when NODE_ENV=test',
+    ]);
+    expect(issuesOf({ ...prod, AUTH_RATE_LIMIT_SCALE: '50' })).toEqual([
+      'AUTH_RATE_LIMIT_SCALE: is a test-only switch; allowed only when NODE_ENV=test',
+    ]);
+  });
+
   it('generates per-process auth secrets outside production', () => {
     const a = loadConfig(base);
     const b = loadConfig(base);

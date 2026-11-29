@@ -106,13 +106,16 @@ describe('H1: invite and mail abuse', () => {
         .get(`${API}/workspaces/${attacker.workspaceId}/invites`)
         .set(bearer(attacker.accessToken));
       expect(list.body.invites.map((x: { status: string }) => x.status)).toEqual(['revoked']);
-      // Sign-up and forgot-password mail to the same address are capped silently (still 202).
+      // Notices are capped, but the recipient's own verification mail has its own bucket (RM1).
       const signup = await request(i.app)
         .post(`${API}/auth/signup`)
         .send({ email: victim, password: PASSWORD, displayName: 'V', workspaceName: 'W' });
       expect(signup.status).toBe(202);
       await i.api.background.drain();
-      expect(readOutbox(i.outbox).filter((m) => m.to === victim)).toHaveLength(3);
+      const tags = readOutbox(i.outbox)
+        .filter((m) => m.to === victim)
+        .map((m) => m.tag);
+      expect(tags).toEqual(['invite', 'invite', 'invite', 'verify_email']);
     });
   });
 
@@ -120,8 +123,9 @@ describe('H1: invite and mail abuse', () => {
     await withInstance(
       { quotas: new MemoryQuotaStore(), mailLimits: { dailyBudget: 4, priorityReserve: 2 } },
       async (i) => {
-        // Sign-up spends 1 (verify, priority). Invites may use only budget - reserve = 2.
+        // Sign-up spends 1 (verify, priority). Notices may use only budget - reserve = 2.
         const owner = await createUser(i);
+        expect((await invite(i, owner, uniqueEmail())).status).toBe(201);
         expect((await invite(i, owner, uniqueEmail())).status).toBe(201);
         const blocked = await invite(i, owner, uniqueEmail());
         expect(blocked.status).toBe(503);
@@ -268,9 +272,7 @@ describe('M4: reset links survive re-requests', () => {
     await inst.api.background.drain();
     expect(
       readOutbox(inst.outbox).filter((m) => m.tag === 'reset_password' && m.to === user.email),
-    ).toHaveLength(
-      2, // the per-recipient mail cap (3/h incl. the verification mail) also applies
-    );
+    ).toHaveLength(3); // three live links, each mailed; the fourth request was dropped
     const ok = await request(inst.app)
       .post(`${API}/auth/password/reset`)
       .send({ token: first, password: 'first link still works' });
@@ -345,6 +347,7 @@ describe('lows', () => {
       .set(bearer(user.accessToken))
       .send({ name: 'Eleven' });
     expect(over.status).toBe(409);
+    expect(over.body.error.reason).toBe('WORKSPACE_LIMIT_REACHED');
   });
 
   it('L5: an admin cannot revoke an invitation for a role above their own', async () => {

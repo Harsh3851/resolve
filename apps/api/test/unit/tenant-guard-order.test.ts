@@ -170,6 +170,31 @@ describe('tenant guard: ORDER BY direction allowlist', () => {
     ).toMatch(/desc$/);
   });
 
+  it('rejects a hand-built nulls value other than first/last (RL1)', () => {
+    const plugin = new TenantGuardPlugin();
+    const node = inA(() =>
+      members()
+        .orderBy('memberships.user_id', (ob) => ob.desc().nullsLast())
+        .toOperationNode(),
+    );
+    const tamper = (value: string) => {
+      const clone = JSON.parse(JSON.stringify(node)) as {
+        orderBy: { items: { nulls?: string }[] };
+      };
+      const item = clone.orderBy.items[0];
+      if (item) item.nulls = value;
+      return clone;
+    };
+    const transform = (n: unknown) => () =>
+      inA(() =>
+        plugin.transformQuery({ node: n, queryId: { queryId: 'q' } } as unknown as Parameters<
+          TenantGuardPlugin['transformQuery']
+        >[0]),
+      );
+    expect(transform(tamper('last'))).not.toThrow();
+    expect(transform(tamper('first, (select 1)'))).toThrow(/order nulls must be first or last/);
+  });
+
   it('still rejects raw SQL anywhere else', () => {
     rejects(
       () =>
