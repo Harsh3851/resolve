@@ -61,8 +61,8 @@ export abstract class FieldBase<T> implements ControlValueAccessor, OnInit {
   });
 
   protected readonly describedBy = computed(() => {
-    if (this.errorText()) return this.errorId;
-    return this.hint() ? this.hintId : null;
+    const ids = [this.errorText() ? this.errorId : null, this.hint() ? this.hintId : null];
+    return ids.filter((id) => id !== null).join(' ') || null;
   });
 
   ngOnInit(): void {

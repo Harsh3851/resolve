@@ -2,6 +2,7 @@ import { Dialog, DialogConfig, type DialogRef } from '@angular/cdk/dialog';
 import { Overlay } from '@angular/cdk/overlay';
 import { Injectable, computed, inject } from '@angular/core';
 import { Router } from '@angular/router';
+import { ShortcutPreferencesService } from '../../core/shortcuts/shortcut-preferences.service';
 import { ThemeService } from '../../core/theme/theme.service';
 import { NAV_ITEMS } from '../navigation';
 import { ShellStateService } from '../shell-state.service';
@@ -17,17 +18,19 @@ export class CommandPaletteService {
   private readonly router = inject(Router);
   private readonly theme = inject(ThemeService);
   private readonly shell = inject(ShellStateService);
+  private readonly shortcuts = inject(ShortcutPreferencesService);
   private ref: DialogRef<unknown, CommandPaletteComponentType> | null = null;
 
   readonly commands = computed<readonly Command[]>(() => {
     const pref = this.theme.preference();
+    const singleKey = this.shortcuts.singleKeyEnabled();
     const nav: Command[] = NAV_ITEMS.map((item) => ({
       id: `go-${item.id}`,
       label: `Go to ${item.label}`,
       group: 'Navigate',
       icon: item.icon,
       keywords: [item.label, ...item.keywords],
-      shortcut: item.shortcut,
+      shortcut: singleKey ? item.shortcut : null,
       run: () => void this.router.navigateByUrl(item.path),
     }));
     return [
@@ -71,7 +74,7 @@ export class CommandPaletteService {
         group: 'Preferences',
         icon: 'panel-left-close',
         keywords: ['collapse', 'expand', 'navigation', 'menu'],
-        shortcut: '[',
+        shortcut: singleKey ? '[' : null,
         run: () => {
           this.shell.toggleSidebar();
         },
@@ -108,6 +111,7 @@ export class CommandPaletteService {
       new DialogConfig<unknown, DialogRef<unknown, CommandPaletteComponentType>>(),
       {
         ariaLabel: 'Command palette',
+        ariaModal: true,
         width: '40rem',
         maxWidth: 'calc(100vw - 2rem)',
         panelClass: 'rs-palette-pane',

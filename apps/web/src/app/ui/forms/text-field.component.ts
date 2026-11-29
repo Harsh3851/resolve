@@ -51,7 +51,7 @@ export type TextFieldType = 'text' | 'email' | 'password' | 'search' | 'url' | '
               type="button"
               rsIconButton
               size="sm"
-              [label]="revealed() ? 'Hide password' : 'Show password'"
+              label="Show password"
               [attr.aria-pressed]="revealed()"
               [disabled]="isDisabled()"
               (click)="revealed.set(!revealed())"

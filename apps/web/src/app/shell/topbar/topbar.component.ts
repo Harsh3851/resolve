@@ -26,7 +26,14 @@ const THEME_ICON: Record<'light' | 'dark', IconName> = { light: 'sun', dark: 'mo
     </button>
 
     @if (title()) {
-      <span class="title" aria-hidden="true">{{ title() }}</span>
+      <nav class="crumbs" aria-label="Breadcrumb">
+        <ol>
+          @if (section()) {
+            <li class="crumb-section">{{ section() }}</li>
+          }
+          <li aria-current="page">{{ title() }}</li>
+        </ol>
+      </nav>
     }
 
     <button
@@ -61,6 +68,7 @@ const THEME_ICON: Record<'light' | 'dark', IconName> = { light: 'sun', dark: 'mo
 })
 export class TopbarComponent {
   readonly title = input<string | null>(null);
+  readonly section = input<string | null>(null);
   readonly collapsed = input(false);
   readonly mobile = input(false);
   readonly drawerOpen = input(false);

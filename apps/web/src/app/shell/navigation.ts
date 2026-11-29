@@ -14,6 +14,12 @@ export interface NavItem {
   readonly keywords: readonly string[];
 }
 
+export const GROUP_LABELS: Record<NavItem['group'], string> = {
+  workspace: 'Workspace',
+  configure: 'Configure',
+  develop: 'Develop',
+};
+
 /** Badge counts per nav item, fed by the realtime layer from Phase 3. Absent = no badge. */
 export type NavCounts = Partial<Record<NavId, number>>;
 

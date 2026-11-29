@@ -85,8 +85,9 @@ describe('Form controls', () => {
     input.dispatchEvent(new Event('blur'));
     fixture.detectChanges();
     expect(input.getAttribute('aria-invalid')).toBe('true');
-    const errorId = input.getAttribute('aria-describedby') ?? '';
+    const [errorId = '', hintId = ''] = (input.getAttribute('aria-describedby') ?? '').split(' ');
     expect(el.querySelector(`#${errorId}`)?.textContent).toContain('Enter work email');
+    expect(el.querySelector(`#${hintId}`)?.textContent).toContain('We never share it.');
 
     input.value = 'not-an-email';
     input.dispatchEvent(new Event('input'));
@@ -115,7 +116,7 @@ describe('Form controls', () => {
     toggle.click();
     fixture.detectChanges();
     expect(input.type).toBe('text');
-    expect(toggle.getAttribute('aria-label')).toBe('Hide password');
+    expect(toggle.getAttribute('aria-label')).toBe('Show password');
     expect(toggle.getAttribute('aria-pressed')).toBe('true');
   });
 

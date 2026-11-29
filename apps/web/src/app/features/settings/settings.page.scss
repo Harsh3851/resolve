@@ -169,6 +169,10 @@
   dd {
     margin: 0;
   }
+
+  &.off dt {
+    color: var(--rs-text-disabled);
+  }
 }
 
 .areas {

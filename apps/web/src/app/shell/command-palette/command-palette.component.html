@@ -20,7 +20,7 @@
     <rs-kbd keys="Escape" />
   </div>
 
-  <div #list id="rs-command-list" class="list" role="listbox" aria-label="Commands">
+  <div #list id="rs-command-list" class="list" role="listbox" aria-label="Commands" tabindex="-1">
     @for (section of sections(); track section.label) {
       <div role="group" class="group" [attr.aria-labelledby]="'rs-cmd-group-' + section.label">
         <div class="group-label" role="presentation" [id]="'rs-cmd-group-' + section.label">

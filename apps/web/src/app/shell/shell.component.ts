@@ -1,4 +1,6 @@
-import { A11yModule } from '@angular/cdk/a11y';
+import { A11yModule, LiveAnnouncer } from '@angular/cdk/a11y';
+import { Dialog } from '@angular/cdk/dialog';
+import { DOCUMENT } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -16,10 +18,11 @@ import { type ActivatedRouteSnapshot, NavigationEnd, Router, RouterOutlet } from
 import { filter, map } from 'rxjs';
 import { ApiStatusService } from '../core/api-status/api-status.service';
 import { NetworkStatusService } from '../core/network/network-status.service';
+import { ShortcutPreferencesService } from '../core/shortcuts/shortcut-preferences.service';
 import { ButtonDirective } from '../ui/button/button.directive';
 import { CalloutComponent } from '../ui/callout/callout.component';
 import { CommandPaletteService } from './command-palette/command-palette.service';
-import { NAV_ITEMS, type NavCounts } from './navigation';
+import { GROUP_LABELS, NAV_ITEMS, type NavCounts } from './navigation';
 import { ShellStateService } from './shell-state.service';
 import { SidebarComponent } from './sidebar/sidebar.component';
 import { type SessionUser } from './sidebar/user-menu.component';
@@ -64,11 +67,20 @@ function deepestTitle(route: ActivatedRouteSnapshot): string | null {
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class ShellComponent {
+  /**
+   * Creates the shared, initially empty live region as soon as this layout loads, so later
+   * announcements (form results, banners) fill an existing region: reliable across readers.
+   */
+  private readonly liveRegion = inject(LiveAnnouncer);
+
   protected readonly state = inject(ShellStateService);
   protected readonly palette = inject(CommandPaletteService);
   protected readonly apiStatus = inject(ApiStatusService);
   protected readonly network = inject(NetworkStatusService);
   private readonly router = inject(Router);
+  private readonly doc = inject(DOCUMENT);
+  private readonly dialogs = inject(Dialog);
+  private readonly shortcuts = inject(ShortcutPreferencesService);
   private readonly main = viewChild.required<ElementRef<HTMLElement>>('main');
 
   /** Session-fed slots. Phase 2 (auth + tenancy) provides real values; signed out is honest. */
@@ -85,6 +97,22 @@ export class ShellComponent {
     ),
     { initialValue: deepestTitle(this.router.routerState.snapshot.root) },
   );
+
+  private readonly url = toSignal(
+    this.router.events.pipe(
+      filter((e) => e instanceof NavigationEnd),
+      map(() => this.router.url),
+    ),
+    { initialValue: this.router.url },
+  );
+
+  /** Breadcrumb section: the nav group of the current area (tickets live under the inbox). */
+  protected readonly section = computed(() => {
+    const path = this.url().split(/[?#]/)[0] ?? '';
+    const area = path.startsWith('/tickets/') ? '/inbox' : path;
+    const item = NAV_ITEMS.find((i) => area === i.path || area.startsWith(`${i.path}/`));
+    return item ? GROUP_LABELS[item.group] : null;
+  });
 
   protected readonly apiError = computed(() => {
     const s = this.apiStatus.status();
@@ -159,20 +187,27 @@ export class ShellComponent {
   protected onKeydown(event: KeyboardEvent): void {
     if (event.defaultPrevented || event.isComposing) return;
     const key = event.key;
+    const paletteOpen = this.palette.isOpen();
+    // Another modal (confirm dialog) or an open overlay (menu) owns the keyboard.
+    const otherModalOpen = !paletteOpen && this.modalOpen();
 
     if ((event.metaKey || event.ctrlKey) && !event.altKey && key.toLowerCase() === 'k') {
+      if (otherModalOpen) return;
       event.preventDefault();
       this.palette.toggle();
       return;
     }
 
-    if (key === 'Escape' && this.state.drawerOpen()) {
+    if (key === 'Escape' && this.state.drawerOpen() && !otherModalOpen) {
       this.state.closeDrawer();
       return;
     }
 
     if (event.metaKey || event.ctrlKey || event.altKey) return;
-    if (this.palette.isOpen() || isTypingTarget(event.target)) return;
+    if (paletteOpen || otherModalOpen || this.inOverlay(event.target)) return;
+    if (isTypingTarget(event.target)) return;
+    // WCAG 2.1.4: single-character shortcuts can be turned off in Settings > Shortcuts.
+    if (!this.shortcuts.singleKeyEnabled()) return;
 
     const now = Date.now();
     if (this.pendingGoAt && now - this.pendingGoAt < SEQUENCE_TIMEOUT_MS) {
@@ -201,5 +236,19 @@ export class ShellComponent {
       default:
         break;
     }
+  }
+
+  private modalOpen(): boolean {
+    // MatDialog opens through the CDK Dialog service, so this counts confirm dialogs too.
+    return (
+      this.dialogs.openDialogs.length > 0 ||
+      !!this.doc.querySelector(
+        '.cdk-overlay-container [role="dialog"], .cdk-overlay-container [role="alertdialog"]',
+      )
+    );
+  }
+
+  private inOverlay(target: EventTarget | null): boolean {
+    return target instanceof Element && !!target.closest('.cdk-overlay-container');
   }
 }

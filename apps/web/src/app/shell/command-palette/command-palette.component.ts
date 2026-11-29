@@ -102,6 +102,10 @@ export class CommandPaletteComponent {
           this.activeIndex.set(count - 1);
         }
         break;
+      case 'Tab':
+        // The input is the only stop: focus never leaves the combobox.
+        event.preventDefault();
+        break;
       case 'Enter': {
         event.preventDefault();
         const cmd = this.results()[this.activeIndex()];

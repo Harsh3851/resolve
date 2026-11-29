@@ -24,7 +24,9 @@ import { IconComponent } from '../icon/icon.component';
         <rs-icon name="circle-alert" [size]="14" />
         <span>{{ error }}</span>
       </p>
-    } @else if (hint()) {
+    }
+    @if (hint()) {
+      <!-- The hint stays visible with an error: format rules matter most then. -->
       <p class="rs-field__hint" [id]="hintId()">{{ hint() }}</p>
     }
   `,

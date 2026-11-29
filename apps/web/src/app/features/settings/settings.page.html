@@ -46,7 +46,13 @@
           <label class="switch-row">
             <span>
               <span class="row-title">Compact sidebar</span>
-              <span class="row-desc">Also available with the <rs-kbd keys="[" /> key.</span>
+              <span class="row-desc">
+                @if (shell.isMobile()) {
+                  Only available on wider screens; phones use the navigation drawer.
+                } @else {
+                  Also available with the <rs-kbd keys="[" /> key.
+                }
+              </span>
             </span>
             <input
               type="checkbox"
@@ -64,13 +70,35 @@
     <rs-tab id="shortcuts" label="Shortcuts">
       <div class="panel">
         <rs-card
+          heading="Single-key shortcuts"
+          description="Shortcuts made of one character can be triggered by accident, for example by speech input."
+        >
+          <label class="switch-row">
+            <span>
+              <span class="row-title">Use single-key shortcuts</span>
+              <span class="row-desc">
+                <rs-kbd keys="/" />, <rs-kbd keys="[" /> and <rs-kbd keys="G" /> sequences.
+                <rs-kbd keys="Mod+K" /> always works.
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              role="switch"
+              class="switch"
+              data-testid="single-key-toggle"
+              [checked]="shortcutPrefs.singleKeyEnabled()"
+              (change)="shortcutPrefs.setSingleKeyEnabled($any($event.target).checked)"
+            />
+          </label>
+        </rs-card>
+        <rs-card
           heading="Keyboard shortcuts"
           description="Single-key shortcuts are ignored while you type in a field."
           padding="none"
         >
           <dl class="shortcuts">
             @for (s of shortcuts; track s.keys) {
-              <div class="shortcut">
+              <div class="shortcut" [class.off]="s.singleKey && !shortcutPrefs.singleKeyEnabled()">
                 <dt>{{ s.label }}</dt>
                 <dd><rs-kbd [keys]="s.keys" /></dd>
               </div>

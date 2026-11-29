@@ -7,6 +7,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { MatMenuModule, MatMenuTrigger } from '@angular/material/menu';
+import { MatTooltip } from '@angular/material/tooltip';
 import { type ButtonSize, type ButtonVariant } from '../button/button.directive';
 import { IconComponent } from '../icon/icon.component';
 import { type IconName } from '../icon/icons';
@@ -31,7 +32,7 @@ export interface MenuItem<Id extends string = string> {
  */
 @Component({
   selector: 'rs-menu',
-  imports: [MatMenuModule, IconComponent, KbdComponent],
+  imports: [MatMenuModule, MatTooltip, IconComponent, KbdComponent],
   template: `
     <button
       type="button"
@@ -39,6 +40,8 @@ export interface MenuItem<Id extends string = string> {
       [matMenuTriggerFor]="menu"
       [attr.aria-label]="ariaLabel() ?? null"
       [disabled]="disabled()"
+      [matTooltip]="iconOnly() ? (ariaLabel() ?? '') : ''"
+      matTooltipShowDelay="400"
       data-menu-trigger
     >
       <ng-content />

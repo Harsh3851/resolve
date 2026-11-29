@@ -1,4 +1,13 @@
-import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
+import { LiveAnnouncer } from '@angular/cdk/a11y';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  ElementRef,
+  afterNextRender,
+  computed,
+  inject,
+  input,
+} from '@angular/core';
 import { IconComponent } from '../icon/icon.component';
 import { type IconName } from '../icon/icons';
 
@@ -14,7 +23,9 @@ const ICON_FOR: Record<CalloutTone, IconName> = {
 
 /**
  * Inline message tied to the surrounding content (form results, page notices, banners).
- * `live` announces it politely when it appears; danger uses role="alert".
+ * With `live`, the message is announced through the CDK LiveAnnouncer, whose live region
+ * exists before the message and is filled after it (regions inserted already filled are
+ * announced unreliably). Danger callouts are assertive; the rest are polite.
  */
 @Component({
   selector: 'rs-callout',
@@ -91,7 +102,6 @@ const ICON_FOR: Record<CalloutTone, IconName> = {
   `,
   host: {
     '[class]': '"tone-" + tone()',
-    '[attr.role]': 'role()',
   },
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
@@ -102,8 +112,16 @@ export class CalloutComponent {
   readonly live = input(false);
 
   protected readonly iconName = computed(() => this.icon() ?? ICON_FOR[this.tone()]);
-  protected readonly role = computed(() => {
-    if (!this.live()) return null;
-    return this.tone() === 'danger' ? 'alert' : 'status';
-  });
+  private readonly announcer = inject(LiveAnnouncer);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+
+  constructor() {
+    afterNextRender(() => {
+      if (!this.live()) return;
+      const body = this.host.nativeElement.querySelector('.body')?.textContent ?? '';
+      const text = [this.heading() ?? '', body].join(' ').replace(/\s+/g, ' ').trim();
+      if (text)
+        void this.announcer.announce(text, this.tone() === 'danger' ? 'assertive' : 'polite');
+    });
+  }
 }

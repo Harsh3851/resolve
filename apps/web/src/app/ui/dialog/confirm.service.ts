@@ -14,7 +14,8 @@ export class ConfirmService {
       width: '28rem',
       maxWidth: 'calc(100vw - 2rem)',
       role: options.tone === 'danger' ? 'alertdialog' : 'dialog',
-      autoFocus: 'dialog',
+      // Honours cdkFocusInitial, so focus starts on Cancel (the safe choice).
+      autoFocus: 'first-tabbable',
       restoreFocus: true,
       backdropClass: 'rs-backdrop',
     });

@@ -1,4 +1,5 @@
-import { ChangeDetectionStrategy, Component } from '@angular/core';
+import { LiveAnnouncer } from '@angular/cdk/a11y';
+import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
 import { RouterLink, RouterOutlet } from '@angular/router';
 import { BrandMarkComponent } from '../../ui/brand/brand-mark.component';
 import { IconComponent } from '../../ui/icon/icon.component';
@@ -12,6 +13,12 @@ import { IconComponent } from '../../ui/icon/icon.component';
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class AuthLayoutComponent {
+  /**
+   * Creates the shared, initially empty live region as soon as this layout loads, so later
+   * announcements (form results, banners) fill an existing region: reliable across readers.
+   */
+  private readonly liveRegion = inject(LiveAnnouncer);
+
   protected readonly points = [
     {
       icon: 'zap' as const,

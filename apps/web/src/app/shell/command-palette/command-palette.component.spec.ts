@@ -89,4 +89,11 @@ describe('CommandPaletteComponent', () => {
     expect(options().length).toBe(0);
     expect(root().textContent).toContain('No commands match');
   });
+
+  it('keeps focus on the combobox when Tab is pressed', () => {
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    input().dispatchEvent(tab);
+    expect(tab.defaultPrevented).toBeTrue();
+    expect(root().querySelector('[role="listbox"]')?.getAttribute('tabindex')).toBe('-1');
+  });
 });

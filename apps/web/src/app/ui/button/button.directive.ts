@@ -9,23 +9,40 @@ import {
 } from '@angular/core';
 import { MatTooltip } from '@angular/material/tooltip';
 
+/**
+ * Blocks activation of a loading (or aria-disabled) control. A capture listener on the element
+ * runs before any click handler bound in templates, and preventDefault also cancels implicit
+ * form submission.
+ */
+function blockWhenInactive(el: HTMLElement, inactive: () => boolean): void {
+  el.addEventListener(
+    'click',
+    (event) => {
+      if (!inactive()) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    },
+    { capture: true },
+  );
+}
+
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'soft' | 'danger' | 'link';
 export type ButtonSize = 'sm' | 'md' | 'lg';
 
 /**
  * Styles a native `<button>` or `<a>` as a Resolve button. Loading keeps the width stable,
- * shows a spinner, sets `aria-busy` and blocks activation. On anchors, disabled maps to
- * `aria-disabled` and removes the link from the tab order.
+ * shows a spinner and sets `aria-busy` + `aria-disabled` while staying focusable (a natively
+ * disabled button would drop keyboard focus mid-action); the click guard blocks activation.
+ * On anchors, disabled maps to `aria-disabled` and removes the link from the tab order.
  */
 @Directive({
   selector: 'button[rsButton], a[rsButton]',
   host: {
     '[class]': 'classes()',
     '[attr.aria-busy]': 'loading() ? "true" : null',
-    '[attr.disabled]': 'isButton && (disabled() || loading()) ? "" : null',
-    '[attr.aria-disabled]': '!isButton && (disabled() || loading()) ? "true" : null',
-    '[attr.tabindex]': '!isButton && (disabled() || loading()) ? -1 : null',
-    '(click)': 'guard($event)',
+    '[attr.disabled]': 'isButton && disabled() ? "" : null',
+    '[attr.aria-disabled]': 'loading() || (!isButton && disabled()) ? "true" : null',
+    '[attr.tabindex]': '!isButton && disabled() ? -1 : null',
   },
 })
 export class ButtonDirective {
@@ -35,8 +52,12 @@ export class ButtonDirective {
   readonly disabled = input(false, { transform: booleanAttribute });
   readonly block = input(false, { transform: booleanAttribute });
 
-  protected readonly isButton =
-    inject<ElementRef<HTMLElement>>(ElementRef).nativeElement.tagName === 'BUTTON';
+  private readonly el = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
+  protected readonly isButton = this.el.tagName === 'BUTTON';
+
+  constructor() {
+    blockWhenInactive(this.el, () => this.disabled() || this.loading());
+  }
 
   protected readonly classes = computed(() =>
     [
@@ -48,13 +69,6 @@ export class ButtonDirective {
       .filter(Boolean)
       .join(' '),
   );
-
-  protected guard(event: Event): void {
-    if (this.disabled() || this.loading()) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    }
-  }
 }
 
 /**
@@ -68,9 +82,9 @@ export class ButtonDirective {
     '[class]': 'classes()',
     '[attr.aria-label]': 'label()',
     '[attr.aria-busy]': 'loading() ? "true" : null',
-    '[attr.disabled]': 'isButton && (disabled() || loading()) ? "" : null',
-    '[attr.aria-disabled]': '!isButton && (disabled() || loading()) ? "true" : null',
-    '(click)': 'guard($event)',
+    '[attr.disabled]': 'isButton && disabled() ? "" : null',
+    '[attr.aria-disabled]': 'loading() || (!isButton && disabled()) ? "true" : null',
+    '[attr.tabindex]': '!isButton && disabled() ? -1 : null',
   },
 })
 export class IconButtonDirective {
@@ -83,8 +97,8 @@ export class IconButtonDirective {
   readonly tooltip = input<string | undefined>(undefined);
 
   private readonly tip = inject(MatTooltip, { self: true });
-  protected readonly isButton =
-    inject<ElementRef<HTMLElement>>(ElementRef).nativeElement.tagName === 'BUTTON';
+  private readonly el = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
+  protected readonly isButton = this.el.tagName === 'BUTTON';
 
   protected readonly classes = computed(() =>
     [
@@ -98,16 +112,10 @@ export class IconButtonDirective {
   );
 
   constructor() {
+    blockWhenInactive(this.el, () => this.disabled() || this.loading());
     this.tip.showDelay = 400;
     effect(() => {
       this.tip.message = this.tooltip() ?? this.label();
     });
-  }
-
-  protected guard(event: Event): void {
-    if (this.disabled() || this.loading()) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    }
   }
 }

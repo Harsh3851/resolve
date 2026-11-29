@@ -2,22 +2,17 @@ import { ChangeDetectionStrategy, Component, computed, inject, input, output } f
 import { MatTooltip } from '@angular/material/tooltip';
 import { RouterLink, RouterLinkActive } from '@angular/router';
 import { ApiStatusService } from '../../core/api-status/api-status.service';
+import { ShortcutPreferencesService } from '../../core/shortcuts/shortcut-preferences.service';
 import { BrandMarkComponent } from '../../ui/brand/brand-mark.component';
 import { IconButtonDirective } from '../../ui/button/button.directive';
 import { IconComponent } from '../../ui/icon/icon.component';
 import { KbdComponent } from '../../ui/kbd/kbd.component';
-import { NAV_ITEMS, type NavCounts, type NavItem } from '../navigation';
+import { GROUP_LABELS, NAV_ITEMS, type NavCounts, type NavItem } from '../navigation';
 import {
   type WorkspaceSummary,
   WorkspaceSwitcherComponent,
 } from '../workspace-switcher/workspace-switcher.component';
 import { type SessionUser, UserMenuComponent, type UserMenuAction } from './user-menu.component';
-
-const GROUP_LABELS: Record<NavItem['group'], string> = {
-  workspace: 'Workspace',
-  configure: 'Configure',
-  develop: 'Develop',
-};
 
 @Component({
   selector: 'rs-sidebar',
@@ -54,6 +49,7 @@ export class SidebarComponent {
   readonly userAction = output<UserMenuAction>();
 
   protected readonly apiStatus = inject(ApiStatusService).status;
+  protected readonly singleKey = inject(ShortcutPreferencesService).singleKeyEnabled;
 
   protected readonly groups = computed(() => {
     const groups: { id: NavItem['group']; label: string; items: NavItem[] }[] = [];
