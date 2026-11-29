@@ -40,6 +40,7 @@ import {
 } from './modules/workspaces/invites.service.js';
 import { registerWorkspaceRoutes } from './modules/workspaces/router.js';
 import { WorkspacesService } from './modules/workspaces/service.js';
+import { composeKb, type KbComposeOptions, type KbModule } from './modules/kb/compose.js';
 
 export interface ComposeOptions {
   config: Pick<Config, 'env' | 'corsOrigins' | 'appBaseUrl' | 'auth' | 'mail'> & {
@@ -59,6 +60,8 @@ export interface ComposeOptions {
   /** Durable shared counters; defaults to the Mongo-backed store on `mongo`. */
   quotas?: QuotaStore;
   cacheTtlMs?: number;
+  /** Knowledge base wiring (config, embeddings provider, job queue/runner). */
+  kb?: KbComposeOptions;
 }
 
 export interface ComposedApi {
@@ -76,6 +79,7 @@ export interface ComposedApi {
   cache: IdentityCache;
   events: SystemEventBus;
   background: BackgroundTasks;
+  kb: KbModule;
   /** Starts the system-event stream (call once Mongo is connecting). */
   start(): void;
   /** Stops the stream and waits for background work. */
@@ -171,6 +175,13 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
   registerWorkspaceRoutes(bind, workspaces, invites, auth, limiters);
   registerApiKeyRoutes(bind, apiKeys);
   registerAuditRoutes(bind, audit);
+  const kb = composeKb({
+    mongo: opts.mongo,
+    logger,
+    audit,
+    ...(opts.kb ? { options: opts.kb } : {}),
+  });
+  kb.register(bind);
 
   const rawRoutes: RawRoute[] = [];
   if (config.env !== 'production') {
@@ -191,11 +202,14 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     cache,
     events,
     background,
+    kb,
     start: () => {
       events.start();
+      kb.start();
     },
     stop: async () => {
       await events.stop();
+      await kb.stop();
       await background.drain();
     },
   };

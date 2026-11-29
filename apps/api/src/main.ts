@@ -45,7 +45,14 @@ if (config.auth.ephemeralSecrets) {
     'ACCESS_TOKEN_SECRET/CSRF_SECRET not set: using per-process secrets (sessions end on restart)',
   );
 }
-const api = composeApi({ config, logger, version, mysql, mongo: mongo.connection });
+const api = composeApi({
+  config,
+  logger,
+  version,
+  mysql,
+  mongo: mongo.connection,
+  kb: { config: config.kb },
+});
 
 let draining = false;
 const app = createApp({

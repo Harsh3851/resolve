@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { isIP } from 'node:net';
 import * as z from 'zod';
+import { parseKbConfig, type KbConfig } from './kb-config.js';
 
 const port = z.coerce.number().int().min(1).max(65535);
 const positiveInt = z.coerce.number().int().positive();
@@ -283,6 +284,8 @@ export interface Config {
         user?: string;
         password?: string;
       };
+  /** Knowledge base and embeddings (Phase 4, see kb-config.ts). */
+  kb: KbConfig;
 }
 
 export class ConfigError extends Error {
@@ -295,10 +298,12 @@ export class ConfigError extends Error {
 /** Parses and validates configuration. Throws ConfigError listing every problem (never values). */
 export function loadConfig(source: NodeJS.ProcessEnv): Config {
   const result = envSchema.safeParse(source);
-  if (!result.success) {
-    throw new ConfigError(
-      result.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`),
-    );
+  const kb = parseKbConfig(source);
+  if (!result.success || !kb.ok) {
+    throw new ConfigError([
+      ...(result.error?.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`) ?? []),
+      ...(kb.ok ? [] : kb.issues),
+    ]);
   }
   const e = result.data;
   const sslMode = e.MYSQL_SSL_MODE ?? 'disabled';
@@ -350,5 +355,6 @@ export function loadConfig(source: NodeJS.ProcessEnv): Config {
             ...(e.SMTP_USER ? { user: e.SMTP_USER } : {}),
             ...(e.SMTP_PASSWORD ? { password: e.SMTP_PASSWORD } : {}),
           },
+    kb: kb.config,
   };
 }
