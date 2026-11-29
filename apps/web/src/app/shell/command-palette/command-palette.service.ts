@@ -2,6 +2,7 @@ import { Dialog, DialogConfig, type DialogRef } from '@angular/cdk/dialog';
 import { Overlay } from '@angular/cdk/overlay';
 import { Injectable, computed, inject } from '@angular/core';
 import { Router } from '@angular/router';
+import { AuthService } from '../../core/identity/auth.service';
 import { ShortcutPreferencesService } from '../../core/shortcuts/shortcut-preferences.service';
 import { ThemeService } from '../../core/theme/theme.service';
 import { NAV_ITEMS } from '../navigation';
@@ -19,6 +20,7 @@ export class CommandPaletteService {
   private readonly theme = inject(ThemeService);
   private readonly shell = inject(ShellStateService);
   private readonly shortcuts = inject(ShortcutPreferencesService);
+  private readonly auth = inject(AuthService);
   private ref: DialogRef<unknown, CommandPaletteComponentType> | null = null;
 
   readonly commands = computed<readonly Command[]>(() => {
@@ -80,20 +82,36 @@ export class CommandPaletteService {
         },
       },
       {
-        id: 'sign-in',
-        label: 'Sign in',
+        id: 'new-workspace',
+        label: 'Create workspace',
         group: 'Account',
-        icon: 'log-in',
-        keywords: ['login', 'account'],
-        run: () => void this.router.navigateByUrl('/login'),
+        icon: 'plus',
+        keywords: ['workspace', 'new', 'team'],
+        run: () => void this.router.navigateByUrl('/workspaces/new'),
       },
       {
-        id: 'sign-up',
-        label: 'Create an account',
+        id: 'members',
+        label: 'Manage members',
         group: 'Account',
-        icon: 'user',
-        keywords: ['signup', 'register', 'workspace'],
-        run: () => void this.router.navigateByUrl('/signup'),
+        icon: 'users',
+        keywords: ['team', 'invite', 'roles'],
+        run: () => void this.router.navigateByUrl('/settings/members'),
+      },
+      {
+        id: 'account',
+        label: 'Account and security',
+        group: 'Account',
+        icon: 'shield-check',
+        keywords: ['password', 'sessions', 'devices', 'profile'],
+        run: () => void this.router.navigateByUrl('/settings/account'),
+      },
+      {
+        id: 'sign-out',
+        label: 'Sign out',
+        group: 'Account',
+        icon: 'log-out',
+        keywords: ['logout', 'log out'],
+        run: () => void this.auth.logout(),
       },
     ];
   });

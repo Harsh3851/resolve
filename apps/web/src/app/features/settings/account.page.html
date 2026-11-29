@@ -1,0 +1,158 @@
+<rs-page-header
+  heading="Account and security"
+  description="Your profile, password and the devices signed in to your account."
+/>
+
+@if (auth.user(); as user) {
+  <section class="section" aria-labelledby="profile-title">
+    <div class="section-head">
+      <div class="profile">
+        <rs-avatar [name]="user.displayName" [size]="40" />
+        <div>
+          <h2 id="profile-title">{{ user.displayName }}</h2>
+          <p>{{ user.email }}</p>
+        </div>
+      </div>
+      @if (user.emailVerified) {
+        <rs-badge tone="success" icon="circle-check">Email confirmed</rs-badge>
+      } @else {
+        <rs-badge tone="warning" icon="triangle-alert">Email not confirmed</rs-badge>
+      }
+    </div>
+    @if (!user.emailVerified) {
+      <div class="section-body">
+        <rs-callout tone="warning" heading="Confirm your email address">
+          Inviting teammates needs a confirmed address. Earlier links stop working when you send a
+          new one.
+          @if (resend() === 'sent') {
+            <span role="status"> A new link is on its way.</span>
+          } @else {
+            <button
+              rsCalloutActions
+              type="button"
+              rsButton
+              size="sm"
+              variant="secondary"
+              [loading]="resend() === 'sending'"
+              (click)="resendVerification()"
+            >
+              Send a new link
+            </button>
+          }
+        </rs-callout>
+      </div>
+    }
+  </section>
+}
+
+<section class="section" aria-labelledby="password-title">
+  <div class="section-head">
+    <div>
+      <h2 id="password-title">Password</h2>
+      <p>Changing it signs out every other device. This one stays signed in.</p>
+    </div>
+  </div>
+  <form class="section-body" [formGroup]="passwordForm" (ngSubmit)="changePassword()" novalidate>
+    <div class="form-grid">
+      <rs-text-field
+        formControlName="currentPassword"
+        label="Current password"
+        type="password"
+        autocomplete="current-password"
+      />
+      <rs-text-field
+        formControlName="newPassword"
+        label="New password"
+        type="password"
+        autocomplete="new-password"
+        [hint]="'At least ' + passwordMin + ' characters.'"
+      />
+      <rs-text-field
+        formControlName="confirm"
+        label="Confirm new password"
+        type="password"
+        autocomplete="new-password"
+      />
+    </div>
+    @if (passwordError(); as message) {
+      <rs-callout class="spaced" tone="danger" [live]="true">{{ message }}</rs-callout>
+    }
+    <div class="form-actions">
+      <button type="submit" rsButton variant="primary" [loading]="savingPassword()">
+        Change password
+      </button>
+    </div>
+  </form>
+</section>
+
+<section class="section" aria-labelledby="sessions-title" data-testid="sessions">
+  <div class="section-head">
+    <div>
+      <h2 id="sessions-title">Signed-in devices</h2>
+      <p>One entry per browser or device. Sign out any you do not recognise.</p>
+    </div>
+    <button type="button" rsButton variant="secondary" size="sm" (click)="signOutEverywhere()">
+      <rs-icon name="log-out" /> Sign out everywhere
+    </button>
+  </div>
+  @let list = sessions();
+  @if (sessionsError(); as error) {
+    <rs-error-state
+      [error]="error"
+      heading="Could not load your devices"
+      (retry)="loadSessions()"
+    />
+  } @else if (list) {
+    <ul class="rows" role="list">
+      @for (s of list; track s.id) {
+        <li class="row" data-testid="session-row">
+          <rs-icon class="device" name="monitor" [size]="18" />
+          <div class="row-main">
+            <span class="row-title">
+              {{ describeDevice(s.userAgent) }}
+              @if (s.current) {
+                <rs-badge tone="accent" size="sm">This device</rs-badge>
+              }
+            </span>
+            <span class="row-sub">
+              Last active {{ formatRelative(s.lastUsedAt) }}
+              @if (s.ip) {
+                · {{ s.ip }}
+              }
+              · signed in {{ formatDateTime(s.createdAt) }}
+            </span>
+          </div>
+          <div class="row-actions">
+            @if (s.current) {
+              <button type="button" rsButton variant="ghost" size="sm" (click)="auth.logout()">
+                Sign out
+              </button>
+            } @else {
+              <button
+                type="button"
+                rsButton
+                variant="secondary"
+                size="sm"
+                [loading]="revoking() === s.id"
+                [attr.aria-label]="
+                  'Sign out ' +
+                  describeDevice(s.userAgent) +
+                  ', last active ' +
+                  formatRelative(s.lastUsedAt)
+                "
+                (click)="revoke(s)"
+              >
+                Sign out
+              </button>
+            }
+          </div>
+        </li>
+      }
+    </ul>
+  } @else {
+    <div class="state" aria-busy="true">
+      <rs-skeleton [lines]="3" />
+      <span class="rs-visually-hidden" role="status">Loading devices</span>
+    </div>
+  }
+</section>

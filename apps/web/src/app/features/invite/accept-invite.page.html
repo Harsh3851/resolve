@@ -1,0 +1,108 @@
+@switch (state()) {
+  @case ('loading') {
+    <div class="done" aria-busy="true">
+      <span class="done-icon" aria-hidden="true"><rs-icon name="users" [size]="22" /></span>
+      <h1 class="title">Opening your invitation…</h1>
+      <p class="sub" role="status">One moment.</p>
+    </div>
+  }
+  @case ('invalid') {
+    <div class="done" data-testid="invite-invalid">
+      <span class="done-icon warn" aria-hidden="true"><rs-icon name="link" [size]="22" /></span>
+      <h1 class="title">This invitation no longer works</h1>
+      <p class="sub">
+        {{
+          loadError() && loadError()?.reason !== 'TOKEN_INVALID'
+            ? loadError()?.message
+            : 'Invitations work once and expire after 7 days, and an admin may have revoked it. Ask for a new one.'
+        }}
+      </p>
+      <a rsButton variant="secondary" size="lg" [block]="true" routerLink="/auth/login"
+        >Go to sign in</a
+      >
+    </div>
+  }
+  @default {
+    @if (preview(); as invite) {
+      <div class="head">
+        <p class="eyebrow">Invitation</p>
+        <h1 class="title">Join {{ invite.workspaceName }}</h1>
+        <p class="sub">
+          You were invited as <strong>{{ roleLabels[invite.role] }}</strong> with
+          <strong>{{ invite.email }}</strong>. {{ roleDescriptions[invite.role] }}
+        </p>
+        <p class="hint">Expires on {{ formatDate(invite.expiresAt) }}.</p>
+      </div>
+
+      @if (formErrorText(); as message) {
+        <rs-callout class="notice" tone="danger" [live]="true" data-testid="form-error">{{
+          message
+        }}</rs-callout>
+      }
+
+      @if (invite.accountExists) {
+        @if (auth.status() !== 'authenticated') {
+          <p class="sub">You already have a Resolve account for this address.</p>
+          <button
+            type="button"
+            rsButton
+            variant="primary"
+            size="lg"
+            [block]="true"
+            (click)="signInFirst()"
+          >
+            Sign in to accept
+          </button>
+        } @else if (signedInAsInvitee()) {
+          <button
+            type="button"
+            rsButton
+            variant="primary"
+            size="lg"
+            [block]="true"
+            [loading]="pending()"
+            data-testid="accept-invite"
+            (click)="accept()"
+          >
+            Accept and join
+          </button>
+        } @else {
+          <rs-callout class="notice" tone="warning" heading="Signed in with a different email">
+            You are signed in as {{ auth.user()?.email }}. Sign in as {{ invite.email }} to accept.
+          </rs-callout>
+          <button
+            type="button"
+            rsButton
+            variant="secondary"
+            size="lg"
+            [block]="true"
+            (click)="switchAccount()"
+          >
+            Sign out and switch account
+          </button>
+        }
+      } @else {
+        <form [formGroup]="form" (ngSubmit)="createAccount()" novalidate>
+          <rs-text-field formControlName="displayName" label="Your name" autocomplete="name" />
+          <rs-text-field
+            formControlName="password"
+            label="Choose a password"
+            type="password"
+            autocomplete="new-password"
+            [hint]="'At least ' + passwordMin + ' characters. Avoid common passwords.'"
+          />
+          <button
+            type="submit"
+            rsButton
+            variant="primary"
+            size="lg"
+            [block]="true"
+            [loading]="pending()"
+          >
+            Create account and join
+          </button>
+        </form>
+      }
+    }
+  }
+}

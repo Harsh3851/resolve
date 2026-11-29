@@ -1,0 +1,94 @@
+<rs-page-header
+  heading="Members"
+  description="People with access to this workspace and what their role lets them do."
+>
+  @if (canInvite()) {
+    <a rsPageActions rsButton variant="primary" routerLink="/settings/invites"
+      ><rs-icon name="plus" /> Invite people</a
+    >
+  }
+</rs-page-header>
+
+<section class="section" aria-labelledby="members-title" data-testid="members">
+  <div class="section-head">
+    <div>
+      <h2 id="members-title">
+        {{ members()?.length ?? '' }} {{ members()?.length === 1 ? 'member' : 'members' }}
+      </h2>
+      <p>
+        Owners and admins manage roles. Nobody can change their own role, and a workspace always
+        keeps one owner.
+      </p>
+    </div>
+  </div>
+  @if (loadError(); as error) {
+    <rs-error-state [error]="error" heading="Could not load members" (retry)="load()" />
+  } @else if (members() === null) {
+    <div class="state" aria-busy="true">
+      <rs-skeleton [lines]="4" />
+      <span class="rs-visually-hidden" role="status">Loading members</span>
+    </div>
+  } @else if (rows().length === 0) {
+    <rs-empty-state size="sm" icon="users" heading="No members" />
+  } @else {
+    <ul class="rows" role="list">
+      @for (row of rows(); track row.member.userId) {
+        <li class="row" data-testid="member-row" [attr.data-email]="row.member.email">
+          <rs-avatar [name]="row.member.displayName" [size]="32" />
+          <div class="row-main">
+            <span class="row-title">
+              {{ row.member.displayName }}
+              @if (row.isSelf) {
+                <rs-badge size="sm">You</rs-badge>
+              }
+              @if (!row.member.emailVerified) {
+                <rs-badge size="sm" tone="warning">Unconfirmed</rs-badge>
+              }
+            </span>
+            <span class="row-sub"
+              >{{ row.member.email }} · joined {{ formatDate(row.member.joinedAt) }}</span
+            >
+          </div>
+          <div class="row-actions">
+            @if (row.roleOptions.length > 1) {
+              <select
+                class="native-select"
+                [attr.aria-label]="'Role for ' + row.member.displayName"
+                [disabled]="busy() === row.member.userId"
+                (change)="changeRole(row, $event)"
+              >
+                @for (role of row.roleOptions; track role) {
+                  <option
+                    [value]="role"
+                    [selected]="role === row.member.role"
+                    [title]="roleDescriptions[role]"
+                  >
+                    {{ roleLabels[role] }}
+                  </option>
+                }
+              </select>
+            } @else {
+              <rs-badge
+                [tone]="row.member.role === 'owner' ? 'accent' : 'neutral'"
+                [attr.title]="row.lockedReason"
+              >
+                {{ roleLabels[row.member.role] }}
+              </rs-badge>
+            }
+            @if (row.canRemove) {
+              <button
+                type="button"
+                rsIconButton
+                [label]="'Remove ' + row.member.displayName"
+                [loading]="busy() === row.member.userId"
+                (click)="remove(row)"
+              >
+                <rs-icon name="trash" />
+              </button>
+            }
+          </div>
+        </li>
+      }
+    </ul>
+  }
+</section>

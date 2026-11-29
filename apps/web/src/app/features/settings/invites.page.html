@@ -1,0 +1,119 @@
+<rs-page-header
+  heading="Invitations"
+  description="Invite teammates by email. Links work once and expire after 7 days."
+/>
+
+<section class="section" aria-labelledby="invite-title">
+  <div class="section-head">
+    <div>
+      <h2 id="invite-title">Invite someone</h2>
+      <p>You can invite roles below your own. Owners can invite any role.</p>
+    </div>
+  </div>
+  <form
+    class="section-body"
+    [formGroup]="form"
+    (ngSubmit)="send()"
+    novalidate
+    data-testid="invite-form"
+  >
+    <div class="form-grid">
+      <rs-text-field
+        formControlName="email"
+        label="Email address"
+        type="email"
+        icon="mail"
+        placeholder="name@company.com"
+      />
+      <rs-select
+        formControlName="role"
+        label="Role"
+        [options]="roleOptions()"
+        [hint]="roleHint()"
+      />
+    </div>
+    @if (formError(); as message) {
+      <rs-callout class="spaced" tone="danger" [live]="true" data-testid="form-error">{{
+        message
+      }}</rs-callout>
+    }
+    <div class="form-actions">
+      <button type="submit" rsButton variant="primary" [loading]="sending()">
+        Send invitation
+      </button>
+    </div>
+  </form>
+</section>
+
+<section class="section" aria-labelledby="invites-title" data-testid="invites">
+  <div class="section-head">
+    <div>
+      <h2 id="invites-title">Sent invitations</h2>
+      <p>
+        Most recent first. Sending a new invitation to the same address replaces the pending one.
+      </p>
+    </div>
+  </div>
+  @let list = invites();
+  @if (loadError(); as error) {
+    <rs-error-state [error]="error" heading="Could not load invitations" (retry)="load()" />
+  } @else if (list) {
+    @if (list.length === 0) {
+      <rs-empty-state
+        size="sm"
+        icon="mail"
+        heading="No invitations yet"
+        description="Invitations you send appear here with their status."
+      />
+    } @else {
+      <ul class="rows" role="list">
+        @for (invite of list; track invite.id) {
+          <li class="row" data-testid="invite-row" [attr.data-email]="invite.email">
+            <div class="row-main">
+              <span class="row-title">{{ invite.email }}</span>
+              <span class="row-sub">
+                {{ roleLabels[invite.role] }} · sent {{ formatDate(invite.createdAt) }}
+                @if (invite.status === 'pending') {
+                  · expires {{ formatDate(invite.expiresAt) }}
+                }
+              </span>
+            </div>
+            <div class="row-actions">
+              <rs-badge [tone]="statusTone[invite.status]" [dot]="true">{{
+                invite.status
+              }}</rs-badge>
+              @if (canRevoke(invite)) {
+                <button
+                  type="button"
+                  rsButton
+                  size="sm"
+                  variant="secondary"
+                  [loading]="revoking() === invite.id"
+                  [attr.aria-label]="'Revoke invitation for ' + invite.email"
+                  (click)="revoke(invite)"
+                >
+                  Revoke
+                </button>
+              }
+            </div>
+          </li>
+        }
+      </ul>
+      @if (nextBefore()) {
+        <div class="more">
+          <button
+            type="button"
+            rsButton
+            variant="secondary"
+            [loading]="loadingMore()"
+            (click)="loadMore()"
+          >
+            Show older invitations
+          </button>
+        </div>
+      }
+    }
+  } @else {
+    <div class="state" aria-busy="true"><rs-skeleton [lines]="3" /></div>
+  }
+</section>

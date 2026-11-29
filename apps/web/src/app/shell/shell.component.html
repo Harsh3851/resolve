@@ -26,6 +26,7 @@
       (closeDrawer)="state.closeDrawer()"
       (navigated)="onNavigated()"
       (switchWorkspace)="onSwitchWorkspace($event)"
+      (userAction)="onUserAction($event)"
     />
   </aside>
 
@@ -85,6 +86,35 @@
           >
             Retry
           </button>
+        </rs-callout>
+      </div>
+    }
+
+    @if (auth.user() && !auth.emailVerified()) {
+      <div class="banner">
+        <rs-callout
+          tone="info"
+          icon="mail"
+          heading="Confirm your email address"
+          data-testid="verify-banner"
+        >
+          We sent a link to {{ auth.user()?.email }}. Until you confirm it you cannot invite
+          teammates.
+          @if (resendState() === 'sent') {
+            <span class="sent" role="status">A new link is on its way.</span>
+          } @else {
+            <button
+              rsCalloutActions
+              type="button"
+              rsButton
+              size="sm"
+              variant="secondary"
+              [loading]="resendState() === 'sending'"
+              (click)="resendVerification()"
+            >
+              Resend link
+            </button>
+          }
         </rs-callout>
       </div>
     }

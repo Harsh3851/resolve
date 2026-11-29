@@ -1,0 +1,85 @@
+<rs-page-header
+  heading="Audit log"
+  description="Security-relevant actions in this workspace, newest first. Entries cannot be edited or deleted."
+/>
+
+<section class="section" aria-labelledby="audit-title" data-testid="audit-log">
+  <div class="section-head">
+    <div>
+      <h2 id="audit-title">Activity</h2>
+      <p>Times are shown in your time zone.</p>
+    </div>
+    <label class="filter">
+      <span class="rs-visually-hidden">Filter by action</span>
+      <select class="native-select" (change)="setFilter($event)">
+        <option value="" [selected]="filter() === ''">All actions</option>
+        @for (a of actions; track a) {
+          <option [value]="a" [selected]="filter() === a">{{ actionLabel(a) }}</option>
+        }
+      </select>
+    </label>
+  </div>
+  @let list = entries();
+  @if (loadError(); as error) {
+    <rs-error-state [error]="error" heading="Could not load the audit log" (retry)="reload()" />
+  } @else if (list) {
+    @if (list.length === 0) {
+      <rs-empty-state
+        size="sm"
+        icon="list-checks"
+        heading="No entries"
+        description="Nothing matches this filter yet."
+      />
+    } @else {
+      <div class="table-wrap">
+        <table>
+          <caption class="rs-visually-hidden">
+            Audit log entries
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col">When</th>
+              <th scope="col">Action</th>
+              <th scope="col">Actor</th>
+              <th scope="col" class="hide-sm">Target</th>
+              <th scope="col" class="hide-sm">IP address</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (e of list; track e.id) {
+              <tr data-testid="audit-row" [attr.data-action]="e.action">
+                <td class="nowrap">{{ formatDateTime(e.createdAt) }}</td>
+                <td>
+                  <rs-badge [tone]="actionTone(e.action)">{{ actionLabel(e.action) }}</rs-badge>
+                </td>
+                <td>{{ actor(e) }}</td>
+                <td class="hide-sm">{{ target(e) }}</td>
+                <td class="hide-sm mono">{{ e.ip ?? '' }}</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+      @if (nextBefore()) {
+        <div class="more">
+          <button
+            type="button"
+            rsButton
+            variant="secondary"
+            [loading]="loadingMore()"
+            (click)="loadMore()"
+          >
+            Load older entries
+          </button>
+        </div>
+      } @else {
+        <p class="end">That is everything.</p>
+      }
+    }
+  } @else {
+    <div class="state" aria-busy="true">
+      <rs-skeleton [lines]="6" />
+      <span class="rs-visually-hidden" role="status">Loading the audit log</span>
+    </div>
+  }
+</section>

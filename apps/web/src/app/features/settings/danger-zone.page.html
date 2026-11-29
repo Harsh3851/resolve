@@ -1,0 +1,121 @@
+<rs-page-header
+  heading="Leave or delete"
+  description="Actions here cannot be undone from this page. Each one asks for confirmation."
+/>
+
+@if (isOwner()) {
+  <section class="section" aria-labelledby="transfer-title">
+    <div class="section-head">
+      <div>
+        <h2 id="transfer-title">Transfer ownership</h2>
+        <p>Hand the workspace to another member. You become an admin.</p>
+      </div>
+    </div>
+    <form
+      class="section-body"
+      [formGroup]="transferForm"
+      (ngSubmit)="transfer()"
+      novalidate
+      data-testid="transfer-form"
+    >
+      @if (transferOptions().length === 0) {
+        <p class="muted">Invite someone first; ownership can only go to an existing member.</p>
+      } @else {
+        <div class="form-grid">
+          <rs-select
+            formControlName="userId"
+            label="New owner"
+            placeholder="Choose a member"
+            [options]="transferOptions()"
+          />
+          <rs-text-field
+            formControlName="password"
+            label="Your password"
+            type="password"
+            autocomplete="current-password"
+          />
+        </div>
+        @if (transferError(); as message) {
+          <rs-callout class="spaced" tone="danger" [live]="true">{{ message }}</rs-callout>
+        }
+        <div class="form-actions">
+          <button type="submit" rsButton variant="secondary" [loading]="busy() === 'transfer'">
+            Transfer ownership
+          </button>
+        </div>
+      }
+    </form>
+  </section>
+}
+
+<section class="section" aria-labelledby="leave-title">
+  <div class="section-head">
+    <div>
+      <h2 id="leave-title">Leave {{ auth.activeWorkspace()?.name }}</h2>
+      <p>You lose access immediately. Your other workspaces are not affected.</p>
+    </div>
+    <button
+      type="button"
+      rsButton
+      variant="secondary"
+      [loading]="busy() === 'leave'"
+      [disabled]="lastOwner()"
+      data-testid="leave-workspace"
+      (click)="leave()"
+    >
+      Leave workspace
+    </button>
+  </div>
+  @if (lastOwner() || leaveError()) {
+    <div class="section-body">
+      <rs-callout [tone]="leaveError() ? 'danger' : 'neutral'" [live]="!!leaveError()">
+        {{
+          leaveError() ??
+            'You are the only owner. Transfer ownership or make someone else an owner before leaving, or delete the workspace.'
+        }}
+      </rs-callout>
+    </div>
+  }
+</section>
+
+@if (isOwner()) {
+  <section class="section danger" aria-labelledby="delete-title">
+    <div class="section-head">
+      <div>
+        <h2 id="delete-title">Delete this workspace</h2>
+        <p>Removes it for every member and purges its tickets, knowledge and settings.</p>
+      </div>
+    </div>
+    @if (workspace(); as ws) {
+      <form
+        class="section-body"
+        [formGroup]="deleteForm"
+        (ngSubmit)="delete()"
+        novalidate
+        data-testid="delete-form"
+      >
+        <div class="form-grid">
+          <rs-text-field
+            formControlName="confirmSlug"
+            [label]="'Type ' + ws.slug + ' to confirm'"
+            autocomplete="off"
+          />
+          <rs-text-field
+            formControlName="password"
+            label="Your password"
+            type="password"
+            autocomplete="current-password"
+          />
+        </div>
+        @if (deleteError(); as message) {
+          <rs-callout class="spaced" tone="danger" [live]="true">{{ message }}</rs-callout>
+        }
+        <div class="form-actions">
+          <button type="submit" rsButton variant="danger" [loading]="busy() === 'delete'">
+            Delete workspace
+          </button>
+        </div>
+      </form>
+    }
+  </section>
+}

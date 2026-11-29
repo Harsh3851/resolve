@@ -1,26 +1,39 @@
 import { type Routes } from '@angular/router';
+import { lazyGuard } from './core/auth/lazy-guard';
 import { DEV_ROUTES } from './dev-routes';
 
+const auth = lazyGuard('auth');
+const guest = lazyGuard('guest');
+const permission = lazyGuard('permission');
+const verified = lazyGuard('verified');
+
 /**
- * Every feature is lazy-loaded. Auth pages use their own layout; everything else renders
- * inside the app shell, whose wildcard child is the 404 page.
+ * Every feature is lazy-loaded. Auth pages (paths match the links in emails: /auth/...,
+ * /invite) use their own layout; everything else needs a session and renders in the shell,
+ * whose wildcard child is the 404 page.
  */
 export const routes: Routes = [
-  // Must come first: an empty URL would otherwise match the auth layout with no child.
   { path: '', pathMatch: 'full', redirectTo: 'inbox' },
+  // Phase 1 paths.
+  { path: 'login', redirectTo: 'auth/login' },
+  { path: 'signup', redirectTo: 'auth/signup' },
+  { path: 'forgot-password', redirectTo: 'auth/forgot-password' },
   {
-    path: '',
+    path: 'auth',
     loadComponent: () =>
       import('./features/auth/auth-layout.component').then((m) => m.AuthLayoutComponent),
     children: [
+      { path: '', pathMatch: 'full', redirectTo: 'login' },
       {
         path: 'login',
         title: 'Sign in',
+        canActivate: [guest],
         loadComponent: () => import('./features/auth/login.page').then((m) => m.LoginPageComponent),
       },
       {
         path: 'signup',
         title: 'Create your account',
+        canActivate: [guest],
         loadComponent: () =>
           import('./features/auth/signup.page').then((m) => m.SignupPageComponent),
       },
@@ -30,10 +43,36 @@ export const routes: Routes = [
         loadComponent: () =>
           import('./features/auth/forgot-password.page').then((m) => m.ForgotPasswordPageComponent),
       },
+      {
+        path: 'reset-password',
+        title: 'Choose a new password',
+        loadComponent: () =>
+          import('./features/auth/reset-password.page').then((m) => m.ResetPasswordPageComponent),
+      },
+      {
+        path: 'verify-email',
+        title: 'Confirm your email',
+        loadComponent: () =>
+          import('./features/auth/verify-email.page').then((m) => m.VerifyEmailPageComponent),
+      },
+    ],
+  },
+  {
+    path: 'invite',
+    loadComponent: () =>
+      import('./features/auth/auth-layout.component').then((m) => m.AuthLayoutComponent),
+    children: [
+      {
+        path: '',
+        title: 'Accept invitation',
+        loadComponent: () =>
+          import('./features/invite/accept-invite.page').then((m) => m.AcceptInvitePageComponent),
+      },
     ],
   },
   {
     path: '',
+    canActivate: [auth],
     loadComponent: () => import('./shell/shell.component').then((m) => m.ShellComponent),
     children: [
       {
@@ -61,10 +100,89 @@ export const routes: Routes = [
           import('./features/analytics/analytics.page').then((m) => m.AnalyticsPageComponent),
       },
       {
+        path: 'workspaces/new',
+        title: 'Create a workspace',
+        loadComponent: () =>
+          import('./features/workspaces/create-workspace.page').then(
+            (m) => m.CreateWorkspacePageComponent,
+          ),
+      },
+      {
         path: 'settings',
         title: 'Settings',
         loadComponent: () =>
-          import('./features/settings/settings.page').then((m) => m.SettingsPageComponent),
+          import('./features/settings/settings-layout.component').then(
+            (m) => m.SettingsLayoutComponent,
+          ),
+        children: [
+          { path: '', pathMatch: 'full', redirectTo: 'workspace' },
+          {
+            path: 'account',
+            title: 'Account',
+            loadComponent: () =>
+              import('./features/settings/account.page').then((m) => m.AccountPageComponent),
+          },
+          {
+            path: 'preferences',
+            title: 'Preferences',
+            loadComponent: () =>
+              import('./features/settings/settings.page').then((m) => m.SettingsPageComponent),
+          },
+          {
+            path: 'workspace',
+            title: 'Workspace',
+            data: { permission: 'workspace.read' },
+            canActivate: [permission],
+            loadComponent: () =>
+              import('./features/settings/workspace-general.page').then(
+                (m) => m.WorkspaceGeneralPageComponent,
+              ),
+          },
+          {
+            path: 'members',
+            title: 'Members',
+            data: { permission: 'members.read' },
+            canActivate: [permission],
+            loadComponent: () =>
+              import('./features/settings/members.page').then((m) => m.MembersPageComponent),
+          },
+          {
+            path: 'invites',
+            title: 'Invitations',
+            data: { permission: 'members.invite' },
+            canActivate: [permission, verified],
+            loadComponent: () =>
+              import('./features/settings/invites.page').then((m) => m.InvitesPageComponent),
+          },
+          {
+            path: 'api-keys',
+            title: 'API keys',
+            data: { permission: 'apiKeys.manage' },
+            canActivate: [permission],
+            loadComponent: () =>
+              import('./features/settings/api-keys.page').then((m) => m.ApiKeysPageComponent),
+          },
+          {
+            path: 'audit',
+            title: 'Audit log',
+            data: { permission: 'audit.read' },
+            canActivate: [permission],
+            loadComponent: () =>
+              import('./features/settings/audit-log.page').then((m) => m.AuditLogPageComponent),
+          },
+          {
+            path: 'danger',
+            title: 'Leave or delete',
+            loadComponent: () =>
+              import('./features/settings/danger-zone.page').then((m) => m.DangerZonePageComponent),
+          },
+          {
+            path: 'no-access',
+            title: 'Permission required',
+            loadComponent: () =>
+              import('./features/settings/no-access.page').then((m) => m.NoAccessPageComponent),
+          },
+        ],
       },
       ...DEV_ROUTES,
       {

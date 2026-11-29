@@ -10,7 +10,7 @@ export interface SessionUser {
   readonly email: string;
 }
 
-export type UserMenuAction = 'profile' | 'sign-out';
+export type UserMenuAction = 'account' | 'preferences' | 'sign-out' | 'sign-out-everywhere';
 
 /** Signed-in user's menu; signed out, a sign-in link. Fed by the session from Phase 2. */
 @Component({
@@ -21,20 +21,22 @@ export type UserMenuAction = 'profile' | 'sign-out';
       <rs-menu
         variant="ghost"
         triggerClass="user-trigger"
-        [ariaLabel]="'Account: ' + u.name"
+        triggerTestId="user-menu"
         [header]="u.email"
         [items]="items"
         (selected)="action.emit($event)"
       >
-        <rs-avatar [name]="u.name" [size]="24" />
-        @if (!collapsed()) {
+        <rs-avatar [name]="u.name" [size]="24" aria-hidden="true" />
+        @if (collapsed()) {
+          <span class="rs-visually-hidden">Account: {{ u.name }}</span>
+        } @else {
           <span class="name">{{ u.name }}</span>
         }
       </rs-menu>
     } @else {
       <a
         class="signin"
-        routerLink="/login"
+        routerLink="/auth/login"
         [matTooltip]="collapsed() ? 'Sign in' : ''"
         matTooltipPosition="right"
         [attr.aria-label]="collapsed() ? 'Sign in' : null"
@@ -109,7 +111,9 @@ export class UserMenuComponent {
   readonly action = output<UserMenuAction>();
 
   protected readonly items: MenuItem<UserMenuAction>[] = [
-    { id: 'profile', label: 'Profile', icon: 'user' },
+    { id: 'account', label: 'Account and security', icon: 'user' },
+    { id: 'preferences', label: 'Preferences', icon: 'palette' },
     { id: 'sign-out', label: 'Sign out', icon: 'log-out', separatorBefore: true },
+    { id: 'sign-out-everywhere', label: 'Sign out everywhere', icon: 'shield-check' },
   ];
 }

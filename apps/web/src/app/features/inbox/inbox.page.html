@@ -43,22 +43,27 @@
           AI-drafted reply you approve before anything is sent.
         </p>
         <ol class="steps">
-          @for (step of steps; track step.title; let i = $index) {
-            <li class="step">
-              <span class="step-num" aria-hidden="true">{{ i + 1 }}</span>
+          @for (step of steps(); track step.title; let i = $index) {
+            <li class="step" [class.done]="step.done">
+              <span class="step-num" aria-hidden="true">
+                @if (step.done) {
+                  <rs-icon name="check" [size]="12" />
+                } @else {
+                  {{ i + 1 }}
+                }
+              </span>
               <span class="step-text">
                 <span class="step-title">{{ step.title }}</span>
                 <span class="step-desc">{{ step.text }}</span>
               </span>
-              <a
-                rsButton
-                size="sm"
-                variant="secondary"
-                [routerLink]="step.link"
-                [queryParams]="step.query ?? null"
-              >
-                {{ step.action }}
-              </a>
+              @if (step.link && step.action) {
+                <a rsButton size="sm" variant="secondary" [routerLink]="step.link">{{
+                  step.action
+                }}</a>
+              } @else if (!step.done) {
+                <span class="soon">Soon</span>
+              }
+              <span class="rs-visually-hidden">{{ step.done ? '(done)' : '' }}</span>
             </li>
           }
         </ol>

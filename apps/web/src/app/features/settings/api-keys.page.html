@@ -1,0 +1,184 @@
+<rs-page-header
+  heading="API keys"
+  description="Server keys let your backend call the Resolve API on behalf of this workspace."
+/>
+
+@if (created(); as key) {
+  <section class="section secret-panel" aria-labelledby="secret-title" data-testid="api-key-secret">
+    <div class="section-head">
+      <div>
+        <h2 id="secret-title">Copy the secret for "{{ key.name }}" now</h2>
+        <p>
+          This is the only time it is shown. Store it in your secret manager; Resolve keeps only a
+          hash.
+        </p>
+      </div>
+    </div>
+    <div class="section-body">
+      <code class="secret" data-testid="api-key-secret-value">{{ key.secret }}</code>
+      <div class="form-actions">
+        <button type="button" rsButton variant="primary" (click)="copySecret()">
+          <rs-icon [name]="copied() ? 'check' : 'copy'" /> {{ copied() ? 'Copied' : 'Copy secret' }}
+        </button>
+        <button type="button" rsButton variant="ghost" (click)="dismissSecret()">
+          I have stored it
+        </button>
+        <span class="rs-visually-hidden" role="status">{{
+          copied() ? 'Secret copied to the clipboard' : ''
+        }}</span>
+      </div>
+    </div>
+  </section>
+}
+
+<section class="section" aria-labelledby="create-key-title">
+  <div class="section-head">
+    <div>
+      <h2 id="create-key-title">Create a key</h2>
+      <p>
+        Give each integration its own key with only the scopes it needs. Admin actions are never
+        available to keys.
+      </p>
+    </div>
+  </div>
+  @if (!verified()) {
+    <div class="section-body">
+      <rs-callout
+        tone="warning"
+        heading="Confirm your email to create keys"
+        data-testid="keys-unverified"
+      >
+        API keys act for this workspace without a person signed in, so they need a confirmed
+        account.
+        <a rsCalloutActions rsButton size="sm" variant="secondary" routerLink="/settings/account"
+          >Confirm email</a
+        >
+      </rs-callout>
+    </div>
+  }
+  <form
+    class="section-body"
+    [formGroup]="form"
+    (ngSubmit)="create()"
+    novalidate
+    data-testid="api-key-form"
+  >
+    <rs-text-field
+      formControlName="name"
+      label="Key name"
+      placeholder="CRM sync"
+      hint="Shown in the audit log when the key is used."
+    />
+    <fieldset class="scopes" [attr.aria-describedby]="scopeError() ? 'scope-error' : null">
+      <legend>Scopes</legend>
+      @for (scope of scopes; track scope) {
+        <label class="scope">
+          <input
+            type="checkbox"
+            [checked]="selectedScopes().has(scope)"
+            (change)="toggleScope(scope, $any($event.target).checked)"
+          />
+          <span>
+            <span class="scope-label">{{ scopeLabels[scope] }}</span>
+            <code class="scope-id">{{ scope }}</code>
+          </span>
+        </label>
+      }
+      @if (scopeError()) {
+        <p class="scope-error" id="scope-error">Choose at least one scope.</p>
+      }
+    </fieldset>
+    @if (formError(); as message) {
+      <rs-callout class="spaced" tone="danger" [live]="true">{{ message }}</rs-callout>
+    }
+    <div class="form-actions">
+      <button
+        type="submit"
+        rsButton
+        variant="primary"
+        [loading]="creating()"
+        [disabled]="!verified()"
+      >
+        Create key
+      </button>
+    </div>
+  </form>
+</section>
+
+<section class="section" aria-labelledby="keys-title" data-testid="api-keys">
+  <div class="section-head">
+    <div>
+      <h2 id="keys-title">Keys</h2>
+      <p>Revoked keys stay listed for the record.</p>
+    </div>
+  </div>
+  @let list = keys();
+  @if (loadError(); as error) {
+    <rs-error-state [error]="error" heading="Could not load API keys" (retry)="load()" />
+  } @else if (list) {
+    @if (list.length === 0) {
+      <rs-empty-state
+        size="sm"
+        icon="key-round"
+        heading="No API keys yet"
+        description="Keys you create appear here; their secrets are never shown again."
+      />
+    } @else {
+      <ul class="rows" role="list">
+        @for (key of list; track key.id) {
+          <li
+            class="row"
+            data-testid="api-key-row"
+            [attr.data-name]="key.name"
+            [class.revoked]="!!key.revokedAt"
+          >
+            <rs-icon class="device" name="key-round" [size]="18" />
+            <div class="row-main">
+              <span class="row-title"
+                >{{ key.name }} <code class="prefix">{{ key.prefix }}…</code></span
+              >
+              <span class="row-sub">
+                {{ key.scopes.length }} {{ key.scopes.length === 1 ? 'scope' : 'scopes' }} · created
+                {{ formatDate(key.createdAt) }} ·
+                {{ key.lastUsedAt ? 'last used ' + formatRelative(key.lastUsedAt) : 'never used' }}
+              </span>
+            </div>
+            <div class="row-actions">
+              @if (key.revokedAt) {
+                <rs-badge>Revoked {{ formatDate(key.revokedAt) }}</rs-badge>
+              } @else {
+                <rs-badge tone="success" [dot]="true">Active</rs-badge>
+                <button
+                  type="button"
+                  rsButton
+                  size="sm"
+                  variant="secondary"
+                  [loading]="revoking() === key.id"
+                  [attr.aria-label]="'Revoke key ' + key.name"
+                  (click)="revoke(key)"
+                >
+                  Revoke
+                </button>
+              }
+            </div>
+          </li>
+        }
+      </ul>
+      @if (nextBefore()) {
+        <div class="more">
+          <button
+            type="button"
+            rsButton
+            variant="secondary"
+            [loading]="loadingMore()"
+            (click)="loadMore()"
+          >
+            Show older keys
+          </button>
+        </div>
+      }
+    }
+  } @else {
+    <div class="state" aria-busy="true"><rs-skeleton [lines]="3" /></div>
+  }
+</section>

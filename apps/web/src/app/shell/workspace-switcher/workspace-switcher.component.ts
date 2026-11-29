@@ -10,9 +10,12 @@ export interface WorkspaceSummary {
   readonly plan?: string;
 }
 
+/** Menu id of the "Create workspace" entry (never a workspace id, which are ULIDs). */
+export const CREATE_WORKSPACE_ID = 'create-workspace';
+
 /**
- * Sidebar slot for the active workspace. Phase 2 feeds `current` and `workspaces` from the
- * session; until then (or when signed out) it shows a sign-in prompt instead.
+ * Sidebar slot for the active workspace: switch between the caller's workspaces or create one.
+ * Without an active workspace it links to workspace creation.
  */
 @Component({
   selector: 'rs-workspace-switcher',
@@ -23,12 +26,15 @@ export interface WorkspaceSummary {
         variant="ghost"
         triggerClass="ws-trigger"
         header="Workspaces"
-        [ariaLabel]="'Workspace: ' + ws.name + '. Switch workspace'"
+        triggerTestId="workspace-switcher"
         [items]="items()"
         (selected)="switchTo.emit($event)"
       >
-        <rs-avatar [name]="ws.name" shape="square" [size]="24" />
-        @if (!collapsed()) {
+        <rs-avatar [name]="ws.name" shape="square" [size]="24" aria-hidden="true" />
+        @if (collapsed()) {
+          <!-- Name from content, not aria-label: visible initials must not contradict it. -->
+          <span class="rs-visually-hidden">Workspace: {{ ws.name }}, {{ ws.plan }}</span>
+        } @else {
           <span class="ws-text">
             <span class="ws-name">{{ ws.name }}</span>
             @if (ws.plan) {
@@ -41,14 +47,14 @@ export interface WorkspaceSummary {
     } @else {
       <a
         class="ws-empty"
-        routerLink="/login"
-        [attr.aria-label]="collapsed() ? 'No workspace. Sign in' : null"
+        routerLink="/workspaces/new"
+        [attr.aria-label]="collapsed() ? 'No workspace. Create one' : null"
       >
         <span class="ws-empty-tile" aria-hidden="true"><rs-icon name="plus" [size]="14" /></span>
         @if (!collapsed()) {
           <span class="ws-text">
             <span class="ws-name">No workspace</span>
-            <span class="ws-plan">Sign in to connect</span>
+            <span class="ws-plan">Create one to start</span>
           </span>
         }
       </a>
@@ -64,11 +70,12 @@ export class WorkspaceSwitcherComponent {
   readonly collapsed = input(false);
   readonly switchTo = output<string>();
 
-  protected readonly items = computed<MenuItem[]>(() =>
-    this.workspaces().map((w) => ({
+  protected readonly items = computed<MenuItem[]>(() => [
+    ...this.workspaces().map((w) => ({
       id: w.id,
       label: w.name,
       checked: w.id === this.current()?.id,
     })),
-  );
+    { id: CREATE_WORKSPACE_ID, label: 'Create workspace', icon: 'plus', separatorBefore: true },
+  ]);
 }

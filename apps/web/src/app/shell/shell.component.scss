@@ -90,3 +90,10 @@
     opacity: 0;
   }
 }
+
+.sent {
+  display: inline-block;
+  margin-inline-start: var(--rs-space-1);
+  color: var(--rs-success-fg);
+  font-weight: 550;
+}

@@ -1,11 +1,29 @@
-import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
 import { NonNullableFormBuilder, ReactiveFormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
+import { AuthService } from '../../core/identity/auth.service';
+import { safeReturnUrl } from '../../core/identity/guards';
 import { ButtonDirective } from '../../ui/button/button.directive';
 import { CalloutComponent } from '../../ui/callout/callout.component';
 import { TextFieldComponent } from '../../ui/forms/text-field.component';
-import { AuthFormBase } from './auth-form';
 import { email, required } from '../../ui/forms/validators';
+import { AuthFormBase } from './auth-form';
+
+const NOTICES: Record<string, { tone: 'info' | 'success' | 'warning'; text: string }> = {
+  expired: {
+    tone: 'warning',
+    text: 'Your session ended. Sign in again to pick up where you left off.',
+  },
+  'signed-out': { tone: 'info', text: 'You are signed out.' },
+  'signed-out-everywhere': {
+    tone: 'info',
+    text: 'You are signed out on every device. Sign in again on the devices you use.',
+  },
+  'password-reset': {
+    tone: 'success',
+    text: 'Password updated. Every session was signed out, so sign in with the new password.',
+  },
+};
 
 @Component({
   selector: 'rs-login-page',
@@ -15,7 +33,12 @@ import { email, required } from '../../ui/forms/validators';
       <h1 class="title">Sign in</h1>
       <p class="sub">Welcome back. Sign in to your workspace.</p>
     </div>
-    <form [formGroup]="form" (ngSubmit)="attemptSubmit(form)" novalidate>
+    @if (notice(); as n) {
+      <rs-callout class="notice" [tone]="n.tone" data-testid="login-notice">{{
+        n.text
+      }}</rs-callout>
+    }
+    <form [formGroup]="form" (ngSubmit)="submit()" novalidate>
       <rs-text-field
         formControlName="email"
         label="Work email"
@@ -31,28 +54,47 @@ import { email, required } from '../../ui/forms/validators';
         autocomplete="current-password"
       />
       <div class="row">
-        <a class="link" routerLink="/forgot-password">Forgot password?</a>
+        <a class="link" routerLink="/auth/forgot-password">Forgot password?</a>
       </div>
-      @if (notConnected()) {
-        <rs-callout
-          tone="info"
-          heading="Sign-in is not connected yet"
-          [live]="true"
-          data-testid="not-connected"
-        >
-          Accounts arrive in the next release. Nothing was sent.
-        </rs-callout>
+      @if (formErrorText(); as message) {
+        <rs-callout tone="danger" [live]="true" data-testid="form-error">{{ message }}</rs-callout>
       }
-      <button type="submit" rsButton variant="primary" size="lg" [block]="true">Sign in</button>
+      <button
+        type="submit"
+        rsButton
+        variant="primary"
+        size="lg"
+        [block]="true"
+        [loading]="pending()"
+      >
+        Sign in
+      </button>
     </form>
-    <p class="alt">New to Resolve? <a class="link" routerLink="/signup">Create an account</a></p>
+    <p class="alt">
+      New to Resolve? <a class="link" routerLink="/auth/signup">Create an account</a>
+    </p>
   `,
   styleUrl: './auth.shared.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class LoginPageComponent extends AuthFormBase {
+  /** Query parameters, bound by withComponentInputBinding. */
+  readonly returnUrl = input<string>();
+  readonly reason = input<string>();
+
+  private readonly auth = inject(AuthService);
+  private readonly router = inject(Router);
+
+  protected readonly notice = computed(() => NOTICES[this.reason() ?? ''] ?? null);
   protected readonly form = inject(NonNullableFormBuilder).group({
     email: ['', [required, email]],
     password: ['', [required]],
   });
+
+  protected submit(): Promise<void> {
+    return this.attemptSubmit(this.form, async () => {
+      await this.auth.login(this.form.getRawValue());
+      await this.router.navigateByUrl(safeReturnUrl(this.returnUrl() ?? null));
+    });
+  }
 }

@@ -1,0 +1,100 @@
+import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
+import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
+import { type Permission, ROLES, ROLE_PERMISSIONS } from '@resolve/shared';
+import { AuthService } from '../../core/identity/auth.service';
+import { ROLE_LABELS } from '../../core/identity/roles';
+import { IconComponent } from '../../ui/icon/icon.component';
+import { type IconName } from '../../ui/icon/icons';
+
+interface SettingsLink {
+  readonly path: string;
+  readonly label: string;
+  readonly icon: IconName;
+  readonly permission?: Permission;
+}
+
+/** Lowest role that has a permission, for "Requires Admin" hints. */
+function minimumRole(permission: Permission): string {
+  const roles = [...ROLES].reverse().filter((r) => ROLE_PERMISSIONS[r].has(permission));
+  return roles[0] ? ROLE_LABELS[roles[0]] : 'Owner';
+}
+
+@Component({
+  selector: 'rs-settings-layout',
+  imports: [RouterLink, RouterLinkActive, RouterOutlet, IconComponent],
+  template: `
+    <div class="layout">
+      <nav class="subnav" aria-label="Settings">
+        <p class="group">Account</p>
+        @for (link of accountLinks; track link.path) {
+          <a
+            class="item"
+            [routerLink]="link.path"
+            routerLinkActive="active"
+            ariaCurrentWhenActive="page"
+          >
+            <rs-icon [name]="link.icon" />
+            <span>{{ link.label }}</span>
+          </a>
+        }
+        <p class="group" [title]="workspaceName()">{{ workspaceName() }}</p>
+        @for (link of workspaceLinks(); track link.path) {
+          <a
+            class="item"
+            [routerLink]="link.path"
+            routerLinkActive="active"
+            ariaCurrentWhenActive="page"
+            [attr.data-settings]="link.path"
+          >
+            <rs-icon [name]="link.icon" />
+            <span>{{ link.label }}</span>
+            @if (link.locked) {
+              <span class="lock" [title]="link.lockText">
+                <rs-icon name="key-round" [size]="12" />
+                <span class="rs-visually-hidden">({{ link.lockText }})</span>
+              </span>
+            }
+          </a>
+        }
+      </nav>
+      <div class="content">
+        <router-outlet />
+      </div>
+    </div>
+  `,
+  styleUrl: './settings-layout.component.scss',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+})
+export class SettingsLayoutComponent {
+  private readonly auth = inject(AuthService);
+
+  protected readonly accountLinks: readonly SettingsLink[] = [
+    { path: 'account', label: 'Account and security', icon: 'shield-check' },
+    { path: 'preferences', label: 'Preferences', icon: 'palette' },
+  ];
+
+  private readonly links: readonly SettingsLink[] = [
+    { path: 'workspace', label: 'General', icon: 'settings', permission: 'workspace.read' },
+    { path: 'members', label: 'Members', icon: 'users', permission: 'members.read' },
+    { path: 'invites', label: 'Invitations', icon: 'mail', permission: 'members.invite' },
+    { path: 'api-keys', label: 'API keys', icon: 'key-round', permission: 'apiKeys.manage' },
+    { path: 'audit', label: 'Audit log', icon: 'list-checks', permission: 'audit.read' },
+    { path: 'danger', label: 'Leave or delete', icon: 'triangle-alert' },
+  ];
+
+  protected readonly workspaceName = computed(
+    () => this.auth.activeWorkspace()?.name ?? 'Workspace',
+  );
+
+  protected readonly workspaceLinks = computed(() => {
+    this.auth.role();
+    return this.links.map((l) => {
+      const locked = l.permission ? !this.auth.can(l.permission) : false;
+      return {
+        ...l,
+        locked,
+        lockText: l.permission ? `requires ${minimumRole(l.permission)}` : '',
+      };
+    });
+  });
+}

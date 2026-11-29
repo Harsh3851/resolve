@@ -42,6 +42,7 @@ export interface MenuItem<Id extends string = string> {
       [disabled]="disabled()"
       [matTooltip]="iconOnly() ? (ariaLabel() ?? '') : ''"
       matTooltipShowDelay="400"
+      [attr.data-testid]="triggerTestId() ?? null"
       data-menu-trigger
     >
       <ng-content />
@@ -113,6 +114,7 @@ export class MenuComponent<Id extends string = string> {
   readonly iconOnly = input(false, { transform: booleanAttribute });
   readonly disabled = input(false, { transform: booleanAttribute });
   readonly align = input<'before' | 'after'>('after');
+  readonly triggerTestId = input<string>();
   /** Extra classes for the trigger (e.g. a full-width sidebar trigger). */
   readonly triggerClass = input('');
 

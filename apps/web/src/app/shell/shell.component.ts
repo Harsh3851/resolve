@@ -15,7 +15,7 @@ import {
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { type ActivatedRouteSnapshot, NavigationEnd, Router, RouterOutlet } from '@angular/router';
-import { filter, map } from 'rxjs';
+import { filter, firstValueFrom, map } from 'rxjs';
 import { ApiStatusService } from '../core/api-status/api-status.service';
 import { NetworkStatusService } from '../core/network/network-status.service';
 import { ShortcutPreferencesService } from '../core/shortcuts/shortcut-preferences.service';
@@ -25,9 +25,18 @@ import { CommandPaletteService } from './command-palette/command-palette.service
 import { GROUP_LABELS, NAV_ITEMS, type NavCounts } from './navigation';
 import { ShellStateService } from './shell-state.service';
 import { SidebarComponent } from './sidebar/sidebar.component';
-import { type SessionUser } from './sidebar/user-menu.component';
+import { type SessionUser, type UserMenuAction } from './sidebar/user-menu.component';
 import { TopbarComponent } from './topbar/topbar.component';
-import { type WorkspaceSummary } from './workspace-switcher/workspace-switcher.component';
+import {
+  CREATE_WORKSPACE_ID,
+  type WorkspaceSummary,
+} from './workspace-switcher/workspace-switcher.component';
+import { toAppError } from '../core/api/app-error';
+import { AuthApi } from '../core/identity/auth-api';
+import { AuthService } from '../core/identity/auth.service';
+import { ROLE_LABELS } from '../core/identity/roles';
+import { ConfirmService } from '../ui/dialog/confirm.service';
+import { ToastService } from '../ui/toast/toast.service';
 
 const SEQUENCE_TIMEOUT_MS = 1200;
 
@@ -83,10 +92,24 @@ export class ShellComponent {
   private readonly shortcuts = inject(ShortcutPreferencesService);
   private readonly main = viewChild.required<ElementRef<HTMLElement>>('main');
 
-  /** Session-fed slots. Phase 2 (auth + tenancy) provides real values; signed out is honest. */
-  protected readonly workspace = signal<WorkspaceSummary | null>(null);
-  protected readonly workspaces = signal<readonly WorkspaceSummary[]>([]);
-  protected readonly user = signal<SessionUser | null>(null);
+  protected readonly auth = inject(AuthService);
+  private readonly confirm = inject(ConfirmService);
+  private readonly toast = inject(ToastService);
+  private readonly authApi = inject(AuthApi);
+
+  /** Session-fed slots for the sidebar. */
+  protected readonly workspace = computed<WorkspaceSummary | null>(() => {
+    const ws = this.auth.activeWorkspace();
+    return ws ? { id: ws.id, name: ws.name, plan: ROLE_LABELS[ws.role] } : null;
+  });
+  protected readonly workspaces = computed<readonly WorkspaceSummary[]>(() =>
+    this.auth.workspaces().map((w) => ({ id: w.id, name: w.name, plan: ROLE_LABELS[w.role] })),
+  );
+  protected readonly user = computed<SessionUser | null>(() => {
+    const u = this.auth.user();
+    return u ? { name: u.displayName, email: u.email } : null;
+  });
+  protected readonly resendState = signal<'idle' | 'sending' | 'sent'>('idle');
   /** Nav badge counts, fed by the realtime layer in Phase 3. */
   protected readonly counts = signal<NavCounts>({});
 
@@ -172,9 +195,62 @@ export class ShellComponent {
     this.apiStatus.refresh();
   }
 
-  protected onSwitchWorkspace(id: string): void {
-    const ws = this.workspaces().find((w) => w.id === id);
-    if (ws) this.workspace.set(ws);
+  protected async onSwitchWorkspace(id: string): Promise<void> {
+    if (id === CREATE_WORKSPACE_ID) {
+      await this.router.navigateByUrl('/workspaces/new');
+      return;
+    }
+    if (id === this.auth.activeWorkspace()?.id) return;
+    try {
+      await this.auth.switchWorkspace(id);
+      this.toast.success(`Switched to ${this.auth.activeWorkspace()?.name ?? 'workspace'}`);
+      await this.router.navigateByUrl('/inbox');
+    } catch (err: unknown) {
+      this.toast.error('Could not switch workspace', { description: toAppError(err).message });
+    }
+  }
+
+  protected async onUserAction(action: UserMenuAction): Promise<void> {
+    switch (action) {
+      case 'account':
+        await this.router.navigateByUrl('/settings/account');
+        break;
+      case 'preferences':
+        await this.router.navigateByUrl('/settings/preferences');
+        break;
+      case 'sign-out':
+        await this.auth.logout();
+        break;
+      case 'sign-out-everywhere': {
+        const ok = await this.confirm.ask({
+          title: 'Sign out everywhere?',
+          message:
+            'Every device signed in to your account, including this one, is signed out. You will need to sign in again.',
+          confirmLabel: 'Sign out everywhere',
+          tone: 'danger',
+        });
+        if (!ok) return;
+        try {
+          await this.auth.logoutEverywhere();
+        } catch (err: unknown) {
+          this.toast.error('Could not sign out everywhere', {
+            description: toAppError(err).message,
+          });
+        }
+        break;
+      }
+    }
+  }
+
+  protected async resendVerification(): Promise<void> {
+    this.resendState.set('sending');
+    try {
+      await firstValueFrom(this.authApi.resendVerification());
+      this.resendState.set('sent');
+    } catch (err: unknown) {
+      this.resendState.set('idle');
+      this.toast.error('Could not send the link', { description: toAppError(err).message });
+    }
   }
 
   protected onNavigated(): void {
