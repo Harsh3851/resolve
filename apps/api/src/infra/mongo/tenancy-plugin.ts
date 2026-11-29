@@ -1,4 +1,13 @@
-import type { Aggregate, PipelineStage, Query, Schema } from 'mongoose';
+import type {
+  Aggregate,
+  Document,
+  Model,
+  PipelineStage,
+  QueryOptions,
+  Query,
+  Schema,
+  UpdateQuery,
+} from 'mongoose';
 import { currentScope, TenantScopeError, type TenantScope } from '../tenancy/context.js';
 
 export const TENANT_KEY = 'workspaceId';
@@ -69,14 +78,36 @@ function assertUpdate(update: unknown, where: string): void {
   }
 }
 
+/** Atlas Search equality filter: `{ equals: { path: 'workspaceId', value } }` in compound.filter. */
+function searchIsScoped(spec: unknown, scope: TenantScope): boolean {
+  const compound = isObject(spec) ? spec['compound'] : undefined;
+  const filters = isObject(compound) ? compound['filter'] : undefined;
+  return (
+    Array.isArray(filters) &&
+    filters.some((f: unknown) => {
+      const eq = isObject(f) ? f['equals'] : undefined;
+      return isObject(eq) && eq['path'] === TENANT_KEY && eq['value'] === scope.workspaceId;
+    })
+  );
+}
+
+/**
+ * First stage must scope the pipeline: `$match` on workspaceId, or (Atlas, must be first)
+ * `$vectorSearch` with `filter.workspaceId` / `$search` with a compound equality filter (N9).
+ */
 function firstMatchIsScoped(pipeline: unknown, scope: TenantScope): boolean {
   if (!Array.isArray(pipeline) || pipeline.length === 0) return false;
   const first: unknown = pipeline[0];
-  return (
-    isObject(first) &&
-    isObject(first['$match']) &&
-    first['$match'][TENANT_KEY] === scope.workspaceId
-  );
+  if (!isObject(first)) return false;
+  const match = first['$match'];
+  if (isObject(match)) return match[TENANT_KEY] === scope.workspaceId;
+  const vector = first['$vectorSearch'];
+  if (isObject(vector)) {
+    const filter = vector['filter'];
+    return isObject(filter) && filter[TENANT_KEY] === scope.workspaceId;
+  }
+  if (first['$search'] !== undefined) return searchIsScoped(first['$search'], scope);
+  return false;
 }
 
 /** Walks a pipeline (recursively) and rejects any stage that can read or write outside the tenant. */
@@ -136,6 +167,29 @@ export function tenancyPlugin(schema: Schema): void {
     );
   }
   if (path.instance !== 'String') throw new TenantScopeError(`${TENANT_KEY} must be a String path`);
+
+  // Document-level writes (save of an existing doc, doc.updateOne(), doc.deleteOne()) filter by
+  // `_id` plus the shard key captured at load time. With workspaceId as shard key, a hydrated
+  // foreign `_id` matches nothing, and own-document operations pass the query guard (N3).
+  const current: unknown = schema.get('shardKey');
+  const shardKey = isObject(current) ? current : {};
+  schema.set('shardKey', { ...shardKey, [TENANT_KEY]: 1 });
+
+  // Mongoose's doc.updateOne() filters by `_id` only (it ignores the shard key), so it is
+  // replaced by one that also filters by the workspaceId the document was loaded with.
+  schema.method(
+    'updateOne',
+    function (this: Document, update: UpdateQuery<unknown>, options?: QueryOptions) {
+      const internals = this as unknown as { $__?: { shardval?: Record<string, unknown> } };
+      const loaded = internals.$__?.shardval;
+      const workspaceId: unknown = loaded?.[TENANT_KEY] ?? this.get(TENANT_KEY);
+      const model = this.constructor as Model<unknown>;
+      return model
+        .updateOne({ _id: this._id, [TENANT_KEY]: workspaceId }, update)
+        .setOptions(options ?? {});
+    },
+    { suppressWarning: true },
+  );
 
   schema.pre([...GUARDED_QUERIES], function (this: Query<unknown, unknown>) {
     const op = (this as unknown as { op?: string }).op ?? 'query';

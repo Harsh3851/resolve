@@ -47,36 +47,87 @@ export default tseslint.config(
       eqeqeq: ['error', 'always'],
     },
   },
-  {
-    // Tenancy (ADR-0007): raw driver access bypasses the Mongoose tenancy plugin, so it is
-    // confined to the audited infra layer.
-    files: ['apps/api/src/**/*.ts'],
-    ignores: ['apps/api/src/infra/**'],
-    rules: {
-      'no-restricted-imports': [
-        'error',
-        {
-          paths: [
+  // Tenancy (ADR-0007): raw driver access bypasses the Mongoose tenancy plugin and system scope
+  // disables both guards, so both are confined to the audited infra layer. runAsSystem is also
+  // allowed in files named system-repository.ts (narrow cross-tenant lookups).
+  ...(() => {
+    const driverImport = {
+      name: 'mongodb',
+      message: 'Raw driver access is only allowed in src/infra (ADR-0007).',
+    };
+    const driverMessage =
+      'Raw driver handles bypass tenancy guards; use a tenant repository (ADR-0007).';
+    const driverSyntax = [
+      'error',
+      { selector: "MemberExpression[property.name='collection']", message: driverMessage },
+      {
+        selector: "MemberExpression[computed=true][property.value='collection']",
+        message: driverMessage,
+      },
+      { selector: "ObjectPattern > Property[key.name='collection']", message: driverMessage },
+      {
+        selector: 'MemberExpression[property.name=/^(db|client)$/][object.name=/connection$/i]',
+        message: driverMessage,
+      },
+      {
+        selector:
+          'MemberExpression[property.name=/^(db|client)$/][object.property.name=/connection$/i]',
+        message: driverMessage,
+      },
+      {
+        selector:
+          'MemberExpression[computed=true][property.value=/^(db|client)$/][object.name=/connection$/i]',
+        message: driverMessage,
+      },
+      {
+        selector:
+          'MemberExpression[computed=true][property.value=/^(db|client)$/][object.property.name=/connection$/i]',
+        message: driverMessage,
+      },
+      {
+        selector:
+          'VariableDeclarator[init.name=/connection$/i] > ObjectPattern > Property[key.name=/^(db|client)$/]',
+        message: driverMessage,
+      },
+      {
+        selector:
+          'VariableDeclarator[init.property.name=/connection$/i] > ObjectPattern > Property[key.name=/^(db|client)$/]',
+        message: driverMessage,
+      },
+      { selector: "CallExpression[callee.property.name='getClient']", message: driverMessage },
+    ];
+    return [
+      {
+        files: ['apps/api/src/**/*.ts'],
+        ignores: ['apps/api/src/infra/**', 'apps/api/src/**/system-repository.ts'],
+        rules: {
+          'no-restricted-imports': [
+            'error',
             {
-              name: 'mongodb',
-              message: 'Raw driver access is only allowed in src/infra (ADR-0007).',
+              paths: [driverImport],
+              patterns: [
+                {
+                  group: ['**/tenancy/context', '**/tenancy/context.js'],
+                  importNames: ['runAsSystem'],
+                  message:
+                    'runAsSystem is restricted to src/infra and system-repository.ts files; use resolveThenEnterTenant (ADR-0007).',
+                },
+              ],
             },
           ],
+          'no-restricted-syntax': driverSyntax,
         },
-      ],
-      'no-restricted-syntax': [
-        'error',
-        {
-          selector: "MemberExpression[property.name='collection']",
-          message: 'Model.collection bypasses tenancy guards; use a tenant repository (ADR-0007).',
+      },
+      {
+        files: ['apps/api/src/**/system-repository.ts'],
+        ignores: ['apps/api/src/infra/**'],
+        rules: {
+          'no-restricted-imports': ['error', { paths: [driverImport] }],
+          'no-restricted-syntax': driverSyntax,
         },
-        {
-          selector: "MemberExpression[property.name='db']",
-          message: 'connection.db bypasses tenancy guards; use a tenant repository (ADR-0007).',
-        },
-      ],
-    },
-  },
+      },
+    ];
+  })(),
   {
     files: ['apps/web/**/*.ts'],
     extends: [...angular.configs.tsRecommended],

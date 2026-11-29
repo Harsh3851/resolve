@@ -70,8 +70,56 @@ export function runInTenant<T>(scope: Omit<TenantScope, 'kind'>, fn: () => T): S
   return runScoped({ kind: 'tenant', ...scope }, fn);
 }
 
-/** Runs `fn` with unscoped access. The reason is mandatory and is logged by the guards' callers. */
-export function runAsSystem<T>(reason: string, fn: () => T): Scoped<T> {
+/** One audited entry into system scope. */
+export interface SystemScopeAudit {
+  reason: string;
+  /** `file:line` of the runAsSystem call site. */
+  caller: string;
+  requestId?: string;
+  /** Workspace of the enclosing tenant scope, if system scope was entered from one. */
+  outerWorkspaceId?: string;
+}
+
+export type SystemScopeAuditor = (entry: SystemScopeAudit) => void;
+
+let auditor: SystemScopeAuditor = (entry) => {
+  // Fallback until the process registers its logger: never drop the audit trail.
+  process.emitWarning(`system scope entered: ${entry.reason} (${entry.caller})`, {
+    code: 'RESOLVE_SYSTEM_SCOPE',
+  });
+};
+
+/** Registers the audit sink (main.ts / scripts pass their pino logger). Returns the previous one. */
+export function setSystemScopeAuditor(next: SystemScopeAuditor): SystemScopeAuditor {
+  const previous = auditor;
+  auditor = next;
+  return previous;
+}
+
+function callSite(): string {
+  // Stack: Error, callSite, runAsSystem, <caller>.
+  const line = new Error().stack?.split('\n')[3] ?? '';
+  const match = /\(?((?:file:\/\/)?[^()\s]+:\d+):\d+\)?\s*$/.exec(line);
+  return match?.[1]?.replace(/^file:\/\//, '') ?? 'unknown';
+}
+
+/**
+ * Runs `fn` with unscoped access. Restricted by lint to `src/infra/**` and `system-repository.ts`
+ * files (ADR-0007); every call is audited with its reason and call site.
+ */
+export function runAsSystem<T>(
+  reason: string,
+  fn: () => T,
+  options: { requestId?: string } = {},
+): Scoped<T> {
   if (reason.trim().length < 3) throw new TenantScopeError('system scope requires a reason');
+  const outer = storage.getStore();
+  const requestId = options.requestId ?? (outer?.kind === 'tenant' ? outer.requestId : undefined);
+  auditor({
+    reason,
+    caller: callSite(),
+    ...(requestId ? { requestId } : {}),
+    ...(outer?.kind === 'tenant' ? { outerWorkspaceId: outer.workspaceId } : {}),
+  });
   return runScoped({ kind: 'system', reason }, fn);
 }

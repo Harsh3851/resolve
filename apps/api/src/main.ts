@@ -7,6 +7,7 @@ import { createApp } from './http/app.js';
 import { createMongo, mongoReadiness } from './infra/mongo/connection.js';
 import { createMysql, mysqlReadiness } from './infra/mysql/db.js';
 import { createShutdown } from './lifecycle/shutdown.js';
+import { setSystemScopeAuditor } from './infra/tenancy/context.js';
 import { createLogger } from './observability/logger.js';
 
 const ROOT_ENV_FILE = fileURLToPath(new URL('../../../.env', import.meta.url));
@@ -27,6 +28,9 @@ function bootConfig(): Config {
 const config = bootConfig();
 const logger = createLogger(config.logLevel, { env: config.env });
 const version = readVersion();
+setSystemScopeAuditor((entry) => {
+  logger.info({ systemScope: entry }, 'system scope entered');
+});
 
 const mysql = createMysql(config.mysql);
 const mongo = createMongo({

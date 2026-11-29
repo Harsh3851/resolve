@@ -26,7 +26,14 @@ async function restrictionErrors(file: string, code: string): Promise<string[]> 
 const DRIVER_BYPASSES = [
   "import { MongoClient } from 'mongodb';",
   'export const all = (m: { collection: { find(): unknown } }) => m.collection.find();',
-  'export const raw = (c: { db: unknown }) => c.db;',
+  "export const computed = (m: Record<string, unknown>) => m['collection'];",
+  'export const destructured = (m: { collection: unknown }) => { const { collection } = m; return collection; };',
+  'export const raw = (connection: { db: unknown }) => connection.db;',
+  'export const nested = (mongo: { connection: { db: unknown } }) => mongo.connection.db;',
+  "export const computedDb = (connection: Record<string, unknown>) => connection['db'];",
+  'export const client = (mongo: { connection: { client: unknown } }) => mongo.connection.client;',
+  'export const destructuredDb = (connection: { db: unknown }) => { const { db } = connection; return db; };',
+  'export const getClient = (connection: { getClient(): unknown }) => connection.getClient();',
 ];
 
 describe('lint guards for tenancy bypass vectors (H4)', () => {
@@ -41,6 +48,42 @@ describe('lint guards for tenancy bypass vectors (H4)', () => {
     for (const code of DRIVER_BYPASSES) {
       expect(await restrictionErrors('apps/api/src/infra/mongo/connection.ts', code)).toEqual([]);
     }
+  });
+});
+
+describe('runAsSystem allow-list (N4)', () => {
+  const importIt =
+    "import { runAsSystem } from '../../infra/tenancy/context.js';\nexport { runAsSystem };";
+
+  it('rejects imports outside infra and system-repository.ts', async () => {
+    for (const file of ['apps/api/src/modules/auth/service.ts', 'apps/api/src/http/routes/x.ts']) {
+      expect((await restrictionErrors(file, importIt)).join('\n'), file).toMatch(
+        /runAsSystem is restricted/,
+      );
+    }
+  });
+
+  it('allows infra and system-repository.ts files', async () => {
+    for (const file of [
+      'apps/api/src/infra/tenancy/system-lookup.ts',
+      'apps/api/src/modules/auth/system-repository.ts',
+    ]) {
+      expect(await restrictionErrors(file, importIt), file).toEqual([]);
+    }
+  });
+
+  it('still bans raw driver access in system-repository.ts files', async () => {
+    const errors = await restrictionErrors(
+      'apps/api/src/modules/auth/system-repository.ts',
+      'export const raw = (connection: { db: unknown }) => connection.db;',
+    );
+    expect(errors.join('\n')).toMatch(/ADR-0007/);
+  });
+
+  it('does not flag an ordinary Kysely handle named db', async () => {
+    const ok =
+      'export const q = (deps: { db: { selectFrom(t: string): unknown } }) => deps.db.selectFrom("users");';
+    expect(await restrictionErrors('apps/api/src/modules/auth/repository.ts', ok)).toEqual([]);
   });
 });
 

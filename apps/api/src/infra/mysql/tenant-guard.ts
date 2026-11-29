@@ -145,6 +145,10 @@ export class TenantGuardPlugin implements KyselyPlugin {
     walk(root, (n) => {
       if (n.kind === 'CommonTableExpressionNameNode') {
         const name = identifier(n['table']);
+        // A CTE named like a registered table would shadow it and disable the guard (N2).
+        if (name && name in this.registry) {
+          throw new TenantScopeError(`CTE name "${name}" shadows a registered table`);
+        }
         if (name) cteNames.add(name);
       }
     });

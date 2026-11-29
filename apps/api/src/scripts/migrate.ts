@@ -10,6 +10,7 @@ import {
   migrateToLatest,
   MigrationFailedError,
 } from '../infra/mysql/migrator.js';
+import { setSystemScopeAuditor } from '../infra/tenancy/context.js';
 import { createLogger } from '../observability/logger.js';
 
 /** Usage: npm run db:migrate [-- latest|down|status]   (default: latest) */
@@ -29,6 +30,9 @@ function bootConfig(): Config {
 const config = bootConfig();
 const logger = createLogger(config.logLevel === 'silent' ? 'info' : config.logLevel, {
   task: 'migrate',
+});
+setSystemScopeAuditor((entry) => {
+  logger.info({ systemScope: entry }, 'system scope entered');
 });
 const db = createMysql(config.mysql);
 const migrator = createMigrator(db, migrations);

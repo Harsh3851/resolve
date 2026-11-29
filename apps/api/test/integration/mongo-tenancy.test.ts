@@ -281,6 +281,85 @@ describe('tenancy plugin (H4)', () => {
     });
   });
 
+  it('document save() cannot overwrite another tenant via a hydrated foreign _id (N3)', async () => {
+    const foreign = await asSystem(() => Tickets.findOne({ workspaceId: B }).lean());
+    if (!foreign) throw new Error('fixture missing');
+    await inA(async () => {
+      const forged = Tickets.hydrate({
+        _id: foreign._id,
+        workspaceId: A,
+        subject: 'b1',
+        status: 'closed',
+      });
+      forged.subject = 'hijacked';
+      await expect(forged.save()).rejects.toThrow(/No document found/);
+      await expect(forged.deleteOne()).resolves.toMatchObject({ deletedCount: 0 });
+      await expect(forged.updateOne({ $set: { subject: 'x' } })).resolves.toMatchObject({
+        matchedCount: 0,
+      });
+    });
+    const after = await asSystem(() => Tickets.findById(foreign._id).lean());
+    expect(after?.subject).toBe('b1');
+  });
+
+  it('document save(), updateOne() and deleteOne() work on own documents (N3)', async () => {
+    await inA(async () => {
+      const doc = await Tickets.create({ workspaceId: A, subject: 'own', status: 'open' });
+      doc.status = 'pending';
+      await doc.save();
+      await expect(doc.updateOne({ $set: { subject: 'own2' } })).resolves.toMatchObject({
+        matchedCount: 1,
+      });
+      expect((await Tickets.findOne({ workspaceId: A, _id: doc._id }).lean())?.subject).toBe(
+        'own2',
+      );
+      await expect(doc.deleteOne()).resolves.toMatchObject({ deletedCount: 1 });
+    });
+  });
+
+  it('accepts Atlas $vectorSearch / $search first stages only when scoped (N9)', async () => {
+    // Runs only the guard: the memory server has no Atlas Search, so a guarded pipeline fails
+    // later at the server, while an unscoped one is rejected before reaching it.
+    await inA(async () => {
+      const vector = (filter: object) => [
+        {
+          $vectorSearch: {
+            index: 'kb',
+            path: 'embedding',
+            queryVector: [0.1],
+            numCandidates: 10,
+            limit: 5,
+            filter,
+          },
+        },
+      ];
+      await expect(Tickets.aggregate(vector({ workspaceId: B }) as never)).rejects.toThrow(
+        TenantScopeError,
+      );
+      await expect(Tickets.aggregate(vector({ status: 'open' }) as never)).rejects.toThrow(
+        TenantScopeError,
+      );
+      await expect(Tickets.aggregate(vector({ workspaceId: A }) as never)).rejects.not.toThrow(
+        TenantScopeError,
+      );
+      const search = (value: string) => [
+        {
+          $search: {
+            compound: {
+              must: [{ text: { query: 'x', path: 'subject' } }],
+              filter: [{ equals: { path: 'workspaceId', value } }],
+            },
+          },
+        },
+      ];
+      await expect(Tickets.aggregate(search(B) as never)).rejects.toThrow(TenantScopeError);
+      await expect(
+        Tickets.aggregate([{ $search: { text: { query: 'x', path: 'subject' } } }] as never),
+      ).rejects.toThrow(TenantScopeError);
+      await expect(Tickets.aggregate(search(A) as never)).rejects.not.toThrow(TenantScopeError);
+    });
+  });
+
   it('bans change streams on tenant models', () => {
     expect(() => Tickets.watch()).toThrow(TenantScopeError);
   });

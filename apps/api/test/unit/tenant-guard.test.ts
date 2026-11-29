@@ -229,6 +229,59 @@ describe('TenantGuardPlugin (Kysely)', () => {
     rejects(() => sql`select 1`.compile(db), /raw SQL/);
   });
 
+  it('rejects a CTE that shadows a tenant table name (N2)', () => {
+    inA(() => {
+      rejects(
+        () =>
+          db
+            .with('memberships', (qb) => qb.selectFrom('memberships').selectAll())
+            .selectFrom('memberships')
+            .selectAll()
+            .compile(),
+        /shadows a registered table/,
+      );
+      rejects(
+        () =>
+          db
+            .with('users', (qb) =>
+              qb.selectFrom('api_keys').select('name').where('workspace_id', '=', A),
+            )
+            .selectFrom('users')
+            .selectAll()
+            .compile(),
+        /shadows a registered table/,
+      );
+    });
+    rejects(() =>
+      db
+        .with('memberships', (qb) => qb.selectFrom('users').selectAll())
+        .selectFrom('memberships')
+        .selectAll()
+        .compile(),
+    );
+  });
+
+  it('still allows a non-shadowing CTE whose body is scoped', () => {
+    inA(() => {
+      expect(() =>
+        db
+          .with('mine', (qb) =>
+            qb.selectFrom('memberships').select('user_id').where('workspace_id', '=', A),
+          )
+          .selectFrom('mine')
+          .selectAll()
+          .compile(),
+      ).not.toThrow();
+      rejects(() =>
+        db
+          .with('mine', (qb) => qb.selectFrom('memberships').select('user_id'))
+          .selectFrom('mine')
+          .selectAll()
+          .compile(),
+      );
+    });
+  });
+
   it('rejects unclassified tables (fail closed)', () => {
     rejects(() => db.selectFrom('mystery').selectAll().compile(), /not classified/);
   });
