@@ -96,10 +96,29 @@ test('owner and invitee: workspaces, invitations, roles, permissions, API keys, 
       await page.goto('/settings/members');
       const row = page.locator(`[data-testid="member-row"][data-email="${inviteeEmail}"]`);
       await expect(row).toContainText('Ivy Invitee');
-      await row.getByLabel('Role for Ivy Invitee').selectOption('viewer');
+      // Browsing the options with the keyboard must not save anything (H2).
+      const patches: string[] = [];
+      page.on('request', (r) => {
+        if (r.method() === 'PATCH') patches.push(r.url());
+      });
+      const select = row.getByLabel('Role for Ivy Invitee');
+      await select.focus();
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('ArrowDown');
+      await expect(row.getByRole('button', { name: /^Save role/ })).toBeVisible();
+      expect(patches).toEqual([]);
+      await row.getByRole('button', { name: 'Cancel' }).click();
+      await expect(row.getByRole('button', { name: /^Save role/ })).toHaveCount(0);
+
+      // An explicit save; a demotion asks for confirmation first.
+      await select.selectOption('viewer');
+      expect(patches).toEqual([]);
+      await row.getByRole('button', { name: /^Save role/ }).click();
+      await confirmDialog(page, 'Make Viewer');
       await expect(
         page.getByTestId('toast').filter({ hasText: 'Ivy Invitee is now Viewer' }),
       ).toBeVisible();
+      expect(patches).toHaveLength(1);
       // The owner's own row offers no role control (nobody changes their own role).
       const self = page.locator(`[data-testid="member-row"][data-email="${owner.email}"]`);
       await expect(self.locator('select')).toHaveCount(0);
@@ -134,6 +153,8 @@ test('owner and invitee: workspaces, invitations, roles, permissions, API keys, 
       await page.goto('/settings/api-keys');
       await page.getByLabel('Key name').fill('CI bot');
       await page.getByRole('button', { name: 'Create key' }).click();
+      // The one-time secret takes focus so nobody misses it (M5).
+      await expect(page.locator('#secret-title')).toBeFocused();
       const secret = (await page.getByTestId('api-key-secret-value').textContent())?.trim() ?? '';
       expect(secret).toMatch(/^rs_sk_/);
       await page.getByRole('button', { name: 'Copy secret' }).click();
