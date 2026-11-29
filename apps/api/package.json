@@ -17,7 +17,7 @@
     "openapi": "tsx src/scripts/openapi.ts && prettier --write openapi.json",
     "eval:retrieval": "tsx evals/retrieval/run.ts",
     "models:fetch": "tsx src/scripts/fetch-models.ts",
-    "perf:kb": "NODE_OPTIONS=--max-old-space-size=400 tsx evals/perf/kb-load.ts"
+    "perf:kb": "NODE_OPTIONS=--max-old-space-size=400 tsx evals/perf/vector-index.ts && NODE_OPTIONS=--max-old-space-size=400 tsx evals/perf/kb-load.ts"
   },
   "dependencies": {
     "@resolve/shared": "0.1.0",

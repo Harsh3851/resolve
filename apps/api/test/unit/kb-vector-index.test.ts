@@ -1,4 +1,3 @@
-import { performance } from 'node:perf_hooks';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { IndexedDocMeta } from '../../src/modules/kb/repository.js';
 import { fuse, snippet } from '../../src/modules/kb/retrieval/fusion.js';
@@ -183,63 +182,17 @@ describe('BruteForceVectorIndex', () => {
     expect(ma.chunkIds.every((id) => id.startsWith('a'))).toBe(true);
   });
 
-  it('memory and latency at the 20 000-chunk budget (ADR-0011)', async () => {
-    const docs = makeDocs(1_000, 20, 42);
+  it('sizes a 20 000-chunk workspace matrix within the ADR-0011 budget (deterministic)', async () => {
+    // Timing and process memory are measured by `npm run perf:kb` (evals/perf), not here.
     const idx = newIndex();
-    const heapBefore = process.memoryUsage();
-    const t0 = performance.now();
-    const m = await idx.matrix('big', fakeLoader(docs, { generation: 1, requested: [] }));
-    const buildMs = performance.now() - t0;
-    const heapAfter = process.memoryUsage();
+    const m = await idx.matrix(
+      'big',
+      fakeLoader(makeDocs(1_000, 20, 42), { generation: 1, requested: [] }),
+    );
     expect(m.count).toBe(20_000);
     expect(m.matrix.byteLength).toBe(20_000 * DIMS * 4); // 30.72 MB of vectors
     expect(idx.bytes).toBeLessThan(34 * 1024 * 1024);
-    const r = rng(5);
-    // Calibration: the same scan on this thread measures what the machine can do right now
-    // (shared CI runners and busy laptops are several times slower than an idle core).
-    const scan = (q: Float32Array) => {
-      let best = -1;
-      for (let row = 0; row < m.count; row++) {
-        let s = 0;
-        const off = row * DIMS;
-        for (let d = 0; d < DIMS; d++) s += (m.matrix[off + d] ?? 0) * (q[d] ?? 0);
-        if (s > best) best = s;
-      }
-      return best;
-    };
-    const p95Of = (xs: number[]) =>
-      [...xs].sort((a, b) => a - b)[Math.ceil(xs.length * 0.95) - 1] ?? 0;
-    const p50Of = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)] ?? 0;
-    const raw: number[] = [];
-    for (let i = 0; i < 20; i++) {
-      const q = unit(r);
-      const s = performance.now();
-      scan(q);
-      raw.push(performance.now() - s);
-    }
-    await idx.search(m, unit(r), 8); // warm the worker
-    const latencies: number[] = [];
-    for (let i = 0; i < 100; i++) {
-      const q = unit(r);
-      const s = performance.now();
-      await idx.search(m, q, 50);
-      latencies.push(performance.now() - s);
-    }
-    const p50 = p50Of(latencies);
-    const p95 = p95Of(latencies);
-    const rawP95 = p95Of(raw);
-    // Recorded in docs/LEARNING.md and PROGRESS.md (Phase 4 measurements).
-    process.stdout.write(
-      `[kb-memory] 20000 chunks: matrix ${(m.matrix.byteLength / 1048576).toFixed(1)} MiB, accounted ${(idx.bytes / 1048576).toFixed(1)} MiB, ` +
-        `arrayBuffers +${((heapAfter.arrayBuffers - heapBefore.arrayBuffers) / 1048576).toFixed(1)} MiB, ` +
-        `rss +${((heapAfter.rss - heapBefore.rss) / 1048576).toFixed(1)} MiB, build ${buildMs.toFixed(0)} ms, ` +
-        `search p50 ${p50.toFixed(2)} ms p95 ${p95.toFixed(2)} ms (same-thread scan p95 ${rawP95.toFixed(2)} ms)\n`,
-    );
-    // The worker adds little over the raw scan (no copy of the shared matrix) ...
-    expect(p95).toBeLessThan(rawP95 * 2 + 10);
-    // ... and meets the 50 ms budget whenever the machine itself is not saturated.
-    if (rawP95 < 25) expect(p95).toBeLessThan(50);
-  }, 60_000);
+  });
 });
 
 describe('fusion', () => {
