@@ -12,3 +12,4 @@ export const email: ValidatorFn = Validators.email;
 
 export const minLength = (n: number): ValidatorFn => Validators.minLength(n);
 export const maxLength = (n: number): ValidatorFn => Validators.maxLength(n);
+export const pattern = (re: RegExp): ValidatorFn => Validators.pattern(re);

@@ -1,0 +1,72 @@
+import { Injectable, inject } from '@angular/core';
+import {
+  type ChangePasswordRequest,
+  type LoginRequest,
+  type ResetPasswordRequest,
+  type SignupRequest,
+  acceptedResponseSchema,
+  meResponseSchema,
+  sessionListResponseSchema,
+  sessionResponseSchema,
+} from '@resolve/shared';
+import { type Observable } from 'rxjs';
+import { ApiClient } from '../api/api-client';
+import { endpoint } from './endpoints';
+
+/** Typed calls for the `auth` contracts. Responses are parsed with the shared schemas. */
+@Injectable({ providedIn: 'root' })
+export class AuthApi {
+  private readonly api = inject(ApiClient);
+
+  signup(body: SignupRequest) {
+    return this.api.post(endpoint('signup'), body, acceptedResponseSchema);
+  }
+
+  login(body: LoginRequest) {
+    return this.api.post(endpoint('login'), body, sessionResponseSchema);
+  }
+
+  refresh() {
+    return this.api.post(endpoint('refresh'), {}, sessionResponseSchema);
+  }
+
+  logout(): Observable<void> {
+    return this.api.send('post', endpoint('logout'));
+  }
+
+  logoutAll(): Observable<void> {
+    return this.api.send('post', endpoint('logoutAll'));
+  }
+
+  me() {
+    return this.api.get(endpoint('me'), meResponseSchema);
+  }
+
+  verifyEmail(token: string): Observable<void> {
+    return this.api.send('post', endpoint('verifyEmail'), { token });
+  }
+
+  resendVerification() {
+    return this.api.post(endpoint('resendVerification'), {}, acceptedResponseSchema);
+  }
+
+  forgotPassword(email: string) {
+    return this.api.post(endpoint('forgotPassword'), { email }, acceptedResponseSchema);
+  }
+
+  resetPassword(body: ResetPasswordRequest): Observable<void> {
+    return this.api.send('post', endpoint('resetPassword'), body);
+  }
+
+  changePassword(body: ChangePasswordRequest): Observable<void> {
+    return this.api.send('post', endpoint('changePassword'), body);
+  }
+
+  listSessions() {
+    return this.api.get(endpoint('listSessions'), sessionListResponseSchema);
+  }
+
+  revokeSession(sessionId: string): Observable<void> {
+    return this.api.send('delete', endpoint('revokeSession', { sessionId }));
+  }
+}

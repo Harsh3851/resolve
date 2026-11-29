@@ -54,6 +54,21 @@ export class ApiClient {
     return this.handle(this.http.delete<unknown>(url, options), schema);
   }
 
+  /** For endpoints that answer 204 No Content. */
+  send(
+    method: 'post' | 'patch' | 'delete',
+    url: string,
+    body?: unknown,
+    options?: RequestOptions,
+  ): Observable<void> {
+    return this.http.request<unknown>(method, url, { ...options, body }).pipe(
+      catchError((err: unknown) =>
+        throwError(() => new AppErrorException(toAppError(err, this.network.online()))),
+      ),
+      map(() => undefined),
+    );
+  }
+
   private handle<S extends z.ZodType>(
     source: Observable<unknown>,
     schema: S,
