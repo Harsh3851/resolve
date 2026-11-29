@@ -1,0 +1,256 @@
+import { randomUUID } from 'node:crypto';
+import type { Logger } from 'pino';
+import { runAsSystem, runInTenant, toWorkspaceId } from '../tenancy/context.js';
+import {
+  LeaseLostError,
+  PermanentJobError,
+  type JobDoc,
+  type JobQueue,
+  type PriorityClass,
+} from './queue.js';
+
+/** Queue bookkeeping reads every workspace's jobs: audited system scope (ADR-0007). */
+const asSystem = <T>(fn: () => Promise<T>): Promise<T> => runAsSystem('job runner', fn);
+
+export interface JobContext {
+  readonly id: string;
+  readonly type: string;
+  readonly workspaceId: string | null;
+  readonly payload: Record<string, unknown>;
+  /** 1 on the first run. */
+  readonly attempt: number;
+  readonly maxAttempts: number;
+  /** True when this run is the last one before the job goes to `dead`. */
+  readonly finalAttempt: boolean;
+  /** Aborted when the lease is lost or the runner stops. */
+  readonly signal: AbortSignal;
+  /** Throws LeaseLostError unless this worker still owns the job (call before committing). */
+  assertLease(): Promise<void>;
+}
+
+export type JobHandler = (job: JobContext) => Promise<void>;
+
+export interface RunnerOptions {
+  /** Concurrent jobs in this process (default 2 on the 512 MB instance). */
+  concurrency?: number;
+  /** Slots only interactive jobs may use, so bulk work never starves triage (default 1). */
+  interactiveReserve?: number;
+  /** Idle poll interval (default 500 ms); enqueues in this process wake the runner at once. */
+  pollMs?: number;
+  /** How often expired leases are reclaimed (default 15 s). */
+  reclaimMs?: number;
+}
+
+/**
+ * Claims and runs jobs (ADR-0009). Handlers run in the job's tenant scope (system jobs, with no
+ * workspace, in an audited system scope), with a heartbeat that extends the lease; a lost lease
+ * aborts the handler's signal and its outcome is discarded.
+ */
+export class JobRunner {
+  readonly workerId = `w-${randomUUID()}`;
+  private readonly handlers = new Map<string, JobHandler>();
+  private readonly inFlight = new Set<Promise<void>>();
+  private readonly running = { interactive: 0, bulk: 0 };
+  private readonly concurrency: number;
+  private readonly reserve: number;
+  private readonly pollMs: number;
+  private readonly reclaimMs: number;
+  private stopped = true;
+  private timer: NodeJS.Timeout | undefined;
+  private reclaimTimer: NodeJS.Timeout | undefined;
+  private pumping = false;
+  private pumpAgain = false;
+  private readonly controller = new AbortController();
+  private unsubscribe: (() => void) | undefined;
+
+  constructor(
+    private readonly queue: JobQueue,
+    private readonly logger: Logger,
+    opts: RunnerOptions = {},
+  ) {
+    this.concurrency = Math.max(1, opts.concurrency ?? 2);
+    this.reserve = Math.min(this.concurrency - 1, Math.max(0, opts.interactiveReserve ?? 1));
+    this.pollMs = opts.pollMs ?? 500;
+    this.reclaimMs = opts.reclaimMs ?? 15_000;
+  }
+
+  register(type: string, handler: JobHandler): void {
+    if (this.handlers.has(type)) throw new Error(`job handler ${type} registered twice`);
+    this.handlers.set(type, handler);
+  }
+
+  start(): void {
+    if (!this.stopped) return;
+    this.stopped = false;
+    this.unsubscribe = this.queue.onEnqueue(() => {
+      this.kick();
+    });
+    this.reclaimTimer = setInterval(() => {
+      asSystem(() => this.queue.reclaimExpired()).catch((err: unknown) => {
+        this.logger.warn({ err }, 'job lease reclaim failed');
+      });
+    }, this.reclaimMs);
+    this.reclaimTimer.unref();
+    this.kick();
+  }
+
+  /** Stops claiming, aborts running handlers and waits for them (their leases then expire). */
+  async stop(): Promise<void> {
+    this.stopped = true;
+    this.unsubscribe?.();
+    if (this.timer) clearTimeout(this.timer);
+    if (this.reclaimTimer) clearInterval(this.reclaimTimer);
+    this.controller.abort();
+    while (this.inFlight.size > 0) await Promise.allSettled([...this.inFlight]);
+  }
+
+  /** Resolves once no job is running in this process (tests). */
+  async idle(): Promise<void> {
+    while (this.inFlight.size > 0) await Promise.allSettled([...this.inFlight]);
+  }
+
+  private kick(): void {
+    if (this.stopped) return;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+    }
+    void this.pump();
+  }
+
+  private schedule(): void {
+    if (this.stopped || this.timer) return;
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      void this.pump();
+    }, this.pollMs);
+    this.timer.unref();
+  }
+
+  private async pump(): Promise<void> {
+    if (this.pumping) {
+      this.pumpAgain = true;
+      return;
+    }
+    this.pumping = true;
+    try {
+      do {
+        this.pumpAgain = false;
+        while (!this.stopped) {
+          const total = this.running.interactive + this.running.bulk;
+          if (total >= this.concurrency) break;
+          const bulkAllowed = this.running.bulk < this.concurrency - this.reserve;
+          const classes: PriorityClass[] = bulkAllowed ? ['interactive', 'bulk'] : ['interactive'];
+          const job = await asSystem(() =>
+            this.queue.claim(this.workerId, classes, [...this.handlers.keys()]),
+          );
+          if (!job) break;
+          this.launch(job);
+        }
+      } while (this.shouldPumpAgain());
+    } catch (err) {
+      this.logger.warn({ err }, 'job claim failed');
+    } finally {
+      this.pumping = false;
+      this.schedule();
+    }
+  }
+
+  /** Read through a method: `pump()` resets the flag, so narrowing would assume it stays false. */
+  private shouldPumpAgain(): boolean {
+    return this.pumpAgain && !this.stopped;
+  }
+
+  private launch(job: JobDoc): void {
+    this.running[job.priorityClass]++;
+    const task = this.execute(job).finally(() => {
+      this.running[job.priorityClass]--;
+      this.inFlight.delete(task);
+      this.kick();
+    });
+    this.inFlight.add(task);
+  }
+
+  private async execute(job: JobDoc): Promise<void> {
+    const id = String(job._id);
+    const log = this.logger.child({
+      jobId: id,
+      jobType: job.type,
+      workspaceId: job.workspaceId ?? undefined,
+      reqId: job.requestId ?? undefined,
+      attempt: job.attempts,
+    });
+    const lease = new AbortController();
+    const onStop = () => {
+      lease.abort(new Error('runner stopping'));
+    };
+    this.controller.signal.addEventListener('abort', onStop);
+    const beat = setInterval(
+      () => {
+        asSystem(() => this.queue.heartbeat(job))
+          .then((held) => {
+            if (!held) lease.abort(new LeaseLostError(id));
+          })
+          .catch((err: unknown) => {
+            log.warn({ err }, 'job heartbeat failed');
+          });
+      },
+      Math.max(1_000, Math.floor(this.queue.leaseMs / 3)),
+    );
+    beat.unref();
+    const ctx: JobContext = {
+      id,
+      type: job.type,
+      workspaceId: job.workspaceId,
+      payload: job.payload,
+      attempt: job.attempts,
+      maxAttempts: job.maxAttempts,
+      finalAttempt: job.attempts >= job.maxAttempts,
+      signal: lease.signal,
+      assertLease: async () => {
+        if (lease.signal.aborted || !(await asSystem(() => this.queue.holdsLease(job)))) {
+          throw new LeaseLostError(id);
+        }
+      },
+    };
+    try {
+      const handler = this.handlers.get(job.type);
+      if (!handler) throw new PermanentJobError(`no handler for job type ${job.type}`);
+      const run = () => handler(ctx);
+      if (job.workspaceId === null) {
+        await runAsSystem(`job ${job.type}`, run);
+      } else {
+        await runInTenant(
+          {
+            workspaceId: toWorkspaceId(job.workspaceId),
+            ...(job.requestId ? { requestId: job.requestId } : {}),
+          },
+          run,
+        );
+      }
+      await asSystem(() => this.queue.complete(job));
+      log.debug('job done');
+    } catch (err) {
+      if (err instanceof LeaseLostError || lease.signal.reason instanceof LeaseLostError) {
+        log.warn('job lease lost; outcome discarded');
+        return;
+      }
+      if (this.stopped && lease.signal.aborted) {
+        await asSystem(() => this.queue.release(job)).catch((releaseErr: unknown) => {
+          log.warn({ err: releaseErr }, 'job release on shutdown failed');
+        });
+        return;
+      }
+      try {
+        const status = await asSystem(() => this.queue.fail(job, err));
+        log[status === 'dead' ? 'error' : 'warn']({ err, status }, 'job failed');
+      } catch (failErr) {
+        if (failErr instanceof LeaseLostError) log.warn('job lease lost while failing');
+        else log.error({ err: failErr }, 'job failure could not be recorded');
+      }
+    } finally {
+      clearInterval(beat);
+      this.controller.signal.removeEventListener('abort', onStop);
+    }
+  }
+}
