@@ -243,7 +243,7 @@ Delivered in `apps/web` (details and interview notes in docs/LEARNING.md, "Phase
 | Unit (web) | `npm test -w @resolve/web`                          | 77/77 (interceptor single-flight + retry + CSRF + public routes, AuthService restore/login/logout, guards, reason/field mapping) |
 | Build      | `npm run build -w @resolve/web`                     | initial 370 kB raw / 102 kB transfer (budget warn 400 kB)                                                                        |
 | CSP        | prod build + nginx CSP + real API                   | sign-up, sign-in and every settings page: 0 CSP/Trusted Types violations, 0 console errors                                       |
-| E2E        | `npm run e2e`                                       | see the run recorded below                                                                                                       |
+| E2E        | `npm run e2e`                                       | 91 passed, 38 skipped (opt-in screenshots, nginx-only headers) on `resolve_test_web` + private Mongo                             |
 
 Backend requests (not done here, apps/api is owned by the backend teams):
 
