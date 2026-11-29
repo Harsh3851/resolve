@@ -1,0 +1,112 @@
+import type { Request, RequestHandler } from 'express';
+import type { Principal } from '../../modules/context.js';
+import { clientIpKey, createRateLimiter } from './rate-limit.js';
+
+interface Window {
+  windowMs: number;
+  limit: number;
+}
+
+/** Limits from ADR-0012 / ARCHITECTURE 5. Tests override individual windows. */
+export interface AuthLimits {
+  /** Failed logins per IP + email. */
+  loginPerIpEmail: Window;
+  /** All logins per IP. */
+  loginPerIp: Window;
+  /** Failed logins per account across all IPs (distributed credential stuffing): lockout. */
+  loginPerAccount: Window;
+  signupPerIp: Window;
+  forgotPerIpEmail: Window;
+  forgotPerIp: Window;
+  /** Token-bearing public routes (verify, reset, invite preview/accept-new) per IP. */
+  tokenPerIp: Window;
+  /** Cookie routes (refresh, logout) per IP. */
+  refreshPerIp: Window;
+  /** Per authenticated principal (user or API key). */
+  perPrincipal: Window;
+  perWorkspace: Window;
+  /** Sensitive authenticated actions (resend verification, change password) per user. */
+  sensitivePerUser: Window;
+}
+
+const MIN = 60_000;
+export const DEFAULT_AUTH_LIMITS: AuthLimits = {
+  loginPerIpEmail: { windowMs: 15 * MIN, limit: 10 },
+  loginPerIp: { windowMs: 15 * MIN, limit: 100 },
+  loginPerAccount: { windowMs: 60 * MIN, limit: 20 },
+  signupPerIp: { windowMs: 60 * MIN, limit: 20 },
+  forgotPerIpEmail: { windowMs: 60 * MIN, limit: 5 },
+  forgotPerIp: { windowMs: 60 * MIN, limit: 30 },
+  tokenPerIp: { windowMs: 15 * MIN, limit: 30 },
+  refreshPerIp: { windowMs: 15 * MIN, limit: 300 },
+  perPrincipal: { windowMs: MIN, limit: 600 },
+  perWorkspace: { windowMs: MIN, limit: 3_000 },
+  sensitivePerUser: { windowMs: 60 * MIN, limit: 10 },
+};
+
+/** Canonical email from an unvalidated body, so `A@x.com` and `a@x.com` share one bucket. */
+function bodyEmail(req: Request): string {
+  const raw: unknown = (req.body as { email?: unknown } | undefined)?.email;
+  if (typeof raw !== 'string') return '-';
+  return raw.trim().normalize('NFC').toLowerCase().slice(0, 254);
+}
+
+function principalKey(req: Request): string {
+  const p = (req.res?.locals as { principal?: Principal } | undefined)?.principal;
+  if (!p) return `ip:${clientIpKey(req)}`;
+  return p.kind === 'user' ? `u:${p.userId}` : `k:${p.keyId}`;
+}
+
+function workspaceKey(req: Request): string {
+  const ws = req.params['workspaceId'];
+  return typeof ws === 'string' ? ws : '-';
+}
+
+export interface AuthLimiters {
+  login: RequestHandler[];
+  signup: RequestHandler[];
+  forgot: RequestHandler[];
+  token: RequestHandler[];
+  refresh: RequestHandler[];
+  principal: RequestHandler;
+  workspace: RequestHandler;
+  sensitive: RequestHandler[];
+}
+
+/**
+ * Builds the limiter instances (each with its own in-process store, ADR-0012). The
+ * per-account login limiter counts failures for every email, registered or not, so a locked
+ * response never reveals whether an account exists.
+ */
+export function createAuthLimiters(limits: AuthLimits = DEFAULT_AUTH_LIMITS): AuthLimiters {
+  const ipEmail = (req: Request) => `${clientIpKey(req)}|${bodyEmail(req)}`;
+  return {
+    login: [
+      createRateLimiter({ name: 'login-ip', ...limits.loginPerIp }),
+      createRateLimiter({
+        name: 'login-ip-email',
+        ...limits.loginPerIpEmail,
+        key: ipEmail,
+        skipSuccessfulRequests: true,
+      }),
+      createRateLimiter({
+        name: 'login-account',
+        ...limits.loginPerAccount,
+        key: bodyEmail,
+        skipSuccessfulRequests: true,
+      }),
+    ],
+    signup: [createRateLimiter({ name: 'signup-ip', ...limits.signupPerIp })],
+    forgot: [
+      createRateLimiter({ name: 'forgot-ip', ...limits.forgotPerIp }),
+      createRateLimiter({ name: 'forgot-ip-email', ...limits.forgotPerIpEmail, key: ipEmail }),
+    ],
+    token: [createRateLimiter({ name: 'token-ip', ...limits.tokenPerIp })],
+    refresh: [createRateLimiter({ name: 'refresh-ip', ...limits.refreshPerIp })],
+    principal: createRateLimiter({ name: 'principal', ...limits.perPrincipal, key: principalKey }),
+    workspace: createRateLimiter({ name: 'workspace', ...limits.perWorkspace, key: workspaceKey }),
+    sensitive: [
+      createRateLimiter({ name: 'sensitive-user', ...limits.sensitivePerUser, key: principalKey }),
+    ],
+  };
+}

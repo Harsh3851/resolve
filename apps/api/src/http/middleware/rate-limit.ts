@@ -13,6 +13,8 @@ export interface RateLimitOptions {
   /** Derives the bucket key (user id, workspace id). Defaults to the client IP (/56 for IPv6). */
   key?: (req: Request) => string;
   store?: Store;
+  /** Count only failed requests (status >= 400), e.g. login attempts per account. */
+  skipSuccessfulRequests?: boolean;
 }
 
 /** Client IP bucket key, collapsing IPv6 addresses to their /56 prefix. */
@@ -34,6 +36,7 @@ export function createRateLimiter(opts: RateLimitOptions): RequestHandler {
     legacyHeaders: false,
     identifier: opts.name,
     ...(opts.store ? { store: opts.store } : {}),
+    ...(opts.skipSuccessfulRequests ? { skipSuccessfulRequests: true } : {}),
     keyGenerator: (req: Request) => `${opts.name}:${key(req)}`,
     handler: (_req, _res, next) => {
       next(new AppError(429, 'RATE_LIMITED', 'Too many requests, retry later'));

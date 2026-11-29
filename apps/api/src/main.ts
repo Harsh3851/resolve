@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { ConfigError, loadConfig, type Config } from './config/config.js';
 import { loadEnvFile } from './config/env-file.js';
 import { readVersion } from './config/version.js';
+import { composeApi } from './compose.js';
 import { createApp } from './http/app.js';
 import { createMongo, mongoReadiness } from './infra/mongo/connection.js';
 import { createMysql, mysqlReadiness } from './infra/mysql/db.js';
@@ -39,6 +40,13 @@ const mongo = createMongo({
   logger,
 });
 
+if (config.auth.ephemeralSecrets) {
+  logger.warn(
+    'ACCESS_TOKEN_SECRET/CSRF_SECRET not set: using per-process secrets (sessions end on restart)',
+  );
+}
+const api = composeApi({ config, logger, version, mysql, mongo: mongo.connection });
+
 let draining = false;
 const app = createApp({
   config,
@@ -46,6 +54,8 @@ const app = createApp({
   version,
   readiness: [mysqlReadiness(mysql), mongoReadiness(mongo.connection)],
   isDraining: () => draining,
+  rawRoutes: api.rawRoutes,
+  routes: api.routes,
 });
 
 const server = createServer(app);
@@ -61,6 +71,7 @@ const shutdown = createShutdown({
     draining = true;
   },
   resources: [
+    { name: 'api', close: () => api.stop() },
     { name: 'mongo', close: () => mongo.close() },
     { name: 'mysql', close: () => mysql.destroy() },
   ],
@@ -76,6 +87,7 @@ server.listen(config.port, config.host, () => {
   logger.info({ host: config.host, port: config.port, version }, 'resolve-api listening');
 });
 
+api.start();
 void mongo.connect();
 
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
