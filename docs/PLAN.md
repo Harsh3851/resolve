@@ -44,14 +44,27 @@ with MySQL + Mongo checks, graceful shutdown, Kysely migrator); Angular 19 place
 Playwright smoke; dev Mongo script; Dockerfiles, compose, CI workflow. Added by the Phase 0
 review: tenancy scope context + runtime Mongoose and Kysely tenant guards (ADR-0007),
 `strictQuery: 'throw'`, nginx security-header snippet + CSP with Trusted Types, audit gate,
-`rawRoutes` pre-body-parser mount point, header-allowlist access logging, drain delay.
+`rawRoutes` pre-body-parser mount point, header-allowlist access logging, drain delay. Added
+by the re-review (ADR-0016): Cloudflare Pages `_headers` generated from the nginx snippet
+(`scripts/gen-pages-headers.mjs`, sync check `scripts/check-headers.mjs` in lint), Pages Function
+proxy (`apps/web/functions`), API proxy gate (`PROXY_SHARED_SECRET`, client IP from the verified
+header), production MySQL `verify-identity`, `runAsSystem` allow-list + audit, CTE-shadow and
+document-write tenancy fixes.
 Acceptance: all root scripts green; MySQL integration tests run against `resolve_test`;
 `/ready` 200 with both stores up and 503 with either down; E2E smoke passes; a green CI run
 (including the `compose-smoke` job: `docker compose -f docker-compose.yml -f
 docker-compose.ci.yml up -d --wait`, one-shot `migrate` service running
 `node dist/scripts/migrate.js latest`, readiness check, security headers asserted on `/`, a
 deep link and a hashed asset through nginx, Playwright with `E2E_EXTERNAL=1` against
-http://localhost:8080) once a remote exists.
+http://localhost:8080) once a remote exists. Re-review additions: `_headers` sync check green
+(fails when `_headers` drifts from the snippet); Pages proxy unit tests (stream pass-through,
+forwarding headers stripped and replaced, body limit by Content-Length and by chunked count,
+time-to-headers timeout 504, upstream failure 502, no redirect following, https-only
+`API_ORIGIN`); API proxy-gate tests (missing/wrong secret 403, probes exempt, client IP from
+the header, invalid IP rejected, production config requires the secret); staging verification
+at the first Pages deploy (Harsh approves): header/CSP E2E with
+`E2E_EXTERNAL=1 E2E_WEB_URL=<Pages preview URL>`, refresh cookie first-party, SSE through the
+proxy.
 Negative tests: invalid/missing config exits non-zero listing every issue without values;
 production rejects http CORS and empty DB password; unknown route 404 envelope; malformed
 JSON 400; oversized body 413; unexpected error 500 without message/stack; unlisted CORS
@@ -64,7 +77,11 @@ are rate limited; typo'd Mongo filter key throws; one test per tenancy bypass ve
 `$lookup`/`$unionWith`/`$graphLookup`/`$facet`/`$out`, Kysely OR/IN/missing join
 predicate/unscoped subquery/raw SQL/foreign insert/unknown table); raw route reads > 1 MB while
 JSON stays capped at 1 MB; secrets in headers/query never reach the access log; `/ready`
-returns 503 during the drain delay; admin cannot demote an admin or owner.
+returns 503 during the drain delay; admin cannot demote an admin or owner. Re-review: a CTE
+named after a tenant table is rejected; saving a hydrated document with a foreign `_id` does not
+touch the other tenant's document; own-document `deleteOne`/`updateOne` succeed; `runAsSystem`
+imported outside infra/`system-repository.ts` fails lint and every call reaches the auditor;
+production rejects `MYSQL_SSL_MODE=required` and `disabled` without `MYSQL_ALLOW_PLAINTEXT`.
 Gate: Architecture reviewer + DevOps reviewer sign off docs and scaffold.
 
 ## Phase 1: Design system + app shell (UI/UX)
@@ -83,6 +100,10 @@ Gate: UX review (heuristics + a11y) and Frontend architecture review.
 
 ## Phase 2: Auth, tenancy, RBAC (Backend identity + Frontend)
 
+Entry criteria: TiDB compatibility spike (DevOps + Backend identity) against TiDB Cloud
+Starter: utf8mb4 collations (incl. the normalised `utf8mb4_bin` email column), foreign keys,
+`SELECT ... FOR UPDATE` in the refresh rotation transaction, `INSERT ... ON DUPLICATE KEY
+UPDATE`, and the Kysely migrator up/down. Findings recorded in PROGRESS; any gap gets an ADR.
 Scope: MySQL migrations (`users, workspaces, memberships, invites, refresh_tokens,
 email_tokens, api_keys`); sign-up (creates workspace + owner), login, logout, refresh with
 rotation + reuse detection, CSRF, email verify, password reset, invites + accept, member
@@ -104,13 +125,18 @@ family cap is rejected; CSRF header whose HMAC does not match the refresh cookie
 rejected; a demoted/removed member loses access on another instance within ~1 s (system
 event); many users behind one NAT IP are not throttled by the per-IP ceiling; the
 `TenantGuardPlugin` registry classifies every new table; `kysely-codegen` output matches
-`Database` in CI.
+`Database` in CI; pre-workspace lookups (API key, channel route key, invite token, membership
+list) go through `resolveThenEnterTenant` in a `system-repository.ts`, never ad-hoc
+`runAsSystem`; email uniqueness holds for case variants (normalised) and differs for accent
+variants.
 Gate: Security review (auth + tenancy threat model walk-through) and Backend review.
 
 ## Phase 3: Tickets, inbound email, realtime board (Backend core + Frontend)
 
 Scope: tickets/messages collections and repositories; ticket CRUD, assignment, status, tags,
-SLA due dates; internal notes; inbound email adapters per ADR-0013 (route-key URL secret +
+SLA due dates; internal notes; Gmail IMAP polling adapter (plus-addressed route key,
+UIDVALIDITY + last-UID checkpoint, 60 s poll job, Gmail SMTP outbound with Brevo fallback;
+ARCHITECTURE 7.1); inbound email webhook adapters per ADR-0013 (route-key URL secret +
 Postmark basic auth / SendGrid / Mailgun HMAC + token replay cache, authenticated before
 parsing, mounted via `rawRoutes`), receipts dedupe, threading, HTML sanitising, attachments (local storage adapter);
 outbox `events` + per-workspace `seq` allocated inside the transaction (bounded
@@ -128,24 +154,30 @@ local streams and clients replay without gaps; 6th concurrent SSE stream for a u
 over HTTP/2; one test per SafeHttpClient blocked range (incl. 0.0.0.0/8, ::, ::/96,
 ::ffff:0:0/96, 64:ff9b::/96, 2002::/16), proxy env vars ignored; XT for tickets/messages/SSE (B never receives A's events); viewer
 cannot reply/update (RBAC); Last-Event-ID beyond retention yields `reset`; SSE without token
-401; script tags in inbound HTML neutralised.
+401; script tags in inbound HTML neutralised; IMAP: a duplicate Message-ID is ignored, an
+unknown plus-key is dropped, a UIDVALIDITY change triggers a safe resync without duplicates,
+the app password never appears in logs.
 Gate: Backend review + Realtime/load review (SSE soak test 30 min, no leaked listeners).
 
 ## Phase 4: Knowledge base + RAG (Backend AI/data)
 
 Scope: KB documents CRUD + ingestion jobs (md/html/text/URL via SafeHttpClient), chunking,
-transformers.js embedding worker pool, `kb_chunks` storage, vector cache (LRU with 128 MB
-byte cap, incremental per document version, search in a worker thread over a
+`EmbeddingProvider` with Cloudflare Workers AI (`@cf/baai/bge-small-en-v1.5`, production) and
+the transformers.js worker pool (dev/test only; production config rejects it), `kb_chunks`
+storage, vector cache (LRU with a 64 MB byte cap in production, incremental per document version, search in a worker thread over a
 `SharedArrayBuffer`), hybrid retrieval with RRF, 20k-chunk ingestion block, KB UI (list, upload, status, preview chunks), retrieval debug endpoint (admin).
 Acceptance: 1 000-document fixture indexed; retrieval p95 < 50 ms at 20 k chunks; recall@8
 baseline recorded for Phase 8; API RSS measured under load and the memory budget
-re-baselined (provisional 768 MB).
+re-baselined against the 512 MB Render container (heap cap 400 MB, RSS < 480 MB).
 Negative tests: XT retrieval (A's chunks never returned for B); URL import to private IP
 rejected (SSRF); oversize doc 413; unsupported type 400; re-upload same content dedupes;
 model mismatch triggers re-embed; agent/viewer cannot write KB (RBAC); ingestion above
 20 000 chunks is blocked with a clear error; noisy neighbour: one tenant enqueues thousands of
 `kb.embed` jobs and another tenant's interactive jobs still run within budget (per-workspace
-caps, round-robin claiming); a worker whose lease was lost cannot complete the job (fencing).
+caps, round-robin claiming); a worker whose lease was lost cannot complete the job (fencing);
+the embedding provider rejects responses whose dimension is not 384; ticket text used as a
+retrieval query reaches the Workers AI stub PII-minimised; production config with the local
+provider fails at boot.
 Gate: AI/data review + Security review of ingestion.
 
 ## Phase 5: AI layer, triage, drafts, agent tools, approval (Backend AI + Frontend)
@@ -218,7 +250,8 @@ Scope: shared Mongo rate-limit store; `ROLE=api|worker|all` split; Prometheus me
 container scanning in CI; base images pinned by digest; public `/health` reduced to
 `{status}` with version/uptime on an internal endpoint (review L11); revisit ADR-0015
 (Angular major upgrade); load tests (k6) against budgets;
-Lighthouse/axe gates; backup/restore runbooks; Docker images built and compose stack
+Lighthouse/axe gates; Render cold-start and keep-warm tests (10 min ping, Pages proxy 45 s
+time-to-headers); memory soak under 480 MB RSS on the 512 MB instance; backup/restore runbooks; Docker images built and compose stack
 verified in CI; security headers review; data retention jobs; incident runbook.
 Acceptance: all budgets in ARCHITECTURE section 15 met with evidence; zero high/critical
 vulnerabilities; a11y WCAG 2.2 AA on core flows.

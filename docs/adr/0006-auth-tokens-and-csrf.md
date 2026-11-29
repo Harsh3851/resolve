@@ -1,6 +1,6 @@
 # ADR-0006: Access/refresh tokens, rotation, reuse detection and CSRF
 
-Status: Accepted; amended 28-11-2026 (Phase 0 review M8, M12).
+Status: Accepted; amended 28-11-2026 (Phase 0 review M8, M12; Phase 0 re-review N1).
 
 **Context.** The SPA needs sessions that survive reloads without exposing long-lived tokens
 to XSS, and the refresh route uses a cookie, which makes it CSRF-relevant.
@@ -23,9 +23,12 @@ to XSS, and the refresh route uses a cookie, which makes it CSRF-relevant.
   check, and a family-bound double-submit token: cookie `__Host-rs_csrf` (readable, Secure,
   SameSite=Strict, `Path=/`) holds `HMAC-SHA256(CSRF_SECRET, family_id)`. The server requires
   `X-CSRF-Token` to equal the cookie AND the HMAC to match the family of the presented refresh
-  cookie. Bearer-authenticated routes are not CSRF-able. Production serves SPA and API on one
-  origin through nginx, so cookies never need SameSite=None.
-- Passwords: argon2id (m=19 MiB, t=2, p=1) behind a concurrency semaphore (4). Email
+  cookie. Bearer-authenticated routes are not CSRF-able.
+- One origin, always (ADR-0016): in production the Cloudflare Pages Function proxies `/api/*`
+  to the Render API, so both cookies are first-party on the Pages host; self-hosted, nginx
+  does the same. Cross-site cookies (SameSite=None, third-party) are never used.
+- Passwords: argon2id (m=19 MiB, t=2, p=1) behind a concurrency semaphore (2 on the 512 MB
+  production instance). Email
   verify/reset tokens: random, hashed, single-use, 24 h / 30 min. Mailer is pluggable;
   console transport is rejected in production.
 

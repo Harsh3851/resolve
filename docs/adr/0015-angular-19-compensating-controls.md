@@ -1,7 +1,8 @@
 # ADR-0015: Stay on Angular 19.2 with compensating controls
 
-Status: Accepted (28-11-2026, Phase 0 review H3). Supersedes nothing; ADR-0001's TypeScript 5.8
-pin stays because it follows from this decision.
+Status: Accepted (28-11-2026, Phase 0 review H3); amended 28-11-2026 (Phase 0 re-review N1).
+Supersedes nothing; ADR-0001's TypeScript 5.8 pin stays because it follows from this decision.
+Risk acceptance approved by Harsh Shukla (product owner); exception owner: frontend lead.
 
 **Context.** Angular 19 is past its LTS window. The latest 19.x (core/common/compiler/router
 19.2.25, CLI/devkit 19.2.27, Material 19.2.19, all already installed) carries advisories that
@@ -25,10 +26,13 @@ Production advisories (`npm audit --omit=dev`, 28-11-2026):
 **Decision.**
 
 1. Angular stays on the latest 19.2.x; `^19.2.x` ranges keep patch releases flowing.
-2. Browser enforcement (`deploy/nginx/security-headers.conf`, included in every static
-   location; `scripts/check-nginx.mjs` guards inheritance): strict CSP with no inline scripts
-   or eval (the only exception is the hash of Angular's critical-CSS `onload` handler, via
-   `'unsafe-hashes'`), `object-src 'none'`, `frame-ancestors 'none'`, and **Trusted Types**
+2. Browser enforcement from ONE source, `deploy/nginx/security-headers.conf`, served on every
+   topology (ADR-0016): in production Cloudflare Pages serves `apps/web/public/_headers`,
+   generated from the snippet by `scripts/gen-pages-headers.mjs`; self-hosted, nginx includes
+   the snippet in every static location. `scripts/check-headers.mjs` (in `npm run lint`) fails
+   when `_headers` drifts from the snippet or an nginx static location lacks it. Policy: strict CSP with no inline scripts
+   or eval (`script-src 'self'` only; critical-CSS inlining, which emits an inline `onload`
+   handler, is disabled in `angular.json`), `object-src 'none'`, `frame-ancestors 'none'`, and **Trusted Types**
    (`require-trusted-types-for 'script'; trusted-types angular angular#bundler`). Verified
    against the production build in headless Chromium. The only report is zod's
    `new Function("")` feature probe, which zod catches before falling back to its non-eval
@@ -47,7 +51,9 @@ Production advisories (`npm audit --omit=dev`, 28-11-2026):
    vite 6.4.6 and serialize-javascript 7.1. The full tree now has 0 critical advisories; its
    only high advisories are the four Angular packages above.
 
-**Consequences.** Residual risk: an XSS sanitiser bypass in Angular 19 can still inject
+**Consequences.** These controls only hold where the headers are actually served, which is why
+the `_headers` sync check is part of lint and the header/CSP E2E runs against the Pages
+preview at the first staging deploy. Residual risk: an XSS sanitiser bypass in Angular 19 can still inject
 markup. It cannot execute script under the enforced CSP and Trusted Types, but CSS and
 markup injection (for example phishing UI) remain possible. SSR, hydration and i18n stay off
 the table while on 19. Revisit before each exception expires: re-run the gate, re-check the

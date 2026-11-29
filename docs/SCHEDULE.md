@@ -3,6 +3,7 @@
 **Hard deadline: Saturday 05-12-2026, end of day: a LIVE public URL**, after full end-to-end QA, security testing and a final independent review. No day-boxing: each phase starts the moment its dependencies pass review, and independent phases run in parallel.
 
 ## Order and dependencies
+
 1. Phase 0 foundation (+ review fixes) → Phase 1 design system + shell (parallel)
 2. Phase 2 auth, tenancy, RBAC (needs 0)
 3. Phase 3 tickets, inbound email, realtime board (needs 2) ‖ Phase 4 knowledge base + RAG (needs 2)
@@ -14,11 +15,13 @@
 Every phase: independent review + QA (incl. negative tests) before dependants build on it.
 
 ## Inputs from Harsh
+
 - ✅ MySQL credentials (28-11) · ✅ Groq + Gemini keys (28-11)
 - Hosting accounts (needed early, for a staging deploy well before Saturday)
 - Empty GitHub repo + push approval
 
 ## Hosting decision (Harsh, 28-11): free, no card, everything must work
+
 - Web: Cloudflare Pages (static Angular build).
 - API (+ SSE, jobs): Render free web service (512 MB, 750 h/month). Kept warm by a scheduled ping every 10 min; cold start tested before release. Keep the API lean: no in-process ML in prod.
 - Embeddings: Cloudflare Workers AI (bge-small-en-v1.5, free daily neurons) behind the embeddings interface; local transformers.js stays the dev/test fallback. Vector dims must match (384).
