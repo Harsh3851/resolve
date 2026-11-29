@@ -96,9 +96,13 @@ export function setSystemScopeAuditor(next: SystemScopeAuditor): SystemScopeAudi
   return previous;
 }
 
-function callSite(): string {
-  // Stack: Error, callSite, runAsSystem, <caller>.
-  const line = new Error().stack?.split('\n')[3] ?? '';
+/**
+ * `file:line` of a frame above the caller of this function: `framesUp = 1` is the caller of
+ * the function that calls callSite() (e.g. the caller of runAsSystem).
+ */
+export function callSite(framesUp = 1): string {
+  // Stack: "Error", callSite, <function calling callSite>, then the frames above it.
+  const line = new Error().stack?.split('\n')[2 + framesUp] ?? '';
   const match = /\(?((?:file:\/\/)?[^()\s]+:\d+):\d+\)?\s*$/.exec(line);
   return match?.[1]?.replace(/^file:\/\//, '') ?? 'unknown';
 }
@@ -110,14 +114,18 @@ function callSite(): string {
 export function runAsSystem<T>(
   reason: string,
   fn: () => T,
-  options: { requestId?: string } = {},
+  options: {
+    requestId?: string;
+    /** Real call site when entered through an audited infra helper (system-lookup.ts). */
+    caller?: string;
+  } = {},
 ): Scoped<T> {
   if (reason.trim().length < 3) throw new TenantScopeError('system scope requires a reason');
   const outer = storage.getStore();
   const requestId = options.requestId ?? (outer?.kind === 'tenant' ? outer.requestId : undefined);
   auditor({
     reason,
-    caller: callSite(),
+    caller: options.caller ?? callSite(),
     ...(requestId ? { requestId } : {}),
     ...(outer?.kind === 'tenant' ? { outerWorkspaceId: outer.workspaceId } : {}),
   });

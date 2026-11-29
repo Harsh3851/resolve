@@ -8,6 +8,8 @@ import {
   toWorkspaceId,
   type SystemScopeAudit,
 } from '../../src/infra/tenancy/context.js';
+import { DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler } from 'kysely';
+import type { Database } from '../../src/infra/mysql/db.js';
 import { resolveThenEnterTenant } from '../../src/infra/tenancy/system-lookup.js';
 
 const A = toWorkspaceId('01JDZ0000000000000000000AA');
@@ -44,40 +46,43 @@ describe('system scope audit (N4)', () => {
   });
 });
 
-describe('resolveThenEnterTenant', () => {
-  it('looks up in an audited system scope, then runs in the tenant scope', async () => {
-    const seen: unknown[] = [];
-    const result = await resolveThenEnterTenant(
-      'resolve workspace by api key hash',
-      async () => {
-        seen.push(currentScope()?.kind);
-        return Promise.resolve(A);
-      },
-      () => {
-        const scope = currentScope();
-        return scope?.kind === 'tenant' ? scope.workspaceId : 'none';
-      },
-      { requestId: 'req-1' },
-    );
-    expect(seen).toEqual(['system']);
-    expect(result).toBe(A);
-    expect(audits.map((a) => a.reason)).toEqual(['resolve workspace by api key hash']);
+describe('resolveThenEnterTenant (F3)', () => {
+  // DummyDriver: every query returns no rows, so lookups resolve to "not found".
+  const empty = new Kysely<Database>({
+    dialect: {
+      createAdapter: () => new MysqlAdapter(),
+      createDriver: () => new DummyDriver(),
+      createIntrospector: (k) => new MysqlIntrospector(k),
+      createQueryCompiler: () => new MysqlQueryCompiler(),
+    },
   });
 
-  it('returns undefined when nothing is found and rejects malformed ids', async () => {
+  it('runs only the declarative lookup in system scope and audits the real caller', async () => {
+    const result = await resolveThenEnterTenant(
+      empty,
+      { by: 'apiKeyHash', value: Buffer.alloc(32), reason: 'resolve workspace by api key hash' },
+      () => 'never',
+      { requestId: 'req-1' },
+    );
+    expect(result).toBeUndefined();
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({
+      reason: 'resolve workspace by api key hash',
+      requestId: 'req-1',
+    });
+    expect(audits[0]?.caller).toMatch(/system-scope\.test\.ts:\d+$/);
+  });
+
+  it('rejects a value of the wrong type and a missing reason', async () => {
     await expect(
       resolveThenEnterTenant(
-        'lookup',
-        () => Promise.resolve(undefined),
-        () => 'never',
+        empty,
+        { by: 'inviteTokenHash', value: 'text', reason: 'invite' },
+        () => 1,
       ),
-    ).resolves.toBeUndefined();
+    ).rejects.toThrow(TenantScopeError);
     await expect(
-      resolveThenEnterTenant(
-        'lookup',
-        () => Promise.resolve('not-a-ulid'),
-        () => 'never',
-      ),
+      resolveThenEnterTenant(empty, { by: 'workspaceSlug', value: 'acme', reason: ' ' }, () => 1),
     ).rejects.toThrow(TenantScopeError);
   });
 });

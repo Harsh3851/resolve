@@ -112,6 +112,12 @@ export default tseslint.config(
                   message:
                     'runAsSystem is restricted to src/infra and system-repository.ts files; use resolveThenEnterTenant (ADR-0007).',
                 },
+                {
+                  group: ['**/tenancy/system-lookup', '**/tenancy/system-lookup.js'],
+                  importNames: ['resolveThenEnterTenant'],
+                  message:
+                    'resolveThenEnterTenant is restricted to src/infra and system-repository.ts files (ADR-0007, F3).',
+                },
               ],
             },
           ],

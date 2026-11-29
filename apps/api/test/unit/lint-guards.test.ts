@@ -51,6 +51,25 @@ describe('lint guards for tenancy bypass vectors (H4)', () => {
   });
 });
 
+describe('resolveThenEnterTenant allow-list (F3)', () => {
+  const importIt =
+    "import { resolveThenEnterTenant } from '../../infra/tenancy/system-lookup.js';\nexport { resolveThenEnterTenant };";
+
+  it('rejects imports outside infra and system-repository.ts, allows them there', async () => {
+    for (const file of ['apps/api/src/modules/auth/service.ts', 'apps/api/src/http/routes/x.ts']) {
+      expect((await restrictionErrors(file, importIt)).join('\n'), file).toMatch(
+        /resolveThenEnterTenant is restricted/,
+      );
+    }
+    for (const file of [
+      'apps/api/src/infra/http/x.ts',
+      'apps/api/src/modules/api-keys/system-repository.ts',
+    ]) {
+      expect(await restrictionErrors(file, importIt), file).toEqual([]);
+    }
+  });
+});
+
 describe('runAsSystem allow-list (N4)', () => {
   const importIt =
     "import { runAsSystem } from '../../infra/tenancy/context.js';\nexport { runAsSystem };";
