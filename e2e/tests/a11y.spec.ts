@@ -18,10 +18,10 @@ for (const theme of ['light', 'dark'] as const) {
 
     for (const path of PAGES) {
       test(`${path} has no WCAG A/AA violations`, async ({ page }) => {
+        // No entrance animations: contrast is measured on final colours without sleeping.
+        await page.emulateMedia({ reducedMotion: 'reduce' });
         await page.goto(path);
         await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
-        // Let entrance animations settle so contrast is measured on final colours.
-        await page.waitForTimeout(400);
         const results = await new AxeBuilder({ page }).withTags(TAGS).analyze();
         const summary = results.violations.map(
           (v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`,
@@ -32,20 +32,56 @@ for (const theme of ['light', 'dark'] as const) {
   });
 }
 
-test('command palette and mobile drawer have no violations', async ({ page }) => {
-  await freshPreferences(page);
+test('overlays, rail, toasts and error banners have no violations', async ({ page }) => {
+  await freshPreferences(page, { 'rs.sidebar': 'collapsed' });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const check = async (label: string): Promise<void> => {
+    const results = await new AxeBuilder({ page }).withTags(TAGS).analyze();
+    expect(results.violations.map((v) => `${label}: ${v.id}`)).toEqual([]);
+  };
+
+  await page.route('**/health', (route) =>
+    route.fulfill({
+      status: 503,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        error: { code: 'SERVICE_UNAVAILABLE', message: 'x', requestId: 'r-1' },
+      }),
+    }),
+  );
   await page.goto('/inbox');
-  await expect(page.getByRole('heading', { level: 1, name: 'Inbox' })).toBeVisible();
+  await expect(page.getByTestId('api-banner')).toBeVisible();
+  await check('collapsed rail + API banner');
+
   await page.keyboard.press('ControlOrMeta+k');
   await expect(page.getByRole('dialog', { name: 'Command palette' })).toBeVisible();
-  await page.waitForTimeout(300);
-  let results = await new AxeBuilder({ page }).withTags(TAGS).analyze();
-  expect(results.violations.map((v) => v.id)).toEqual([]);
-
+  await check('palette');
   await page.keyboard.press('Escape');
+
+  await page.getByRole('button', { name: 'Theme' }).click();
+  await expect(page.getByRole('menu')).toBeVisible();
+  await check('menu');
+  await page.keyboard.press('Escape');
+
+  if (!EXTERNAL) {
+    await page.goto('/design-system');
+    await page.getByRole('button', { name: 'With action' }).click();
+    await expect(page.getByTestId('toast')).toBeVisible();
+    await check('toast');
+    await page.getByRole('button', { name: 'Destructive confirm' }).click();
+    await expect(page.getByRole('alertdialog')).toBeVisible();
+    await check('confirm dialog');
+  }
+});
+
+test('mobile drawer has no violations', async ({ page }) => {
+  await freshPreferences(page);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto('/inbox');
   await page.getByTestId('sidebar-toggle').click();
-  await page.waitForTimeout(400);
-  results = await new AxeBuilder({ page }).withTags(TAGS).analyze();
+  await expect(page.getByTestId('sidebar')).toHaveAttribute('aria-modal', 'true');
+  const results = await new AxeBuilder({ page }).withTags(TAGS).analyze();
   expect(results.violations.map((v) => v.id)).toEqual([]);
 });

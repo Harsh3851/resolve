@@ -45,7 +45,7 @@ test.describe('app shell', () => {
     await expect(toggle).toHaveAccessibleName('Expand sidebar');
     await expect.poll(async () => (await sidebar.boundingBox())?.width).toBeLessThan(80);
     // Collapsed links keep an accessible name.
-    await expect(page.getByRole('link', { name: 'Knowledge' })).toBeVisible();
+    await expect(sidebar.getByRole('link', { name: 'Knowledge' })).toBeVisible();
 
     await page.reload();
     await expect(page.getByTestId('sidebar-toggle')).toHaveAttribute('aria-expanded', 'false');

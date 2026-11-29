@@ -36,7 +36,7 @@ test.describe('mobile layout', () => {
     await toggle.click();
     await expect(sidebar).toHaveAttribute('aria-modal', 'true');
     await expect(sidebar).not.toHaveAttribute('inert', '');
-    await expect(page.getByRole('link', { name: 'Knowledge' })).toBeInViewport();
+    await expect(sidebar.getByRole('link', { name: 'Knowledge' })).toBeInViewport();
     await expect
       .poll(() => page.evaluate(() => !!document.activeElement?.closest('#rs-sidebar')))
       .toBe(true);
@@ -54,7 +54,7 @@ test.describe('mobile layout', () => {
     await expect(toggle).toBeFocused();
 
     await toggle.click();
-    await page.getByRole('link', { name: 'Analytics' }).click();
+    await sidebar.getByRole('link', { name: 'Analytics' }).click();
     await expect(page).toHaveURL(/\/analytics$/);
     await expect(sidebar).toHaveAttribute('inert', '');
     await expect(page.getByRole('heading', { level: 1, name: 'Analytics' })).toBeVisible();
