@@ -3,6 +3,7 @@ import type { Logger } from 'pino';
 import type { Config } from '../config/config.js';
 import type { ReadinessCheck } from '../infra/readiness.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
+import { proxyGate } from './middleware/proxy-gate.js';
 import { createRateLimiter } from './middleware/rate-limit.js';
 import { requestContext } from './middleware/request-context.js';
 import { corsAllowlist, securityHeaders } from './middleware/security.js';
@@ -15,7 +16,10 @@ export interface RawRoute {
 }
 
 export interface AppDeps {
-  config: Pick<Config, 'trustProxy' | 'corsOrigins' | 'rateLimit' | 'readinessTimeoutMs'>;
+  config: Pick<Config, 'trustProxy' | 'corsOrigins' | 'rateLimit' | 'readinessTimeoutMs'> & {
+    /** Edge-proxy shared secret (ADR-0016); omitted in development and tests. */
+    proxySecret?: string | undefined;
+  };
   logger: Logger;
   version: string;
   readiness: readonly ReadinessCheck[];
@@ -47,6 +51,9 @@ export function createApp(deps: AppDeps): Express {
       isDraining: deps.isDraining,
     }),
   );
+
+  // Production: only the edge proxy may call the API; it supplies the real client IP.
+  app.use(proxyGate(deps.config.proxySecret));
 
   // Coarse per-IP DoS ceiling, before CORS so preflight floods are limited too (ADR-0012).
   app.use(

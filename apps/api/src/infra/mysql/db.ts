@@ -25,7 +25,12 @@ export type MysqlDb = Kysely<Database>;
 function sslOptions(ssl: Config['mysql']['ssl']): SslOptions | undefined {
   if (ssl.mode === 'disabled') return undefined;
   if (ssl.mode === 'required') return { rejectUnauthorized: false };
-  return { ca: readFileSync(ssl.caPath, 'utf8'), rejectUnauthorized: true };
+  // Chain AND hostname verification; `system` uses Node's bundled public roots (TiDB Cloud).
+  return {
+    ...(ssl.ca === 'system' ? {} : { ca: readFileSync(ssl.ca, 'utf8') }),
+    rejectUnauthorized: true,
+    verifyIdentity: true,
+  };
 }
 
 export function createMysql(cfg: Config['mysql'], registry: TableRegistry = TABLE_SCOPES): MysqlDb {

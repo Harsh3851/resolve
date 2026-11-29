@@ -1,12 +1,14 @@
 #!/usr/bin/env node
-// Static guard for nginx header inheritance (review H1): nginx drops inherited add_header
-// directives in any block that declares its own, so every non-proxy location must include the
-// security-headers snippet, and the snippet must keep the mandatory headers.
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+// Security-header guard for both production edges (H1, N1):
+// - nginx (self-host): every non-proxy location must include the snippet, because nginx drops
+//   inherited add_header directives in any block that declares its own;
+// - Cloudflare Pages: apps/web/public/_headers must equal the rendering of the same snippet;
+// - the snippet must keep the mandatory headers and a strict CSP.
+// Usage: node scripts/check-headers.mjs [nginx.conf]
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { PAGES_HEADERS, renderPagesHeaders, root } from './lib/security-headers.mjs';
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const conf = readFileSync(process.argv[2] ?? resolve(root, 'apps/web/nginx.conf'), 'utf8').replace(
   /#.*$/gm,
   '',
@@ -64,11 +66,22 @@ for (const d of [
 ]) {
   if (!csp.includes(d)) errors.push(`snippet: CSP lacks ${d}`);
 }
+if (!/(^|;\s*)script-src 'self'(;|$)/.test(csp)) {
+  errors.push("snippet: script-src must be exactly 'self' (no inline handlers, hashes or nonces)");
+}
 if (/script-src[^;]*'unsafe-inline'/.test(csp) || /'unsafe-eval'/.test(csp))
   errors.push('snippet: CSP allows unsafe-inline/unsafe-eval scripts');
 
+if (!existsSync(PAGES_HEADERS)) {
+  errors.push('apps/web/public/_headers is missing; run npm run headers:gen');
+} else if (readFileSync(PAGES_HEADERS, 'utf8') !== renderPagesHeaders()) {
+  errors.push(
+    'apps/web/public/_headers is out of sync with the nginx snippet; run npm run headers:gen',
+  );
+}
+
 if (errors.length > 0) {
-  process.stderr.write(`nginx header check failed:\n  - ${errors.join('\n  - ')}\n`);
+  process.stderr.write(`security header check failed:\n  - ${errors.join('\n  - ')}\n`);
   process.exit(1);
 }
-process.stdout.write('nginx header check passed\n');
+process.stdout.write('security header check passed (nginx + Cloudflare Pages)\n');

@@ -18,16 +18,17 @@
     "dev:mongo": "node scripts/dev-mongo.mjs",
     "build:shared": "npm run build -w @resolve/shared",
     "build": "npm run build:shared && npm run build -w @resolve/api && npm run build -w @resolve/web",
-    "lint": "eslint . --max-warnings=0 && node scripts/check-nginx.mjs",
+    "lint": "eslint . --max-warnings=0 && node scripts/check-headers.mjs",
     "format": "prettier . --write",
     "format:check": "prettier . --check",
-    "typecheck": "npm run build:shared && npm run typecheck -w @resolve/shared -w @resolve/api -w @resolve/web -w @resolve/e2e",
+    "typecheck": "npm run build:shared && npm run typecheck -w @resolve/shared -w @resolve/api -w @resolve/web -w @resolve/e2e && tsc -p apps/web/functions/tsconfig.json --noEmit",
     "test": "npm run build:shared && npm run test -w @resolve/shared -w @resolve/api -w @resolve/web",
     "test:unit": "npm run build:shared && npm run test:unit -w @resolve/shared -w @resolve/api -w @resolve/web",
     "test:integration": "npm run build:shared && npm run test:integration -w @resolve/api",
     "e2e": "npm run build:shared && npm run e2e -w @resolve/e2e",
     "db:migrate": "npm run db:migrate -w @resolve/api --",
-    "audit:gate": "node scripts/audit-gate.mjs"
+    "audit:gate": "node scripts/audit-gate.mjs",
+    "headers:gen": "node scripts/gen-pages-headers.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

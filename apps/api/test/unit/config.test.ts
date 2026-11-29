@@ -86,16 +86,19 @@ describe('loadConfig', () => {
     ...base,
     NODE_ENV: 'production',
     MYSQL_PASSWORD: 'x',
-    MYSQL_SSL_MODE: 'required',
+    MYSQL_SSL_MODE: 'verify-identity',
+    MYSQL_SSL_CA: 'system',
     MONGO_URI: 'mongodb://app:pw@db1:27017/resolve?replicaSet=rs0&tls=true',
     CORS_ORIGINS: 'https://app.example.com',
     TRUST_PROXY: '1',
+    PROXY_SHARED_SECRET: 'p'.repeat(40),
   };
 
   it('accepts a hardened production configuration', () => {
     const c = loadConfig(prod);
     expect(c.drainDelayMs).toBe(5_000);
-    expect(c.mysql.ssl).toEqual({ mode: 'required' });
+    expect(c.mysql.ssl).toEqual({ mode: 'verify-identity', ca: 'system' });
+    expect(c.proxySecret).toBe('p'.repeat(40));
   });
 
   it('rejects plain-http CORS origins in production, including upper-case schemes (M1)', () => {
@@ -142,11 +145,32 @@ describe('loadConfig', () => {
 
   it('requires database transport security in production unless explicitly disabled (M16)', () => {
     expect(issuesOf({ ...prod, MYSQL_SSL_MODE: undefined })).toEqual([
-      'MYSQL_SSL_MODE: required in production (verify-full, required, or explicit disabled)',
+      'MYSQL_SSL_MODE: must be verify-identity in production (certificate + hostname)',
     ]);
-    expect(issuesOf({ ...prod, MYSQL_SSL_MODE: 'verify-full' })).toEqual([
-      'MYSQL_SSL_CA: required for verify-full',
+    // N6: TLS without certificate verification is never accepted in production.
+    expect(issuesOf({ ...prod, MYSQL_SSL_MODE: 'required' })).toEqual([
+      'MYSQL_SSL_MODE: must be verify-identity in production (certificate + hostname)',
     ]);
+    expect(issuesOf({ ...prod, MYSQL_SSL_CA: undefined })).toEqual([
+      'MYSQL_SSL_CA: required in production (CA bundle path or "system")',
+    ]);
+    expect(issuesOf({ ...prod, MYSQL_SSL_MODE: 'disabled' })).toEqual([
+      'MYSQL_SSL_MODE: disabled requires the explicit MYSQL_ALLOW_PLAINTEXT=true opt-out',
+    ]);
+    // verify-full stays accepted as an alias.
+    expect(loadConfig({ ...prod, MYSQL_SSL_MODE: 'verify-full' }).mysql.ssl.mode).toBe(
+      'verify-identity',
+    );
+    expect(loadConfig({ ...base, MYSQL_SSL_MODE: 'verify-identity' }).mysql.ssl).toEqual({
+      mode: 'verify-identity',
+      ca: 'system',
+    });
+    expect(issuesOf({ ...prod, PROXY_SHARED_SECRET: undefined })).toEqual([
+      'PROXY_SHARED_SECRET: required in production (the API only accepts proxied traffic)',
+    ]);
+    expect(issuesOf({ ...prod, PROXY_SHARED_SECRET: 'short' })[0]).toMatch(
+      /^PROXY_SHARED_SECRET: must be at least 32/,
+    );
     expect(issuesOf({ ...prod, MONGO_URI: 'mongodb://db1:27017/resolve?tls=true' })).toEqual([
       'MONGO_URI: credentials required in production',
     ]);
@@ -161,6 +185,7 @@ describe('loadConfig', () => {
       loadConfig({
         ...prod,
         MYSQL_SSL_MODE: 'disabled',
+        MYSQL_ALLOW_PLAINTEXT: 'true',
         MONGO_URI: 'mongodb://app:pw@mongo:27017/resolve',
         MONGO_ALLOW_PLAINTEXT: 'true',
       }).mysql.ssl,

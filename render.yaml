@@ -1,0 +1,42 @@
+# Render Blueprint for the API (ADR-0016). Free plan: 512 MB, spins down when idle (kept warm by
+# a scheduled ping). Secrets are entered in the dashboard (sync: false), never committed.
+# Migrations: run `node dist/scripts/migrate.js latest` from the image (or locally against
+# TiDB) before switching traffic; Render free has no pre-deploy hook.
+services:
+  - type: web
+    name: resolve-api
+    runtime: docker
+    plan: free
+    dockerContext: .
+    dockerfilePath: ./apps/api/Dockerfile
+    healthCheckPath: /health
+    autoDeploy: false
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: TRUST_PROXY
+        value: '1'
+      - key: NODE_OPTIONS
+        value: --max-old-space-size=400
+      - key: CORS_ORIGINS
+        sync: false
+      - key: PROXY_SHARED_SECRET
+        sync: false
+      - key: MYSQL_HOST
+        sync: false
+      - key: MYSQL_PORT
+        value: '4000'
+      - key: MYSQL_USER
+        sync: false
+      - key: MYSQL_PASSWORD
+        sync: false
+      - key: MYSQL_DATABASE
+        value: resolve
+      - key: MYSQL_SSL_MODE
+        value: verify-identity
+      - key: MYSQL_SSL_CA
+        value: system
+      - key: MONGO_URI
+        sync: false

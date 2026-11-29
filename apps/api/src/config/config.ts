@@ -97,13 +97,25 @@ const envSchema = z
     MYSQL_PASSWORD: z.string().default(''),
     MYSQL_DATABASE: z.string().regex(/^[A-Za-z0-9_]+$/, 'letters, digits and underscore only'),
     MYSQL_POOL_SIZE: positiveInt.max(100).default(10),
-    MYSQL_SSL_MODE: z.enum(['disabled', 'required', 'verify-full']).optional(),
+    /** disabled | required (TLS, no verification) | verify-identity (chain + hostname). */
+    MYSQL_SSL_MODE: z
+      .enum(['disabled', 'required', 'verify-identity', 'verify-full'])
+      .transform((v) => (v === 'verify-full' ? 'verify-identity' : v))
+      .optional(),
+    /** CA bundle path for verify-identity, or `system` for Node's bundled public roots. */
     MYSQL_SSL_CA: z.string().min(1).optional(),
+    /** Explicit opt-out allowing MYSQL_SSL_MODE=disabled in production (private compose network). */
+    MYSQL_ALLOW_PLAINTEXT: bool.default(false),
     MONGO_URI: z
       .string()
       .regex(/^mongodb(\+srv)?:\/\//, 'must be a mongodb:// or mongodb+srv:// URI'),
     /** Explicit opt-out allowing a production Mongo URI without TLS (private compose network). */
     MONGO_ALLOW_PLAINTEXT: bool.default(false),
+    /**
+     * Secret the edge proxy (Cloudflare Pages Function or nginx) sends in X-Resolve-Proxy-Secret.
+     * Required in production: the API then accepts only proxied traffic (ADR-0016).
+     */
+    PROXY_SHARED_SECRET: z.string().min(32, 'must be at least 32 characters').optional(),
     RATE_LIMIT_WINDOW_MS: positiveInt.default(60_000),
     /** Coarse pre-auth DoS ceiling per client IP (IPv6 keyed by /56). See ADR-0012. */
     RATE_LIMIT_MAX_PER_IP: positiveInt.default(3_000),
@@ -113,9 +125,6 @@ const envSchema = z
     DRAIN_DELAY_MS: nonNegativeInt.optional(),
   })
   .superRefine((env, ctx) => {
-    if (env.MYSQL_SSL_MODE === 'verify-full' && !env.MYSQL_SSL_CA) {
-      ctx.addIssue({ code: 'custom', path: ['MYSQL_SSL_CA'], message: 'required for verify-full' });
-    }
     if (env.NODE_ENV !== 'production') return;
     const issue = (path: string, message: string) => {
       ctx.addIssue({ code: 'custom', path: [path], message });
@@ -131,11 +140,20 @@ const envSchema = z
       );
     }
     if (env.MYSQL_PASSWORD.length === 0) issue('MYSQL_PASSWORD', 'required in production');
-    if (env.MYSQL_SSL_MODE === undefined) {
-      issue(
-        'MYSQL_SSL_MODE',
-        'required in production (verify-full, required, or explicit disabled)',
-      );
+    if (!env.PROXY_SHARED_SECRET) {
+      issue('PROXY_SHARED_SECRET', 'required in production (the API only accepts proxied traffic)');
+    }
+    if (env.MYSQL_SSL_MODE === 'disabled') {
+      if (!env.MYSQL_ALLOW_PLAINTEXT) {
+        issue(
+          'MYSQL_SSL_MODE',
+          'disabled requires the explicit MYSQL_ALLOW_PLAINTEXT=true opt-out',
+        );
+      }
+    } else if (env.MYSQL_SSL_MODE !== 'verify-identity') {
+      issue('MYSQL_SSL_MODE', 'must be verify-identity in production (certificate + hostname)');
+    } else if (!env.MYSQL_SSL_CA) {
+      issue('MYSQL_SSL_CA', 'required in production (CA bundle path or "system")');
     }
     let mongo: URL | undefined;
     try {
@@ -171,13 +189,16 @@ export interface Config {
     password: string;
     database: string;
     poolSize: number;
-    ssl: { mode: 'disabled' } | { mode: 'required' } | { mode: 'verify-full'; caPath: string };
+    /** verify-identity checks the chain and the hostname; `ca: 'system'` uses Node's roots. */
+    ssl: { mode: 'disabled' } | { mode: 'required' } | { mode: 'verify-identity'; ca: string };
   };
   mongoUri: string;
   rateLimit: { windowMs: number; maxPerIp: number };
   readinessTimeoutMs: number;
   shutdownGraceMs: number;
   drainDelayMs: number;
+  /** Edge-proxy shared secret; when set, only proxied requests are served (ADR-0016). */
+  proxySecret: string | undefined;
 }
 
 export class ConfigError extends Error {
@@ -212,8 +233,8 @@ export function loadConfig(source: NodeJS.ProcessEnv): Config {
       database: e.MYSQL_DATABASE,
       poolSize: e.MYSQL_POOL_SIZE,
       ssl:
-        sslMode === 'verify-full'
-          ? { mode: 'verify-full', caPath: e.MYSQL_SSL_CA ?? '' }
+        sslMode === 'verify-identity'
+          ? { mode: 'verify-identity', ca: e.MYSQL_SSL_CA ?? 'system' }
           : { mode: sslMode },
     },
     mongoUri: e.MONGO_URI,
@@ -221,5 +242,6 @@ export function loadConfig(source: NodeJS.ProcessEnv): Config {
     readinessTimeoutMs: e.READINESS_TIMEOUT_MS,
     shutdownGraceMs: e.SHUTDOWN_GRACE_MS,
     drainDelayMs: e.DRAIN_DELAY_MS ?? (e.NODE_ENV === 'production' ? 5_000 : 0),
+    proxySecret: e.PROXY_SHARED_SECRET,
   };
 }

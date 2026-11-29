@@ -161,6 +161,7 @@ jobs:
       MYSQL_PASSWORD: ci-compose-mysql
       MYSQL_ROOT_PASSWORD: ci-compose-root
       MONGO_ROOT_PASSWORD: ci-compose-mongo
+      PROXY_SHARED_SECRET: ci-compose-proxy-secret-0123456789abcdef
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
@@ -171,6 +172,8 @@ jobs:
         run: docker compose -f docker-compose.yml -f docker-compose.ci.yml up -d --build --wait --wait-timeout 300
       - name: Readiness (MySQL + Mongo up)
         run: curl -fsS http://127.0.0.1:3000/ready
+      - name: API refuses direct (unproxied) traffic
+        run: test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/v1/anything)" = 403
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - name: Playwright smoke + security headers against nginx

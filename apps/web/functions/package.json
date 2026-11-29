@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Pages Functions (ESM): /api/* and /health proxy to the API (ADR-0016)"
+}

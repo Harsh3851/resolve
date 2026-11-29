@@ -36,4 +36,6 @@ WORKDIR /app/apps/api
 EXPOSE 3000
 HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=3 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
-CMD ["node", "--enable-source-maps", "dist/main.js"]
+# Render free = 512 MB: cap the V8 heap at 400 MB so RSS stays under the limit (ADR-0016).
+ENV NODE_OPTIONS="--max-old-space-size=400"
+CMD ["node", "--enable-source-maps", "--max-old-space-size=400", "dist/main.js"]

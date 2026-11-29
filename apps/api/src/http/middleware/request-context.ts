@@ -14,6 +14,7 @@ export const LOGGED_HEADERS = [
   'content-length',
   'x-request-id',
   'x-forwarded-for',
+  'x-resolve-client-ip',
 ] as const;
 
 /** Query parameters whose values are replaced in logged URLs (verify/reset/CSAT links etc.). */

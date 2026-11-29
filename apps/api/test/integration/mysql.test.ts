@@ -138,30 +138,38 @@ describe.skipIf(!cfg)('MySQL (real server, test schema)', () => {
     ).rejects.toBeInstanceOf(TenantScopeError);
   });
 
-  it('email collation utf8mb4_0900_as_ci is case-insensitive but accent-sensitive (M15)', async () => {
+  it('normalised emails in utf8mb4_bin are case-insensitive and accent-sensitive, portable to TiDB (M15)', async () => {
+    // Application normalisation (trim, NFC, lower-case) + binary collation: works identically on
+    // MySQL 8 and TiDB (which lacks utf8mb4_0900_as_ci).
+    const norm = (email: string) => email.trim().normalize('NFC').toLowerCase();
+    const insert = (id: string, email: string) =>
+      sql`insert into zz_collation_probe values (${id}, ${norm(email)})`.execute(db);
     await runAsSystem('test fixture', async () => {
       await sql`create table zz_collation_probe (
         id char(26) character set ascii collate ascii_bin primary key,
-        email varchar(254) character set utf8mb4 collate utf8mb4_0900_as_ci not null,
+        email varchar(254) character set utf8mb4 collate utf8mb4_bin not null,
         unique key uq_email (email)
       )`.execute(db);
-      await sql`insert into zz_collation_probe values ('01JDZ00000000000000000000A', 'josé@example.com')`.execute(
-        db,
-      );
+      await insert('01JDZ00000000000000000000A', 'José@Example.com');
       // Accent-sensitive: jose@ is a different address and may register.
-      await sql`insert into zz_collation_probe values ('01JDZ00000000000000000000B', 'jose@example.com')`.execute(
-        db,
+      await insert('01JDZ00000000000000000000B', 'jose@example.com');
+      // Case-insensitive via normalisation: JOSÉ@ collides with josé@.
+      await expect(insert('01JDZ00000000000000000000C', ' JOSÉ@EXAMPLE.COM ')).rejects.toThrow(
+        /Duplicate entry/,
       );
-      // Case-insensitive: JOSÉ@ collides with josé@.
-      await expect(
-        sql`insert into zz_collation_probe values ('01JDZ00000000000000000000C', 'JOSÉ@Example.com')`.execute(
-          db,
-        ),
-      ).rejects.toThrow(/Duplicate entry/);
+      // Unicode-equivalent spellings (decomposed e + combining acute) collide too.
+      await expect(insert('01JDZ00000000000000000000D', 'jose\u0301@example.com')).rejects.toThrow(
+        /Duplicate entry/,
+      );
       const hit = await sql<{
         id: string;
-      }>`select id from zz_collation_probe where email = 'JOSE@EXAMPLE.COM'`.execute(db);
+      }>`select id from zz_collation_probe where email = ${norm('JOSE@EXAMPLE.COM')}`.execute(db);
       expect(hit.rows.map((r) => r.id)).toEqual(['01JDZ00000000000000000000B']);
+      // Without normalisation the binary collation would NOT match a different case.
+      const raw = await sql<{
+        id: string;
+      }>`select id from zz_collation_probe where email = 'JOSE@EXAMPLE.COM'`.execute(db);
+      expect(raw.rows).toEqual([]);
       // ascii_bin ids are case-sensitive.
       const id = await sql<{
         id: string;

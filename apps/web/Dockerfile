@@ -12,7 +12,8 @@ RUN npm run build -w @resolve/shared && npm run build -w @resolve/web
 
 # Unprivileged nginx: runs as uid 101 and listens on 8080.
 FROM nginxinc/nginx-unprivileged:1.27-alpine AS runtime
-COPY apps/web/nginx.conf /etc/nginx/conf.d/default.conf
+# Rendered to /etc/nginx/conf.d/default.conf at start (envsubst: PROXY_SHARED_SECRET).
+COPY apps/web/nginx.conf /etc/nginx/templates/default.conf.template
 COPY deploy/nginx/security-headers.conf /etc/nginx/snippets/security-headers.conf
 COPY --from=build /repo/apps/web/dist/web/browser /usr/share/nginx/html
 EXPOSE 8080

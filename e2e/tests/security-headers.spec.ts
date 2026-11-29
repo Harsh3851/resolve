@@ -49,6 +49,8 @@ test('the app renders styled with zero CSP violations (M6)', async ({ page }) =>
   expect(
     violations.filter((v) => !/^require-trusted-types-for Function\|\(\s*\) \{\s*\}\)$/.test(v)),
   ).toEqual([]);
+  // script-src is 'self' only, so Angular critical-CSS inlining (inline onload) must stay off.
+  expect(await page.locator('[onload]').count()).toBe(0);
   const media = await page.evaluate(() =>
     [...document.querySelectorAll('link[rel=stylesheet]')].map((l) => (l as HTMLLinkElement).media),
   );

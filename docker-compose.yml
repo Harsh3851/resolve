@@ -1,5 +1,6 @@
 # Full local stack: docker compose up --build --wait
-# Requires a .env with MYSQL_PASSWORD, MYSQL_ROOT_PASSWORD and MONGO_ROOT_PASSWORD
+# Requires a .env with MYSQL_PASSWORD, MYSQL_ROOT_PASSWORD, MONGO_ROOT_PASSWORD and
+# PROXY_SHARED_SECRET
 # (URL-safe characters). Web on http://localhost:8080, API proxied under /api.
 # Local/CI only: the explicit transport opt-outs below are acceptable on the private compose
 # network and are rejected by default in production config (ADR-0012/ARCHITECTURE 14).
@@ -18,8 +19,10 @@ x-api-env: &api-env
   MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
   MYSQL_DATABASE: resolve
   MYSQL_SSL_MODE: disabled
+  MYSQL_ALLOW_PLAINTEXT: 'true'
   MONGO_URI: mongodb://root:${MONGO_ROOT_PASSWORD:?set MONGO_ROOT_PASSWORD in .env}@mongo:27017/resolve?replicaSet=rs0&authSource=admin
   MONGO_ALLOW_PLAINTEXT: 'true'
+  PROXY_SHARED_SECRET: ${PROXY_SHARED_SECRET:?set PROXY_SHARED_SECRET (>= 32 chars) in .env}
 
 services:
   mysql:
@@ -105,10 +108,15 @@ services:
       dockerfile: apps/web/Dockerfile
     ports:
       - '8080:8080'
+    environment:
+      PROXY_SHARED_SECRET: ${PROXY_SHARED_SECRET:?set PROXY_SHARED_SECRET (>= 32 chars) in .env}
     depends_on:
       api: { condition: service_healthy }
     read_only: true
-    tmpfs: [/tmp]
+    # conf.d is written at start from the template (uid 101 = nginx-unprivileged).
+    tmpfs:
+      - /tmp
+      - /etc/nginx/conf.d:uid=101,gid=101
     security_opt: ['no-new-privileges:true']
 
 volumes:
