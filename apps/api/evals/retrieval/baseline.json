@@ -1,0 +1,129 @@
+{
+  "generatedAt": "2026-11-29T07:14:48.802Z",
+  "model": "baai/bge-small-en-v1.5:cls",
+  "documents": 24,
+  "chunks": 120,
+  "queries": {
+    "answerable": 47,
+    "unanswerable": 6
+  },
+  "chunking": {
+    "targetTokens": 350,
+    "overlap": 0.15
+  },
+  "ingestMs": 5526,
+  "defaultMinScore": 0.6,
+  "textWeight": 0.3,
+  "modes": {
+    "hybrid": {
+      "recall": {
+        "@1": 0.926,
+        "@3": 1,
+        "@5": 1,
+        "@8": 1
+      },
+      "mrr": 0.989,
+      "latencyMs": {
+        "p50": 11.92,
+        "p95": 26.19
+      },
+      "misses": []
+    },
+    "vector": {
+      "recall": {
+        "@1": 0.926,
+        "@3": 0.989,
+        "@5": 1,
+        "@8": 1
+      },
+      "mrr": 0.989,
+      "latencyMs": {
+        "p50": 10.26,
+        "p95": 15.07
+      },
+      "misses": []
+    },
+    "text": {
+      "recall": {
+        "@1": 0.777,
+        "@3": 0.968,
+        "@5": 0.979,
+        "@8": 0.979
+      },
+      "mrr": 0.894,
+      "latencyMs": {
+        "p50": 4.99,
+        "p95": 6.03
+      },
+      "misses": ["q35"]
+    },
+    "hybridWithQueryInstruction": {
+      "recall": {
+        "@1": 0.883,
+        "@3": 0.989,
+        "@5": 1,
+        "@8": 1
+      },
+      "mrr": 0.968
+    },
+    "vectorWithQueryInstruction": {
+      "recall": {
+        "@1": 0.904,
+        "@3": 0.989,
+        "@5": 0.989,
+        "@8": 1
+      },
+      "mrr": 0.979
+    },
+    "hybridEqualWeights": {
+      "recall": {
+        "@1": 0.883,
+        "@3": 1,
+        "@5": 1,
+        "@8": 1
+      },
+      "mrr": 0.961
+    },
+    "hybridTextWeight05": {
+      "recall": {
+        "@1": 0.883,
+        "@3": 1,
+        "@5": 1,
+        "@8": 1
+      },
+      "mrr": 0.968
+    }
+  },
+  "floorSweep": [
+    {
+      "floor": 0.5,
+      "answerableRecallAt8": 1,
+      "unanswerableRejected": "1/6"
+    },
+    {
+      "floor": 0.55,
+      "answerableRecallAt8": 1,
+      "unanswerableRejected": "1/6"
+    },
+    {
+      "floor": 0.6,
+      "answerableRecallAt8": 1,
+      "unanswerableRejected": "4/6"
+    },
+    {
+      "floor": 0.65,
+      "answerableRecallAt8": 0.979,
+      "unanswerableRejected": "5/6"
+    },
+    {
+      "floor": 0.7,
+      "answerableRecallAt8": 0.851,
+      "unanswerableRejected": "5/6"
+    },
+    {
+      "floor": 0.75,
+      "answerableRecallAt8": 0.628,
+      "unanswerableRejected": "6/6"
+    }
+  ]
+}

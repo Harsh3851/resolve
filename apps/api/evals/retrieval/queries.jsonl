@@ -1,0 +1,53 @@
+{"id":"q01","query":"Can I get my money back if I cancel the yearly plan after a week?","expected":["refunds-and-returns"]}
+{"id":"q02","query":"how long until a refund shows up on my credit card","expected":["refunds-and-returns"]}
+{"id":"q03","query":"What happens to my data when I cancel the subscription?","expected":["refunds-and-returns","workspace-deletion"]}
+{"id":"q04","query":"Which plan includes SAML single sign-on and audit logs?","expected":["plans-and-pricing"]}
+{"id":"q05","query":"Is VAT included in your prices?","expected":["plans-and-pricing"]}
+{"id":"q06","query":"we want to switch billing from dollars to euros","expected":["plans-and-pricing"]}
+{"id":"q07","query":"I need our VAT number on last month's invoice","expected":["invoices-and-payment-methods"]}
+{"id":"q08","query":"Can we pay by wire transfer instead of card?","expected":["invoices-and-payment-methods"]}
+{"id":"q09","query":"our card was declined and now the workspace is read only","expected":["invoices-and-payment-methods"]}
+{"id":"q10","query":"I forgot my password and the reset email never came","expected":["password-reset"]}
+{"id":"q11","query":"password reset link says it is invalid, we use Okta","expected":["password-reset","sso-saml-setup"]}
+{"id":"q12","query":"my account is locked after too many login attempts","expected":["password-reset"]}
+{"id":"q13","query":"I got a new phone and lost my authenticator app","expected":["two-factor-authentication"]}
+{"id":"q14","query":"how do I force all employees to use 2FA","expected":["two-factor-authentication"]}
+{"id":"q15","query":"the 6 digit codes from my authenticator are always wrong","expected":["two-factor-authentication"]}
+{"id":"q16","query":"How do I connect Azure AD to Nimbus?","expected":["sso-saml-setup"]}
+{"id":"q17","query":"SAML login fails with invalid signature after we rotated the certificate","expected":["sso-saml-setup"]}
+{"id":"q18","query":"What is the difference between an admin and an owner?","expected":["user-roles-and-permissions"]}
+{"id":"q19","query":"do external clients count as paid seats?","expected":["user-roles-and-permissions"]}
+{"id":"q20","query":"what happens to tasks of someone we remove from the team","expected":["user-roles-and-permissions"]}
+{"id":"q21","query":"my colleague never received the invite email","expected":["inviting-teammates"]}
+{"id":"q22","query":"let everyone with our company email domain join automatically","expected":["inviting-teammates"]}
+{"id":"q23","query":"API returns 429 Too Many Requests","expected":["api-rate-limits"]}
+{"id":"q24","query":"how many API calls per minute on the Business plan","expected":["api-rate-limits"]}
+{"id":"q25","query":"How do I verify that a webhook request really came from you?","expected":["webhooks"]}
+{"id":"q26","query":"our webhook endpoint got disabled","expected":["webhooks"]}
+{"id":"q27","query":"Slack notifications stopped showing up in our channel","expected":["slack-integration"]}
+{"id":"q28","query":"turn a slack message into a task","expected":["slack-integration"]}
+{"id":"q29","query":"How can I download a backup of everything in our workspace?","expected":["data-export"]}
+{"id":"q30","query":"I want a copy of all personal data you have about me","expected":["data-export","data-retention-and-gdpr"]}
+{"id":"q31","query":"move our tasks over from a spreadsheet","expected":["import-from-csv"]}
+{"id":"q32","query":"accents are broken after importing my csv","expected":["import-from-csv"]}
+{"id":"q33","query":"I get way too many emails from Nimbus","expected":["notifications"]}
+{"id":"q34","query":"mobile app shows E-SYNC-104","expected":["mobile-app"]}
+{"id":"q35","query":"can I work on tasks without internet on my phone","expected":["mobile-app"]}
+{"id":"q36","query":"what is the maximum size of an attachment","expected":["attachments-and-storage"]}
+{"id":"q37","query":"uploads are blocked because storage is full","expected":["attachments-and-storage"]}
+{"id":"q38","query":"can a deleted workspace be restored?","expected":["workspace-deletion"]}
+{"id":"q39","query":"Where is our data hosted and do you sign a DPA?","expected":["data-retention-and-gdpr"]}
+{"id":"q40","query":"how long do you keep audit logs","expected":["audit-logs","data-retention-and-gdpr"]}
+{"id":"q41","query":"send our security events to Splunk","expected":["audit-logs"]}
+{"id":"q42","query":"restrict access to our office network only","expected":["ip-allowlisting"]}
+{"id":"q43","query":"Does Nimbus work in Internet Explorer?","expected":["browser-and-system-requirements"]}
+{"id":"q44","query":"is there an outage right now? nothing loads","expected":["status-and-uptime","browser-and-system-requirements"]}
+{"id":"q45","query":"what uptime do you guarantee for enterprise","expected":["status-and-uptime"]}
+{"id":"q46","query":"change the email address I log in with","expected":["changing-account-email"]}
+{"id":"q47","query":"shortcut to create a new task","expected":["keyboard-shortcuts"]}
+{"id":"u01","query":"Do you offer a discount for non-profit organisations?","expected":[]}
+{"id":"u02","query":"How do I integrate with Microsoft Teams?","expected":[]}
+{"id":"u03","query":"what is the recipe for banana bread","expected":[]}
+{"id":"u04","query":"Can I host Nimbus on my own servers on premises?","expected":[]}
+{"id":"u05","query":"who won the football match yesterday","expected":[]}
+{"id":"u06","query":"Is there a Gantt chart view?","expected":[]}
