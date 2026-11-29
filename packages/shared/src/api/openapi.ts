@@ -10,6 +10,8 @@ const ERROR_DESCRIPTIONS: Readonly<Record<number, string>> = {
   403: 'Authenticated but not allowed (`FORBIDDEN`; see `reason`)',
   404: 'Not found, or the workspace is not visible to the caller (never 403 for non-members)',
   409: 'Conflict with current state (`CONFLICT`; see `reason`)',
+  413: 'Payload too large (`PAYLOAD_TOO_LARGE`)',
+  415: 'Unsupported media or file type (`UNSUPPORTED_MEDIA_TYPE`; see `reason`)',
   429: 'Rate limited (`RATE_LIMITED`); honour `Retry-After`',
   503: 'A dependency (for example email delivery) is unavailable (`SERVICE_UNAVAILABLE`)',
 };
@@ -92,7 +94,30 @@ export function buildOpenApiDocument(
       responses,
     };
     if (c.permission) operation['x-permission'] = c.permission;
-    if (c.body) {
+    if (c.upload) {
+      const fields = c.body ? jsonSchema(c.body, 'input') : { type: 'object', properties: {} };
+      const props = (fields['properties'] ?? {}) as JsonObject;
+      const required = (fields['required'] ?? []) as string[];
+      operation['requestBody'] = {
+        required: true,
+        content: {
+          'multipart/form-data': {
+            schema: {
+              ...fields,
+              properties: {
+                ...props,
+                [c.upload.field]: {
+                  type: 'string',
+                  format: 'binary',
+                  description: `At most ${String(c.upload.maxBytes)} bytes.`,
+                },
+              },
+              required: [...required, c.upload.field],
+            },
+          },
+        },
+      };
+    } else if (c.body) {
       operation['requestBody'] = {
         required: true,
         content: { 'application/json': { schema: jsonSchema(c.body, 'input') } },
@@ -116,6 +141,7 @@ export function buildOpenApiDocument(
       { name: 'invites' },
       { name: 'api-keys' },
       { name: 'audit' },
+      { name: 'kb' },
     ],
     paths,
     components: {

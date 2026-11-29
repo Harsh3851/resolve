@@ -12,6 +12,7 @@ import {
   verifyEmailRequestSchema,
 } from '../auth/auth.schemas.js';
 import type { Permission } from '../auth/rbac.js';
+import { KB_CONTRACTS } from './knowledge.js';
 import { auditLogQuerySchema, auditLogResponseSchema } from '../audit/audit.schemas.js';
 import { acceptedResponseSchema, listPageQuerySchema } from '../common/primitives.js';
 import {
@@ -59,13 +60,18 @@ export interface ApiContract {
   /** Express-style path from the server root, e.g. `/api/v1/workspaces/:workspaceId`. */
   readonly path: string;
   readonly summary: string;
-  readonly tag: 'auth' | 'workspaces' | 'members' | 'invites' | 'api-keys' | 'audit';
+  readonly tag: 'auth' | 'workspaces' | 'members' | 'invites' | 'api-keys' | 'audit' | 'kb';
   readonly auth: AuthMode;
   /** Workspace permission required (workspace-scoped routes only). */
   readonly permission?: Permission;
   readonly params?: z.ZodType;
   readonly query?: z.ZodType;
   readonly body?: z.ZodType;
+  /**
+   * The request is multipart/form-data with one file part named `field` (at most `maxBytes`);
+   * `body` then describes the text fields.
+   */
+  readonly upload?: { readonly field: string; readonly maxBytes: number };
   /** Success responses: status -> body schema, or null for an empty body. */
   readonly responses: Readonly<Record<number, z.ZodType | null>>;
   /** Error statuses specific to this route, beyond the ones implied by auth/validation. */
@@ -461,6 +467,7 @@ export const CONTRACTS = {
     query: auditLogQuerySchema,
     responses: { 200: auditLogResponseSchema },
   }),
+  ...KB_CONTRACTS,
 } as const satisfies Record<string, ApiContract>;
 
 export type ContractName = keyof typeof CONTRACTS;

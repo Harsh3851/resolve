@@ -7,5 +7,7 @@ export * from './auth/auth.schemas.js';
 export * from './workspaces/workspaces.schemas.js';
 export * from './workspaces/api-keys.schemas.js';
 export * from './audit/audit.schemas.js';
+export * from './kb/kb.schemas.js';
 export * from './api/contracts.js';
+export * from './api/knowledge.js';
 export * from './api/openapi.js';

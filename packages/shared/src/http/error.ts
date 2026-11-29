@@ -57,6 +57,18 @@ export const ERROR_REASONS = [
   'SCOPE_MISSING',
   /** The email could not be delivered; nothing was changed or the change was rolled back. */
   'EMAIL_DELIVERY_FAILED',
+  /** KB: the document changed since the version the edit was based on; reload and retry. */
+  'VERSION_CONFLICT',
+  /** KB: the workspace reached its chunk budget (ADR-0011); ingestion is blocked. */
+  'KB_LIMIT_REACHED',
+  /** KB: the file type is not accepted (markdown, text, HTML, PDF). */
+  'UNSUPPORTED_FILE_TYPE',
+  /** KB: the file content does not match its name or declared type (magic bytes, encoding). */
+  'FILE_CONTENT_MISMATCH',
+  /** KB: the file could not be read (corrupt, encrypted or no extractable text). */
+  'FILE_UNREADABLE',
+  /** KB: the collection still contains documents. */
+  'COLLECTION_NOT_EMPTY',
 ] as const;
 
 export const errorReasonSchema = z.enum(ERROR_REASONS);

@@ -29,6 +29,16 @@ export const AUDIT_ACTIONS = [
   'invite.delivery_failed',
   'api_key.created',
   'api_key.revoked',
+  'kb.collection_created',
+  'kb.collection_updated',
+  'kb.collection_deleted',
+  'kb.document_created',
+  'kb.document_uploaded',
+  'kb.document_updated',
+  'kb.document_published',
+  'kb.document_unpublished',
+  'kb.document_deleted',
+  'kb.reindex_requested',
 ] as const;
 export const auditActionSchema = z.enum(AUDIT_ACTIONS);
 export type AuditAction = z.infer<typeof auditActionSchema>;
