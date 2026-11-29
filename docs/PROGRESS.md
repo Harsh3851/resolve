@@ -52,7 +52,7 @@ Dates DD-MM-YYYY.
 | 1 Design system + app shell        | Review fixes landed, awaiting re-review (29-11-2026)                                                                             | UI/UX + Frontend                  | APPROVED WITH CONDITIONS (0 critical / 2 high / 10 medium / 15 low); all highs and mediums fixed except M8 (Phase 0 owner) | See docs/reviews/phase-1.md Resolution: M8 (Architecture + DevOps), L10/L11 (Phase 9), L13 glyph size (Phase 3); CSP `unsafe-hashes` removal (Architecture + DevOps); visual baselines Linux/Chromium only; Phase 3 replaces UI ticket-state unions with shared schemas. |
 | 2 Auth, tenancy, RBAC              | Backend: review fixes landed, awaiting re-review (29-11-2026); web auth and workspace UX delivered (29-11-2026), awaiting review | Backend (identity) + Frontend     | Backend review: CHANGES REQUIRED (0/1/9/12), resolution in docs/reviews/phase-2.md                                         | M9 TiDB run (DevOps), L10, L9 purge job, M3 lockout notice, codegen check                                                                                                                                                                                                |
 | 3 Tickets, inbound email, realtime | Not started                                                                                                                      | Backend (core) + Frontend         | -                                                                                                                          | -                                                                                                                                                                                                                                                                        |
-| 4 Knowledge base + RAG             | Not started                                                                                                                      | Backend (AI/data)                 | -                                                                                                                          | -                                                                                                                                                                                                                                                                        |
+| 4 Knowledge base + RAG             | Backend in review (29-11-2026); KB web UI not started                                                                            | Backend (AI/data)                 | Pending                                                                                                                    | See "Phase 4 backend" below: Workers AI credentials, URL import (needs SafeHttpClient), KB retry policy on the shared queue, `kb.document.changed` SSE event, KB UI                                                                                                      |
 | 5 AI layer, triage, drafts, tools  | Not started                                                                                                                      | Backend (AI) + Frontend           | -                                                                                                                          | -                                                                                                                                                                                                                                                                        |
 | 6 Outbound webhooks + analytics    | Not started                                                                                                                      | Backend (integrations) + Frontend | -                                                                                                                          | -                                                                                                                                                                                                                                                                        |
 | 7 Chat widget                      | Not started                                                                                                                      | Frontend (widget) + Backend       | -                                                                                                                          | -                                                                                                                                                                                                                                                                        |
@@ -248,3 +248,75 @@ Delivered in `apps/web` (details and interview notes in docs/LEARNING.md, "Phase
 Backend requests (not done here, apps/api is owned by the backend teams):
 
 - An env switch to scale the auth rate limits for E2E (today e2e relies on per-test `X-Forwarded-For` with `TRUST_PROXY=true`).
+
+## Phase 4 backend (29-11-2026)
+
+Delivered (API + `packages/shared`; the KB web UI is a later step):
+
+- Contracts: `packages/shared/src/kb/kb.schemas.ts` and `packages/shared/src/api/knowledge.ts`
+  (20 routes, tag `kb`, spread into `CONTRACTS`; `ApiContract.upload` documents multipart routes
+  in OpenAPI). New error reasons `VERSION_CONFLICT`, `KB_LIMIT_REACHED`, `UNSUPPORTED_FILE_TYPE`,
+  `FILE_CONTENT_MISMATCH`, `FILE_UNREADABLE`, `COLLECTION_NOT_EMPTY`; audit actions `kb.*`.
+- Collections, articles and uploads (md/txt/html/pdf, 2 MiB, extension + declared type + magic
+  bytes + UTF-8 checks, sanitised to markdown text, PDF in a capped worker with an inflate
+  budget), versions (20 kept), publish/unpublish, visibility internal/public, tags,
+  content-hash dedupe, optimistic concurrency (`version`, 409 `VERSION_CONFLICT`), delete
+  cascade (versions + chunks), per-document ingestion status and chunk preview, re-index
+  (document) and backfill/re-embed (`POST /kb/reindex`, `stale` or `all`), status, search and
+  an admin retrieval debugger. Drafts are visible to `kb.write` holders only.
+- Ingestion: outbox transaction (document + version + `kb.ingest` job), heading-aware chunking
+  (350 tokens incl. context, 15 % overlap), hash-based vector reuse, idempotent per
+  (document, version), lease-fenced flip, superseded/deleted runs clean up, retries then
+  `failed` with a readable error (dead letter replayable by re-index), 20 000-chunk workspace
+  budget enforced at create (409) and at ingestion (permanent failure).
+- Embeddings: `WorkersAiEmbeddings` (REST, CLS pooling, batching, pacer, timeout, circuit
+  breaker, 429 Retry-After), `LocalEmbeddings` (transformers.js in a worker thread, pinned
+  revision, SHA-256-verified files, `npm run models:fetch -w @resolve/api`), dimension/model
+  guard on every response and before storage, model id stored per chunk, fallback only between
+  providers of the same model. Production rejects `EMBEDDINGS_PROVIDER=local|auto` and
+  `EMBEDDINGS_FALLBACK=local` at boot; without Cloudflare credentials it starts and fails per
+  document with "not configured" (search degrades to text-only).
+- Retrieval: per-workspace `Float32Array` matrix on a `SharedArrayBuffer`, searched in a
+  worker thread, byte-capped LRU (64 MiB), incremental refresh via `kb_state.generation`;
+  Mongo `$text` in parallel; weighted RRF (text 0.3); cosine floor 0.60; one passage per
+  document; citations. `KbSearchService.retrieveForTicket` (PII-minimised query) for Phase 5.
+- Jobs: `infra/jobs/runner.ts` (lease heartbeat, fencing, interactive reserve, shutdown
+  release; queue bookkeeping in an audited system scope) runs on the queue in
+  `infra/jobs/queue.ts` (co-owned with Phase 3). `compose.ts` gives KB the ticketing queue and
+  runner, so one runner per process claims every job type.
+- `infra/privacy/pii.ts` (quotes/signatures stripped; emails, Luhn cards, mod-97 IBANs, phones,
+  postcodes masked) and `infra/resilience/{backoff,circuit-breaker}.ts` are shared helpers.
+- Eval: `apps/api/evals/retrieval` (24 support articles, 47 answerable + 6 unanswerable queries,
+  `npm run eval:retrieval -w @resolve/api`, baseline in `baseline.json`). Load test:
+  `npm run perf:kb -w @resolve/api` (1 000 documents / 20 000 chunks).
+
+Verification (local; integration on MySQL `resolve_test_kb` + private Mongo memory replica set):
+
+| Check                                                                | Result                                                                                                                                                                                                                                                                    |
+| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| eslint (KB, runner, helpers, evals, tests) / typecheck (shared, api) | clean / OK                                                                                                                                                                                                                                                                |
+| Unit tests (KB)                                                      | 79: chunker (incl. real-tokenizer bound), ingest/sanitise/PDF bomb, embeddings (Workers AI stub: batching, 429, 401/403, 5xx, timeout, bad JSON, 383 dims, breaker), PII, vector index (exact top-k, mask, incremental refresh, LRU, 20 000-chunk memory/latency), fusion |
+| Integration tests (KB)                                               | 186: CRUD/ingestion/search/versions/re-index idempotency/concurrency/delete cascade 17; isolation + uploads 16; failures/fencing/budget/model mismatch/PII/noisy neighbour 11; authorisation matrix 142                                                                   |
+| Retrieval baseline (hybrid)                                          | recall@1 0.926, @3 1.0, @5 1.0, @8 1.0, MRR 0.989 (vector only MRR 0.989, text only 0.894)                                                                                                                                                                                |
+| Vector memory at 20 000 chunks                                       | 29.3 MiB matrix (31.6 MiB accounted)                                                                                                                                                                                                                                      |
+| `perf:kb` (load average 13 on 4 cores)                               | sequential hybrid p50 77 ms / p95 250 ms (vector 80, `$text` 202); RSS peak 245 MiB, 212 MiB steady                                                                                                                                                                       |
+
+Memory re-baseline (ADR-0011/0016): with no model in process the KB adds about 30 MiB per
+cached workspace plus a transient copy of the Mongo buffers during a cold load (about +75 MiB
+RSS for a full 20 000-chunk workspace); the 64 MiB LRU cap keeps the steady state inside the
+480 MiB RSS target. The 50 ms retrieval p95 was met in the unit benchmark when the machine was
+not saturated; the shared laptop ran other teams' suites (load 8-13), so Phase 9 re-measures on
+Render.
+
+Phase 4 open items:
+
+| Item                                                                                                                                                                                                                        | Owner                       | Target         |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- | -------------- |
+| Create `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` (Workers AI: Read + Edit) in Render; verify one live embedding returns 384 dims                                                                                     | DevOps + Harsh              | Before staging |
+| URL import (deferred): needs Phase 3 SafeHttpClient (allowlist, pinned DNS, timeouts, size cap)                                                                                                                             | Backend (AI/data)           | 5              |
+| Register `kb.ingest` retry policy `{ baseMs: 5 000, capMs: 300 000 }` (`KB_INGEST_RETRY`) in the shared queue in `modules/tickets/compose.ts` (today it uses the 30 s / 6 h default)                                        | Backend (core)              | 3              |
+| Add `kb.document.changed` to the SSE catalogue and pass an outbox sink to `composeKb` (`KbEventSink`; today a debug-log sink)                                                                                               | Backend (core) + AI/data    | 3/4            |
+| Runner polls through `runAsSystem`, which the pino auditor logs at info on every poll; mark the jobs schema as a system schema in the tenancy plugin (it has a `workspaceId` path) or log job-runner scope entries at debug | Architecture (guard owners) | 9              |
+| `$text` dominates search latency at 20 000 chunks; consider Atlas Search or a smaller lexical candidate set                                                                                                                 | Backend (AI/data) + Perf    | 9              |
+| Cold cache load copies Mongo buffers then the matrix (transient 2x); stream into a pre-sized matrix                                                                                                                         | Backend (AI/data)           | 9              |
+| KB UI (list, upload, status, preview chunks, debugger)                                                                                                                                                                      | Frontend                    | 4 (web)        |

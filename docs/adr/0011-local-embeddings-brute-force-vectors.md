@@ -1,6 +1,7 @@
 # ADR-0011: Embeddings provider and workspace-prefiltered brute-force vector search
 
-Status: Accepted; amended 28-11-2026 (Phase 0 review M14, L12; Phase 0 re-review N1).
+Status: Accepted; amended 28-11-2026 (Phase 0 review M14, L12; Phase 0 re-review N1) and
+29-11-2026 (Phase 4 implementation notes below).
 
 **Context.** Embeddings must be free and private; Atlas Vector Search is unavailable locally
 and in CI; KBs of small companies are small (hundreds to low thousands of chunks). Production
@@ -30,3 +31,12 @@ at 400 MB (`--max-old-space-size=400`), RSS target < 480 MB, no model in process
 re-baselined from the Phase 4 measurement. Workers AI free daily neurons bound embedding
 throughput; bulk ingestion is a `bulk` job class (ADR-0009). Model change requires re-embedding
 (tracked by `embeddingModel`).
+
+**Phase 4 implementation notes (29-11-2026).** Both providers use CLS pooling (Workers AI's
+`pooling: "cls"`; its default `mean` would not match the local model). The model id stored per
+chunk is `baai/bge-small-en-v1.5:cls`; search loads only chunks with the current id and the
+backfill re-embeds the rest. Queries are embedded without bge's instruction prefix (better on
+the eval). Fusion is weighted RRF (text 0.3) with a 0.60 cosine floor. Production without
+Cloudflare credentials boots, but indexing fails per document with a clear error and search
+degrades to text-only; production with the local provider fails at boot. Measured: 29.3 MiB of
+vectors at 20 000 chunks; see docs/PROGRESS.md (Phase 4) for latency and RSS.

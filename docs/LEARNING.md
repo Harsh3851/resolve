@@ -104,3 +104,215 @@ invitee signs in, `PendingInvite` keeps the token in memory, never in a query st
 5. **Why put email-link tokens in the fragment?** The fragment is never sent to the server or in
    `Referer`, so proxies, CDNs and access logs never see it. The page reads it, strips it from
    the address bar, and posts it once in a request body.
+
+## Phase 4: What & why (knowledge base and retrieval)
+
+### How RAG works here, end to end
+
+1. **An admin adds knowledge.** Articles are written as markdown (`POST /kb/documents`) or
+   uploaded as `.md`, `.txt`, `.html` or `.pdf` (`POST /kb/documents/upload`, multipart, 2 MiB).
+   `modules/kb/upload.ts` streams the multipart body with busboy only after authentication and
+   authorisation, refuses compressed bodies and stops at 2 MiB (413).
+   `modules/kb/ingest/extract.ts` decides the type from the extension, then requires the
+   declared type and the bytes to agree (PDFs start with `%PDF-`, text must be valid UTF-8 with
+   no NUL byte and no zip/gzip/PE signature). PDFs are parsed in a short-lived worker thread with
+   a 128 MB heap cap and a 20 s deadline, after every compressed stream has been inflated against
+   a shared 64 MiB budget, so a decompression bomb is refused before pdf.js sees it.
+2. **Everything becomes safe markdown text** (`ingest/normalise.ts`): NFC, no invisible or
+   control characters, raw HTML removed (scripts, styles and frames with their content),
+   `javascript:`/`data:` link targets replaced by `#`. HTML uploads are converted to text with
+   `#` headings, so chunking stays heading-aware.
+3. **The write is an outbox transaction** (`service.ts` -> `KbRepository.transaction`): the
+   document, its version row and a `kb.ingest` job commit together in one Mongo transaction.
+   A crash can never leave a document that is never indexed, or a job for a rolled-back write.
+4. **The job runs in the workspace's tenant scope** (`infra/jobs/runner.ts`): the runner claims
+   with a lease, heartbeats, and runs the handler inside `runInTenant`, where the Mongoose
+   guard rejects any query not scoped to that workspace.
+5. **Chunk** (`ingest/chunker.ts`): split on headings first (a chunk never spans two sections),
+   then pack paragraphs up to 350 estimated tokens including the context line
+   `Title > Heading > Subheading`, with ~15 % overlap of whole sentences inside a section.
+   Every chunk keeps its heading path and a GitHub-style anchor for citations, and a SHA-256 of
+   what is embedded.
+6. **Embed** (`embeddings/`): production calls Cloudflare Workers AI
+   (`@cf/baai/bge-small-en-v1.5`, CLS pooling) over HTTPS; dev/test runs the same model locally
+   with transformers.js in a worker thread (int8 ONNX, pinned Hugging Face revision, files
+   verified by SHA-256 and cached in `~/.cache/resolve/models`). Every vector passes
+   `guardVectors` (exactly 384 finite numbers, then L2-normalised) and is stored as float32
+   bytes with the model id. Unchanged chunks reuse their stored vector by hash, so editing one
+   paragraph re-embeds one chunk.
+7. **Flip** (`ingest/pipeline.ts`): the new version's chunks are upserted next to the live ones;
+   only after `assertLease()` (fencing) does one conditional update set
+   `index.indexedVersion = version` while the document is still at that version, and bump the
+   workspace's `kb_state.generation` in the same transaction. Then old chunks are deleted. An
+   edit or delete during indexing makes the flip fail and the job cleans up its own chunks.
+8. **Search** (`retrieval/search.ts`): the query is embedded and, in parallel, Mongo `$text`
+   runs over the same workspace's chunks. The vector side scans the workspace matrix
+   (`retrieval/vector-index.ts`): one `Float32Array` on a `SharedArrayBuffer` per workspace,
+   handed zero-copy to a worker thread that computes dot products and keeps the top 50. The two
+   ranked lists are merged with weighted reciprocal rank fusion, passages below cosine 0.60 are
+   dropped, the best passage per document is kept and the top k become citations
+   (`documentId`, `chunkId`, title, plain-text snippet, anchor, heading path, scores).
+9. **Phase 5 entry point**: `KbSearchService.retrieveForTicket(workspaceId, ticket)` strips
+   quoted history and signatures and masks emails, phones, cards, IBANs and postcodes
+   (`infra/privacy/pii.ts`) before anything is embedded; only published documents are
+   searched and the widget audience only sees public ones.
+
+### Key decisions and trade-offs
+
+- **Brute force, not an ANN index.** A support KB is small (budget: 20 000 chunks per
+  workspace = 29.3 MiB of vectors). Exact search gives perfect recall and needs no second store
+  to keep consistent with Mongo. Above the budget, ingestion is blocked with a clear error
+  until the Atlas `$vectorSearch` implementation is switched on.
+- **Incremental cache refresh.** A cheap `generation` read per search says whether anything
+  changed; only documents whose indexed version moved are re-read. Publishing or moving a
+  document only bumps the generation (metadata), no vectors are reloaded.
+- **Weighted RRF (text weight 0.3).** RRF fuses by rank, so cosine and BM25-like scores never
+  need calibrating. With equal weights the weaker text ranks pulled good vector hits down; 0.3
+  keeps the lexical rescue for exact terms (error codes like `E-SYNC-104`, product names).
+- **No bge query instruction.** The optional "Represent this sentence for searching relevant
+  passages:" prefix measured worse on our KB, so queries are embedded as written.
+- **Cosine floor 0.60.** The lowest value that kept every expected source while rejecting 4 of
+  6 unanswerable questions. Phase 5 also checks grounding, so a wrong low-confidence passage is
+  not the last line of defence.
+- **Drafts are invisible to agents and viewers** (list, get, search, chunks). Agents read
+  published knowledge; owners and admins manage it (`kb.write`).
+- **Optimistic concurrency.** Edits carry `version`; the update is conditional on it, so two
+  simultaneous edits give one 200 and one 409 `VERSION_CONFLICT`, never a lost update.
+- **Workers AI not configured is not a boot failure.** Production without Cloudflare
+  credentials starts; documents fail to index with "not configured" and search degrades to
+  text-only (`degraded: true`). Production with the local model is a boot failure (512 MB).
+
+### Measured numbers (29-11-2026, laptop shared with other teams' test runs, load average 8-13 on 4 cores)
+
+| Measurement                                                                                                              | Result                                                                                                                                                                 |
+| ------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Retrieval eval, 24 docs / 120 chunks / 47 answerable + 6 unanswerable queries (`npm run eval:retrieval -w @resolve/api`) | hybrid recall@1 0.926, @3 1.0, @5 1.0, @8 1.0, MRR 0.989; vector only R@3 0.989, MRR 0.989; text only R@1 0.777, MRR 0.894                                             |
+| Ablations                                                                                                                | with query instruction: hybrid MRR 0.968; plain RRF (text weight 1.0): MRR 0.961                                                                                       |
+| Floor sweep                                                                                                              | 0.55: recall 1.0, rejects 1/6; **0.60: recall 1.0, rejects 4/6**; 0.65: 0.979, 5/6                                                                                     |
+| Eval search latency (local model, incl. query embedding)                                                                 | p50 12 ms, p95 26 ms                                                                                                                                                   |
+| Vector matrix at 20 000 chunks                                                                                           | 29.3 MiB (31.6 MiB accounted with ids); worker scan p95 ≈ the same-thread scan (no copy)                                                                               |
+| 1 000-document fixture through the real pipeline (`npm run perf:kb -w @resolve/api`, stand-in embeddings)                | 20 000 chunks; sequential hybrid search p50 77 ms, p95 250 ms (vector p95 80 ms, `$text` p95 202 ms) under load average 13                                             |
+| Process memory in that run (`--max-old-space-size=400`)                                                                  | RSS 136 MiB at start, 226 MiB after the cold cache load (transient copy of the Mongo buffers), 212 MiB after 600 searches, peak 245 MiB: inside the 480 MiB RSS target |
+
+### Interview questions
+
+1. **How do you make sure one tenant can never retrieve another tenant's documents?**
+   Three independent layers: the route resolves the workspace from a verified membership
+   (`resolveTenant`), every KB query goes through `KbRepository` methods that take the workspace
+   from that context, and the global Mongoose guard throws on any query whose filter does not
+   carry `workspaceId === scope`. The vector cache is keyed by workspace and its loader runs in
+   the tenant scope, and `KbSearchService.run` refuses to run in another workspace's scope.
+   `kb-isolation.test.ts` searches B for A's secret phrase in all three modes, with A's
+   collection id as a filter, with B's all-scope API key, and checks B's matrix never holds A's
+   chunk ids.
+2. **Why brute force instead of HNSW, and when would you change it?** Exactness, zero extra
+   infrastructure, and the numbers: 20 000 x 384 float32 is 29 MiB and one scan is tens of
+   milliseconds in a worker. Change when a workspace needs more than the budget or latency
+   misses the target; the `VectorIndex` seam allows Atlas `$vectorSearch` (pre-filtered by
+   `workspaceId`, which the tenancy guard already accepts as a first stage).
+3. **What happens if two people edit the same article at once, or an edit lands while it is
+   being indexed?** The edit is a conditional update on `version`, so one wins and the other
+   gets 409. Indexing is keyed by (document, version): the flip only succeeds while the document
+   is still at that version, so a superseded job deletes its own chunks and the newer job
+   publishes. The lease is re-checked before the flip so a worker that lost its job cannot
+   publish stale results.
+4. **How did you choose the chunk size, fusion weights and the similarity floor?** 350 tokens
+   keeps every chunk well inside bge's 512-token window (checked against the real tokenizer in
+   `kb-chunker.test.ts`) while still holding a full answer; overlap 15 % covers answers that
+   straddle a boundary. Fusion weight and floor came from the labelled eval: plain RRF MRR
+   0.961 vs 0.989 weighted; floor 0.60 is the highest value with recall 1.0.
+5. **What if the embedding provider is down?** Provider calls have timeouts, a client-side rate
+   pacer and a circuit breaker (5 consecutive failures or > 50 % of the last 20; a 429 opens it
+   for `Retry-After`). Ingestion jobs retry with backoff and end `failed` with a readable error
+   (re-index replays them); search falls back to text-only and says `degraded: true`.
+
+## Phase 3 backend: What & why (tickets, email in/out, realtime)
+
+### What was built
+
+Tickets, messages and customers in MongoDB; SLA policies and email channels in MySQL; a
+transactional outbox that turns every change into a numbered realtime event; inbound email from a
+shared Gmail inbox (IMAP) and from paid providers (Postmark, SendGrid, Mailgun webhooks); outbound
+replies through a durable job queue; and a Server-Sent Events stream per workspace.
+
+### Ticket lifecycle
+
+1. A ticket is born from inbound mail (`modules/inbound/pipeline.ts` -> `TicketsService.ingestInbound`)
+   or the API (`POST /workspaces/:id/tickets`, `modules/tickets/service.ts#create`). It gets a
+   per-workspace number from the `counters` document `<ws>:tickets`, status `open`, priority
+   `normal` (inbound) and SLA deadlines from the priority's policy (`modules/tickets/sla-timers.ts`).
+2. Agents reply (`#reply`: message `out`, delivery `queued`, status `pending`, first response
+   recorded), add internal notes, assign (assignee must be agent+), change status/priority/tags,
+   merge duplicates (messages move, sources close with `mergedIntoId`) or act in bulk.
+3. A customer reply threads back (In-Reply-To/References, else the Reply-To token) and reopens a
+   `pending` or `resolved` ticket; a `closed` ticket gets a new one.
+4. `sla.check` jobs fire at each deadline and record a breach only if the deadline still applies.
+
+Every mutation runs in `runOutboxTransaction` (`infra/mongo/outbox.ts`): domain writes, then the
+events (one contiguous `seq` block from `<ws>:events`), then jobs (`mail.send`, `sla.check`,
+`audit.record`), then commit. Nothing is emitted for a rolled-back change, nothing is lost for a
+committed one.
+
+### Email in
+
+- IMAP (`modules/inbound/imap-poller.ts`, `infra/mail/imap-client.ts`): a recurring `imap.poll` job
+  opens the inbox read-only, lists UIDs after the checkpoint (UIDVALIDITY + last UID), fetches each
+  source, parses it with postal-mime (`modules/inbound/email.ts`), finds the plus-address
+  (`inbox+<addressKey>[.<replyToken>]@gmail.com`, `modules/inbound/filters.ts`), enters that
+  channel's tenant scope (`channels/system-repository.ts` -> `resolveThenEnterTenant`) and hands
+  it to the pipeline. The checkpoint advances per message, so a dropped connection resumes exactly.
+- Webhooks (`modules/inbound/webhooks/router.ts`): the route key in the URL is hashed and looked up
+  before the body is read; basic auth (Postmark, optional SendGrid) is checked in constant time;
+  only then is the body read (10 MB cap) and parsed (`parsers.ts`); Mailgun additionally needs a
+  valid HMAC, a timestamp within 5 minutes and an unseen token.
+- The pipeline drops bounces, auto-replies and loops (still writing a receipt), sanitises HTML with
+  an allowlist, and persists receipt + customer + message + ticket + events in one transaction.
+  The unique receipt (workspace, Message-ID) makes redelivery a no-op.
+
+### Email out
+
+`mail.send` (`modules/tickets/jobs.ts`) builds the message with `Message-ID`, `In-Reply-To`,
+`References` and a plus-addressed `Reply-To`, and sends it through the mailer (Gmail SMTP, optional
+Brevo fallback, behind the Phase 2 send budget). Failures retry with exponential backoff and equal
+jitter; after the last attempt the reply is marked `failed` (dead letter) and can be re-queued.
+
+### Realtime
+
+`GET /workspaces/:id/events` (`modules/realtime/router.ts`) registers the client with the hub
+(`hub.ts`) in "replaying" mode, reads the head seq, replays `seq > Last-Event-ID` from `events`,
+sends `ready`, then flushes the live events buffered meanwhile (deduplicated by seq). Live events
+come from ONE change stream per instance (`infra/mongo/event-stream.ts`). Each event is filtered by
+the subscriber's current role (`SSE_EVENT_PERMISSIONS`). Membership or session revocation arrives
+through the Phase 2 system-event bus and closes streams on every instance.
+
+### Decisions and trade-offs
+
+- Outbox with in-transaction seq: commit order equals seq order, so replay never skips a late
+  commit. Cost: writes in one workspace serialise; mitigated by queueing them per process.
+- SSE over WebSockets: plain HTTP through the Cloudflare Pages proxy, header auth, built-in resume.
+- Audit via a relay job instead of the same transaction: MySQL and Mongo cannot share one; the
+  outbox makes the audit row certain and idempotent, at the price of a few seconds' delay.
+- At-least-once mail: a crash between SMTP hand-off and the status update resends with the same
+  Message-ID (mailboxes collapse duplicates) rather than risking a lost reply.
+- Attachments are metadata only until an object store is chosen (Render's disk is ephemeral).
+
+### Interview Q&As
+
+1. **How do you guarantee a reconnecting client misses nothing?** Events get a per-workspace seq
+   allocated inside the same transaction as the change (`infra/mongo/outbox.ts`), so commit order is
+   seq order. The client resends `Last-Event-ID`; the server replays `seq > id` from `events`, and
+   live events that arrived during replay are buffered and deduplicated by seq (`realtime/hub.ts`).
+2. **What happens if the same email arrives twice?** The transaction inserts a receipt keyed by
+   (workspace, Message-ID) first; a duplicate key aborts it and the API answers `duplicate`
+   (`TicketsService.ingestInbound`). Messages also have a unique Message-ID index.
+3. **How do you authenticate a webhook without parsing an untrusted body?** The secret is in the
+   URL (`/inbound/email/:provider/:routeKey`); its SHA-256 finds the channel before the body is
+   read, plus constant-time basic auth. Only Mailgun needs the body (HMAC over timestamp + token),
+   with a 5-minute window and a token replay cache.
+4. **Why a Mongo job queue and how is it safe across instances?** No Redis on the free plan. Jobs are
+   claimed with `findOneAndUpdate` setting a lease; completion is fenced on (worker, lease token);
+   failures back off with equal jitter and end in `dead`; a recurring poll uses one idempotency key
+   per time slot so exactly one instance polls (`infra/jobs/queue.ts`, `tickets/compose.ts`).
+5. **How do SLA timers work without a cron?** Each deadline is a job with `runAt` = deadline and a
+   key including the deadline; when it fires it checks the ticket still has that deadline unmet, so
+   a priority change or a reply simply makes old jobs no-ops (`tickets/sla-timers.ts`).
