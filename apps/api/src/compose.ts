@@ -12,7 +12,14 @@ import {
 } from './http/middleware/auth-limits.js';
 import { createAuthGuards, requireAllowedOrigin } from './http/middleware/auth.js';
 import { BackgroundTasks } from './infra/background.js';
+import {
+  DEFAULT_MAIL_LIMITS,
+  GuardedMailer,
+  type MailLimits,
+} from './infra/mail/guarded-mailer.js';
 import { createMailer, type Mailer } from './infra/mail/mailer.js';
+import { createMongoQuotaStore } from './infra/mongo/quota-store.js';
+import type { QuotaStore } from './infra/quota/quota-store.js';
 import { createSystemEventBus, type SystemEventBus } from './infra/mongo/system-events.js';
 import type { MysqlDb } from './infra/mysql/db.js';
 import { PasswordHasher } from './infra/security/passwords.js';
@@ -24,13 +31,20 @@ import { AccessTokens } from './modules/auth/access-tokens.js';
 import { CredentialsService } from './modules/auth/credentials.js';
 import { IdentityCache } from './modules/auth/identity-cache.js';
 import { registerAuthRoutes } from './modules/auth/router.js';
+import { KnownNetworks } from './modules/auth/known-networks.js';
 import { AuthService } from './modules/auth/service.js';
-import { InvitesService } from './modules/workspaces/invites.service.js';
+import {
+  DEFAULT_INVITE_LIMITS,
+  InvitesService,
+  type InviteLimits,
+} from './modules/workspaces/invites.service.js';
 import { registerWorkspaceRoutes } from './modules/workspaces/router.js';
 import { WorkspacesService } from './modules/workspaces/service.js';
 
 export interface ComposeOptions {
-  config: Pick<Config, 'env' | 'corsOrigins' | 'appBaseUrl' | 'auth' | 'mail'>;
+  config: Pick<Config, 'env' | 'corsOrigins' | 'appBaseUrl' | 'auth' | 'mail'> & {
+    mailLimits?: Config['mailLimits'];
+  };
   logger: Logger;
   version: string;
   mysql: MysqlDb;
@@ -39,6 +53,11 @@ export interface ComposeOptions {
   mailer?: Mailer;
   passwords?: PasswordHasher;
   authLimits?: Partial<AuthLimits>;
+  /** Overrides for the abuse controls (tests); production uses the defaults + config. */
+  mailLimits?: Partial<MailLimits>;
+  inviteLimits?: Partial<InviteLimits>;
+  /** Durable shared counters; defaults to the Mongo-backed store on `mongo`. */
+  quotas?: QuotaStore;
   cacheTtlMs?: number;
 }
 
@@ -66,7 +85,15 @@ export interface ComposedApi {
 /** Composition root: builds services, guards and routers from infrastructure handles. */
 export function composeApi(opts: ComposeOptions): ComposedApi {
   const { config, logger, mysql: db } = opts;
-  const mailer = opts.mailer ?? createMailer(config.mail, logger);
+  const quotas = opts.quotas ?? createMongoQuotaStore(opts.mongo);
+  // Every transport sits behind the per-recipient caps and the daily budget (review H1).
+  const mailer = new GuardedMailer(
+    opts.mailer ?? createMailer(config.mail, logger),
+    quotas,
+    { ...DEFAULT_MAIL_LIMITS, ...config.mailLimits, ...opts.mailLimits },
+    logger,
+  );
+  const knownNetworks = new KnownNetworks(quotas);
   const passwords = opts.passwords ?? new PasswordHasher();
   const background = new BackgroundTasks(logger);
   const cache = new IdentityCache(opts.cacheTtlMs);
@@ -98,10 +125,35 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     provisionWorkspace: (trx, ownerId, name, meta) =>
       workspaces.provision(trx, ownerId, name, meta),
     listWorkspaces: (userId) => workspaces.summariesForUser(userId),
+    revokeUserApiKeys: (trx, userId, meta) => apiKeys.revokeAllKeysOfUser(trx, userId, meta),
+    publishApiKeysRevoked: (keys) => apiKeys.publishRevoked(keys),
+    knownNetworks,
   });
-  const invites = new InvitesService(db, auth, audit, events, mailer, config.appBaseUrl, logger);
+  const invites = new InvitesService(
+    db,
+    auth,
+    audit,
+    events,
+    mailer,
+    config.appBaseUrl,
+    logger,
+    quotas,
+    { ...DEFAULT_INVITE_LIMITS, ...opts.inviteLimits },
+  );
 
-  const limiters = createAuthLimiters({ ...DEFAULT_AUTH_LIMITS, ...opts.authLimits });
+  const limiters = createAuthLimiters(
+    { ...DEFAULT_AUTH_LIMITS, ...opts.authLimits },
+    {
+      isKnownNetwork: async (email, ip) => {
+        try {
+          return await knownNetworks.isKnown(email, ip);
+        } catch (err) {
+          logger.warn({ err }, 'known-network lookup failed; applying the account limit');
+          return false;
+        }
+      },
+    },
+  );
   const guards = createAuthGuards({ tokens, auth, apiKeys, workspaces });
   const router = Router();
   const bound = new Set<string>();

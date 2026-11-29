@@ -143,6 +143,10 @@ const envSchema = z
     SMTP_USER: z.string().optional(),
     /** Gmail: an app password (2FA account), never the account password. */
     SMTP_PASSWORD: z.string().optional(),
+    /** Platform-wide daily send budget, kept below the provider quota (Gmail: ~500/day). */
+    MAIL_DAILY_BUDGET: positiveInt.default(400),
+    /** Part of the daily budget reserved for verification and password-reset mail. */
+    MAIL_PRIORITY_RESERVE: nonNegativeInt.default(100),
   })
   .superRefine((env, ctx) => {
     if (env.MAIL_TRANSPORT === 'smtp' && Boolean(env.SMTP_USER) !== Boolean(env.SMTP_PASSWORD)) {
@@ -150,6 +154,13 @@ const envSchema = z
         code: 'custom',
         path: ['SMTP_PASSWORD'],
         message: 'SMTP_USER and SMTP_PASSWORD must be set together',
+      });
+    }
+    if (env.MAIL_PRIORITY_RESERVE >= env.MAIL_DAILY_BUDGET) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['MAIL_PRIORITY_RESERVE'],
+        message: 'must be smaller than MAIL_DAILY_BUDGET',
       });
     }
     if (env.NODE_ENV !== 'production') return;
@@ -177,6 +188,19 @@ const envSchema = z
     }
     if (env.MAIL_TRANSPORT === 'outbox') {
       issue('MAIL_TRANSPORT', 'the outbox (dev) transport is not allowed in production; use smtp');
+    } else {
+      // Fail at boot, not on the first invite (review L11).
+      if (!env.SMTP_USER) issue('SMTP_USER', 'required in production (with SMTP_PASSWORD)');
+      if (/@localhost\b|@[^@>]*\.local\b/i.test(env.MAIL_FROM) || !env.MAIL_FROM.includes('@')) {
+        issue('MAIL_FROM', 'must be a real sender address in production');
+      }
+      const tlsPort = env.SMTP_SECURE ? 465 : 587;
+      if (env.SMTP_PORT !== tlsPort) {
+        issue(
+          'SMTP_PORT',
+          `SMTP_SECURE=${String(env.SMTP_SECURE)} expects port ${String(tlsPort)}`,
+        );
+      }
     }
     if (env.MYSQL_PASSWORD.length === 0) issue('MYSQL_PASSWORD', 'required in production');
     if (!env.PROXY_SHARED_SECRET) {
@@ -247,6 +271,7 @@ export interface Config {
     /** True when the secrets above were generated (sessions do not survive a restart). */
     ephemeralSecrets: boolean;
   };
+  mailLimits: { dailyBudget: number; priorityReserve: number };
   mail:
     | { transport: 'outbox'; from: string; outboxPath: string }
     | {
@@ -312,6 +337,7 @@ export function loadConfig(source: NodeJS.ProcessEnv): Config {
       csrfSecret: e.CSRF_SECRET ?? randomBytes(32).toString('base64url'),
       ephemeralSecrets: !e.ACCESS_TOKEN_SECRET || !e.CSRF_SECRET,
     },
+    mailLimits: { dailyBudget: e.MAIL_DAILY_BUDGET, priorityReserve: e.MAIL_PRIORITY_RESERVE },
     mail:
       e.MAIL_TRANSPORT === 'outbox'
         ? { transport: 'outbox', from: e.MAIL_FROM, outboxPath: e.MAIL_OUTBOX_PATH }

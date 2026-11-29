@@ -4,8 +4,8 @@ import { tenantContext } from '../../http/middleware/auth.js';
 import type { ApiKeysService } from './service.js';
 
 export function registerApiKeyRoutes(bind: Bind, apiKeys: ApiKeysService): void {
-  bind(CONTRACTS.listApiKeys, [], async (_input, _req, res) => {
-    res.json(await apiKeys.list(tenantContext(res)));
+  bind(CONTRACTS.listApiKeys, [], async ({ query }, _req, res) => {
+    res.json(await apiKeys.list(tenantContext(res), query));
   });
 
   bind(CONTRACTS.createApiKey, [], async ({ body }, _req, res) => {

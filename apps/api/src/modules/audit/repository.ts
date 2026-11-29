@@ -27,33 +27,20 @@ export const auditRepository = {
   },
 
   /**
-   * Workspace entries older than `before`, newest first (ULID order = time order). Tenant
-   * scope required. The tenant guard currently rejects Kysely's `ORDER BY ... DESC` node, so
-   * the page is read as the LAST `limit` rows in ascending order (count, then offset) on the
-   * (workspace_id, id) index and reversed; one `ORDER BY id DESC LIMIT n` query replaces this
-   * once the guard accepts the direction keyword (tracked in PROGRESS).
+   * Workspace entries older than `before`, newest first (ULID order = time order): one keyset
+   * query on the (workspace_id, id) index. Tenant scope required.
    */
   async list(
     db: Kysely<Database>,
     workspaceId: string,
     opts: { before?: string; limit: number; action?: string },
   ): Promise<Row[]> {
-    const scoped = () => {
-      let q = db.selectFrom('audit_logs').where('audit_logs.workspace_id', '=', workspaceId);
-      if (opts.before) q = q.where('audit_logs.id', '<', opts.before);
-      if (opts.action) q = q.where('audit_logs.action', '=', opts.action);
-      return q;
-    };
-    const counted = await scoped()
-      .select((eb) => eb.fn.countAll<string>().as('n'))
-      .executeTakeFirst();
-    const total = Number(counted?.n ?? 0);
-    const rows = await scoped()
+    let q = db
+      .selectFrom('audit_logs')
       .selectAll()
-      .orderBy('audit_logs.id')
-      .limit(opts.limit)
-      .offset(Math.max(0, total - opts.limit))
-      .execute();
-    return rows.reverse();
+      .where('audit_logs.workspace_id', '=', workspaceId);
+    if (opts.before) q = q.where('audit_logs.id', '<', opts.before);
+    if (opts.action) q = q.where('audit_logs.action', '=', opts.action);
+    return q.orderBy('audit_logs.id', 'desc').limit(opts.limit).execute();
   },
 };

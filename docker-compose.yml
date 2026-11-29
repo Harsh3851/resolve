@@ -26,13 +26,14 @@ x-api-env: &api-env
   ACCESS_TOKEN_SECRET: ${ACCESS_TOKEN_SECRET:?set ACCESS_TOKEN_SECRET (>= 32 chars) in .env}
   CSRF_SECRET: ${CSRF_SECRET:?set CSRF_SECRET (>= 32 chars, not the access secret) in .env}
   APP_BASE_URL: ${APP_BASE_URL:-http://localhost:8080}
-  # Production config refuses the dev outbox transport. Without SMTP credentials in .env, sending
-  # fails loudly (invite 503, logged errors) instead of pretending to deliver.
+  # Production config refuses the dev outbox transport and requires SMTP credentials at boot.
+  # Without real ones in .env the placeholders below make every send fail loudly (invite 503,
+  # logged errors) instead of pretending to deliver; .invalid can never resolve (RFC 2606).
   MAIL_TRANSPORT: smtp
-  MAIL_FROM: ${MAIL_FROM:-Resolve <no-reply@localhost>}
+  MAIL_FROM: ${MAIL_FROM:-Resolve <no-reply@resolve.invalid>}
   SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
-  SMTP_USER: ${SMTP_USER:-}
-  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  SMTP_USER: ${SMTP_USER:-unset@resolve.invalid}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-unset}
 
 services:
   mysql:

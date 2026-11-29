@@ -65,8 +65,8 @@ export function registerWorkspaceRoutes(
     res.status(204).end();
   });
 
-  bind(CONTRACTS.listInvites, [], async (_input, _req, res) => {
-    res.json(await invites.list(tenantContext(res)));
+  bind(CONTRACTS.listInvites, [], async ({ query }, _req, res) => {
+    res.json(await invites.list(tenantContext(res), query));
   });
 
   bind(CONTRACTS.createInvite, [], async ({ body }, _req, res) => {

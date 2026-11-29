@@ -29,6 +29,21 @@ export function readCookies(req: Request): Record<string, string | undefined> {
   return out;
 }
 
+/**
+ * True when the Cookie header carries `name` more than once. A sibling subdomain can plant a
+ * second `__Secure-` cookie with a narrower path; treating duplicates as an attack (clear and
+ * 400) avoids a refresh/login loop on the planted value (review L3).
+ */
+export function hasDuplicateCookie(req: Request, name: string): boolean {
+  const header = req.headers.cookie;
+  if (!header) return false;
+  let count = 0;
+  for (const pair of header.split(';')) {
+    if (pair.slice(0, pair.indexOf('=')).trim() === name) count++;
+  }
+  return count > 1;
+}
+
 export function setSessionCookies(
   res: Response,
   refreshToken: string,

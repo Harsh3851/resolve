@@ -76,10 +76,18 @@ export interface AuthLimiters {
 /**
  * Builds the limiter instances (each with its own in-process store, ADR-0012). The
  * per-account login limiter counts failures for every email, registered or not, so a locked
- * response never reveals whether an account exists.
+ * response never reveals whether an account exists; it is skipped for networks the account has
+ * signed in from before, so failures sprayed from elsewhere cannot lock the owner out (M3).
  */
-export function createAuthLimiters(limits: AuthLimits = DEFAULT_AUTH_LIMITS): AuthLimiters {
+export function createAuthLimiters(
+  limits: AuthLimits = DEFAULT_AUTH_LIMITS,
+  opts: {
+    /** True when the account has signed in from this client's network before (review M3). */
+    isKnownNetwork?: (email: string, ip: string | undefined) => Promise<boolean>;
+  } = {},
+): AuthLimiters {
   const ipEmail = (req: Request) => `${clientIpKey(req)}|${bodyEmail(req)}`;
+  const known = opts.isKnownNetwork;
   return {
     login: [
       createRateLimiter({ name: 'login-ip', ...limits.loginPerIp }),
@@ -94,6 +102,8 @@ export function createAuthLimiters(limits: AuthLimits = DEFAULT_AUTH_LIMITS): Au
         ...limits.loginPerAccount,
         key: bodyEmail,
         skipSuccessfulRequests: true,
+        // The account bucket never locks the owner out of a network they used before.
+        ...(known ? { skip: (req: Request) => known(bodyEmail(req), req.ip) } : {}),
       }),
     ],
     signup: [createRateLimiter({ name: 'signup-ip', ...limits.signupPerIp })],

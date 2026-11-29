@@ -16,7 +16,11 @@ export const apiKeySchema = z.object({
 });
 export type ApiKey = z.infer<typeof apiKeySchema>;
 
-export const apiKeyListResponseSchema = z.object({ apiKeys: z.array(apiKeySchema) });
+export const apiKeyListResponseSchema = z.object({
+  apiKeys: z.array(apiKeySchema),
+  /** Pass as `before` for the next page; null on the last page. */
+  nextBefore: ulidSchema.nullable().optional(),
+});
 export type ApiKeyListResponse = z.infer<typeof apiKeyListResponseSchema>;
 
 export const createApiKeyRequestSchema = z.object({

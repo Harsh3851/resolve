@@ -2,6 +2,21 @@ import type { MailMessage } from './mailer.js';
 
 const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
+const MAX_NAME_IN_MAIL = 60;
+
+/**
+ * Makes user-supplied names (workspace, inviter) inert in mail: length-capped, and anything
+ * mail clients might auto-link is defanged (`://` -> `[:]//`, `www.` -> `www[.]`, the dots of
+ * domain-like tokens -> `[.]`, `@` -> `[at]`). Names never appear in subjects (review H1).
+ */
+export function inertName(raw: string): string {
+  const capped = raw.length > MAX_NAME_IN_MAIL ? `${raw.slice(0, MAX_NAME_IN_MAIL - 1)}…` : raw;
+  return capped
+    .replace(/:\/\//g, '[:]//')
+    .replace(/[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu, (token) => token.replace(/\./g, '[.]'))
+    .replace(/@/g, '[at]');
+}
+
 function render(
   tag: MailMessage['tag'],
   to: string,
@@ -33,7 +48,10 @@ export const mailTemplates = {
       'verify_email',
       to,
       'Confirm your email for Resolve',
-      ['Confirm your email address to finish setting up Resolve. The link expires in 24 hours.'],
+      [
+        'Confirm your email address to finish setting up Resolve. The link expires in 24 hours.',
+        'If you did not create a Resolve account, do not click the link. Someone may have used your address; you can take the account over safely with "Forgot password" on the sign-in page.',
+      ],
       { label: 'Confirm email', url },
     ),
   accountExists: (to: string, loginUrl: string, resetUrl: string) =>
@@ -62,10 +80,11 @@ export const mailTemplates = {
     render(
       'invite',
       to,
-      `${inviterName} invited you to ${workspaceName} on Resolve`,
+      // Constant subject: no user-supplied text ever reaches it.
+      'You have been invited to a workspace on Resolve',
       [
-        `${inviterName} invited you to join the workspace "${workspaceName}" on Resolve as ${role}.`,
-        'The invitation expires in 7 days and can be used once.',
+        `A Resolve user ("${inertName(inviterName)}") invited you to join the workspace "${inertName(workspaceName)}" as ${role}.`,
+        'The invitation expires in 7 days and can be used once. If you were not expecting it, ignore this email.',
       ],
       { label: 'Accept invitation', url },
     ),

@@ -1,6 +1,7 @@
 import {
   canChangeRole,
   canRemoveMember,
+  hasPermission,
   type CreateWorkspaceRequest,
   type DeleteWorkspaceRequest,
   type Member,
@@ -66,6 +67,9 @@ export function slugify(name: string): string {
   return base.length >= 3 ? base : `workspace${base ? `-${base}` : ''}`;
 }
 
+/** Workspaces one user may own (review L4). */
+export const MAX_OWNED_WORKSPACES = 10;
+
 const slugTaken = () =>
   AppError.withReason(409, 'CONFLICT', 'SLUG_TAKEN', 'That workspace URL is already taken');
 const roleNotAllowed = (message = 'You cannot change that member’s role') =>
@@ -102,8 +106,9 @@ export class WorkspacesService {
     const key = IdentityCache.membershipKey(workspaceId, userId);
     const cached = this.cache.memberships.get(key);
     if (cached) return cached.role;
+    const epoch = this.cache.epoch;
     const row = await repo.findActiveMembership(this.db, workspaceId, userId);
-    if (row) this.cache.memberships.set(key, { role: row.role });
+    if (row && this.cache.epoch === epoch) this.cache.memberships.set(key, { role: row.role });
     return row?.role;
   }
 
@@ -178,6 +183,23 @@ export class WorkspacesService {
   }
 
   async create(ctx: UserContext, input: CreateWorkspaceRequest): Promise<WorkspaceWithRole> {
+    // Beyond the sign-up workspace: verified email required, and a cap per owner (review L4).
+    const owned = (await this.listForUser(ctx.userId)).filter((w) => w.role === 'owner').length;
+    if (owned >= 1 && !ctx.emailVerified) {
+      throw AppError.withReason(
+        403,
+        'FORBIDDEN',
+        'EMAIL_NOT_VERIFIED',
+        'Verify your email address before creating more workspaces',
+      );
+    }
+    if (owned >= MAX_OWNED_WORKSPACES) {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        `You can own at most ${String(MAX_OWNED_WORKSPACES)} workspaces`,
+      );
+    }
     const id = await withTransaction(this.db, (trx) =>
       this.provision(trx, ctx.userId, input.name, ctx.meta, input.slug),
     );
@@ -242,7 +264,7 @@ export class WorkspacesService {
         'Type the workspace URL exactly to confirm',
       );
     }
-    if (!(await this.credentials.verifyPassword(userId, input.password))) throw wrongPassword();
+    await this.reauthenticate(ctx, userId, input.password, 'workspace_delete');
     const now = new Date();
     await withTransaction(this.db, async (trx) => {
       const rows = await repo.lockMemberships(trx, ctx.workspaceId);
@@ -263,6 +285,25 @@ export class WorkspacesService {
       );
     });
     await this.events.publish({ type: 'workspace.deleted', workspaceId: ctx.workspaceId });
+  }
+
+  /** Password re-authentication for destructive actions; failures are audited (review L6). */
+  private async reauthenticate(
+    ctx: TenantContext,
+    userId: string,
+    password: string,
+    during: 'workspace_delete' | 'ownership_transfer',
+  ): Promise<void> {
+    if (await this.credentials.verifyPassword(userId, password)) return;
+    await this.audit.record({
+      action: 'auth.login_failed',
+      workspaceId: ctx.workspaceId,
+      actor: { type: 'user', id: userId },
+      target: { type: 'workspace', id: ctx.workspaceId },
+      meta: { during },
+      request: ctx.meta,
+    });
+    throw wrongPassword();
   }
 
   // ---------------------------------------------------------------- members
@@ -293,6 +334,7 @@ export class WorkspacesService {
   async changeRole(ctx: TenantContext, targetUserId: string, newRole: Role): Promise<Member> {
     const { userId } = requireUser(ctx);
     if (targetUserId === userId) throw roleNotAllowed('You cannot change your own role');
+    let revokedKeys: string[] = [];
     const changed = await withTransaction(this.db, async (trx) => {
       const rows = await repo.lockMemberships(trx, ctx.workspaceId);
       const actor = rows.find((r) => r.user_id === userId);
@@ -303,6 +345,17 @@ export class WorkspacesService {
       if (target.role === newRole) return false;
       if (target.role === 'owner' && ownerCount(rows) <= 1) throw lastOwner();
       await repo.updateRole(trx, ctx.workspaceId, targetUserId, newRole, new Date());
+      // Keys outlive sessions: a member who can no longer manage keys loses the ones they
+      // minted here (ADR-0017, review M2).
+      if (!hasPermission(newRole, 'apiKeys.manage')) {
+        revokedKeys = await this.apiKeys.revokeKeysOfMember(
+          trx,
+          ctx.workspaceId,
+          targetUserId,
+          'member_demoted',
+          ctx.meta,
+        );
+      }
       await this.audit.record(
         {
           action: 'member.role_changed',
@@ -317,6 +370,7 @@ export class WorkspacesService {
       return true;
     });
     if (changed) await this.publishMembership(ctx.workspaceId, [targetUserId]);
+    await this.publishKeys(ctx.workspaceId, revokedKeys);
     return this.member(ctx, targetUserId);
   }
 
@@ -325,6 +379,7 @@ export class WorkspacesService {
     if (targetUserId === userId) {
       throw new AppError(400, 'BAD_REQUEST', 'Use "leave workspace" to remove yourself');
     }
+    let revokedKeys: string[] = [];
     await withTransaction(this.db, async (trx) => {
       const rows = await repo.lockMemberships(trx, ctx.workspaceId);
       const actor = rows.find((r) => r.user_id === userId);
@@ -336,6 +391,13 @@ export class WorkspacesService {
       }
       if (target.role === 'owner' && ownerCount(rows) <= 1) throw lastOwner();
       await repo.deleteMembership(trx, ctx.workspaceId, targetUserId);
+      revokedKeys = await this.apiKeys.revokeKeysOfMember(
+        trx,
+        ctx.workspaceId,
+        targetUserId,
+        'member_removed',
+        ctx.meta,
+      );
       await this.audit.record(
         {
           action: 'member.removed',
@@ -349,16 +411,25 @@ export class WorkspacesService {
       );
     });
     await this.publishMembership(ctx.workspaceId, [targetUserId]);
+    await this.publishKeys(ctx.workspaceId, revokedKeys);
   }
 
   async leave(ctx: TenantContext): Promise<void> {
     const { userId } = requireUser(ctx);
+    let revokedKeys: string[] = [];
     await withTransaction(this.db, async (trx) => {
       const rows = await repo.lockMemberships(trx, ctx.workspaceId);
       const actor = rows.find((r) => r.user_id === userId);
       if (!actor) throw AppError.notFound();
       if (actor.role === 'owner' && ownerCount(rows) <= 1) throw lastOwner();
       await repo.deleteMembership(trx, ctx.workspaceId, userId);
+      revokedKeys = await this.apiKeys.revokeKeysOfMember(
+        trx,
+        ctx.workspaceId,
+        userId,
+        'member_left',
+        ctx.meta,
+      );
       await this.audit.record(
         {
           action: 'member.left',
@@ -372,6 +443,11 @@ export class WorkspacesService {
       );
     });
     await this.publishMembership(ctx.workspaceId, [userId]);
+    await this.publishKeys(ctx.workspaceId, revokedKeys);
+  }
+
+  private publishKeys(workspaceId: string, keyIds: readonly string[]): Promise<void> {
+    return this.apiKeys.publishRevoked(keyIds.map((keyId) => ({ workspaceId, keyId })));
   }
 
   /** Owner hands ownership to another member and becomes Admin (password required). */
@@ -380,7 +456,7 @@ export class WorkspacesService {
     if (input.userId === userId) {
       throw new AppError(400, 'BAD_REQUEST', 'Choose another member to transfer ownership to');
     }
-    if (!(await this.credentials.verifyPassword(userId, input.password))) throw wrongPassword();
+    await this.reauthenticate(ctx, userId, input.password, 'ownership_transfer');
     await withTransaction(this.db, async (trx) => {
       const rows = await repo.lockMemberships(trx, ctx.workspaceId);
       const actor = rows.find((r) => r.user_id === userId);

@@ -4,6 +4,7 @@ import {
   type ApiKeyListResponse,
   type CreateApiKeyRequest,
   type CreateApiKeyResponse,
+  type ListPageQuery,
 } from '@resolve/shared';
 import type { Kysely } from 'kysely';
 import type { Logger } from 'pino';
@@ -16,7 +17,7 @@ import { randomToken, safeEqualBytes, sha256 } from '../../infra/security/tokens
 import { runInTenant, toWorkspaceId } from '../../infra/tenancy/context.js';
 import { actorOf, type AuditService } from '../audit/service.js';
 import type { IdentityCache, CachedApiKey } from '../auth/identity-cache.js';
-import { actorUserId, type TenantContext } from '../context.js';
+import { actorUserId, type RequestMeta, type TenantContext } from '../context.js';
 import { apiKeysRepository, type ApiKeyRow } from './repository.js';
 import { apiKeysSystemRepository } from './system-repository.js';
 
@@ -58,12 +59,28 @@ export class ApiKeysService {
     private readonly logger: Logger,
   ) {}
 
-  async list(ctx: TenantContext): Promise<ApiKeyListResponse> {
-    const rows = await apiKeysRepository.list(this.db, ctx.workspaceId);
-    return { apiKeys: rows.map(toApiKey) };
+  async list(ctx: TenantContext, page: ListPageQuery): Promise<ApiKeyListResponse> {
+    const rows = await apiKeysRepository.list(this.db, ctx.workspaceId, {
+      limit: page.limit + 1,
+      ...(page.before ? { before: page.before } : {}),
+    });
+    const items = rows.slice(0, page.limit);
+    return {
+      apiKeys: items.map(toApiKey),
+      nextBefore: rows.length > page.limit ? (items.at(-1)?.id ?? null) : null,
+    };
   }
 
   async create(ctx: TenantContext, input: CreateApiKeyRequest): Promise<CreateApiKeyResponse> {
+    // A key outlives sessions; an unverified (possibly pre-hijacked) account may not mint one (M1).
+    if (ctx.principal.kind !== 'user' || !ctx.principal.emailVerified) {
+      throw AppError.withReason(
+        403,
+        'FORBIDDEN',
+        'EMAIL_NOT_VERIFIED',
+        'Verify your email address before creating API keys',
+      );
+    }
     const secret = `${SERVER_KEY_PREFIX}${randomToken()}`;
     const now = new Date();
     const id = ulid();
@@ -133,6 +150,7 @@ export class ApiKeysService {
       this.touch(cached);
       return cached;
     }
+    const epoch = this.cache.epoch;
     const row = await apiKeysSystemRepository.findByHash(this.db, hash);
     if (!row || row.revoked_at || row.kind !== 'server' || !safeEqualBytes(row.key_hash, hash)) {
       return undefined;
@@ -142,7 +160,7 @@ export class ApiKeysService {
       workspaceId: row.workspace_id,
       scopes: row.scopes.filter((s) => scopeSet.has(s)),
     };
-    this.cache.apiKeys.set(cacheKey, key);
+    if (this.cache.epoch === epoch) this.cache.apiKeys.set(cacheKey, key);
     this.touch(key);
     return key;
   }
@@ -157,6 +175,68 @@ export class ApiKeysService {
     ).catch((err: unknown) => {
       this.logger.warn({ err, keyId: key.keyId }, 'api key last_used_at update failed');
     });
+  }
+
+  /**
+   * Revokes the keys a departing or demoted member minted in this workspace, inside the
+   * caller's transaction and tenant scope, with one audit entry per key (ADR-0017, review M2).
+   * Returns the revoked ids; call publishRevoked() after commit.
+   */
+  async revokeKeysOfMember(
+    trx: Kysely<Database>,
+    workspaceId: string,
+    memberId: string,
+    reason: 'member_removed' | 'member_left' | 'member_demoted',
+    meta: RequestMeta,
+  ): Promise<string[]> {
+    const ids = await apiKeysRepository.revokeByCreator(trx, workspaceId, memberId, new Date());
+    for (const id of ids) {
+      await this.audit.record(
+        {
+          action: 'api_key.revoked',
+          workspaceId,
+          actor: { type: 'system' },
+          target: { type: 'api_key', id },
+          meta: { reason, createdBy: memberId },
+          request: meta,
+        },
+        trx,
+      );
+    }
+    return ids;
+  }
+
+  /** Revokes every key a user minted anywhere (password reset, review M1). */
+  async revokeAllKeysOfUser(
+    trx: Kysely<Database>,
+    userId: string,
+    meta: RequestMeta,
+  ): Promise<{ workspaceId: string; keyId: string }[]> {
+    const rows = await apiKeysSystemRepository.revokeAllByCreator(trx, userId, new Date());
+    for (const r of rows) {
+      await this.audit.record(
+        {
+          action: 'api_key.revoked',
+          workspaceId: r.workspace_id,
+          actor: { type: 'system' },
+          target: { type: 'api_key', id: r.id },
+          meta: { reason: 'password_reset', createdBy: userId },
+          request: meta,
+        },
+        trx,
+      );
+    }
+    return rows.map((r) => ({ workspaceId: r.workspace_id, keyId: r.id }));
+  }
+
+  async publishRevoked(keys: readonly { workspaceId: string; keyId: string }[]): Promise<void> {
+    for (const k of keys) {
+      await this.events.publish({
+        type: 'api_key.revoked',
+        workspaceId: k.workspaceId,
+        keyId: k.keyId,
+      });
+    }
   }
 
   /** Revokes every key of a deleted workspace (inside its tenant scope / transaction). */

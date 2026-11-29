@@ -13,7 +13,7 @@ import {
 } from '../auth/auth.schemas.js';
 import type { Permission } from '../auth/rbac.js';
 import { auditLogQuerySchema, auditLogResponseSchema } from '../audit/audit.schemas.js';
-import { acceptedResponseSchema } from '../common/primitives.js';
+import { acceptedResponseSchema, listPageQuerySchema } from '../common/primitives.js';
 import {
   apiKeyListResponseSchema,
   apiKeyParamsSchema,
@@ -348,11 +348,12 @@ export const CONTRACTS = {
     operationId: 'listInvites',
     method: 'get',
     path: `${WS}/invites`,
-    summary: 'Invites of the workspace (most recent first).',
+    summary: 'Invites of the workspace, newest first, paged by `before` (keyset on the invite id).',
     tag: 'invites',
     auth: 'bearer',
     permission: 'members.invite',
     params: workspaceParamsSchema,
+    query: listPageQuerySchema,
     responses: { 200: inviteListResponseSchema },
   }),
   createInvite: contract({
@@ -416,11 +417,13 @@ export const CONTRACTS = {
     operationId: 'listApiKeys',
     method: 'get',
     path: `${WS}/api-keys`,
-    summary: 'API keys of the workspace (secrets are never returned).',
+    summary:
+      'API keys of the workspace, newest first, paged by `before` (secrets are never returned).',
     tag: 'api-keys',
     auth: 'bearer',
     permission: 'apiKeys.manage',
     params: workspaceParamsSchema,
+    query: listPageQuerySchema,
     responses: { 200: apiKeyListResponseSchema },
   }),
   createApiKey: contract({

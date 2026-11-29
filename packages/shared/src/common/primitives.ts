@@ -54,6 +54,13 @@ export const slugSchema = z
     'use 3-48 lower-case letters, digits and single hyphens',
   );
 
+/** Keyset page of a newest-first list: entries with ids below `before`, at most `limit`. */
+export const listPageQuerySchema = z.object({
+  before: ulidSchema.optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+});
+export type ListPageQuery = z.infer<typeof listPageQuerySchema>;
+
 /** 202 Accepted body for requests whose outcome is intentionally not disclosed. */
 export const acceptedResponseSchema = z.object({ status: z.literal('accepted') });
 export type AcceptedResponse = z.infer<typeof acceptedResponseSchema>;

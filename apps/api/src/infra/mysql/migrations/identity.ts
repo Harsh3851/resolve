@@ -205,3 +205,17 @@ export const createAuditLogs = createTable(
     KEY idx_audit_actor (actor_id, id)
   ) ${TABLE_OPTS}`,
 );
+
+/*
+ * Phase 2 review L9: `familyLiveToken` (every session-cache miss) and the live-session cap read
+ * a family's unrevoked, unexpired rows; this index serves them without scanning the family.
+ */
+export const addRefreshFamilyLiveIndex: Migration = {
+  async up(db: Kysely<unknown>) {
+    await sql`CREATE INDEX idx_refresh_tokens_family_live
+      ON refresh_tokens (family_id, revoked_at, expires_at)`.execute(db);
+  },
+  async down(db: Kysely<unknown>) {
+    await sql`DROP INDEX idx_refresh_tokens_family_live ON refresh_tokens`.execute(db);
+  },
+};

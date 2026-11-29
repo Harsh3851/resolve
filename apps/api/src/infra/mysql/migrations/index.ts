@@ -1,5 +1,6 @@
 import type { Migration } from 'kysely';
 import {
+  addRefreshFamilyLiveIndex,
   createApiKeys,
   createAuditLogs,
   createEmailTokens,
@@ -25,4 +26,5 @@ export const migrations: Readonly<Record<string, Migration>> = {
   '202611281005_create_email_tokens': createEmailTokens,
   '202611281006_create_api_keys': createApiKeys,
   '202611281007_create_audit_logs': createAuditLogs,
+  '202611291400_refresh_tokens_family_live_index': addRefreshFamilyLiveIndex,
 };

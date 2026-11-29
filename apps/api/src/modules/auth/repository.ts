@@ -128,16 +128,14 @@ export const authRepository = {
     userId: string,
     now: Date,
   ): Promise<RefreshTokenRow[]> {
-    const rows = await db
+    return db
       .selectFrom('refresh_tokens')
       .selectAll()
       .where('user_id', '=', userId)
       .where('revoked_at', 'is', null)
       .where('expires_at', '>', now)
-      .orderBy('id')
+      .orderBy('id', 'desc')
       .execute();
-    // Newest first in memory: the tenant guard rejects Kysely's ORDER BY ... DESC node (see PROGRESS).
-    return rows.reverse();
   },
 
   /** A family is active while it has a live, unexpired token. */
@@ -158,6 +156,36 @@ export const authRepository = {
 
   async insertEmailToken(db: Kysely<Database>, row: Insertable<EmailTokensTable>): Promise<void> {
     await db.insertInto('email_tokens').values(row).execute();
+  },
+
+  findEmailToken(
+    db: Kysely<Database>,
+    tokenHash: Buffer,
+    purpose: EmailTokenPurpose,
+  ): Promise<EmailTokenRow | undefined> {
+    return db
+      .selectFrom('email_tokens')
+      .selectAll()
+      .where('token_hash', '=', tokenHash)
+      .where('purpose', '=', purpose)
+      .executeTakeFirst();
+  },
+
+  async countLiveEmailTokens(
+    db: Kysely<Database>,
+    userId: string,
+    purpose: EmailTokenPurpose,
+    now: Date,
+  ): Promise<number> {
+    const r = await db
+      .selectFrom('email_tokens')
+      .select((eb) => eb.fn.countAll<string>().as('n'))
+      .where('user_id', '=', userId)
+      .where('purpose', '=', purpose)
+      .where('used_at', 'is', null)
+      .where('expires_at', '>', now)
+      .executeTakeFirst();
+    return Number(r?.n ?? 0);
   },
 
   findEmailTokenForUpdate(

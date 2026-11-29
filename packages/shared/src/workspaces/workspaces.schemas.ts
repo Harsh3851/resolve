@@ -88,7 +88,11 @@ export const inviteSchema = z.object({
 });
 export type Invite = z.infer<typeof inviteSchema>;
 
-export const inviteListResponseSchema = z.object({ invites: z.array(inviteSchema) });
+export const inviteListResponseSchema = z.object({
+  invites: z.array(inviteSchema),
+  /** Pass as `before` for the next page; null on the last page. */
+  nextBefore: ulidSchema.nullable().optional(),
+});
 export type InviteListResponse = z.infer<typeof inviteListResponseSchema>;
 
 export const inviteParamsSchema = z.object({ workspaceId: ulidSchema, inviteId: ulidSchema });

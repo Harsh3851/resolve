@@ -1,5 +1,6 @@
 import type { ApiError, ErrorCode } from '@resolve/shared';
 import type { ErrorRequestHandler, RequestHandler } from 'express';
+import { CapacityError } from '../../infra/security/semaphore.js';
 import { AppError } from '../errors.js';
 
 export const notFoundHandler: RequestHandler = (_req, _res, next) => {
@@ -47,7 +48,14 @@ export const errorHandler: ErrorRequestHandler = (err, req, res, next) => {
     next(err);
     return;
   }
-  const known = normalise(err);
+  if (err instanceof CapacityError) {
+    // Overload (bounded queues): tell clients when to retry instead of letting latency grow.
+    res.set('Retry-After', String(err.retryAfterSeconds));
+  }
+  const known =
+    err instanceof CapacityError
+      ? new AppError(503, 'SERVICE_UNAVAILABLE', 'The service is busy; retry shortly')
+      : normalise(err);
   // genReqId always yields a string; other ReqId shapes are not echoed to clients.
   const requestId = typeof req.id === 'string' ? req.id : undefined;
   if (known) {

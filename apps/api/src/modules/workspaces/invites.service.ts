@@ -4,6 +4,7 @@ import {
   type CreateInviteRequest,
   type Invite,
   type InviteListResponse,
+  type ListPageQuery,
   type InvitePreviewResponse,
   type WorkspaceWithRole,
 } from '@resolve/shared';
@@ -11,7 +12,9 @@ import type { Kysely } from 'kysely';
 import type { Logger } from 'pino';
 import { AppError } from '../../http/errors.js';
 import { ulid } from '../../infra/ids.js';
+import { MailQuotaError } from '../../infra/mail/guarded-mailer.js';
 import type { Mailer } from '../../infra/mail/mailer.js';
+import type { QuotaStore } from '../../infra/quota/quota-store.js';
 import { linkWithToken, mailTemplates } from '../../infra/mail/templates.js';
 import type { SystemEventBus } from '../../infra/mongo/system-events.js';
 import type { Database } from '../../infra/mysql/db.js';
@@ -26,6 +29,21 @@ import { toWorkspace } from './service.js';
 import { workspacesSystemRepository } from './system-repository.js';
 
 export const INVITE_TTL_MS = 7 * 86_400_000;
+
+/** Invite quotas (review H1); durable and shared across instances. */
+export interface InviteLimits {
+  perSenderHour: number;
+  /** Senders whose account is younger than 24 h. */
+  newSenderHour: number;
+  perWorkspaceDay: number;
+}
+export const DEFAULT_INVITE_LIMITS: InviteLimits = {
+  perSenderHour: 20,
+  newSenderHour: 5,
+  perWorkspaceDay: 100,
+};
+const HOUR = 3_600_000;
+const DAY = 86_400_000;
 
 function statusOf(r: InviteRow, now = Date.now()): Invite['status'] {
   if (r.accepted_at) return 'accepted';
@@ -63,10 +81,33 @@ export class InvitesService {
     private readonly mailer: Mailer,
     private readonly appBaseUrl: string,
     private readonly logger: Logger,
+    private readonly quotas: QuotaStore,
+    private readonly limits: InviteLimits = DEFAULT_INVITE_LIMITS,
   ) {}
 
-  async list(ctx: TenantContext): Promise<InviteListResponse> {
-    return { invites: (await repo.listInvites(this.db, ctx.workspaceId)).map(toInvite) };
+  /** Refuses the invite (429) when the sender or the workspace is over its quota. */
+  private async checkQuota(workspaceId: string, senderId: string, senderCreatedAt: string) {
+    const young = Date.now() - Date.parse(senderCreatedAt) < DAY;
+    const [sender, workspace] = await Promise.all([
+      this.quotas.peek(`invite:sender:${senderId}`, HOUR),
+      this.quotas.peek(`invite:ws:${workspaceId}`, DAY),
+    ]);
+    const senderLimit = young ? this.limits.newSenderHour : this.limits.perSenderHour;
+    if (sender >= senderLimit || workspace >= this.limits.perWorkspaceDay) {
+      throw new AppError(429, 'RATE_LIMITED', 'Invitation limit reached; try again later');
+    }
+  }
+
+  async list(ctx: TenantContext, page: ListPageQuery): Promise<InviteListResponse> {
+    const rows = await repo.listInvites(this.db, ctx.workspaceId, {
+      limit: page.limit + 1,
+      ...(page.before ? { before: page.before } : {}),
+    });
+    const items = rows.slice(0, page.limit);
+    return {
+      invites: items.map(toInvite),
+      nextBefore: rows.length > page.limit ? (items.at(-1)?.id ?? null) : null,
+    };
   }
 
   /**
@@ -93,6 +134,9 @@ export class InvitesService {
         'You cannot invite members with that role',
       );
     }
+    const inviter = await this.auth.findUser(inviterId);
+    if (!inviter) throw AppError.unauthenticated();
+    await this.checkQuota(ctx.workspaceId, inviterId, inviter.createdAt);
     const token = randomToken();
     const now = new Date();
     const id = ulid();
@@ -134,14 +178,17 @@ export class InvitesService {
       );
       return ws;
     });
+    await Promise.all([
+      this.quotas.hit(`invite:sender:${inviterId}`, HOUR),
+      this.quotas.hit(`invite:ws:${ctx.workspaceId}`, DAY),
+    ]);
 
-    const inviter = await this.auth.findUser(inviterId);
     try {
       await this.mailer.send(
         mailTemplates.invite(
           input.email,
           workspace.name,
-          inviter?.displayName ?? 'A teammate',
+          inviter.displayName,
           input.role,
           linkWithToken(this.appBaseUrl, '/invite', token),
         ),
@@ -161,6 +208,9 @@ export class InvitesService {
           trx,
         );
       });
+      if (err instanceof MailQuotaError && err.quota === 'recipient') {
+        throw new AppError(429, 'RATE_LIMITED', 'Too many emails to this address; try again later');
+      }
       throw AppError.withReason(
         503,
         'SERVICE_UNAVAILABLE',
@@ -168,8 +218,7 @@ export class InvitesService {
         'The invitation email could not be sent; try again later',
       );
     }
-    const rows = await repo.listInvites(this.db, ctx.workspaceId);
-    const created = rows.find((r) => r.id === id);
+    const created = await repo.findInvite(this.db, ctx.workspaceId, id);
     if (!created) throw new Error('invite vanished after insert');
     return toInvite(created);
   }
@@ -178,6 +227,15 @@ export class InvitesService {
     await withTransaction(this.db, async (trx) => {
       const invite = await repo.findInviteForUpdate(trx, ctx.workspaceId, inviteId);
       if (!invite) throw AppError.notFound('Invite not found');
+      // Same rule as creating it: nobody revokes an invite for a role above their own (L5).
+      if (!ctx.role || !canAssignRole(ctx.role, invite.role)) {
+        throw AppError.withReason(
+          403,
+          'FORBIDDEN',
+          'ROLE_NOT_ALLOWED',
+          'You cannot revoke an invitation for that role',
+        );
+      }
       if (invite.accepted_at) {
         throw new AppError(409, 'CONFLICT', 'The invitation was already accepted');
       }

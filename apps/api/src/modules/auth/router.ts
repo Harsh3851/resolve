@@ -9,6 +9,7 @@ import {
   clearSessionCookies,
   CSRF_COOKIE,
   CSRF_HEADER,
+  hasDuplicateCookie,
   readCookies,
   REFRESH_COOKIE,
   setSessionCookies,
@@ -25,7 +26,11 @@ export function sendSession(res: Response, session: IssuedSession, status = 200)
   noStore(res).status(status).json(session.response);
 }
 
-function refreshInput(req: Request): RefreshInput {
+function refreshInput(req: Request, res: Response): RefreshInput {
+  if (hasDuplicateCookie(req, REFRESH_COOKIE) || hasDuplicateCookie(req, CSRF_COOKIE)) {
+    clearSessionCookies(res);
+    throw new AppError(400, 'BAD_REQUEST', 'Conflicting session cookies; sign in again');
+  }
   const cookies = readCookies(req);
   const header = req.headers[CSRF_HEADER];
   return {
@@ -47,7 +52,7 @@ export function registerAuthRoutes(bind: Bind, auth: AuthService, limits: AuthLi
 
   bind(CONTRACTS.refresh, limits.refresh, async (_input, req, res) => {
     try {
-      sendSession(res, await auth.refresh(refreshInput(req), requestMeta(req)));
+      sendSession(res, await auth.refresh(refreshInput(req, res), requestMeta(req)));
     } catch (err) {
       // A dead session must not leave stale cookies behind (CSRF failures keep them).
       if (err instanceof AppError && err.status === 401) clearSessionCookies(res);
@@ -56,7 +61,7 @@ export function registerAuthRoutes(bind: Bind, auth: AuthService, limits: AuthLi
   });
 
   bind(CONTRACTS.logout, limits.refresh, async (_input, req, res) => {
-    await auth.logout(refreshInput(req), requestMeta(req));
+    await auth.logout(refreshInput(req, res), requestMeta(req));
     clearSessionCookies(res);
     res.status(204).end();
   });

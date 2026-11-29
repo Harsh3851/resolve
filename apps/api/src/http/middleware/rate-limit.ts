@@ -15,6 +15,8 @@ export interface RateLimitOptions {
   store?: Store;
   /** Count only failed requests (status >= 400), e.g. login attempts per account. */
   skipSuccessfulRequests?: boolean;
+  /** Requests for which this limiter does not apply at all. */
+  skip?: (req: Request) => boolean | Promise<boolean>;
 }
 
 /** Client IP bucket key, collapsing IPv6 addresses to their /56 prefix. */
@@ -37,6 +39,7 @@ export function createRateLimiter(opts: RateLimitOptions): RequestHandler {
     identifier: opts.name,
     ...(opts.store ? { store: opts.store } : {}),
     ...(opts.skipSuccessfulRequests ? { skipSuccessfulRequests: true } : {}),
+    ...(opts.skip ? { skip: opts.skip } : {}),
     keyGenerator: (req: Request) => `${opts.name}:${key(req)}`,
     handler: (_req, _res, next) => {
       next(new AppError(429, 'RATE_LIMITED', 'Too many requests, retry later'));

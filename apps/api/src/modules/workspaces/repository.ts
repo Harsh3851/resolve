@@ -135,15 +135,28 @@ export const workspacesRepository = {
     await db.insertInto('invites').values(row).execute();
   },
 
-  /** Newest first (sorted in memory: the tenant guard rejects ORDER BY ... DESC, see PROGRESS). */
-  async listInvites(db: Kysely<Database>, workspaceId: string): Promise<InviteRow[]> {
-    const rows = await db
+  /** Newest first; keyset page of ids below `before` (index (workspace_id, created_at) / PK). */
+  listInvites(
+    db: Kysely<Database>,
+    workspaceId: string,
+    page: { before?: string; limit: number },
+  ): Promise<InviteRow[]> {
+    let q = db.selectFrom('invites').selectAll().where('invites.workspace_id', '=', workspaceId);
+    if (page.before) q = q.where('invites.id', '<', page.before);
+    return q.orderBy('invites.id', 'desc').limit(page.limit).execute();
+  },
+
+  findInvite(
+    db: Kysely<Database>,
+    workspaceId: string,
+    id: string,
+  ): Promise<InviteRow | undefined> {
+    return db
       .selectFrom('invites')
       .selectAll()
       .where('invites.workspace_id', '=', workspaceId)
-      .orderBy('invites.id')
-      .execute();
-    return rows.reverse();
+      .where('invites.id', '=', id)
+      .executeTakeFirst();
   },
 
   findInviteForUpdate(

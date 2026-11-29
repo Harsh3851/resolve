@@ -1,0 +1,73 @@
+import { Schema, type Connection, type Model } from 'mongoose';
+import { windowEnd, windowKey, type QuotaStore } from '../quota/quota-store.js';
+import { markSystemSchema } from './tenancy-plugin.js';
+
+interface QuotaDoc {
+  _id: string;
+  count: number;
+  expiresAt: Date;
+}
+
+const schema = markSystemSchema(
+  new Schema<QuotaDoc>(
+    { _id: String, count: Number, expiresAt: Date },
+    { collection: 'quota_counters', versionKey: false },
+  ),
+);
+schema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+
+const isDuplicate = (err: unknown) =>
+  typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 11000;
+
+/**
+ * Mongo-backed QuotaStore: one document per (key, window) with an atomic `$inc` and a TTL
+ * index, so counters are shared by every instance and expire on their own. System
+ * collection (keys are global: recipients, accounts, workspaces); system schemas carry no tenant
+ * hooks, so no system scope is needed.
+ */
+export function createMongoQuotaStore(connection: Connection): QuotaStore {
+  const model: Model<QuotaDoc> =
+    (connection.models['QuotaCounter'] as Model<QuotaDoc> | undefined) ??
+    connection.model<QuotaDoc>('QuotaCounter', schema);
+  const valid = (doc: QuotaDoc | null, now: number) =>
+    doc !== null && doc.expiresAt.getTime() > now ? doc : null;
+
+  const upsertInc = async (id: string, expiresAt: Date): Promise<number> => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const doc = await model
+          .findOneAndUpdate(
+            { _id: id },
+            { $inc: { count: 1 }, $setOnInsert: { expiresAt } },
+            { upsert: true, new: true },
+          )
+          .lean();
+        return doc.count;
+      } catch (err) {
+        // Two first hits racing on the same new document: the loser retries as an update.
+        if (!isDuplicate(err) || attempt >= 2) throw err;
+      }
+    }
+  };
+
+  return {
+    hit(key, windowMs, now = Date.now()) {
+      return upsertInc(windowKey(key, windowMs, now), windowEnd(windowMs, now));
+    },
+    async peek(key, windowMs, now = Date.now()) {
+      const doc = await model.findOne({ _id: windowKey(key, windowMs, now) }).lean();
+      return valid(doc, now)?.count ?? 0;
+    },
+    async mark(key, ttlMs, now = Date.now()) {
+      await model.updateOne(
+        { _id: `mark:${key}` },
+        { $set: { count: 1, expiresAt: new Date(now + ttlMs) } },
+        { upsert: true },
+      );
+    },
+    async has(key, now = Date.now()) {
+      const doc = await model.findOne({ _id: `mark:${key}` }).lean();
+      return valid(doc, now) !== null;
+    },
+  };
+}

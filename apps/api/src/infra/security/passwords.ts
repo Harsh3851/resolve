@@ -12,6 +12,9 @@ export interface Argon2Params {
 }
 export const DEFAULT_ARGON2: Argon2Params = { memoryCost: 19_456, timeCost: 2, parallelism: 1 };
 export const ARGON2_CONCURRENCY = 2;
+/** Waiters beyond the running hashes, and their deadline; excess callers get 503 (review M5). */
+export const ARGON2_MAX_QUEUE = 32;
+export const ARGON2_MAX_WAIT_MS = 5_000;
 
 export interface VerifyResult {
   ok: boolean;
@@ -26,23 +29,36 @@ export class PasswordHasher {
   constructor(
     private readonly params: Argon2Params = DEFAULT_ARGON2,
     concurrency = ARGON2_CONCURRENCY,
+    queue: { maxQueue?: number; maxWaitMs?: number } = {},
   ) {
-    this.gate = new Semaphore(concurrency);
+    this.gate = new Semaphore(concurrency, {
+      maxQueue: queue.maxQueue ?? ARGON2_MAX_QUEUE,
+      maxWaitMs: queue.maxWaitMs ?? ARGON2_MAX_WAIT_MS,
+    });
   }
 
+  /** Passwords are NFC-normalised before hashing, so composed/decomposed input matches (L8). */
   hash(password: string): Promise<string> {
-    return this.gate.run(() => argon2.hash(password, { type: argon2.argon2id, ...this.params }));
+    const normalised = password.normalize('NFC');
+    return this.gate.run(() => argon2.hash(normalised, { type: argon2.argon2id, ...this.params }));
   }
 
   async verify(hash: string, password: string): Promise<VerifyResult> {
-    const ok = await this.gate.run(async () => {
-      try {
-        return await argon2.verify(hash, password);
-      } catch {
-        return false; // malformed stored hash: deny, never throw to the caller
-      }
-    });
-    return { ok, needsRehash: ok && argon2.needsRehash(hash, this.params) };
+    const check = (candidate: string) =>
+      this.gate.run(async () => {
+        try {
+          return await argon2.verify(hash, candidate);
+        } catch {
+          return false; // malformed stored hash: deny, never throw to the caller
+        }
+      });
+    const normalised = password.normalize('NFC');
+    if (await check(normalised)) {
+      return { ok: true, needsRehash: argon2.needsRehash(hash, this.params) };
+    }
+    // Hashes stored before normalisation: accept the raw form once and ask for a rehash.
+    if (normalised !== password && (await check(password))) return { ok: true, needsRehash: true };
+    return { ok: false, needsRehash: false };
   }
 
   /**

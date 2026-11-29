@@ -32,12 +32,24 @@ export class IdentityCache {
     this.apiKeys = new TtlCache(ttlMs);
   }
 
+  private generation = 0;
+
+  /**
+   * Bumped by every applied event. Readers capture it before a DB read and cache the result
+   * only if it is unchanged, so a read that raced a revocation cannot re-cache stale state
+   * after the eviction (review L2).
+   */
+  get epoch(): number {
+    return this.generation;
+  }
+
   static membershipKey(workspaceId: string, userId: string): string {
     return `${workspaceId}:${userId}`;
   }
 
   /** Applies a system event (local or from another instance). */
   apply(event: SystemEvent): void {
+    this.generation++;
     switch (event.type) {
       case 'membership.changed':
         this.memberships.delete(IdentityCache.membershipKey(event.workspaceId, event.userId));

@@ -25,6 +25,8 @@ import type { RequestMeta, UserContext } from '../context.js';
 import { ACCESS_TOKEN_TTL_SECONDS, type AccessTokens } from './access-tokens.js';
 import type { CredentialsService } from './credentials.js';
 import type { CachedUser, IdentityCache } from './identity-cache.js';
+import type { KnownNetworks } from './known-networks.js';
+import { MailQuotaError } from '../../infra/mail/guarded-mailer.js';
 import { authRepository, type UserRow } from './repository.js';
 
 const DAY = 86_400_000;
@@ -36,6 +38,10 @@ export const FAMILY_CAP_MS = 90 * DAY;
 export const REFRESH_GRACE_MS = 10_000;
 export const VERIFY_EMAIL_TTL_MS = DAY;
 export const RESET_PASSWORD_TTL_MS = 30 * 60_000;
+/** Live reset links per account; further requests are ignored silently (review M4). */
+export const MAX_LIVE_RESET_TOKENS = 3;
+/** Live sessions per user; the oldest is revoked when a new one would exceed it (review L9). */
+export const MAX_LIVE_SESSIONS = 50;
 
 /** A session plus the cookie material the router sets. */
 export interface IssuedSession {
@@ -76,6 +82,15 @@ export interface AuthServiceDeps {
   logger: Logger;
   provisionWorkspace: WorkspaceProvisioner;
   listWorkspaces: WorkspaceLister;
+  /** Revokes every API key the user minted (password reset, review M1); returns them. */
+  revokeUserApiKeys: (
+    trx: Kysely<Database>,
+    userId: string,
+    meta: RequestMeta,
+  ) => Promise<{ workspaceId: string; keyId: string }[]>;
+  publishApiKeysRevoked: (keys: readonly { workspaceId: string; keyId: string }[]) => Promise<void>;
+  /** Networks an account signed in from (exempt from the per-account lockout, review M3). */
+  knownNetworks?: KnownNetworks;
 }
 
 export function toUser(row: UserRow): User {
@@ -134,13 +149,21 @@ export class AuthService {
 
   /**
    * Creates user + first workspace (Owner) and emails a verification link. An already
-   * registered email gets an "account exists" notice instead; the response is identical and
-   * mail goes out in the background, so neither the body nor the timing discloses it.
+   * registered email gets an "account exists" notice instead. The request path only hashes the
+   * password (one argon2 operation in both cases); the lookup, writes and mail run in the
+   * background, so neither the body nor the timing discloses which branch ran (review L1).
    */
   async signup(input: SignupRequest, meta: RequestMeta): Promise<void> {
-    const existing = await authRepository.findUserByEmail(this.db, input.email);
-    // Hash in both branches so both cost one argon2 operation.
     const passwordHash = await this.passwords.hash(input.password);
+    this.deps.background.run('auth.signup', () => this.completeSignup(input, passwordHash, meta));
+  }
+
+  private async completeSignup(
+    input: SignupRequest,
+    passwordHash: string,
+    meta: RequestMeta,
+  ): Promise<void> {
+    const existing = await authRepository.findUserByEmail(this.db, input.email);
     if (existing) {
       await this.onSignupForExistingEmail(existing, meta);
       return;
@@ -187,10 +210,8 @@ export class AuthService {
       }
       throw err;
     }
-    this.deps.background.run('mail.verify_email', () =>
-      this.deps.mailer.send(
-        mailTemplates.verifyEmail(input.email, this.link('/auth/verify-email', verifyToken)),
-      ),
+    await this.deps.mailer.send(
+      mailTemplates.verifyEmail(input.email, this.link('/auth/verify-email', verifyToken)),
     );
   }
 
@@ -202,13 +223,11 @@ export class AuthService {
       request: meta,
     });
     if (user.disabled_at) return;
-    this.deps.background.run('mail.account_exists', () =>
-      this.deps.mailer.send(
-        mailTemplates.accountExists(
-          user.email,
-          `${this.deps.appBaseUrl}/auth/login`,
-          `${this.deps.appBaseUrl}/auth/forgot-password`,
-        ),
+    await this.deps.mailer.send(
+      mailTemplates.accountExists(
+        user.email,
+        `${this.deps.appBaseUrl}/auth/login`,
+        `${this.deps.appBaseUrl}/auth/forgot-password`,
       ),
     );
   }
@@ -225,6 +244,11 @@ export class AuthService {
     const familyId = ulid();
     const refreshToken = randomToken();
     const expiresAt = new Date(now.getTime() + REFRESH_TTL_MS);
+    const live = await authRepository.listLiveTokens(trx, userId, now); // newest first
+    const families = [...new Set(live.map((t) => t.family_id))];
+    for (const old of families.slice(MAX_LIVE_SESSIONS - 1)) {
+      await authRepository.revokeFamily(trx, old, 'session_revoked', now);
+    }
     await authRepository.insertRefreshToken(trx, {
       id: ulid(),
       user_id: userId,
@@ -302,6 +326,11 @@ export class AuthService {
       );
       return f;
     });
+    try {
+      await this.deps.knownNetworks?.remember(user.email, meta.ip);
+    } catch (err) {
+      this.deps.logger.warn({ err }, 'could not record the sign-in network');
+    }
     return this.issue(user.id, family);
   }
 
@@ -561,6 +590,9 @@ export class AuthService {
         mailTemplates.verifyEmail(user.email, this.link('/auth/verify-email', token)),
       );
     } catch (err) {
+      if (err instanceof MailQuotaError && err.quota === 'recipient') {
+        throw new AppError(429, 'RATE_LIMITED', 'Too many emails to this address; try again later');
+      }
       this.deps.logger.error({ err }, 'verification email delivery failed');
       throw AppError.withReason(
         503,
@@ -583,8 +615,12 @@ export class AuthService {
       if (!user || user.disabled_at) return;
       const now = new Date();
       const token = randomToken();
-      await withTransaction(this.db, async (trx) => {
-        await authRepository.consumeEmailTokens(trx, user.id, 'reset_password', now);
+      // Older links stay valid (a new request never invalidates the owner's link, review M4);
+      // at most MAX_LIVE_RESET_TOKENS are live, further requests are dropped silently.
+      const issued = await withTransaction(this.db, async (trx) => {
+        await authRepository.findUserByIdForUpdate(trx, user.id); // serialise per account
+        const live = await authRepository.countLiveEmailTokens(trx, user.id, 'reset_password', now);
+        if (live >= MAX_LIVE_RESET_TOKENS) return false;
         await authRepository.insertEmailToken(trx, {
           id: ulid(),
           user_id: user.id,
@@ -602,7 +638,9 @@ export class AuthService {
           },
           trx,
         );
+        return true;
       });
+      if (!issued) return;
       await this.deps.mailer.send(
         mailTemplates.resetPassword(user.email, this.link('/auth/reset-password', token)),
       );
@@ -610,14 +648,17 @@ export class AuthService {
   }
 
   async resetPassword(token: string, password: string, meta: RequestMeta): Promise<void> {
+    const tokenHash = sha256(token);
+    // Validate the token before paying for an argon2 hash (review M5); re-checked under lock.
+    const candidate = await authRepository.findEmailToken(this.db, tokenHash, 'reset_password');
+    if (!candidate || candidate.used_at || candidate.expires_at.getTime() <= Date.now()) {
+      throw tokenInvalid();
+    }
     const passwordHash = await this.passwords.hash(password);
     const now = new Date();
+    let revokedKeys: { workspaceId: string; keyId: string }[] = [];
     const userId = await withTransaction(this.db, async (trx) => {
-      const row = await authRepository.findEmailTokenForUpdate(
-        trx,
-        sha256(token),
-        'reset_password',
-      );
+      const row = await authRepository.findEmailTokenForUpdate(trx, tokenHash, 'reset_password');
       if (!row || row.used_at || row.expires_at.getTime() <= now.getTime()) return undefined;
       const user = await authRepository.findUserByIdForUpdate(trx, row.user_id);
       if (!user || user.disabled_at) return undefined;
@@ -630,6 +671,8 @@ export class AuthService {
         updated_at: now,
       });
       await authRepository.revokeUserFamilies(trx, user.id, 'password_reset', now);
+      // Proof of mailbox control ends everything a pre-account hijacker may have set up (M1).
+      revokedKeys = await this.deps.revokeUserApiKeys(trx, user.id, meta);
       await this.deps.audit.record(
         {
           action: 'auth.password_reset',
@@ -643,6 +686,7 @@ export class AuthService {
     });
     if (!userId) throw tokenInvalid();
     await this.deps.events.publish({ type: 'sessions.revoked', userId, familyIds: 'all' });
+    await this.deps.publishApiKeysRevoked(revokedKeys);
   }
 
   /** Changes the password and revokes every other session (the current one stays signed in). */
@@ -671,6 +715,8 @@ export class AuthService {
         password_changed_at: now,
         updated_at: now,
       });
+      // Outstanding reset links die with the old password (review L7).
+      await authRepository.consumeEmailTokens(trx, ctx.userId, 'reset_password', now);
       const families = await authRepository.revokeUserFamilies(
         trx,
         ctx.userId,
@@ -724,12 +770,13 @@ export class AuthService {
   async userStatus(userId: string): Promise<CachedUser> {
     const cached = this.deps.cache.users.get(userId);
     if (cached) return cached;
+    const epoch = this.deps.cache.epoch;
     const user = await authRepository.findUserById(this.db, userId);
     const status: CachedUser = {
       disabled: user ? user.disabled_at !== null : true,
       emailVerified: Boolean(user?.email_verified_at),
     };
-    this.deps.cache.users.set(userId, status);
+    if (this.deps.cache.epoch === epoch) this.deps.cache.users.set(userId, status);
     return status;
   }
 
@@ -737,10 +784,13 @@ export class AuthService {
   async sessionActive(userId: string, sessionId: string): Promise<boolean> {
     const cached = this.deps.cache.sessions.get(sessionId);
     if (cached) return cached.active && cached.userId === userId;
+    const epoch = this.deps.cache.epoch;
     const live = await authRepository.familyLiveToken(this.db, sessionId, new Date());
     const active = live?.user_id === userId;
     // Only live sessions are cached; a revoked family stays revoked, so re-checking is cheap.
-    if (active) this.deps.cache.sessions.set(sessionId, { userId, active });
+    if (active && this.deps.cache.epoch === epoch) {
+      this.deps.cache.sessions.set(sessionId, { userId, active });
+    }
     return active;
   }
 
