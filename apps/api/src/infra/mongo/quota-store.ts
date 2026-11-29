@@ -1,4 +1,4 @@
-import { Schema, type Connection, type Model } from 'mongoose';
+import mongoose, { Schema, type Connection, type Model } from 'mongoose';
 import { windowEnd, windowKey, type QuotaStore } from '../quota/quota-store.js';
 import { markSystemSchema } from './tenancy-plugin.js';
 
@@ -15,6 +15,13 @@ const schema = markSystemSchema(
   ),
 );
 schema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+
+/**
+ * Server-built comparison operators. The global `sanitizeFilter` would otherwise wrap them in
+ * `$eq` (it protects user input); these values are numbers chosen by this module.
+ */
+const lessThan = (n: number): unknown => mongoose.trusted({ $lt: n });
+const greaterThan = (n: number): unknown => mongoose.trusted({ $gt: n });
 
 const isDuplicate = (err: unknown) =>
   typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 11000;
@@ -50,7 +57,39 @@ export function createMongoQuotaStore(connection: Connection): QuotaStore {
     }
   };
 
+  /**
+   * Conditional increment: the `count < limit` predicate is part of the update filter, so the
+   * check and the increment are one atomic document operation. A missing window document is
+   * created by the upsert; if the document exists and is full, the filter misses and the
+   * upsert's insert collides on _id (E11000), which means "full". Two first hits racing on a
+   * new window collide the same way, so the loser retries once as a plain conditional update.
+   */
+  const reserve = async (id: string, limit: number, expiresAt: Date): Promise<boolean> => {
+    if (limit <= 0) return false;
+    try {
+      await model.findOneAndUpdate(
+        { _id: id, count: lessThan(limit) },
+        { $inc: { count: 1 }, $setOnInsert: { expiresAt } },
+        { upsert: true, new: true },
+      );
+      return true;
+    } catch (err) {
+      if (!isDuplicate(err)) throw err;
+      const r = await model.updateOne({ _id: id, count: lessThan(limit) }, { $inc: { count: 1 } });
+      return r.modifiedCount === 1;
+    }
+  };
+
   return {
+    reserve(key, windowMs, limit, now = Date.now()) {
+      return reserve(windowKey(key, windowMs, now), limit, windowEnd(windowMs, now));
+    },
+    async refund(key, windowMs, now = Date.now()) {
+      await model.updateOne(
+        { _id: windowKey(key, windowMs, now), count: greaterThan(0) },
+        { $inc: { count: -1 } },
+      );
+    },
     hit(key, windowMs, now = Date.now()) {
       return upsertInc(windowKey(key, windowMs, now), windowEnd(windowMs, now));
     },

@@ -184,6 +184,8 @@ export class WorkspacesService {
 
   async create(ctx: UserContext, input: CreateWorkspaceRequest): Promise<WorkspaceWithRole> {
     // Beyond the sign-up workspace: verified email required, and a cap per owner (review L4).
+    // The cap is soft under concurrency (read outside a lock; RL6 accepted): at worst a few
+    // simultaneous requests can exceed it by the number of requests in flight.
     const owned = (await this.listForUser(ctx.userId)).filter((w) => w.role === 'owner').length;
     if (owned >= 1 && !ctx.emailVerified) {
       throw AppError.withReason(
@@ -194,9 +196,10 @@ export class WorkspacesService {
       );
     }
     if (owned >= MAX_OWNED_WORKSPACES) {
-      throw new AppError(
+      throw AppError.withReason(
         409,
         'CONFLICT',
+        'WORKSPACE_LIMIT_REACHED',
         `You can own at most ${String(MAX_OWNED_WORKSPACES)} workspaces`,
       );
     }

@@ -85,17 +85,34 @@ export class InvitesService {
     private readonly limits: InviteLimits = DEFAULT_INVITE_LIMITS,
   ) {}
 
-  /** Refuses the invite (429) when the sender or the workspace is over its quota. */
-  private async checkQuota(workspaceId: string, senderId: string, senderCreatedAt: string) {
+  /**
+   * Atomically reserves one invite from the sender's hourly and the workspace's daily quota
+   * (429 when either is full; concurrent bursts cannot exceed them, re-review RH2). Returns a
+   * refund for when the invite is not created or not delivered.
+   */
+  private async reserveQuota(
+    workspaceId: string,
+    senderId: string,
+    senderCreatedAt: string,
+  ): Promise<() => Promise<void>> {
     const young = Date.now() - Date.parse(senderCreatedAt) < DAY;
-    const [sender, workspace] = await Promise.all([
-      this.quotas.peek(`invite:sender:${senderId}`, HOUR),
-      this.quotas.peek(`invite:ws:${workspaceId}`, DAY),
-    ]);
+    const senderKey = `invite:sender:${senderId}`;
+    const wsKey = `invite:ws:${workspaceId}`;
     const senderLimit = young ? this.limits.newSenderHour : this.limits.perSenderHour;
-    if (sender >= senderLimit || workspace >= this.limits.perWorkspaceDay) {
-      throw new AppError(429, 'RATE_LIMITED', 'Invitation limit reached; try again later');
+    const refused = () =>
+      new AppError(429, 'RATE_LIMITED', 'Invitation limit reached; try again later');
+    if (!(await this.quotas.reserve(senderKey, HOUR, senderLimit))) throw refused();
+    if (!(await this.quotas.reserve(wsKey, DAY, this.limits.perWorkspaceDay))) {
+      await this.quotas.refund(senderKey, HOUR);
+      throw refused();
     }
+    return async () => {
+      try {
+        await Promise.all([this.quotas.refund(senderKey, HOUR), this.quotas.refund(wsKey, DAY)]);
+      } catch (err) {
+        this.logger.warn({ err }, 'invite quota refund failed');
+      }
+    };
   }
 
   async list(ctx: TenantContext, page: ListPageQuery): Promise<InviteListResponse> {
@@ -136,11 +153,68 @@ export class InvitesService {
     }
     const inviter = await this.auth.findUser(inviterId);
     if (!inviter) throw AppError.unauthenticated();
-    await this.checkQuota(ctx.workspaceId, inviterId, inviter.createdAt);
+    const refundQuota = await this.reserveQuota(ctx.workspaceId, inviterId, inviter.createdAt);
     const token = randomToken();
     const now = new Date();
     const id = ulid();
-    const workspace = await withTransaction(this.db, async (trx) => {
+    let workspace;
+    try {
+      workspace = await this.insertInvite(ctx, inviterId, input, id, token, now);
+    } catch (err) {
+      await refundQuota();
+      throw err;
+    }
+    try {
+      await this.mailer.send(
+        mailTemplates.invite(
+          input.email,
+          workspace.name,
+          inviter.displayName,
+          input.role,
+          linkWithToken(this.appBaseUrl, '/invite', token),
+        ),
+      );
+    } catch (err) {
+      this.logger.error({ err, inviteId: id }, 'invite email delivery failed');
+      await refundQuota(); // nobody received it
+      await withTransaction(this.db, async (trx) => {
+        await repo.updateInvite(trx, ctx.workspaceId, id, { revoked_at: new Date() });
+        await this.audit.record(
+          {
+            action: 'invite.delivery_failed',
+            workspaceId: ctx.workspaceId,
+            actor: { type: 'system' },
+            target: { type: 'invite', id },
+            request: ctx.meta,
+          },
+          trx,
+        );
+      });
+      if (err instanceof MailQuotaError && err.quota === 'recipient') {
+        throw new AppError(429, 'RATE_LIMITED', 'Too many emails to this address; try again later');
+      }
+      throw AppError.withReason(
+        503,
+        'SERVICE_UNAVAILABLE',
+        'EMAIL_DELIVERY_FAILED',
+        'The invitation email could not be sent; try again later',
+      );
+    }
+    const created = await repo.findInvite(this.db, ctx.workspaceId, id);
+    if (!created) throw new Error('invite vanished after insert');
+    return toInvite(created);
+  }
+
+  /** Inserts the invite (replacing a pending one for the same email) and audits it. */
+  private insertInvite(
+    ctx: TenantContext,
+    inviterId: string,
+    input: CreateInviteRequest,
+    id: string,
+    token: string,
+    now: Date,
+  ) {
+    return withTransaction(this.db, async (trx) => {
       const ws = await repo.findWorkspace(trx, ctx.workspaceId);
       if (!ws) throw AppError.notFound();
       // Serialise invite/membership changes of this workspace.
@@ -178,49 +252,6 @@ export class InvitesService {
       );
       return ws;
     });
-    await Promise.all([
-      this.quotas.hit(`invite:sender:${inviterId}`, HOUR),
-      this.quotas.hit(`invite:ws:${ctx.workspaceId}`, DAY),
-    ]);
-
-    try {
-      await this.mailer.send(
-        mailTemplates.invite(
-          input.email,
-          workspace.name,
-          inviter.displayName,
-          input.role,
-          linkWithToken(this.appBaseUrl, '/invite', token),
-        ),
-      );
-    } catch (err) {
-      this.logger.error({ err, inviteId: id }, 'invite email delivery failed');
-      await withTransaction(this.db, async (trx) => {
-        await repo.updateInvite(trx, ctx.workspaceId, id, { revoked_at: new Date() });
-        await this.audit.record(
-          {
-            action: 'invite.delivery_failed',
-            workspaceId: ctx.workspaceId,
-            actor: { type: 'system' },
-            target: { type: 'invite', id },
-            request: ctx.meta,
-          },
-          trx,
-        );
-      });
-      if (err instanceof MailQuotaError && err.quota === 'recipient') {
-        throw new AppError(429, 'RATE_LIMITED', 'Too many emails to this address; try again later');
-      }
-      throw AppError.withReason(
-        503,
-        'SERVICE_UNAVAILABLE',
-        'EMAIL_DELIVERY_FAILED',
-        'The invitation email could not be sent; try again later',
-      );
-    }
-    const created = await repo.findInvite(this.db, ctx.workspaceId, id);
-    if (!created) throw new Error('invite vanished after insert');
-    return toInvite(created);
   }
 
   async revoke(ctx: TenantContext, inviteId: string): Promise<void> {

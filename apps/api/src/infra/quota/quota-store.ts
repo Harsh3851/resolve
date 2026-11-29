@@ -4,6 +4,14 @@
  * express-rate-limit stores, they survive restarts, which matters on a free host that sleeps.
  */
 export interface QuotaStore {
+  /**
+   * Atomically takes one unit of `key` in the current window if fewer than `limit` are taken;
+   * returns false (and changes nothing) when the window is full. Concurrent callers can never
+   * exceed `limit` (re-review RH2).
+   */
+  reserve(key: string, windowMs: number, limit: number, now?: number): Promise<boolean>;
+  /** Gives back a unit taken by reserve() (the guarded action did not happen). */
+  refund(key: string, windowMs: number, now?: number): Promise<void>;
   /** Increments `key` in the current window and returns the new count. */
   hit(key: string, windowMs: number, now?: number): Promise<number>;
   /** Count of `key` in the current window, without incrementing. */
@@ -42,6 +50,21 @@ export class MemoryQuotaStore implements QuotaStore {
 
   peek(key: string, windowMs: number, now = Date.now()): Promise<number> {
     return Promise.resolve(this.live(windowKey(key, windowMs, now), now)?.count ?? 0);
+  }
+
+  reserve(key: string, windowMs: number, limit: number, now = Date.now()): Promise<boolean> {
+    const k = windowKey(key, windowMs, now);
+    const e = this.live(k, now) ?? { count: 0, expires: windowEnd(windowMs, now).getTime() };
+    if (e.count >= limit) return Promise.resolve(false);
+    e.count++;
+    this.counts.set(k, e);
+    return Promise.resolve(true);
+  }
+
+  refund(key: string, windowMs: number, now = Date.now()): Promise<void> {
+    const e = this.live(windowKey(key, windowMs, now), now);
+    if (e && e.count > 0) e.count--;
+    return Promise.resolve();
   }
 
   mark(key: string, ttlMs: number, now = Date.now()): Promise<void> {

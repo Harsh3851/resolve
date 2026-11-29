@@ -43,11 +43,17 @@ function normalise(err: unknown): AppError | undefined {
  * Central error handler. Client-safe errors keep their code and message; everything else
  * becomes a generic 500. Stacks and internal messages are logged, never sent.
  */
+function isPoolQueueFull(err: unknown): boolean {
+  return err instanceof Error && err.message === 'Queue limit reached.';
+}
+
 export const errorHandler: ErrorRequestHandler = (err, req, res, next) => {
   if (res.headersSent) {
     next(err);
     return;
   }
+  // mysql2's bounded pool queue (db.ts queueLimit) is overload too, not an internal error (RL4).
+  if (isPoolQueueFull(err)) err = new CapacityError('database pool queue is full', 2);
   if (err instanceof CapacityError) {
     // Overload (bounded queues): tell clients when to retry instead of letting latency grow.
     res.set('Retry-After', String(err.retryAfterSeconds));

@@ -38,7 +38,14 @@ export function createRateLimiter(opts: RateLimitOptions): RequestHandler {
     legacyHeaders: false,
     identifier: opts.name,
     ...(opts.store ? { store: opts.store } : {}),
-    ...(opts.skipSuccessfulRequests ? { skipSuccessfulRequests: true } : {}),
+    ...(opts.skipSuccessfulRequests
+      ? {
+          skipSuccessfulRequests: true,
+          // Overload (503) is not a failed attempt: it must not feed lockout buckets (RL3).
+          requestWasSuccessful: (_req: Request, res: { statusCode: number }) =>
+            res.statusCode < 400 || res.statusCode === 503,
+        }
+      : {}),
     ...(opts.skip ? { skip: opts.skip } : {}),
     keyGenerator: (req: Request) => `${opts.name}:${key(req)}`,
     handler: (_req, _res, next) => {

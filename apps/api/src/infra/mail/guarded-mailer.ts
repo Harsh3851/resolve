@@ -7,10 +7,10 @@ const HOUR = 3_600_000;
 const DAY = 86_400_000;
 
 export interface MailLimits {
-  /** Messages per recipient address per hour, across every sender and mail type. */
+  /** Messages per recipient address per hour, per mail class (see MAIL_CLASS). */
   perRecipientHour: number;
   perRecipientDay: number;
-  /** Whole-platform daily send budget (kept below the provider quota; Gmail: ~500/day). */
+  /** Platform-wide daily send budget (kept below the provider quota; Gmail: ~500/day). */
   dailyBudget: number;
   /** Part of the daily budget only verification and reset mail may use. */
   priorityReserve: number;
@@ -23,8 +23,22 @@ export const DEFAULT_MAIL_LIMITS: MailLimits = {
   priorityReserve: 100,
 };
 
+/**
+ * Per-recipient buckets are separate per class, so mail a third party can trigger (sign-up
+ * "account exists" notices, invites) can never use up the capacity of the recipient's own
+ * recovery mail (re-review RM1). Reset mail has its own bucket: anyone may request it, but every
+ * reset mail carries a valid link for the address owner, so it cannot block recovery.
+ */
+const MAIL_CLASS: Readonly<Partial<Record<MailTag, 'reset' | 'verify' | 'notice'>>> = {
+  reset_password: 'reset',
+  verify_email: 'verify',
+  invite: 'notice',
+  account_exists: 'notice',
+};
 /** Mail that keeps the account usable; invites and notices may not eat into its reserve. */
 const PRIORITY_TAGS: ReadonlySet<MailTag> = new Set(['verify_email', 'reset_password']);
+/** At most one "account exists" notice per address per day. */
+const ACCOUNT_EXISTS_PER_DAY = 1;
 
 /** A send refused by a quota (nothing was sent). */
 export class MailQuotaError extends MailDeliveryError {
@@ -34,12 +48,17 @@ export class MailQuotaError extends MailDeliveryError {
   }
 }
 
+interface Reservation {
+  key: string;
+  windowMs: number;
+}
+
 /**
- * Wraps the transport with abuse controls (Phase 2 review H1): a per-recipient cap across all
- * mail types and senders, and a global daily budget with a reserve for verification and reset
- * mail, so invite floods can neither spam an address nor exhaust the provider quota. Counters
- * are durable and shared (QuotaStore). Checks peek before counting, so refused sends never
- * consume budget.
+ * Wraps the transport with abuse controls (review H1, re-review RH2/RM1): per-recipient caps per
+ * mail class, one "account exists" notice per address per day, and a global daily budget with a
+ * reserve for verification and reset mail. Every cap is an atomic reserve-then-send on the
+ * durable QuotaStore, so concurrent bursts cannot exceed it; units are refunded when a later
+ * cap refuses or the transport fails.
  */
 export class GuardedMailer implements Mailer {
   constructor(
@@ -52,32 +71,54 @@ export class GuardedMailer implements Mailer {
   async send(message: MailMessage): Promise<void> {
     // Counter keys carry a hash, never the address itself.
     const rcpt = sha256(message.to.trim().normalize('NFC').toLowerCase()).toString('hex');
+    // Tags without a class (added by later phases) get a bucket of their own.
+    const cls: string = MAIL_CLASS[message.tag] ?? message.tag;
     const now = Date.now();
-    const [hour, day, total] = await Promise.all([
-      this.store.peek(`mail:rcpt:h:${rcpt}`, HOUR, now),
-      this.store.peek(`mail:rcpt:d:${rcpt}`, DAY, now),
-      this.store.peek('mail:global', DAY, now),
-    ]);
-    if (hour >= this.limits.perRecipientHour || day >= this.limits.perRecipientDay) {
+    const taken: Reservation[] = [];
+    const take = async (key: string, windowMs: number, limit: number) => {
+      const ok = await this.store.reserve(key, windowMs, limit, now);
+      if (ok) taken.push({ key, windowMs });
+      return ok;
+    };
+    const refundAll = () =>
+      Promise.all(taken.map((r) => this.store.refund(r.key, r.windowMs, now))).catch(
+        (err: unknown) => {
+          this.logger.warn({ err }, 'mail quota refund failed');
+        },
+      );
+
+    const recipientOk =
+      (message.tag !== 'account_exists' ||
+        (await take(`mail:exists:d:${rcpt}`, DAY, ACCOUNT_EXISTS_PER_DAY))) &&
+      (await take(`mail:${cls}:h:${rcpt}`, HOUR, this.limits.perRecipientHour)) &&
+      (await take(`mail:${cls}:d:${rcpt}`, DAY, this.limits.perRecipientDay));
+    if (!recipientOk) {
+      await refundAll();
       this.logger.warn({ mailTag: message.tag }, 'mail refused: per-recipient cap reached');
       throw new MailQuotaError('recipient');
     }
     const budget = PRIORITY_TAGS.has(message.tag)
       ? this.limits.dailyBudget
       : this.limits.dailyBudget - this.limits.priorityReserve;
-    if (total >= budget) {
+    // Non-priority mail takes from its own sub-budget AND the global one, so it can never use
+    // the reserve; priority mail takes only from the global budget.
+    const budgetOk =
+      (PRIORITY_TAGS.has(message.tag) || (await take('mail:global:notice', DAY, budget))) &&
+      (await take('mail:global', DAY, this.limits.dailyBudget));
+    if (!budgetOk) {
+      await refundAll();
       // Alertable: the platform is at its daily outbound budget.
       this.logger.error(
-        { mailTag: message.tag, sentToday: total, budget },
+        { mailTag: message.tag, budget },
         'mail refused: daily send budget exhausted',
       );
       throw new MailQuotaError('budget');
     }
-    await Promise.all([
-      this.store.hit(`mail:rcpt:h:${rcpt}`, HOUR, now),
-      this.store.hit(`mail:rcpt:d:${rcpt}`, DAY, now),
-      this.store.hit('mail:global', DAY, now),
-    ]);
-    await this.inner.send(message);
+    try {
+      await this.inner.send(message);
+    } catch (err) {
+      await refundAll(); // nothing went out
+      throw err;
+    }
   }
 }

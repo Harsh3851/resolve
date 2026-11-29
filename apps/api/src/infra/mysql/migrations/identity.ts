@@ -219,3 +219,22 @@ export const addRefreshFamilyLiveIndex: Migration = {
     await sql`DROP INDEX idx_refresh_tokens_family_live ON refresh_tokens`.execute(db);
   },
 };
+
+/* Re-review RL2: keyset pages (`WHERE workspace_id = ? AND id < ? ORDER BY id DESC`). */
+export const addInvitesWorkspaceIdIndex: Migration = {
+  async up(db: Kysely<unknown>) {
+    await sql`CREATE INDEX idx_invites_workspace_id ON invites (workspace_id, id)`.execute(db);
+  },
+  async down(db: Kysely<unknown>) {
+    await sql`DROP INDEX idx_invites_workspace_id ON invites`.execute(db);
+  },
+};
+
+export const addApiKeysWorkspaceIdIndex: Migration = {
+  async up(db: Kysely<unknown>) {
+    await sql`CREATE INDEX idx_api_keys_workspace_id ON api_keys (workspace_id, id)`.execute(db);
+  },
+  async down(db: Kysely<unknown>) {
+    await sql`DROP INDEX idx_api_keys_workspace_id ON api_keys`.execute(db);
+  },
+};

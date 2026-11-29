@@ -148,6 +148,8 @@ const envSchema = z
     MAIL_DAILY_BUDGET: positiveInt.default(400),
     /** Part of the daily budget reserved for verification and password-reset mail. */
     MAIL_PRIORITY_RESERVE: nonNegativeInt.default(100),
+    /** Test-only multiplier for the auth route limits (E2E suites); refused outside NODE_ENV=test. */
+    AUTH_RATE_LIMIT_SCALE: z.coerce.number().positive().max(10_000).optional(),
   })
   .superRefine((env, ctx) => {
     if (env.MAIL_TRANSPORT === 'smtp' && Boolean(env.SMTP_USER) !== Boolean(env.SMTP_PASSWORD)) {
@@ -155,6 +157,13 @@ const envSchema = z
         code: 'custom',
         path: ['SMTP_PASSWORD'],
         message: 'SMTP_USER and SMTP_PASSWORD must be set together',
+      });
+    }
+    if (env.AUTH_RATE_LIMIT_SCALE !== undefined && env.NODE_ENV !== 'test') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['AUTH_RATE_LIMIT_SCALE'],
+        message: 'is a test-only switch; allowed only when NODE_ENV=test',
       });
     }
     if (env.MAIL_PRIORITY_RESERVE >= env.MAIL_DAILY_BUDGET) {
@@ -273,6 +282,8 @@ export interface Config {
     ephemeralSecrets: boolean;
   };
   mailLimits: { dailyBudget: number; priorityReserve: number };
+  /** Multiplier for the auth route limits (1 outside tests). */
+  authRateLimitScale: number;
   mail:
     | { transport: 'outbox'; from: string; outboxPath: string }
     | {
@@ -343,6 +354,7 @@ export function loadConfig(source: NodeJS.ProcessEnv): Config {
       ephemeralSecrets: !e.ACCESS_TOKEN_SECRET || !e.CSRF_SECRET,
     },
     mailLimits: { dailyBudget: e.MAIL_DAILY_BUDGET, priorityReserve: e.MAIL_PRIORITY_RESERVE },
+    authRateLimitScale: e.AUTH_RATE_LIMIT_SCALE ?? 1,
     mail:
       e.MAIL_TRANSPORT === 'outbox'
         ? { transport: 'outbox', from: e.MAIL_FROM, outboxPath: e.MAIL_OUTBOX_PATH }

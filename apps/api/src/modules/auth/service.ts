@@ -615,6 +615,7 @@ export class AuthService {
       if (!user || user.disabled_at) return;
       const now = new Date();
       const token = randomToken();
+      const tokenId = ulid();
       // Older links stay valid (a new request never invalidates the owner's link, review M4);
       // at most MAX_LIVE_RESET_TOKENS are live, further requests are dropped silently.
       const issued = await withTransaction(this.db, async (trx) => {
@@ -622,7 +623,7 @@ export class AuthService {
         const live = await authRepository.countLiveEmailTokens(trx, user.id, 'reset_password', now);
         if (live >= MAX_LIVE_RESET_TOKENS) return false;
         await authRepository.insertEmailToken(trx, {
-          id: ulid(),
+          id: tokenId,
           user_id: user.id,
           purpose: 'reset_password',
           token_hash: sha256(token),
@@ -641,9 +642,15 @@ export class AuthService {
         return true;
       });
       if (!issued) return;
-      await this.deps.mailer.send(
-        mailTemplates.resetPassword(user.email, this.link('/auth/reset-password', token)),
-      );
+      try {
+        await this.deps.mailer.send(
+          mailTemplates.resetPassword(user.email, this.link('/auth/reset-password', token)),
+        );
+      } catch (err) {
+        // An undelivered link must not occupy one of the account's live-link slots (RM1).
+        await authRepository.deleteEmailToken(this.db, tokenId);
+        throw err;
+      }
     });
   }
 

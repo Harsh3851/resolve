@@ -188,6 +188,10 @@ export const authRepository = {
     return Number(r?.n ?? 0);
   },
 
+  async deleteEmailToken(db: Kysely<Database>, id: string): Promise<void> {
+    await db.deleteFrom('email_tokens').where('id', '=', id).execute();
+  },
+
   findEmailTokenForUpdate(
     db: Kysely<Database>,
     tokenHash: Buffer,

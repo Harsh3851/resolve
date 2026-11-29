@@ -75,9 +75,14 @@ function walk(node: unknown, visit: (n: Node) => void): void {
     if (dir !== undefined && !isSafeDirection(dir)) {
       throw new TenantScopeError('order direction must be asc or desc');
     }
+    // `nulls` is emitted verbatim: only the builder's own 'first' | 'last' are accepted (RL1).
+    const nulls = node['nulls'];
+    if (nulls !== undefined && nulls !== 'first' && nulls !== 'last') {
+      throw new TenantScopeError('order nulls must be first or last');
+    }
     walk(node['orderBy'], visit);
     walk(node['collation'], visit);
-    return; // `nulls` is a plain 'first' | 'last' string in Kysely 0.28, not a node
+    return;
   }
   for (const value of Object.values(node)) {
     if (Array.isArray(value) || isNode(value)) walk(value, visit);

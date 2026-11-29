@@ -44,6 +44,19 @@ export const DEFAULT_AUTH_LIMITS: AuthLimits = {
   sensitivePerUser: { windowMs: 60 * MIN, limit: 10 },
 };
 
+/**
+ * Multiplies every limit by `scale` (test-only AUTH_RATE_LIMIT_SCALE, refused outside
+ * NODE_ENV=test by config validation); windows stay the same.
+ */
+export function scaleAuthLimits(limits: AuthLimits, scale: number): AuthLimits {
+  if (scale === 1) return limits;
+  const out = { ...limits };
+  for (const k of Object.keys(out) as (keyof AuthLimits)[]) {
+    out[k] = { ...out[k], limit: Math.max(1, Math.round(out[k].limit * scale)) };
+  }
+  return out;
+}
+
 /** Canonical email from an unvalidated body, so `A@x.com` and `a@x.com` share one bucket. */
 function bodyEmail(req: Request): string {
   const raw: unknown = (req.body as { email?: unknown } | undefined)?.email;

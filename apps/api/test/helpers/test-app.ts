@@ -38,9 +38,10 @@ export function buildTestApp(
 
 /** Test-only database name guard: integration suites must never touch a non-test schema. */
 export function assertTestDatabase(name: string): void {
-  if (!name.endsWith('_test')) {
+  // `<db>_test` or a per-team `<db>_test_<suffix>` schema (parallel suites must not share one).
+  if (!/_test(_[a-z0-9]+)?$/.test(name)) {
     throw new Error(
-      `Refusing to run integration tests against "${name}": name must end with _test`,
+      `Refusing to run integration tests against "${name}": name must end with _test or _test_<suffix>`,
     );
   }
 }

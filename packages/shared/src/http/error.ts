@@ -57,6 +57,8 @@ export const ERROR_REASONS = [
   'SCOPE_MISSING',
   /** The email could not be delivered; nothing was changed or the change was rolled back. */
   'EMAIL_DELIVERY_FAILED',
+  /** The user already owns the maximum number of workspaces (10). */
+  'WORKSPACE_LIMIT_REACHED',
   /** KB: the document changed since the version the edit was based on; reload and retry. */
   'VERSION_CONFLICT',
   /** KB: the workspace reached its chunk budget (ADR-0011); ingestion is blocked. */

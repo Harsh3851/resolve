@@ -8,6 +8,7 @@ import { API_PREFIX, createBinder } from './http/contract-route.js';
 import {
   createAuthLimiters,
   DEFAULT_AUTH_LIMITS,
+  scaleAuthLimits,
   type AuthLimits,
 } from './http/middleware/auth-limits.js';
 import { createAuthGuards, requireAllowedOrigin } from './http/middleware/auth.js';
@@ -45,6 +46,7 @@ import { composeKb, type KbComposeOptions, type KbModule } from './modules/kb/co
 export interface ComposeOptions {
   config: Pick<Config, 'env' | 'corsOrigins' | 'appBaseUrl' | 'auth' | 'mail'> & {
     mailLimits?: Config['mailLimits'];
+    authRateLimitScale?: number;
   };
   logger: Logger;
   version: string;
@@ -146,7 +148,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
   );
 
   const limiters = createAuthLimiters(
-    { ...DEFAULT_AUTH_LIMITS, ...opts.authLimits },
+    scaleAuthLimits({ ...DEFAULT_AUTH_LIMITS, ...opts.authLimits }, config.authRateLimitScale ?? 1),
     {
       isKnownNetwork: async (email, ip) => {
         try {
