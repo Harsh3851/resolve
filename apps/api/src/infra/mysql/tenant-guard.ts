@@ -25,6 +25,7 @@ export const TABLE_SCOPES: TableRegistry = {
   tool_configs: { tenant: 'workspace_id' },
   ai_settings: { tenant: 'workspace_id' },
   usage_counters: { tenant: 'workspace_id' },
+  audit_logs: { tenant: 'workspace_id' },
   users: 'global',
   refresh_tokens: 'global',
   email_tokens: 'global',

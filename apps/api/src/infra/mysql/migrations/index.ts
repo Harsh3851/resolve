@@ -1,9 +1,28 @@
 import type { Migration } from 'kysely';
+import {
+  createApiKeys,
+  createAuditLogs,
+  createEmailTokens,
+  createInvites,
+  createMemberships,
+  createRefreshTokens,
+  createUsers,
+  createWorkspaces,
+} from './identity.js';
 
 /**
  * Ordered registry of MySQL migrations. Keys are `YYYYMMDDHHmm_snake_case_name` and sort
- * lexically in execution order. Each migration lives in its own file in this folder and
- * must implement both `up` and `down`. An explicit registry (instead of a folder scan)
- * keeps migrations type-checked and works identically from src (tsx) and dist (node).
+ * lexically in execution order. Each migration implements both `up` and `down` and runs
+ * exactly one DDL statement. An explicit registry (instead of a folder scan) keeps
+ * migrations type-checked and works identically from src (tsx) and dist (node).
  */
-export const migrations: Readonly<Record<string, Migration>> = {};
+export const migrations: Readonly<Record<string, Migration>> = {
+  '202611281000_create_workspaces': createWorkspaces,
+  '202611281001_create_users': createUsers,
+  '202611281002_create_memberships': createMemberships,
+  '202611281003_create_invites': createInvites,
+  '202611281004_create_refresh_tokens': createRefreshTokens,
+  '202611281005_create_email_tokens': createEmailTokens,
+  '202611281006_create_api_keys': createApiKeys,
+  '202611281007_create_audit_logs': createAuditLogs,
+};

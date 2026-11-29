@@ -4,6 +4,8 @@ import { createPool, type SslOptions } from 'mysql2';
 import type { Config } from '../../config/config.js';
 import type { ReadinessCheck } from '../readiness.js';
 import { runAsSystem } from '../tenancy/context.js';
+import { AppendOnlyPlugin } from './append-only.js';
+import type { IdentitySchema } from './schema.js';
 import { TABLE_SCOPES, TenantGuardPlugin, type TableRegistry } from './tenant-guard.js';
 
 /** Bookkeeping table maintained by the Kysely Migrator. */
@@ -16,7 +18,7 @@ export interface KyselyMigrationTable {
  * Typed schema of the relational store. Each migration that adds a table also adds its
  * row interface here and classifies the table in TABLE_SCOPES (tenant-guard.ts).
  */
-export interface Database {
+export interface Database extends IdentitySchema {
   kysely_migration: KyselyMigrationTable;
 }
 
@@ -55,7 +57,7 @@ export function createMysql(cfg: Config['mysql'], registry: TableRegistry = TABL
   });
   return new Kysely<Database>({
     dialect: new MysqlDialect({ pool }),
-    plugins: [new TenantGuardPlugin(registry)],
+    plugins: [new TenantGuardPlugin(registry), new AppendOnlyPlugin()],
   });
 }
 
