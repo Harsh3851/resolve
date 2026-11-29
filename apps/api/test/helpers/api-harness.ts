@@ -264,7 +264,7 @@ export async function createUser(
     .get(`${API}/auth/me`)
     .set('Authorization', `Bearer ${session.accessToken}`);
   const workspaceId = (me.body as { workspaces: { id: string }[] }).workspaces[0]?.id;
-  if (!workspaceId) throw new Error('signup created no workspace');
+  if (!workspaceId) throw new Error(`signup created no workspace: ${String(me.status)} ${me.text}`);
   return { email, workspaceId, ...session };
 }
 
