@@ -92,6 +92,12 @@ describe('loadConfig', () => {
     CORS_ORIGINS: 'https://app.example.com',
     TRUST_PROXY: '1',
     PROXY_SHARED_SECRET: 'p'.repeat(40),
+    APP_BASE_URL: 'https://app.example.com',
+    ACCESS_TOKEN_SECRET: 'a'.repeat(40),
+    CSRF_SECRET: 'b'.repeat(40),
+    MAIL_TRANSPORT: 'smtp',
+    SMTP_USER: 'support@example.com',
+    SMTP_PASSWORD: 'app-password',
   };
 
   it('accepts a hardened production configuration', () => {
@@ -190,6 +196,50 @@ describe('loadConfig', () => {
         MONGO_ALLOW_PLAINTEXT: 'true',
       }).mysql.ssl,
     ).toEqual({ mode: 'disabled' });
+  });
+
+  it('requires auth secrets, an https app URL and a real mail transport in production', () => {
+    expect(
+      issuesOf({
+        ...prod,
+        ACCESS_TOKEN_SECRET: undefined,
+        CSRF_SECRET: undefined,
+        APP_BASE_URL: undefined,
+        MAIL_TRANSPORT: undefined,
+      }),
+    ).toEqual([
+      'ACCESS_TOKEN_SECRET: required in production',
+      'CSRF_SECRET: required in production',
+      'APP_BASE_URL: required in production',
+      'MAIL_TRANSPORT: the outbox (dev) transport is not allowed in production; use smtp',
+    ]);
+    expect(issuesOf({ ...prod, MAIL_TRANSPORT: 'outbox' })).toEqual([
+      'MAIL_TRANSPORT: the outbox (dev) transport is not allowed in production; use smtp',
+    ]);
+    expect(issuesOf({ ...prod, APP_BASE_URL: 'http://app.example.com' })).toEqual([
+      'APP_BASE_URL: must be https in production',
+    ]);
+    expect(issuesOf({ ...prod, CSRF_SECRET: 'a'.repeat(40) })).toEqual([
+      'CSRF_SECRET: must differ from ACCESS_TOKEN_SECRET',
+    ]);
+    expect(issuesOf({ ...prod, ACCESS_TOKEN_SECRET: 'short' })[0]).toMatch(
+      /^ACCESS_TOKEN_SECRET: must be at least 32/,
+    );
+    expect(issuesOf({ ...base, MAIL_TRANSPORT: 'smtp', SMTP_USER: 'u' })).toEqual([
+      'SMTP_PASSWORD: SMTP_USER and SMTP_PASSWORD must be set together',
+    ]);
+    const c = loadConfig(prod);
+    expect(c.auth.ephemeralSecrets).toBe(false);
+    expect(c.mail).toMatchObject({ transport: 'smtp', host: 'smtp.gmail.com', port: 465 });
+  });
+
+  it('generates per-process auth secrets outside production', () => {
+    const a = loadConfig(base);
+    const b = loadConfig(base);
+    expect(a.auth.ephemeralSecrets).toBe(true);
+    expect(a.auth.accessTokenSecret).not.toBe(b.auth.accessTokenSecret);
+    expect(a.auth.csrfSecret.length).toBeGreaterThanOrEqual(32);
+    expect(a.mail.transport).toBe('outbox');
   });
 
   it('never echoes secret values in error messages', () => {

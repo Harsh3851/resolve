@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { isIP } from 'node:net';
 import * as z from 'zod';
 
@@ -123,8 +124,34 @@ const envSchema = z
     SHUTDOWN_GRACE_MS: positiveInt.default(10_000),
     /** Time readiness reports `draining` before the listener closes (lets the LB stop routing). */
     DRAIN_DELAY_MS: nonNegativeInt.optional(),
+    /** Public URL of the web app; email links point here. https in production. */
+    APP_BASE_URL: origin.optional(),
+    /** HS256 signing key for access tokens (>= 32 chars). Required in production. */
+    ACCESS_TOKEN_SECRET: z.string().min(32, 'must be at least 32 characters').optional(),
+    /** Previous signing key, still accepted for verification during rotation. */
+    ACCESS_TOKEN_PREVIOUS_SECRET: z.string().min(32, 'must be at least 32 characters').optional(),
+    /** HMAC key binding the CSRF token to the refresh-token family. Required in production. */
+    CSRF_SECRET: z.string().min(32, 'must be at least 32 characters').optional(),
+    /** outbox (dev/test: JSON lines file) | smtp. Production rejects outbox. */
+    MAIL_TRANSPORT: z.enum(['outbox', 'smtp']).default('outbox'),
+    MAIL_OUTBOX_PATH: z.string().min(1).default('.data/mail-outbox.jsonl'),
+    MAIL_FROM: z.string().min(3).max(320).default('Resolve <no-reply@localhost>'),
+    SMTP_HOST: z.string().min(1).default('smtp.gmail.com'),
+    SMTP_PORT: port.default(465),
+    /** true = implicit TLS (465); false = STARTTLS is required (587). */
+    SMTP_SECURE: bool.default(true),
+    SMTP_USER: z.string().optional(),
+    /** Gmail: an app password (2FA account), never the account password. */
+    SMTP_PASSWORD: z.string().optional(),
   })
   .superRefine((env, ctx) => {
+    if (env.MAIL_TRANSPORT === 'smtp' && Boolean(env.SMTP_USER) !== Boolean(env.SMTP_PASSWORD)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['SMTP_PASSWORD'],
+        message: 'SMTP_USER and SMTP_PASSWORD must be set together',
+      });
+    }
     if (env.NODE_ENV !== 'production') return;
     const issue = (path: string, message: string) => {
       ctx.addIssue({ code: 'custom', path: [path], message });
@@ -138,6 +165,18 @@ const envSchema = z
         'TRUST_PROXY',
         '"true" trusts any X-Forwarded-For; use a hop count or proxy IP/CIDR list',
       );
+    }
+    if (!env.ACCESS_TOKEN_SECRET) issue('ACCESS_TOKEN_SECRET', 'required in production');
+    if (!env.CSRF_SECRET) issue('CSRF_SECRET', 'required in production');
+    if (env.CSRF_SECRET && env.CSRF_SECRET === env.ACCESS_TOKEN_SECRET) {
+      issue('CSRF_SECRET', 'must differ from ACCESS_TOKEN_SECRET');
+    }
+    if (!env.APP_BASE_URL) issue('APP_BASE_URL', 'required in production');
+    if (env.APP_BASE_URL && !env.CORS_ALLOW_HTTP && !env.APP_BASE_URL.startsWith('https://')) {
+      issue('APP_BASE_URL', 'must be https in production');
+    }
+    if (env.MAIL_TRANSPORT === 'outbox') {
+      issue('MAIL_TRANSPORT', 'the outbox (dev) transport is not allowed in production; use smtp');
     }
     if (env.MYSQL_PASSWORD.length === 0) issue('MYSQL_PASSWORD', 'required in production');
     if (!env.PROXY_SHARED_SECRET) {
@@ -199,6 +238,26 @@ export interface Config {
   drainDelayMs: number;
   /** Edge-proxy shared secret; when set, only proxied requests are served (ADR-0016). */
   proxySecret: string | undefined;
+  appBaseUrl: string;
+  auth: {
+    /** Signing secret for access tokens; generated per process outside production. */
+    accessTokenSecret: string;
+    accessTokenPreviousSecret?: string;
+    csrfSecret: string;
+    /** True when the secrets above were generated (sessions do not survive a restart). */
+    ephemeralSecrets: boolean;
+  };
+  mail:
+    | { transport: 'outbox'; from: string; outboxPath: string }
+    | {
+        transport: 'smtp';
+        from: string;
+        host: string;
+        port: number;
+        secure: boolean;
+        user?: string;
+        password?: string;
+      };
 }
 
 export class ConfigError extends Error {
@@ -243,5 +302,27 @@ export function loadConfig(source: NodeJS.ProcessEnv): Config {
     shutdownGraceMs: e.SHUTDOWN_GRACE_MS,
     drainDelayMs: e.DRAIN_DELAY_MS ?? (e.NODE_ENV === 'production' ? 5_000 : 0),
     proxySecret: e.PROXY_SHARED_SECRET,
+    appBaseUrl: e.APP_BASE_URL ?? e.CORS_ORIGINS[0] ?? 'http://localhost:4200',
+    auth: {
+      // Outside production a missing secret is generated per process (never a hardcoded value).
+      accessTokenSecret: e.ACCESS_TOKEN_SECRET ?? randomBytes(32).toString('base64url'),
+      ...(e.ACCESS_TOKEN_PREVIOUS_SECRET
+        ? { accessTokenPreviousSecret: e.ACCESS_TOKEN_PREVIOUS_SECRET }
+        : {}),
+      csrfSecret: e.CSRF_SECRET ?? randomBytes(32).toString('base64url'),
+      ephemeralSecrets: !e.ACCESS_TOKEN_SECRET || !e.CSRF_SECRET,
+    },
+    mail:
+      e.MAIL_TRANSPORT === 'outbox'
+        ? { transport: 'outbox', from: e.MAIL_FROM, outboxPath: e.MAIL_OUTBOX_PATH }
+        : {
+            transport: 'smtp',
+            from: e.MAIL_FROM,
+            host: e.SMTP_HOST,
+            port: e.SMTP_PORT,
+            secure: e.SMTP_SECURE,
+            ...(e.SMTP_USER ? { user: e.SMTP_USER } : {}),
+            ...(e.SMTP_PASSWORD ? { password: e.SMTP_PASSWORD } : {}),
+          },
   };
 }
