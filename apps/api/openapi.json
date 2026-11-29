@@ -2249,7 +2249,7 @@
     "/api/v1/workspaces/{workspaceId}/invites": {
       "get": {
         "operationId": "listInvites",
-        "summary": "Invites of the workspace (most recent first).",
+        "summary": "Invites of the workspace, newest first, paged by `before` (keyset on the invite id).",
         "tags": ["invites"],
         "security": [
           {
@@ -2265,6 +2265,27 @@
               "type": "string",
               "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
               "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
             }
           }
         ],
@@ -2331,6 +2352,18 @@
                         ],
                         "additionalProperties": false
                       }
+                    },
+                    "nextBefore": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+                          "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": ["invites"],
@@ -2967,7 +3000,7 @@
     "/api/v1/workspaces/{workspaceId}/api-keys": {
       "get": {
         "operationId": "listApiKeys",
-        "summary": "API keys of the workspace (secrets are never returned).",
+        "summary": "API keys of the workspace, newest first, paged by `before` (secrets are never returned).",
         "tags": ["api-keys"],
         "security": [
           {
@@ -2983,6 +3016,27 @@
               "type": "string",
               "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
               "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
             }
           }
         ],
@@ -3085,6 +3139,18 @@
                         ],
                         "additionalProperties": false
                       }
+                    },
+                    "nextBefore": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+                          "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": ["apiKeys"],

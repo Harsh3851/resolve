@@ -21,3 +21,4 @@ changed only by a new ADR that supersedes the old one (update the old one's stat
 | [0014](0014-evals-in-ci.md)                          | Deterministic evals in CI (local retrieval + recorded LLM responses), live nightly                                                  |
 | [0015](0015-angular-19-compensating-controls.md)     | Stay on Angular 19.2 with compensating controls (CSP + Trusted Types, lint bans, audit exceptions)                                  |
 | [0016](0016-deployment-topology.md)                  | Free-tier deployment: Cloudflare Pages + Function proxy (one origin), proxied-only Render API, TiDB, Atlas                          |
+| [0017](0017-api-keys-of-departed-members.md)         | API keys of removed, departed or demoted members (and of a reset account) are revoked with the change                               |

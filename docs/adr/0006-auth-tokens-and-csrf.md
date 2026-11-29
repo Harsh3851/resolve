@@ -34,6 +34,10 @@ to XSS, and the refresh route uses a cookie, which makes it CSRF-relevant.
 
 **Consequences.** A stolen refresh token is usable at most once before the family dies.
 Access token theft via XSS is limited to 15 min; CSP, Trusted Types and Angular escaping
-reduce XSS risk. Cookie prefixes stop subdomains and insecure origins from planting or
-overwriting the cookies. The SSE client cannot use native `EventSource` (no headers), see
+reduce XSS risk. `__Host-` (CSRF cookie) stops subdomains and insecure origins from
+planting or overwriting it. `__Secure-` (refresh cookie) only guarantees Secure; a sibling
+subdomain of a custom domain could still add a second `__Secure-rs_rt` with a narrower path. The
+family-bound CSRF HMAC already prevents session fixation, and the API treats duplicate
+`__Secure-rs_rt` / `__Host-rs_csrf` names in one Cookie header as an attack (400, both cleared;
+Phase 2 review L3). The SSE client cannot use native `EventSource` (no headers), see
 ADR-0008.
