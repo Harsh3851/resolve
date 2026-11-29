@@ -35,7 +35,7 @@ Dates DD-MM-YYYY.
 | ---------------------------------- | --------------------------------------------------------------- | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 0 Foundation                       | Re-review fixes (N1-N9) landed, awaiting re-review (29-11-2026) | Architecture + DevOps             | Re-review: CHANGES REQUIRED (narrowed: N1 high; N2, N3, N4, N6 medium), see docs/reviews/phase-0.md                        | Green CI run incl. compose-smoke needs a remote (M17); deferred review items listed below                                                                                                                                                                                |
 | 1 Design system + app shell        | Review fixes landed, awaiting re-review (29-11-2026)            | UI/UX + Frontend                  | APPROVED WITH CONDITIONS (0 critical / 2 high / 10 medium / 15 low); all highs and mediums fixed except M8 (Phase 0 owner) | See docs/reviews/phase-1.md Resolution: M8 (Architecture + DevOps), L10/L11 (Phase 9), L13 glyph size (Phase 3); CSP `unsafe-hashes` removal (Architecture + DevOps); visual baselines Linux/Chromium only; Phase 3 replaces UI ticket-state unions with shared schemas. |
-| 2 Auth, tenancy, RBAC              | Not started                                                     | Backend (identity) + Frontend     | -                                                                                                                          | -                                                                                                                                                                                                                                                                        |
+| 2 Auth, tenancy, RBAC              | Backend in review (29-11-2026); web auth screens not started    | Backend (identity) + Frontend     | Pending                                                                                                                    | See "Phase 2 backend" below: guard ORDER BY DESC, durable mail jobs, web screens + E2E, codegen check (L6)                                                                                                                                                               |
 | 3 Tickets, inbound email, realtime | Not started                                                     | Backend (core) + Frontend         | -                                                                                                                          | -                                                                                                                                                                                                                                                                        |
 | 4 Knowledge base + RAG             | Not started                                                     | Backend (AI/data)                 | -                                                                                                                          | -                                                                                                                                                                                                                                                                        |
 | 5 AI layer, triage, drafts, tools  | Not started                                                     | Backend (AI) + Frontend           | -                                                                                                                          | -                                                                                                                                                                                                                                                                        |
@@ -43,6 +43,59 @@ Dates DD-MM-YYYY.
 | 7 Chat widget                      | Not started                                                     | Frontend (widget) + Backend       | -                                                                                                                          | -                                                                                                                                                                                                                                                                        |
 | 8 Evals in CI                      | Not started                                                     | AI quality                        | -                                                                                                                          | -                                                                                                                                                                                                                                                                        |
 | 9 Hardening, perf, a11y, DevOps    | Not started                                                     | Security + Perf + DevOps          | -                                                                                                                          | -                                                                                                                                                                                                                                                                        |
+
+## Phase 2 backend (29-11-2026)
+
+Delivered (API + `packages/shared` only; the web auth screens are a later step):
+
+- Identity migrations (one DDL each, TiDB-compatible): `workspaces`, `users`, `memberships`,
+  `invites`, `refresh_tokens`, `email_tokens`, `api_keys`, `audit_logs` (append-only, MySQL).
+- 34 endpoints, all declared in `packages/shared/src/api/contracts.ts`; the router derives guards
+  from the contract and `apps/api/openapi.json` is generated from it (`npm run openapi -w @resolve/api`,
+  served at `/api/docs` outside production). Auth: signup (always 202), login, refresh (rotation,
+  reuse detection, grace sibling, 90 d cap, Origin + family-bound CSRF), logout, logout-all, me,
+  email verify + resend, forgot/reset password, change password, sessions list/revoke.
+  Workspaces: list, create, get, update (name/slug), delete (Owner, typed slug + password), switch,
+  transfer ownership, leave. Members: list, change role, remove. Invites: list, create, revoke,
+  preview, accept (signed-in, email must match), accept-new (creates the account, signs in).
+  API keys: list, create (secret once), revoke; `Bearer rs_sk_...` on routes marked `bearerOrApiKey`,
+  scope-checked. Audit log: list (audit.read).
+- argon2id m=19 MiB, t=2, p=1 behind a semaphore of 2 (~38 MiB peak, fits the 512 MB Render
+  budget); rehash on login when parameters change.
+- Mailer: `outbox` (dev/test JSON lines) and `smtp` (Gmail app password); production refuses
+  `outbox`. Cluster-wide cache eviction through the `system_events` Mongo collection.
+- Phase 0 final check F3 fixed (`resolveThenEnterTenant` declarative, tenant-scoped callback,
+  lint-restricted, real caller audited). F4 is resolved by the committed migrations.
+
+Verification (local, MySQL `resolve_test` + Mongo memory replica set):
+
+| Check                             | Result                                                                    |
+| --------------------------------- | ------------------------------------------------------------------------- |
+| `eslint apps/api packages/shared` | clean (0 warnings)                                                        |
+| typecheck (shared, api)           | OK                                                                        |
+| build (shared, api)               | OK                                                                        |
+| audit gate                        | passed (argon2, jose, nodemailer 10.4.1 add no production advisories)     |
+| tests                             | shared 28; api 312 (unit 115 + integration 197), see the categories below |
+
+API test categories (Phase 2 files): auth flows 21, refresh/CSRF/Origin 12, workspaces/members/
+tenancy 17, invites 11, API keys 6, authorisation matrix 93 (15 workspace routes x 4 roles,
+cross-tenant member, own/foreign API key, plus leave rules, contract coverage and an anonymous 401
+sweep), rate limits + lockout + NAT + timing 6, DB failure 1, system lookup (F3) 3,
+contracts/OpenAPI drift 4, identity primitives 15, config +2; the rest are Phase 0 suites.
+One full run showed a single non-reproduced failure in the NAT rate-limit test's fixture
+(`createUser` got no workspace from `/auth/me`); six reruns passed and the helper now reports the
+status and body if it recurs.
+
+Phase 2 open items:
+
+| Item                                                                                                                                                                                                                                                           | Owner                       | Target               |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- | -------------------- |
+| Tenant guard rejects Kysely's `ORDER BY ... DESC` (the direction is a parameterless `RawNode`); lists sort in memory and the audit log pages via count + offset. Allow the `asc`/`desc` direction node in the guard, then switch to `ORDER BY id DESC LIMIT n` | Architecture (guard owners) | Before Phase 3 lists |
+| Mail is sent in-process without retries (invite failures return 503 and revoke the invite; sign-up/forgot failures are logged). Move to durable `mail.send` jobs                                                                                               | Backend (core)              | 3                    |
+| Web auth screens (sign-up, login, verify, reset, invites, members, sessions, API keys) + E2E full flows                                                                                                                                                        | Frontend                    | 2 (web)              |
+| Rate-limit stores are per process (lockout resets on restart; a known address can be locked for up to 1 h)                                                                                                                                                     | Security + DevOps           | 9                    |
+| `kysely-codegen` drift check vs `Database` (L6)                                                                                                                                                                                                                | Backend (identity)          | 2 (CI)               |
+| Run the identity migrations against TiDB Cloud Starter once (utf8mb4_0900_ai_ci needs TiDB >= 7.4; FKs need >= 6.6)                                                                                                                                            | DevOps                      | Before staging       |
 
 ## Phase 0 verification log (28-11-2026)
 
