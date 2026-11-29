@@ -29,3 +29,10 @@ Every phase: independent review + QA (incl. negative tests) before dependants bu
 - LLM: Groq (default) + Gemini (opt-in per workspace).
 - Support email (no paid domain): dedicated Gmail inbox, plus-addressing `inbox+<workspace>@gmail.com`, polled via IMAP (or Gmail API) with idempotent message-id handling; outbound via Gmail SMTP app password (Brevo free as fallback). The inbound email design must support this adapter in addition to provider webhooks.
 - Accounts CREATED 28-11: Cloudflare, Render (via GitHub), MongoDB Atlas, TiDB Cloud under harsh.shukla.dev@gmail.com; support inbox resolve.support.demo@gmail.com (2FA + app password still needed at deploy time).
+
+## Learning + interview deliverables (Harsh, 29-11)
+
+The goal is an industry-standard project Harsh can fully understand and showcase in interviews.
+
+- Each phase adds a short "What & why" section to docs/LEARNING.md: what was built, how a request flows through it, key decisions and their trade-offs, and 3-5 likely interview questions with crisp answers grounded in the actual code (file paths).
+- Final deliverable: docs/INTERVIEW-GUIDE.md: a 2-minute pitch, an architecture walkthrough, deep dives (multi-tenancy, auth/refresh rotation, SSE realtime, RAG + citations, AI provider fallback, human-approval agent, evals, deployment topology), measured numbers, "what I'd do next", and a live-demo script.
