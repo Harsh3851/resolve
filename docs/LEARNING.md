@@ -105,6 +105,28 @@ invitee signs in, `PendingInvite` keeps the token in memory, never in a query st
    `Referer`, so proxies, CDNs and access logs never see it. The page reads it, strips it from
    the address bar, and posts it once in a request body.
 
+### After the review: when is a session really over?
+
+The first version treated every failed refresh as "signed out". The review showed why that is
+wrong in production: a cold-starting server answers 503, a phone loses signal, a proxy restarts.
+`classifyRefreshError` (`core/identity/auth.service.ts`) now separates two cases:
+
+- **The server ended it**: 401/403 (and 400 for malformed cookies), for example
+  `SESSION_REVOKED`, `CSRF_FAILED`, `ORIGIN_NOT_ALLOWED`. Clear state and go to sign-in.
+- **The server could not answer**: network errors, 5xx, 429. Keep the token and the session,
+  fail the waiting request with the real error, and let `SessionTokens` retry in the background
+  with exponential backoff and jitter, honouring `Retry-After`. The shell shows "Reconnecting";
+  on a reload the app waits on a reconnect screen instead of redirecting.
+
+Two related rules: a sign-out that cannot reach the server leaves a `rs.logoutPending` flag, so
+the next load finishes the sign-out instead of silently restoring the session (shared computers);
+and a 403 reloads `/me`, so role hints and route guards catch up with a role change made elsewhere.
+
+6. **Why not sign out on any refresh failure?** Because a failed refresh is not proof the session
+   ended. Signing out on a 503 or a dropped connection throws away the user's work for a problem
+   that fixes itself in seconds. Only an explicit answer from the server ends a session; anything
+   else is retried.
+
 ## Phase 4: What & why (knowledge base and retrieval)
 
 ### How RAG works here, end to end
