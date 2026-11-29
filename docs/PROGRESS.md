@@ -17,6 +17,16 @@ Dates DD-MM-YYYY.
 - Sign-up still answers 202 at once; the account appears a moment later (background write).
 - New config: `MAIL_DAILY_BUDGET`, `MAIL_PRIORITY_RESERVE`; production now requires
   `SMTP_USER`/`SMTP_PASSWORD`, a real `MAIL_FROM` and a consistent `SMTP_SECURE`/`SMTP_PORT`.
+- Re-review round (29-11-2026, backward compatible):
+  - The 409 for "already owns 10 workspaces" now carries `reason: WORKSPACE_LIMIT_REACHED`
+    (new value in `ERROR_REASONS`; `code` stays `CONFLICT`).
+  - `AUTH_RATE_LIMIT_SCALE` (TEST ONLY) multiplies every auth route limit; boot fails unless
+    `NODE_ENV=test`. E2E can set e.g. `AUTH_RATE_LIMIT_SCALE=50` instead of rotating
+    `X-Forwarded-For`.
+  - Sign-up writes run in the background: a client that signs in immediately after the 202 may
+    briefly get `INVALID_CREDENTIALS`; retry for a second or show "check your email" first.
+  - Mail caps are per class (reset, verify, notice); at most one "account exists" notice per
+    address per day. A full MySQL pool now answers 503 + `Retry-After` instead of 500.
 
 ## Breaking changes for Phase 2 (Phase 0 re-review fixes, 29-11-2026)
 
@@ -103,17 +113,21 @@ status and body if it recurs.
 
 Phase 2 open items (after the security review fixes, 29-11-2026):
 
-| Item                                                                                                                                                                                                                                   | Owner                         | Target         |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- | -------------- |
-| M9: run the identity migrations and the integration suite against TiDB Cloud Starter; record version, `tidb_txn_mode`, `tidb_constraint_check_in_place_pessimistic` (duplicate-key timing matters for the sign-up race and slug retry) | DevOps                        | Before deploy  |
-| M6 production step: app DB user with only INSERT/SELECT on `audit_logs`, retention under a separate user (ARCHITECTURE 3.1)                                                                                                            | DevOps                        | Before deploy  |
-| Mail is sent in-process without retries (invite failures return 503 and revoke the invite; sign-up/forgot failures are logged). Move to durable `mail.send` jobs                                                                       | Backend (core)                | 3              |
-| L9: purge revoked/expired `refresh_tokens` and used `email_tokens` older than 7 d                                                                                                                                                      | Backend (core)                | 3 (job runner) |
-| L10: reduced member projection (no email) for API-key principals; needs a shared-schema change agreed with the web team                                                                                                                | Backend (identity) + Frontend | 2 (web)        |
-| M3 follow-up: notify the account owner when the account bucket saturates                                                                                                                                                               | Backend (identity)            | 5              |
-| express-rate-limit stores are per process (Phase 9 shared store); the durable quotas (mail, invites, known networks) are already shared                                                                                                | Security + DevOps             | 9              |
-| `kysely-codegen` drift check vs `Database` (L6/L12b)                                                                                                                                                                                   | Backend (identity)            | 2 (CI)         |
-| Web auth screens + E2E full flows                                                                                                                                                                                                      | Frontend (done 29-11-2026)    | 2 (web)        |
+| Item                                                                                                                                                                                                                                                    | Owner                         | Target                |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- | --------------------- |
+| M9: run the identity migrations and the integration suite against TiDB Cloud Starter; record version, `tidb_txn_mode`, `tidb_constraint_check_in_place_pessimistic` (duplicate-key timing matters for the sign-up race and slug retry)                  | DevOps                        | Before deploy         |
+| M6 production step: app DB user with only INSERT/SELECT on `audit_logs`, retention under a separate user (ARCHITECTURE 3.1)                                                                                                                             | DevOps                        | Before deploy         |
+| Mail is sent in-process without retries (invite failures return 503 and revoke the invite; sign-up/forgot failures are logged). Move to durable `mail.send` jobs                                                                                        | Backend (core)                | 3                     |
+| L9: purge revoked/expired `refresh_tokens` and used `email_tokens` older than 7 d                                                                                                                                                                       | Backend (core)                | 3 (job runner)        |
+| L10: reduced member projection (no email) for API-key principals; needs a shared-schema change agreed with the web team                                                                                                                                 | Backend (identity) + Frontend | 2 (web)               |
+| M3 follow-up: notify the account owner when the account bucket saturates                                                                                                                                                                                | Backend (identity)            | 5                     |
+| express-rate-limit stores are per process (Phase 9 shared store); the durable quotas (mail, invites, known networks) are already shared                                                                                                                 | Security + DevOps             | 9                     |
+| `kysely-codegen` drift check vs `Database` (L6/L12b)                                                                                                                                                                                                    | Backend (identity)            | 2 (CI)                |
+| Web auth screens + E2E full flows                                                                                                                                                                                                                       | Frontend                      | 2 (web)               |
+| Phase 3 migration keys `202611291100_*`/`1101_*` sort BEFORE the committed identity keys `202611291400_*`/`1800_*`/`1801_*`; Kysely refuses them on any DB that already ran the identity migrations. Rename them after `202611291801` before committing | Backend (core)                | Before Phase 3 merge  |
+| `ticket_reply` (Phase 3) goes through `GuardedMailer` with its own per-recipient bucket (3/h, 10/day) and the notice sub-budget; agree the right limits for customer conversations                                                                      | Backend (core)                | 3                     |
+| RL3 (a, b) accepted: a new network can still be locked by sprayed failures (no step-up challenge), and an attacker inside the owner's /24 or /56 is exempt from the account bucket (per IP+email still applies)                                         | Security                      | 9 (step-up challenge) |
+| RL6 (a) accepted: the 10-owned-workspace cap is soft under concurrency                                                                                                                                                                                  | Backend (identity)            | -                     |
 
 ## Phase 0 verification log (28-11-2026)
 

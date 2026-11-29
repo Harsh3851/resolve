@@ -17,6 +17,12 @@ by a pre-hijacked (unverified) account survived the real owner's password reset.
 - A password reset (proof of control of the mailbox) revokes every key the user minted in any
   workspace (`meta.reason: password_reset`), together with every session.
 - Unverified accounts cannot mint keys.
+- Re-review RL5 (29-11-2026): the reset rule is kept for every account, not only accounts that
+  were unverified before the reset. Reason: in the pre-account hijack the victim may already
+  have clicked the verification link of the attacker's account, so "verified before the reset"
+  does not prove that the person resetting minted the keys. The cost (an admin who forgot their
+  password must re-issue integration keys) is accepted; each revocation is in the workspace audit
+  log with `meta.reason: password_reset`, and the reset mail is the user's own action.
 - Ownership transfer keeps the former owner's keys (they stay admin, which may manage keys).
 
 **Consequences.** Integrations built on a departing member's key stop working at once; owners

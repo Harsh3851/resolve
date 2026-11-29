@@ -9237,6 +9237,7 @@
                   "CONFIRMATION_MISMATCH",
                   "SCOPE_MISSING",
                   "EMAIL_DELIVERY_FAILED",
+                  "WORKSPACE_LIMIT_REACHED",
                   "VERSION_CONFLICT",
                   "KB_LIMIT_REACHED",
                   "UNSUPPORTED_FILE_TYPE",
