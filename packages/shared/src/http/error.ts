@@ -21,6 +21,47 @@ export const ERROR_CODES = [
 export const errorCodeSchema = z.enum(ERROR_CODES);
 export type ErrorCode = z.infer<typeof errorCodeSchema>;
 
+/**
+ * Optional finer-grained reason that refines `code` for flows where the client must react
+ * differently (auth, tenancy, membership rules). Closed enum; additive to the envelope, so
+ * clients that only branch on `code` keep working.
+ */
+export const ERROR_REASONS = [
+  /** Login or re-authentication failed. Identical for unknown email, wrong password, disabled account. */
+  'INVALID_CREDENTIALS',
+  /** Email verification, password reset or invite token is unknown, expired, used or revoked. */
+  'TOKEN_INVALID',
+  /** Refresh/logout: missing or mismatching X-CSRF-Token. */
+  'CSRF_FAILED',
+  /** Refresh/logout: missing or unlisted Origin header. */
+  'ORIGIN_NOT_ALLOWED',
+  /** The session (refresh family) was revoked, reused or expired; sign in again. */
+  'SESSION_REVOKED',
+  /** The action needs a verified email address. */
+  'EMAIL_NOT_VERIFIED',
+  /** The workspace must keep at least one owner. */
+  'LAST_OWNER',
+  /** The actor may not grant, change or remove this role (includes self-changes). */
+  'ROLE_NOT_ALLOWED',
+  /** The workspace slug is already used. */
+  'SLUG_TAKEN',
+  /** The invited email already belongs to a member. */
+  'ALREADY_MEMBER',
+  /** The invite was issued to a different email address than the signed-in user's. */
+  'INVITE_EMAIL_MISMATCH',
+  /** An account already exists for the invited email; sign in and accept instead. */
+  'ACCOUNT_EXISTS',
+  /** The typed confirmation (workspace slug) does not match. */
+  'CONFIRMATION_MISMATCH',
+  /** The API key lacks the scope required by the route. */
+  'SCOPE_MISSING',
+  /** The email could not be delivered; nothing was changed or the change was rolled back. */
+  'EMAIL_DELIVERY_FAILED',
+] as const;
+
+export const errorReasonSchema = z.enum(ERROR_REASONS);
+export type ErrorReason = z.infer<typeof errorReasonSchema>;
+
 export const validationIssueSchema = z.object({
   path: z.string(),
   message: z.string(),
@@ -32,6 +73,7 @@ export const apiErrorSchema = z.object({
   error: z.object({
     code: errorCodeSchema,
     message: z.string(),
+    reason: errorReasonSchema.optional(),
     requestId: z.string().optional(),
     details: z.array(validationIssueSchema).optional(),
   }),

@@ -1,0 +1,63 @@
+import * as z from 'zod';
+import { isoDateTimeSchema, ulidSchema } from '../common/primitives.js';
+
+/** Security-relevant actions recorded in the append-only audit log. */
+export const AUDIT_ACTIONS = [
+  'auth.signup',
+  'auth.signup_existing_email',
+  'auth.login',
+  'auth.login_failed',
+  'auth.logout',
+  'auth.logout_all',
+  'auth.refresh_reuse_detected',
+  'auth.session_revoked',
+  'auth.email_verified',
+  'auth.password_reset_requested',
+  'auth.password_reset',
+  'auth.password_changed',
+  'user.disabled',
+  'workspace.created',
+  'workspace.updated',
+  'workspace.deleted',
+  'workspace.ownership_transferred',
+  'member.role_changed',
+  'member.removed',
+  'member.left',
+  'invite.created',
+  'invite.revoked',
+  'invite.accepted',
+  'invite.delivery_failed',
+  'api_key.created',
+  'api_key.revoked',
+] as const;
+export const auditActionSchema = z.enum(AUDIT_ACTIONS);
+export type AuditAction = z.infer<typeof auditActionSchema>;
+
+export const auditLogEntrySchema = z.object({
+  id: ulidSchema,
+  action: auditActionSchema,
+  actorType: z.enum(['user', 'api_key', 'system', 'anonymous']),
+  actorId: ulidSchema.nullable(),
+  targetType: z.string().nullable(),
+  targetId: z.string().nullable(),
+  meta: z.record(z.string(), z.unknown()),
+  ip: z.string().nullable(),
+  requestId: z.string().nullable(),
+  createdAt: isoDateTimeSchema,
+});
+export type AuditLogEntry = z.infer<typeof auditLogEntrySchema>;
+
+export const auditLogQuerySchema = z.object({
+  /** Return entries older than this entry id (ids are time-ordered ULIDs). */
+  before: ulidSchema.optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  action: auditActionSchema.optional(),
+});
+export type AuditLogQuery = z.infer<typeof auditLogQuerySchema>;
+
+export const auditLogResponseSchema = z.object({
+  entries: z.array(auditLogEntrySchema),
+  /** Pass as `before` to fetch the next page; null when there are no more entries. */
+  nextBefore: ulidSchema.nullable(),
+});
+export type AuditLogResponse = z.infer<typeof auditLogResponseSchema>;

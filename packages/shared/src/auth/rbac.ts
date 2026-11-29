@@ -120,3 +120,31 @@ export function canChangeRole(actor: string, currentRole: string, newRole: strin
     hasPermission(actor, 'members.updateRole') && below(actor, currentRole) && below(actor, newRole)
   );
 }
+
+/**
+ * Removing another member: owners may remove anyone (the members service still enforces the
+ * last-owner invariant); others need `members.remove` and may remove only roles strictly
+ * below their own, so an admin can never remove an owner or another admin.
+ */
+export function canRemoveMember(actor: string, targetRole: string): boolean {
+  if (!isRole(actor) || !isRole(targetRole)) return false;
+  if (actor === 'owner') return true;
+  return hasPermission(actor, 'members.remove') && below(actor, targetRole);
+}
+
+/**
+ * Permissions that a workspace API key may carry. Administrative permissions (members,
+ * keys, workspace settings, deletion, billing, audit) are never grantable to a key.
+ */
+export const API_KEY_SCOPES = [
+  'workspace.read',
+  'members.read',
+  'tickets.read',
+  'tickets.update',
+  'messages.reply',
+  'kb.read',
+  'kb.write',
+  'analytics.read',
+] as const satisfies readonly Permission[];
+export const apiKeyScopeSchema = z.enum(API_KEY_SCOPES);
+export type ApiKeyScope = z.infer<typeof apiKeyScopeSchema>;
