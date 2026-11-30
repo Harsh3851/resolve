@@ -839,3 +839,32 @@ Open items:
 | `OPERATOR_TOKEN_SHA256` on Render; alerting on `inbound quarantine over its record cap`, `webhook endpoint disabled`, `mail refused: outbound mail paused` | DevOps            | 9                   |
 | Per-tenant sending domains on a transactional provider (ADR-0018 long-term fix)                                                                            | Backend + product | Before paid tenants |
 | Attachment storage and download (unchanged from Phase 3)                                                                                                   | Backend + DevOps  | 9                   |
+
+## Phase 7 review fixes (01-12-2026, Frontend widget + Backend)
+
+docs/reviews/phase-7.md (CHANGES REQUIRED: 2 high, 3 medium, 3 low); its Resolution section maps
+each finding to a change and a test.
+
+- **AI triage:** once per conversation. Verified visitors are triaged inside a daily widget
+  slice; anonymous conversations are deferred until a member opens the ticket (H1).
+- **Anonymous quotas:** keyed by IPv6 /64 and /48 or IPv4 /32 and /24, with per-prefix daily
+  sub-caps. Anonymous traffic may use 60 % of each workspace daily cap. Slow mode starts after a
+  burst of anonymous sessions (H2).
+- **Shared devices:** sessions are bound to the page's signed identity, and the embed gains
+  `Resolve.reset()` (M1).
+- **Streams:** open only once a conversation exists, with per-prefix caps and a per-workspace
+  fair share (M2).
+- **KB suggestions:** answer cache and a daily query-embedding budget per workspace (M3).
+- **Lows:** expiring identity signatures (L1). Embed guide with the host-page threat model,
+  `docs/widget-embed.md`, and the test switch compiled out of production builds (L2).
+- **Tests:** `widget.test.ts` 39/39, widget unit 34/34; bundle 9.7 kB gzip.
+
+Open:
+
+- **For the web team:** label anonymous widget customers (`visitor-...@widget.invalid`) as
+  "unverified visitor" and defang URLs in their display names (L3); the settings page should
+  show the expiring signature form.
+- **For the AI team:** `CustomerMessageEvent.source === 'widget'` lets the gateway charge widget
+  triage to its own counter as well, if wanted.
+- An optional challenge (for example Turnstile) for anonymous sessions is not built; slow mode
+  covers bursts for now.

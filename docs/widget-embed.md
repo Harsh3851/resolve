@@ -1,0 +1,82 @@
+# Embedding the Resolve chat widget
+
+This guide is for the company that adds the widget to its own website. Workspace owners and
+admins find the publishable key under Settings, Widget.
+
+## 1. Add the script
+
+```html
+<script src="https://<your Resolve host>/widget.js" data-workspace-key="rs_pk_..." async></script>
+```
+
+- `data-api`: the Resolve API origin, when it differs from the script's origin.
+- The page's origin must be in the widget's **allowed origins** (exact `https://host[:port]`).
+  Any other site gets no widget.
+- Content Security Policy on your page: allow the script host in `script-src` and the API origin
+  in `connect-src`. The widget needs no `unsafe-inline` or `unsafe-eval`, and it works with
+  Trusted Types: it never writes HTML strings into the page.
+
+## 2. Signed-in customers (identity verification)
+
+When the visitor is signed in on your site, your **backend** signs their email with the widget's
+identity secret. The secret is shown once in Settings, Widget, and must never reach the browser.
+Use the expiring form:
+
+```text
+expires   = now + 1 hour, in Unix seconds (at most 24 h ahead)
+signature = hex(HMAC-SHA256(identitySecret, email + "|" + expires))
+```
+
+The email must be trimmed and lower-cased exactly as you send it. Then add it to the tag:
+
+```html
+<script
+  ...
+  data-user-email="priya@customer.example"
+  data-user-name="Priya"
+  data-user-expires="1764590400"
+  data-user-signature="4f1c..."
+></script>
+```
+
+Or set it from JavaScript after the page loads:
+`Resolve.identify({ email, name, expires, signature })`.
+
+The older form without an expiry, `hex(HMAC-SHA256(identitySecret, email))`, is still accepted.
+It works like a password for that customer until you rotate the secret, so use it only if you
+cannot add `expires`.
+
+How each identity mode behaves:
+
+- **off:** emails sent by the page are ignored.
+- **optional:** a valid signature makes the email the ticket's customer; without one the visitor
+  stays anonymous.
+- **required:** anonymous visitors cannot chat.
+
+If a secret may have leaked, rotate it in Settings, Widget. Every older signature stops working.
+
+## 3. Sign-out and shared devices
+
+Call `Resolve.reset()` when your site signs a user out. It forgets the visitor's chat session in
+that tab, so the next person on the same device does not see the previous conversation.
+
+The widget also discards a stored session when the signed-in identity on the page changes or
+disappears. `Resolve.reset()` additionally covers anonymous visitors.
+
+Other calls: `Resolve.open()`, `Resolve.close()`.
+
+## 4. Host-page security (threat model)
+
+The widget runs inside your page, so your page is trusted completely:
+
+- Every script on your page can read the visitor's chat session token (kept in memory and in
+  `sessionStorage` for that tab) and the panel's contents. This includes analytics and other
+  third-party tags.
+  - The closed Shadow DOM isolates the widget's styles, not its data.
+  - Load only third-party scripts you trust on pages that show the widget.
+- A visitor token reaches only that visitor's own conversation. It never reaches other
+  conversations, your knowledge base drafts or any dashboard data.
+- Anonymous visitors can type any display name. It is never treated as verified.
+- The widget has its own abuse limits per visitor, network and workspace. Under a flood of
+  anonymous sessions, it slows down new anonymous chats while signed-in visitors continue.
+  AI triage for anonymous conversations waits until an agent opens the ticket.

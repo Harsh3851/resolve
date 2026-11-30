@@ -696,6 +696,24 @@ cross-origin by nature. Code: `apps/widget` (embed) and `apps/api/src/modules/wi
 - **KB suggestions.** Phase 4 `retrieveForTicket` with audience `customer` (published AND public
   only, PII-minimised query); `GET /widget/kb/articles/:id` serves published public articles only
   (sanitised markdown). Off when the workspace disables `kbSuggestions`.
+- **Review hardening (01-12-2026, docs/reviews/phase-7.md):**
+  - AI triage runs once per conversation. A verified visitor's first message is triaged inside a
+    daily widget slice (50 per workspace). An anonymous conversation is marked `triageDeferred`
+    and triaged only when a member opens the ticket, so anonymous traffic never spends the
+    workspace's AI quota on its own. The hook event carries `source: 'widget'` for the AI layer.
+  - Anonymous quotas are keyed by client prefix (IPv6 /64, IPv4 /32) and by network (IPv6 /48,
+    IPv4 /24), with daily per-prefix sub-caps. Anonymous, unanswered traffic may use only 60 % of
+    each daily workspace cap; verified visitors and answered conversations keep the rest.
+  - More than 300 anonymous sessions in 10 minutes switches the workspace to slow mode: 20 new
+    anonymous sessions per minute, 3 per prefix per hour. Verified visitors are exempt.
+  - Streams open only once a conversation exists. Caps per client prefix (20) and a workspace
+    fair share (100 of the instance's 1000).
+  - KB suggestions: answers are cached for 5 minutes per (workspace, normalised query), and
+    cache misses spend a daily per-workspace query-embedding budget (2000).
+  - Identity signatures may carry an expiry, `HMAC(secret, email|expires)`, at most 24 h ahead.
+  - The embed restores a session only for the same signed identity, and has `Resolve.reset()`.
+  - The test-only open-shadow switch is compiled out of production bundles.
+  - Embed and host-page threat model: `docs/widget-embed.md`.
 - Deferred: file upload (Phase 9 object store), CSAT prompt in the widget (Phase 6 owns CSAT),
   agent display names in the widget, a hosted `widget.js` path on the Pages host (DevOps).
 
