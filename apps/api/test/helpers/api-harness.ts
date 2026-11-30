@@ -159,7 +159,13 @@ export function startInstance(
     ...(opts.ticketing ? { ticketing: opts.ticketing } : {}),
     ...(opts.quotas ? { quotas: opts.quotas } : {}),
     // Production per-recipient caps; a large global budget so suites never share it by accident.
-    mailLimits: { dailyBudget: 1_000_000, priorityReserve: 100, ...opts.mailLimits },
+    // No reply reserve unless a suite asks for one: budget tests use tiny daily budgets.
+    mailLimits: {
+      dailyBudget: 1_000_000,
+      priorityReserve: 100,
+      replyReserve: 0,
+      ...opts.mailLimits,
+    },
     inviteLimits: {
       perSenderHour: 1_000,
       newSenderHour: 1_000,
