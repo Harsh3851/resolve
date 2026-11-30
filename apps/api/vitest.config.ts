@@ -7,7 +7,9 @@ export default defineConfig({
     projects: [
       {
         extends: true,
-        test: { name: 'unit', include: ['test/unit/**/*.test.ts'] },
+        // 30 s: a few unit suites (ESLint guard runs, PDF parsing in a worker) take > 5 s on a
+        // loaded machine, and a flaky security test gets ignored (Phase 3 review L6).
+        test: { name: 'unit', include: ['test/unit/**/*.test.ts'], testTimeout: 30_000 },
       },
       {
         extends: true,

@@ -45,6 +45,7 @@ export function startTicketingInstance(
       encryptionKeys: [{ kid: 't1', key: Buffer.alloc(32, 7) }],
       mailRetry: { baseMs: 1_000, capMs: 2_000 },
       runnerOptions: { pollMs: 25, concurrency: 4 },
+      sseReconnectsPerMinute: 10_000,
       ...ticketing,
       config: {
         inboundAddress: TEST_INBOX,

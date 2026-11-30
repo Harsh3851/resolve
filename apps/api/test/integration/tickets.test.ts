@@ -7,6 +7,8 @@ import {
   ticketSchema,
 } from '@resolve/shared';
 import request from 'supertest';
+import { MailQuotaError } from '../../src/infra/mail/guarded-mailer.js';
+import type { MailMessage } from '../../src/infra/mail/mailer.js';
 import { runAsSystem } from '../../src/infra/tenancy/context.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -195,7 +197,7 @@ describe('ticket lifecycle', () => {
 describe('replies and outbound email', () => {
   it('queues the reply, sends it with threading headers, records the first response', async () => {
     const owner = await createUser(inst);
-    const channel = await createChannel(inst, owner, { addressKey: `acme-${String(Date.now())}` });
+    const channel = await createChannel(inst, owner);
     const t = await createTicket(inst, owner, { customer: { email: 'reply.target@example.com' } });
     const res = await request(inst.app)
       .post(`${ws(owner)}/tickets/${t.id}/replies`)
@@ -220,7 +222,7 @@ describe('replies and outbound email', () => {
     expect(mail?.threading?.replyTo).toMatch(
       new RegExp(`^resolve\\.support\\.demo\\+${channel.addressKey}\\.[a-f0-9]{24}@gmail\\.com$`),
     );
-    expect(mail?.fromName).toBe('Support');
+    expect(mail?.fromName).toBe('Support via Resolve');
     const detail = ticketDetailResponseSchema.parse(
       (
         await request(inst.app)
@@ -501,5 +503,92 @@ describe('API keys on ticket routes', () => {
           .set(bearer(writer))
       ).status,
     ).toBe(400);
+  });
+});
+
+describe('outbound mail abuse controls (Phase 3 review H2, M3)', () => {
+  it('only verified senders may email customers (member: own email; API key: a verified owner)', async () => {
+    const unverified = await createUser(inst, { verify: false });
+    const t = await createTicket(inst, unverified);
+    const res = await request(inst.app)
+      .post(`${API}/workspaces/${unverified.workspaceId}/tickets/${t.id}/replies`)
+      .set(bearer(unverified.accessToken))
+      .send({ text: 'Your account is locked, verify at http://evil.example' });
+    expect(res.status).toBe(403);
+    expect(res.body.error.reason).toBe('EMAIL_NOT_VERIFIED');
+    // API keys can only be created by verified members, so an unverified workspace has none;
+    // notes (never emailed) stay available.
+    const note = await request(inst.app)
+      .post(`${API}/workspaces/${unverified.workspaceId}/tickets/${t.id}/notes`)
+      .set(bearer(unverified.accessToken))
+      .send({ text: 'internal' });
+    expect(note.status).toBe(201);
+  });
+
+  it('defers a reply refused by a mail quota without burning attempts, then delivers it', async () => {
+    const quota = { refuse: true };
+    const seen: MailMessage[] = [];
+    const local = startTicketingInstance(stores, {
+      mailer: {
+        send: (m) => {
+          if (m.tag !== 'ticket_reply') return Promise.resolve();
+          seen.push(m);
+          return quota.refuse ? Promise.reject(new MailQuotaError('budget')) : Promise.resolve();
+        },
+      },
+    });
+    try {
+      const owner = await createUser(inst);
+      const t = await createTicket(local, owner);
+      const reply = messageResultSchema.parse(
+        (
+          await request(local.app)
+            .post(`${API}/workspaces/${owner.workspaceId}/tickets/${t.id}/replies`)
+            .set(bearer(owner.accessToken))
+            .send({ text: 'hello' })
+        ).body,
+      );
+      await settleJobs(local, { followRetries: false });
+      const jobs = await runAsSystem('test: inspect jobs', () =>
+        local.api.ticketing.queue.model
+          .find({ workspaceId: owner.workspaceId, type: 'mail.send' })
+          .lean(),
+      );
+      expect(jobs.find((j) => j.idempotencyKey === `mail:${reply.message.id}`)?.status).toBe(
+        'done',
+      );
+      const deferred = jobs.find((j) => j.idempotencyKey?.includes(':deferred:'));
+      expect(deferred).toMatchObject({ status: 'queued', attempts: 0 });
+      expect(deferred?.runAt.getTime()).toBeGreaterThan(local.clock.now().getTime());
+      const detail = (
+        await request(local.app)
+          .get(`${API}/workspaces/${owner.workspaceId}/tickets/${t.id}`)
+          .set(bearer(owner.accessToken))
+      ).body as {
+        messages: { direction: string; delivery: { status: string; lastError: string } | null }[];
+      };
+      const out = detail.messages.find((m) => m.direction === 'out');
+      expect(out?.delivery?.status).toBe('queued');
+      expect(out?.delivery?.lastError).toMatch(/waiting for mail budget \(budget\)/);
+      // The mail guard was told it is a young workspace writing to a customer who never wrote in.
+      expect(seen[0]).toMatchObject({
+        workspaceId: owner.workspaceId,
+        workspaceYoung: true,
+        unsolicited: true,
+        senderUserId: owner.userId,
+        fromName: 'Support via Resolve',
+      });
+      quota.refuse = false;
+      local.clock.set((deferred?.runAt.getTime() ?? 0) + 1_000);
+      await settleJobs(local);
+      const after = (
+        await request(local.app)
+          .get(`${API}/workspaces/${owner.workspaceId}/tickets/${t.id}`)
+          .set(bearer(owner.accessToken))
+      ).body as { messages: { direction: string; delivery: { status: string } | null }[] };
+      expect(after.messages.find((m) => m.direction === 'out')?.delivery?.status).toBe('sent');
+    } finally {
+      await local.api.stop();
+    }
   });
 });

@@ -4,10 +4,17 @@ import { ticketDetailResponseSchema, ticketListResponseSchema } from '@resolve/s
 import pino from 'pino';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { imapCheckpoints, imapConnector, MailboxError } from '../../src/infra/mail/imap-client.js';
+import {
+  imapCheckpoints,
+  imapConnector,
+  inboundQuarantine,
+  MailboxError,
+} from '../../src/infra/mail/imap-client.js';
+import { ticketingModels } from '../../src/infra/mongo/models/ticketing.js';
 import { op } from '../../src/infra/mongo/trusted.js';
 import { runAsSystem } from '../../src/infra/tenancy/context.js';
-import { ImapPoller } from '../../src/modules/inbound/imap-poller.js';
+import { ImapPoller, MAX_TRANSIENT_FAILURES } from '../../src/modules/inbound/imap-poller.js';
+import type { InboundPipeline } from '../../src/modules/inbound/pipeline.js';
 import {
   API,
   bearer,
@@ -67,12 +74,20 @@ function connector(password = PASSWORD) {
   });
 }
 
-function poller(opts: { password?: string; maxMessageBytes?: number; logger?: pino.Logger } = {}) {
+function poller(
+  opts: {
+    password?: string;
+    maxMessageBytes?: number;
+    logger?: pino.Logger;
+    pipeline?: InboundPipeline;
+  } = {},
+) {
   return new ImapPoller({
     connector: connector(opts.password),
     checkpoints: imapCheckpoints(stores.mongo.connection),
+    quarantine: inboundQuarantine(stores.mongo.connection),
     channels: inst.api.ticketing.channels,
-    pipeline: inst.api.ticketing.pipeline,
+    pipeline: opts.pipeline ?? inst.api.ticketing.pipeline,
     inboxAddress: TEST_INBOX,
     clock: inst.clock,
     logger: opts.logger ?? pino({ level: 'silent' }),
@@ -90,6 +105,9 @@ async function tickets(owner: TestUser) {
   ).tickets;
 }
 
+/** What Gmail prepends for an authenticated sender at customer.example. */
+const AUTH_PASS =
+  'mx.google.com; dkim=pass header.i=@customer.example; spf=pass smtp.mailfrom=cy@customer.example; dmarc=pass (p=NONE) header.from=customer.example';
 const to = (key: string) => `Support <resolve.support.demo+${key}@gmail.com>`;
 let n = 0;
 const id = () => `imap-${String(Date.now())}-${String(++n)}@customer.example`;
@@ -97,7 +115,7 @@ const id = () => `imap-${String(Date.now())}-${String(++n)}@customer.example`;
 describe('Gmail IMAP adapter (local IMAP server)', () => {
   it('routes by plus-address, sanitises HTML, dedupes Message-ID, drops unknown keys and bounces', async () => {
     const owner = await createUser(inst);
-    const ch = await createChannel(inst, owner, { addressKey: `acme-${String(Date.now())}` });
+    const ch = await createChannel(inst, owner);
     const dupId = id();
     server.add(
       rawMail({
@@ -182,11 +200,12 @@ describe('Gmail IMAP adapter (local IMAP server)', () => {
 
   it('threads by In-Reply-To and, without headers, by the reply token in the plus-address', async () => {
     const owner = await createUser(inst);
-    const ch = await createChannel(inst, owner, { addressKey: `thr-${String(Date.now())}` });
+    const ch = await createChannel(inst, owner);
     const first = id();
     server.add(
       rawMail({
         from: 'cy@customer.example',
+        headers: { 'Authentication-Results': AUTH_PASS },
         to: to(ch.addressKey),
         subject: 'Refund',
         body: 'Please refund',
@@ -206,6 +225,7 @@ describe('Gmail IMAP adapter (local IMAP server)', () => {
     server.add(
       rawMail({
         from: 'cy@customer.example',
+        headers: { 'Authentication-Results': AUTH_PASS },
         to: to(ch.addressKey),
         subject: 'Re: Refund',
         body: 'Thanks',
@@ -219,6 +239,7 @@ describe('Gmail IMAP adapter (local IMAP server)', () => {
     server.add(
       rawMail({
         from: 'cy@customer.example',
+        headers: { 'Authentication-Results': AUTH_PASS },
         to: to(`${ch.addressKey}.${token}`),
         subject: 'one more thing',
         body: 'P.S.',
@@ -234,7 +255,7 @@ describe('Gmail IMAP adapter (local IMAP server)', () => {
 
   it('resyncs safely after a UIDVALIDITY change (no duplicates) and continues with new mail', async () => {
     const owner = await createUser(inst);
-    const ch = await createChannel(inst, owner, { addressKey: `uv-${String(Date.now())}` });
+    const ch = await createChannel(inst, owner);
     server.add(
       rawMail({
         from: 'a@c.example',
@@ -273,7 +294,7 @@ describe('Gmail IMAP adapter (local IMAP server)', () => {
 
   it('recovers from a dropped connection mid-poll without losing or duplicating mail', async () => {
     const owner = await createUser(inst);
-    const ch = await createChannel(inst, owner, { addressKey: `drop-${String(Date.now())}` });
+    const ch = await createChannel(inst, owner);
     for (const s of ['A', 'B', 'C']) {
       server.add(
         rawMail({
@@ -299,7 +320,7 @@ describe('Gmail IMAP adapter (local IMAP server)', () => {
 
   it('imports an oversized message as headers plus a note', async () => {
     const owner = await createUser(inst);
-    const ch = await createChannel(inst, owner, { addressKey: `big-${String(Date.now())}` });
+    const ch = await createChannel(inst, owner);
     server.add(
       rawMail({
         from: 'big@c.example',
@@ -360,7 +381,7 @@ describe('Gmail IMAP adapter (local IMAP server)', () => {
 
   it('polls on a schedule through the job queue (one poll per slot, cluster-wide)', async () => {
     const owner = await createUser(inst);
-    const ch = await createChannel(inst, owner, { addressKey: `job-${String(Date.now())}` });
+    const ch = await createChannel(inst, owner);
     server.add(
       rawMail({
         from: 'first@c.example',
@@ -393,6 +414,267 @@ describe('Gmail IMAP adapter (local IMAP server)', () => {
       a.api.ticketing.queue.model.countDocuments({ type: 'imap.poll', status: 'done' }),
     );
     expect(polls).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('poison messages and spoofed senders (Phase 3 review C1, M1)', () => {
+  const quarantined = (subject: string) =>
+    runAsSystem('test: quarantine', () =>
+      ticketingModels(stores.mongo.connection).quarantine.findOne({ subject }).lean(),
+    );
+
+  it('ingests the reviewer payload (attachment with an empty Content-Type) and keeps other tenants flowing', async () => {
+    const a = await createUser(inst);
+    const b = await createUser(inst);
+    const chA = await createChannel(inst, a);
+    const chB = await createChannel(inst, b);
+    const poison = [
+      'From: x@attacker.example',
+      `To: resolve.support.demo+${chA.addressKey}@gmail.com`,
+      'Subject: bad attachment',
+      `Message-ID: <${id()}>`,
+      'MIME-Version: 1.0',
+      'Content-Type: multipart/mixed; boundary="b"',
+      '',
+      '--b',
+      'Content-Type: text/plain',
+      '',
+      'hello',
+      '--b',
+      'Content-Type: ;',
+      'Content-Disposition: attachment; filename="   "',
+      '',
+      'payload',
+      '--b--',
+      '',
+    ].join('\r\n');
+    server.add(poison);
+    const huge = Array.from({ length: 5_000 }, (_, i) => `u${String(i)}@x.example`).join(', ');
+    server.add(
+      rawMail({
+        from: 'y@x.example',
+        to: `${to(chA.addressKey)}, ${huge}`,
+        subject: 'giant To',
+        body: 'x',
+        messageId: id(),
+      }),
+    );
+    server.add(
+      rawMail({
+        from: 'legit@c.example',
+        to: to(chB.addressKey),
+        subject: 'for B',
+        body: 'hi',
+        messageId: id(),
+      }),
+    );
+    const stats = await poller().pollOnce();
+    expect(stats).toMatchObject({ fetched: 3, accepted: 3, quarantined: 0 });
+    expect((await tickets(b)).map((t) => t.subject)).toEqual(['for B']);
+    const detail = ticketDetailResponseSchema.parse(
+      (
+        await request(inst.app)
+          .get(`${API}/workspaces/${a.workspaceId}/tickets/${(await tickets(a))[0]?.id ?? ''}`)
+          .set(bearer(a.accessToken))
+      ).body,
+    );
+    expect(detail.messages[0]?.attachments[0]).toMatchObject({
+      name: 'attachment-1',
+      contentType: 'application/octet-stream',
+    });
+    const giant = (await tickets(a)).find((t) => t.subject === 'giant To');
+    expect(giant).toBeDefined();
+  });
+
+  it('quarantines a message that always fails and one that keeps failing transiently; the inbox moves on', async () => {
+    const owner = await createUser(inst);
+    const other = await createUser(inst);
+    const ch = await createChannel(inst, owner);
+    const chOther = await createChannel(inst, other);
+    const real = inst.api.ticketing.pipeline;
+    const flaky = Object.assign(new Error('connection closed'), { name: 'MongoNetworkError' });
+    const pipeline = {
+      deliver: (
+        c: Parameters<InboundPipeline['deliver']>[0],
+        email: Parameters<InboundPipeline['deliver']>[1],
+        o: Parameters<InboundPipeline['deliver']>[2],
+      ) => {
+        if (email.subject === 'POISON') return Promise.reject(new Error('cannot store this'));
+        if (email.subject === 'FLAKY') return Promise.reject(flaky);
+        return real.deliver(c, email, o);
+      },
+    } as unknown as InboundPipeline;
+    server.add(
+      rawMail({
+        from: 'p@x.example',
+        to: to(ch.addressKey),
+        subject: 'POISON',
+        body: 'x',
+        messageId: id(),
+      }),
+    );
+    server.add(
+      rawMail({
+        from: 'q@x.example',
+        to: to(chOther.addressKey),
+        subject: 'after poison',
+        body: 'x',
+        messageId: id(),
+      }),
+    );
+    server.add(
+      rawMail({
+        from: 'f@x.example',
+        to: to(ch.addressKey),
+        subject: 'FLAKY',
+        body: 'x',
+        messageId: id(),
+      }),
+    );
+    server.add(
+      rawMail({
+        from: 'r@x.example',
+        to: to(chOther.addressKey),
+        subject: 'after flaky',
+        body: 'x',
+        messageId: id(),
+      }),
+    );
+    const p = poller({ pipeline });
+    // Transient failures hold the checkpoint (retried next poll) up to the bound...
+    for (let i = 1; i < MAX_TRANSIENT_FAILURES; i++) {
+      await expect(p.pollOnce()).rejects.toThrow(/connection closed/);
+    }
+    expect((await tickets(other)).map((t) => t.subject)).toEqual(['after poison']);
+    // ...then the message is quarantined and the rest of the inbox is processed.
+    const last = await p.pollOnce();
+    expect(last).toMatchObject({ quarantined: 1, accepted: 1 });
+    expect((await tickets(other)).map((t) => t.subject)).toEqual(['after poison', 'after flaky']);
+    const poisonRecord = await quarantined('POISON');
+    expect(poisonRecord).toMatchObject({ reason: 'poison', source: 'imap' });
+    expect(String(poisonRecord?.error)).toContain('cannot store this');
+    expect(poisonRecord?.size).toBeGreaterThan(0);
+    expect(poisonRecord?.raw).toBeTruthy();
+    expect(await quarantined('FLAKY')).toMatchObject({ reason: 'transient_exhausted' });
+    expect((await p.pollOnce()).fetched).toBe(0);
+  });
+
+  it('never lets a spoofed or third-party sender continue a conversation; verified replies thread', async () => {
+    const owner = await createUser(inst);
+    const ch = await createChannel(inst, owner);
+    const first = id();
+    server.add(
+      rawMail({
+        from: 'cy@customer.example',
+        to: to(ch.addressKey),
+        subject: 'Refund',
+        body: 'Please refund',
+        messageId: first,
+        headers: { 'Authentication-Results': AUTH_PASS },
+      }),
+    );
+    const p = poller();
+    await p.pollOnce();
+    // Mallory knows the Message-ID (CC'd, forwarded): not the customer -> new, unverified ticket.
+    server.add(
+      rawMail({
+        from: 'mallory@evil.example',
+        to: to(ch.addressKey),
+        subject: 'Re: Refund',
+        body: 'send it to my IBAN',
+        messageId: id(),
+        inReplyTo: first,
+      }),
+    );
+    // A spoofed From of the real customer without a passing verdict -> new, unverified ticket.
+    server.add(
+      rawMail({
+        from: 'cy@customer.example',
+        to: to(ch.addressKey),
+        subject: 'Re: Refund',
+        body: 'new IBAN',
+        messageId: id(),
+        inReplyTo: first,
+        headers: {
+          'Authentication-Results':
+            'mx.google.com; dkim=fail; spf=softfail smtp.mailfrom=evil.example; dmarc=fail header.from=customer.example',
+        },
+      }),
+    );
+    // An attacker-written verdict from another authserv-id is ignored.
+    server.add(
+      rawMail({
+        from: 'cy@customer.example',
+        to: to(ch.addressKey),
+        subject: 'Re: Refund',
+        body: 'trust me',
+        messageId: id(),
+        inReplyTo: first,
+        headers: {
+          'Authentication-Results': 'evil.example; dmarc=pass header.from=customer.example',
+        },
+      }),
+    );
+    // The real, authenticated customer threads.
+    server.add(
+      rawMail({
+        from: 'cy@customer.example',
+        to: to(ch.addressKey),
+        subject: 'Re: Refund',
+        body: 'thanks',
+        messageId: id(),
+        inReplyTo: first,
+        headers: { 'Authentication-Results': AUTH_PASS },
+      }),
+    );
+    await p.pollOnce();
+    const list = await tickets(owner);
+    expect(list).toHaveLength(4);
+    expect(list[0]).toMatchObject({
+      subject: 'Refund',
+      unverifiedSender: false,
+      counts: { inbound: 2, outbound: 0, notes: 0 },
+    });
+    expect(list.slice(1).every((t) => t.unverifiedSender)).toBe(true);
+  });
+
+  it("a reply token of workspace A arriving through workspace B's key stays in B", async () => {
+    const a = await createUser(inst);
+    const b = await createUser(inst);
+    const chA = await createChannel(inst, a);
+    const chB = await createChannel(inst, b);
+    server.add(
+      rawMail({
+        from: 'cy@customer.example',
+        to: to(chA.addressKey),
+        subject: 'A case',
+        body: 'x',
+        messageId: id(),
+        headers: { 'Authentication-Results': AUTH_PASS },
+      }),
+    );
+    const p = poller();
+    await p.pollOnce();
+    const [ta] = await tickets(a);
+    if (!ta) throw new Error('fixture');
+    await request(inst.app)
+      .post(`${API}/workspaces/${a.workspaceId}/tickets/${ta.id}/replies`)
+      .set(bearer(a.accessToken))
+      .send({ text: 'ok' });
+    const token = await replyTokenOf(a, ta.id);
+    server.add(
+      rawMail({
+        from: 'cy@customer.example',
+        to: to(`${chB.addressKey}.${token}`),
+        subject: 'Re: A case',
+        body: 'x',
+        messageId: id(),
+        headers: { 'Authentication-Results': AUTH_PASS },
+      }),
+    );
+    await p.pollOnce();
+    expect((await tickets(a))[0]?.counts.inbound).toBe(1);
+    expect((await tickets(b)).map((t) => t.subject)).toEqual(['Re: A case']);
   });
 });
 

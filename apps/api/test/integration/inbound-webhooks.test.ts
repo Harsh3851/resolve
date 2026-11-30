@@ -2,6 +2,8 @@
 import { createHash, createHmac } from 'node:crypto';
 import { ticketDetailResponseSchema, ticketListResponseSchema } from '@resolve/shared';
 import request from 'supertest';
+import { ticketingModels } from '../../src/infra/mongo/models/ticketing.js';
+import { runAsSystem } from '../../src/infra/tenancy/context.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   API,
@@ -195,7 +197,13 @@ describe('Postmark webhook', () => {
     );
     const customerReply = postmarkBody(
       { Subject: 'Re: Where is my order?', TextBody: 'Thanks!' },
-      { 'In-Reply-To': `<${outboundId}>`, References: `<${outboundId}>` },
+      {
+        'In-Reply-To': `<${outboundId}>`,
+        References: `<${outboundId}>`,
+        // Postmark's SPF verdict for the sender (aligned envelope-from): verified, so it threads.
+        'Received-SPF':
+          'Pass (sender SPF authorized) identity=mailfrom; client-ip=192.0.2.1; envelope-from=ann.customer@example.com',
+      },
     );
     expect((await postmark(c, customerReply)).body.status).toBe('accepted');
     const list = await tickets(owner);
@@ -333,3 +341,56 @@ describe('SendGrid Inbound Parse', () => {
 function sha256Hex(s: string): string {
   return createHash('sha256').update(s).digest('hex');
 }
+
+describe('inbound flood caps (Phase 3 review M2)', () => {
+  it('caps per workspace and per sender domain; overflow is quarantined, not ticketed', async () => {
+    const local = startTicketingInstance(stores, {
+      ticketing: { inboundLimits: { perWorkspaceHour: 5, perDomainHour: 3 } },
+    });
+    try {
+      const owner = await createUser(inst);
+      const c = await createChannel(inst, owner, { webhookProvider: 'postmark' });
+      const send = (from: string) =>
+        request(local.app)
+          .post(`${API}/inbound/email/postmark/${c.routeKey ?? ''}`)
+          .set('Authorization', basic(c))
+          .send(postmarkBody({ FromFull: { Email: from, Name: '' } }));
+      const statuses: string[] = [];
+      for (let i = 0; i < 4; i++)
+        statuses.push(String((await send(`s${String(i)}@flood.example`)).body.status));
+      expect(statuses).toEqual(['accepted', 'accepted', 'accepted', 'throttled']); // domain cap 3
+      for (let i = 0; i < 4; i++)
+        statuses.push(String((await send(`u${String(i)}@d${String(i)}.example`)).body.status));
+      expect(statuses.slice(4)).toEqual(['accepted', 'accepted', 'throttled', 'throttled']); // workspace 5/h
+      expect(await tickets(owner)).toHaveLength(5);
+      const held = await runAsSystem('test: quarantine', () =>
+        ticketingModels(stores.mongo.connection).quarantine.countDocuments({
+          routedWorkspaceId: owner.workspaceId,
+          reason: 'throttled',
+        }),
+      );
+      expect(held).toBe(3);
+    } finally {
+      await local.api.stop();
+    }
+  });
+
+  it('an unauthenticated Postmark reply never continues the conversation (review M1)', async () => {
+    const owner = await createUser(inst);
+    const c = await createChannel(inst, owner, { webhookProvider: 'postmark' });
+    const first = postmarkBody();
+    await postmark(c, first);
+    const firstId = (first.Headers.find((h) => h.Name === 'Message-ID')?.Value ?? '').replace(
+      /[<>]/g,
+      '',
+    );
+    const spoof = postmarkBody(
+      { Subject: 'Re: Where is my order?' },
+      { 'In-Reply-To': `<${firstId}>` },
+    );
+    expect((await postmark(c, spoof)).body.status).toBe('accepted');
+    const list = await tickets(owner);
+    expect(list).toHaveLength(2);
+    expect(list.find((t) => t.unverifiedSender && t.subject.startsWith('Re:'))).toBeDefined();
+  });
+});

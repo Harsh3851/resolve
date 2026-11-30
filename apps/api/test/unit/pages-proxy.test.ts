@@ -61,7 +61,8 @@ const SECRET = 'x'.repeat(40);
 const env = (over: Partial<ProxyEnv> = {}): ProxyEnv => ({
   API_ORIGIN: origin,
   PROXY_SHARED_SECRET: SECRET,
-  UPSTREAM_TIMEOUT_MS: '150',
+  // Generous for a loaded machine (Phase 3 review L6); the 504 test passes a short one.
+  UPSTREAM_TIMEOUT_MS: '3000',
   ...over,
 });
 const req = (path: string, init: RequestInit & { duplex?: 'half' } = {}) =>
@@ -136,7 +137,9 @@ describe('Pages Function API proxy (ADR-0016)', () => {
   });
 
   it('times out waiting for headers (504) but never cuts a streaming body (SSE)', async () => {
-    expect((await proxyToApi(req('/api/v1/slow'), env())).status).toBe(504);
+    expect(
+      (await proxyToApi(req('/api/v1/slow'), env({ UPSTREAM_TIMEOUT_MS: '150' }))).status,
+    ).toBe(504);
     const sse = await proxyToApi(req('/api/v1/events'), env());
     expect(sse.headers.get('content-type')).toBe('text/event-stream');
     expect(await sse.text()).toBe('id: 1\ndata: first\n\nid: 2\ndata: second\n\n');

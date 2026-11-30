@@ -3,8 +3,8 @@ import type { Server } from 'node:http';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { ChangeStreamLike, WatchFn } from '../../src/infra/mongo/event-stream.js';
-import { eventModel } from '../../src/infra/mongo/outbox.js';
-import { runAsSystem } from '../../src/infra/tenancy/context.js';
+import { allocateSequence, eventModel } from '../../src/infra/mongo/outbox.js';
+import { runAsSystem, runInTenant, toWorkspaceId } from '../../src/infra/tenancy/context.js';
 import {
   addMember,
   API,
@@ -14,7 +14,6 @@ import {
   startStores,
   stopStores,
   type Stores,
-  type TestUser,
 } from '../helpers/api-harness.js';
 import {
   createChannel,
@@ -318,4 +317,91 @@ async function eventuallyTrue(fn: () => boolean, timeoutMs = 3_000): Promise<voi
   }
 }
 
-export type { TestUser };
+describe('SSE hardening (Phase 3 review H3, L7)', () => {
+  it('events carry compact message summaries, never bodies', async () => {
+    const owner = await createUser(inst);
+    const s = await sse(owner.workspaceId, owner.accessToken);
+    await ready(s);
+    await createTicket(inst, owner, { text: 'x'.repeat(40_000) });
+    await s.waitFor(() => s.events().length === 2);
+    const message = s.events()[1]?.data['message'] as Record<string, unknown>;
+    expect(Object.keys(message).sort()).toEqual(
+      [
+        'attachmentCount',
+        'authorId',
+        'authorType',
+        'createdAt',
+        'delivery',
+        'direction',
+        'id',
+        'preview',
+        'ticketId',
+      ].sort(),
+    );
+    expect(String(message['preview']).length).toBe(280);
+    expect(s.frames.every((f) => f.data.length < 4_096)).toBe(true);
+  });
+
+  it('streams replay in bounded batches: paused reconnects do not load the backlog', async () => {
+    const owner = await createUser(inst);
+    const ws = toWorkspaceId(owner.workspaceId);
+    const N = 300;
+    const big = 'y'.repeat(200 * 1024); // legacy-sized payloads, larger than anything emitted today
+    await runInTenant({ workspaceId: ws }, async () => {
+      const first = await allocateSequence(stores.mongo.connection, 'events', N);
+      const docs = Array.from({ length: N }, (_, i) => ({
+        workspaceId: owner.workspaceId,
+        seq: first + i,
+        type: 'ticket.updated' as const,
+        data: { blob: big },
+        actor: { type: 'system' as const, id: null },
+        createdAt: new Date(),
+      }));
+      for (let i = 0; i < N; i += 50) {
+        await eventModel(stores.mongo.connection).insertMany(docs.slice(i, i + 50));
+      }
+    });
+    const before = process.memoryUsage();
+    const paused = await Promise.all(
+      Array.from({ length: 5 }, () => {
+        const c = new AbortController();
+        return fetch(`${base}${API}/workspaces/${owner.workspaceId}/events`, {
+          headers: { Authorization: `Bearer ${owner.accessToken}`, 'Last-Event-ID': '0' },
+          signal: c.signal,
+        }).then((res) => ({ res, c }));
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 2_000));
+    const after = process.memoryUsage();
+    const grown = after.rss + after.external - (before.rss + before.external);
+    // The old implementation held 5 x 60 MB here; batches + byte cap keep it to a few MB each.
+    expect(grown).toBeLessThan(120 * 1024 * 1024);
+    for (const p of paused) p.c.abort();
+    // A reading client gets at most the byte cap, then `reset` (replay_limit).
+    const reader = await sse(owner.workspaceId, owner.accessToken, '0');
+    await reader.waitFor((f) => f.some((x) => x.event === 'reset'), 15_000);
+    const reset = reader.frames.find((f) => f.event === 'reset');
+    expect(JSON.parse(reset?.data ?? '{}')).toMatchObject({ reason: 'replay_limit' });
+    expect(reader.events().length).toBeLessThan(20);
+  });
+
+  it('a demoted member keeps the stream but loses events above the new role', async () => {
+    const owner = await createUser(inst);
+    const admin = await addMember(inst, owner, owner.workspaceId, 'admin');
+    const s = await sse(owner.workspaceId, admin.accessToken);
+    await ready(s);
+    await createChannel(inst, owner);
+    await s.waitFor(() => typesOf(s).includes('channel.changed'));
+    const demote = await request(inst.app)
+      .patch(`${API}/workspaces/${owner.workspaceId}/members/${admin.userId}`)
+      .set(bearer(owner.accessToken))
+      .send({ role: 'agent' });
+    expect(demote.status).toBe(200);
+    await new Promise((r) => setTimeout(r, 500));
+    await createChannel(inst, owner);
+    await createTicket(inst, owner);
+    await s.waitFor(() => typesOf(s).includes('ticket.created'));
+    expect(typesOf(s).filter((t) => t === 'channel.changed')).toHaveLength(1);
+    expect(s.isClosed()).toBe(false);
+  });
+});

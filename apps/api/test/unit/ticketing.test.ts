@@ -4,9 +4,12 @@ import { describe, expect, it } from 'vitest';
 import { GuardedMailer } from '../../src/infra/mail/guarded-mailer.js';
 import { MemoryQuotaStore } from '../../src/infra/quota/quota-store.js';
 import { parseEncryptionKeys, SecretBox } from '../../src/infra/security/encryption.js';
+import { isTransientError } from '../../src/infra/transient.js';
+import { isSenderVerified } from '../../src/modules/inbound/sender-auth.js';
 import {
   buildInboundEmail,
   capAttachments,
+  normaliseAttachment,
   normaliseMessageId,
   parseMessageIdList,
   parseMime,
@@ -406,5 +409,108 @@ describe('mail guard budget slices for customer replies', () => {
     const one = { ...mail('ticket_reply', 1, 'WS'), to: 'same@example.com' };
     for (let i = 0; i < 3; i++) await guard.send(one);
     await expect(guard.send(one)).rejects.toMatchObject({ quota: 'recipient' });
+  });
+});
+
+describe('Phase 3 review hardening (units)', () => {
+  it('normalises hostile attachment metadata (C1)', () => {
+    expect(
+      normaliseAttachment({ name: '  ', size: -5, contentType: ';', sha256: null }, 0),
+    ).toEqual({
+      name: 'attachment-1',
+      size: 0,
+      contentType: 'application/octet-stream',
+      sha256: null,
+    });
+    expect(
+      normaliseAttachment(
+        { name: 'a.pdf', size: 3, contentType: 'Application/PDF', sha256: 'x' },
+        2,
+      ),
+    ).toMatchObject({ name: 'a.pdf', contentType: 'application/pdf' });
+  });
+
+  it('classifies transient vs permanent failures (C1)', () => {
+    expect(isTransientError(Object.assign(new Error('x'), { name: 'MongoNetworkError' }))).toBe(
+      true,
+    );
+    expect(isTransientError({ code: 'ECONNREFUSED' })).toBe(true);
+    expect(isTransientError({ errorLabels: ['TransientTransactionError'] })).toBe(true);
+    expect(isTransientError(new Error('Path `contentType` is required'))).toBe(false);
+    expect(isTransientError(new Error('BSONObj size: 17000000 is invalid'))).toBe(false);
+  });
+
+  it('verifies senders only from trusted verdicts aligned with the From domain (M1)', () => {
+    const opts = { trustedAuthservIds: ['mx.google.com'] };
+    const withAuth = (value: string, from = 'ann@shop.example') =>
+      email({
+        from: { address: from, name: null },
+        headers: new Map([['authentication-results', value]]),
+      });
+    expect(
+      isSenderVerified(withAuth('mx.google.com; dmarc=pass header.from=shop.example'), opts),
+    ).toBe(true);
+    expect(
+      isSenderVerified(withAuth('mx.google.com; dkim=pass header.i=@mail.shop.example'), opts),
+    ).toBe(true);
+    expect(
+      isSenderVerified(withAuth('mx.google.com; dkim=pass header.i=@evil.example'), opts),
+    ).toBe(false);
+    expect(
+      isSenderVerified(withAuth('mx.google.com; spf=pass smtp.mailfrom=bounce@shop.example'), opts),
+    ).toBe(true);
+    expect(isSenderVerified(withAuth('evil.example; dmarc=pass'), opts)).toBe(false);
+    expect(isSenderVerified(withAuth('mx.google.com; dmarc=fail; dkim=fail'), opts)).toBe(false);
+    expect(isSenderVerified(email(), opts)).toBe(false);
+    // Through a webhook provider, an Authentication-Results header is sender-controlled.
+    const viaPostmark = { ...withAuth('mx.google.com; dmarc=pass'), provider: 'postmark' as const };
+    expect(isSenderVerified(viaPostmark, opts)).toBe(false);
+  });
+
+  it('caps young workspaces, unsolicited replies and each member across workspaces (H2)', async () => {
+    const sent: string[] = [];
+    const guard = new GuardedMailer(
+      { send: (m) => (sent.push(m.to), Promise.resolve()) },
+      new MemoryQuotaStore(),
+      {
+        perRecipientHour: 100,
+        perRecipientDay: 100,
+        dailyBudget: 1_000,
+        priorityReserve: 10,
+        perClass: { ticket_reply: { perRecipientHour: 100, perRecipientDay: 100 } },
+        replyReserve: 0,
+        replyPerWorkspaceDay: 50,
+        replyYoungWorkspaceDay: 3,
+        replyUnsolicitedPerWorkspaceDay: 2,
+        replyPerUserDay: 4,
+      },
+      silentLogger,
+    );
+    const reply = (i: number, extra: Record<string, unknown>) =>
+      guard
+        .send({
+          to: `c${String(i)}@x.example`,
+          subject: 's',
+          text: 't',
+          html: 'h',
+          tag: 'ticket_reply',
+          ...extra,
+        })
+        .then(
+          () => true,
+          () => false,
+        );
+    const young = await Promise.all(
+      [1, 2, 3, 4].map((i) => reply(i, { workspaceId: 'Y', workspaceYoung: true })),
+    );
+    expect(young.filter(Boolean)).toHaveLength(3);
+    const unsolicited = [];
+    for (const i of [5, 6, 7])
+      unsolicited.push(await reply(i, { workspaceId: 'U', unsolicited: true }));
+    expect(unsolicited).toEqual([true, true, false]);
+    const member = [];
+    for (const i of [8, 9, 10, 11, 12])
+      member.push(await reply(i, { workspaceId: `W${String(i % 2)}`, senderUserId: 'U1' }));
+    expect(member.filter(Boolean)).toHaveLength(4);
   });
 });

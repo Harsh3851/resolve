@@ -11,6 +11,7 @@ import {
   API,
   bearer,
   createUser,
+  PASSWORD,
   resetDatabase,
   startStores,
   stopStores,
@@ -41,6 +42,11 @@ beforeEach(async () => {
 });
 
 const ws = (u: TestUser) => `${API}/workspaces/${u.workspaceId}`;
+
+async function slugOf(u: TestUser): Promise<string> {
+  const res = await request(inst.app).get(ws(u)).set(bearer(u.accessToken));
+  return (res.body as { slug: string }).slug;
+}
 const MIN = 60_000;
 
 async function setPolicy(owner: TestUser, priority: string, fr: number, res: number) {
@@ -203,7 +209,8 @@ describe('SLA policies', () => {
 describe('email channels', () => {
   it('creates IMAP and webhook channels; secrets only once; verified email required; admin-only', async () => {
     const owner = await createUser(inst);
-    const imap = await createChannel(inst, owner, { addressKey: `acme-${String(Date.now())}` });
+    const slug = await slugOf(owner);
+    const imap = await createChannel(inst, owner, { addressKey: `${slug}--help` });
     expect(imap.address).toBe(`resolve.support.demo+${imap.addressKey}@gmail.com`);
     expect(imap.webhookUrl).toBeNull();
     const postmark = await createChannel(inst, owner, {
@@ -293,5 +300,88 @@ describe('email channels', () => {
     expect((audit.body.entries as { action: string }[]).map((e) => e.action)).toEqual(
       expect.arrayContaining(['channel.created', 'channel.rotated', 'channel.deleted']),
     );
+  });
+});
+
+describe('address keys cannot be reused or squatted (review H1)', () => {
+  it("keeps a deleted channel's key reserved forever, so no workspace can claim its mail", async () => {
+    const a = await createUser(inst);
+    const b = await createUser(inst);
+    const slugA = await slugOf(a);
+    const key = `${slugA}--orders`;
+    const ch = await createChannel(inst, a, { addressKey: key });
+    expect(
+      (
+        await request(inst.app)
+          .delete(`${ws(a)}/channels/${ch.id}`)
+          .set(bearer(a.accessToken))
+      ).status,
+    ).toBe(204);
+    // Another workspace cannot take it: its vanity keys must derive from its own slug...
+    const steal = await request(inst.app)
+      .post(`${ws(b)}/channels`)
+      .set(bearer(b.accessToken))
+      .send({ name: 'Mine now', addressKey: key });
+    expect(steal.status).toBe(400);
+    expect(steal.body.error.details[0].path).toBe('body.addressKey');
+    // ...and not even workspace A can reuse its own tombstoned key.
+    const again = await request(inst.app)
+      .post(`${ws(a)}/channels`)
+      .set(bearer(a.accessToken))
+      .send({ name: 'Again', addressKey: key });
+    expect(again.status).toBe(409);
+    expect(again.body.error.reason).toBe('ADDRESS_KEY_TAKEN');
+    // Mail to the tombstoned key routes nowhere.
+    const routed = await inst.api.ticketing.channels.withAddressKey(key, () =>
+      Promise.resolve('routed'),
+    );
+    expect(routed).toBeUndefined();
+    const list = channelListResponseSchema.parse(
+      (
+        await request(inst.app)
+          .get(`${ws(a)}/channels`)
+          .set(bearer(a.accessToken))
+      ).body,
+    );
+    expect(list.channels).toHaveLength(0);
+  });
+
+  it('rejects reserved mailbox names and brand-like channel names; generated keys are random', async () => {
+    const owner = await createUser(inst);
+    const slug = await slugOf(owner);
+    const reserved = await request(inst.app)
+      .post(`${ws(owner)}/channels`)
+      .set(bearer(owner.accessToken))
+      .send({ name: 'x', addressKey: 'postmaster' });
+    expect(reserved.status).toBe(400);
+    const brand = await request(inst.app)
+      .post(`${ws(owner)}/channels`)
+      .set(bearer(owner.accessToken))
+      .send({ name: 'PayPal Account Security' });
+    expect(brand.status).toBe(400);
+    expect(brand.body.error.details[0].path).toBe('body.name');
+    const one = await createChannel(inst, owner);
+    const two = await createChannel(inst, owner);
+    expect(one.addressKey).toMatch(/^[a-z2-9]{20}$/);
+    expect(one.addressKey).not.toBe(two.addressKey);
+    expect((await createChannel(inst, owner, { addressKey: slug })).addressKey).toBe(slug);
+  });
+
+  it('channels of a deleted workspace receive no mail (review L1)', async () => {
+    const owner = await createUser(inst);
+    const slug = await slugOf(owner);
+    const ch = await createChannel(inst, owner, { webhookProvider: 'sendgrid' });
+    const del = await request(inst.app)
+      .delete(ws(owner))
+      .set(bearer(owner.accessToken))
+      .send({ confirmSlug: slug, password: PASSWORD });
+    expect(del.status).toBe(204);
+    expect(
+      await inst.api.ticketing.channels.withAddressKey(ch.addressKey, () => Promise.resolve('x')),
+    ).toBeUndefined();
+    const hook = await request(inst.app)
+      .post(`${API}/inbound/email/sendgrid/${ch.routeKey ?? ''}`)
+      .field('from', 'a@b.example');
+    expect(hook.status).toBe(401);
   });
 });
