@@ -4,6 +4,7 @@ import { freshPreferences, trackConsole } from './support/app.js';
 import { createAccount, randomIp, signIn } from './support/identity.js';
 import {
   addMember,
+  bearer,
   createTicket,
   expectMail,
   getTicket,
@@ -631,5 +632,74 @@ test('realtime races: event before the bulk response, and a reset frame (review 
     expect(lists).toEqual([]);
     await page.unroute('**/tickets/bulk');
   });
+  await desk.api.dispose();
+});
+
+test('bulk changes queue: Undo or a second shortcut during a change in flight is never lost (N1)', async ({
+  page,
+}) => {
+  const owner = await createAccount({ workspaceName: 'Queue Desk' });
+  const desk = await openDesk(owner);
+  const a = await createTicket(desk, { subject: 'Queue A' });
+  const b = await createTicket(desk, { subject: 'Queue B' });
+  const c = await createTicket(desk, { subject: 'Queue C' });
+  await signIn(page, owner);
+  await openInbox(page);
+  await expect(page.getByTestId('ticket-row')).toHaveCount(3);
+
+  // C resolved normally: its toast offers Undo.
+  await row(page, c.number).locator('.subject-link').focus();
+  await page.keyboard.press('e');
+  await expect(row(page, c.number)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Undo' })).toHaveCount(1);
+
+  // From now on every bulk call takes 1.5 s: B and A are queued behind each other, and the
+  // Undo for C is clicked while B is still in flight.
+  await page.route('**/tickets/bulk', async (route) => {
+    const response = await route.fetch();
+    await new Promise((r) => setTimeout(r, 1500));
+    await route.fulfill({ response });
+  });
+  await row(page, b.number).locator('.subject-link').focus();
+  await page.keyboard.press('e');
+  await row(page, a.number).locator('.subject-link').focus();
+  await page.keyboard.press('e');
+  await page.getByRole('button', { name: 'Undo' }).first().click();
+  await expect(page.getByTestId('bulk-saving')).toBeVisible();
+
+  await expect
+    .poll(
+      async () => Promise.all([a, b, c].map(async (t) => (await getTicket(desk, t.id))['status'])),
+      { timeout: 20_000 },
+    )
+    .toEqual(['resolved', 'resolved', 'open']);
+  await expect(row(page, c.number)).toBeVisible();
+  await page.unroute('**/tickets/bulk');
+  await desk.api.dispose();
+});
+
+test("Undo never overwrites someone else's change made in the meantime (N1)", async ({ page }) => {
+  const owner = await createAccount({ workspaceName: 'Conflict Desk' });
+  const desk = await openDesk(owner);
+  const t = await createTicket(desk, { subject: 'Changed meanwhile' });
+  await signIn(page, owner);
+  await page.goto(`/inbox?status=all`);
+  await expect(row(page, t.number)).toBeVisible();
+  await row(page, t.number).locator('.subject-link').focus();
+  await page.keyboard.press('e');
+  await expect(row(page, t.number).getByTestId('row-status')).toContainText('Resolved');
+
+  // Another session changes the ticket before Undo is clicked.
+  const res = await desk.api.patch(`/api/v1/workspaces/${desk.workspaceId}/tickets/${t.id}`, {
+    headers: bearer(desk),
+    data: { priority: 'urgent' },
+  });
+  expect(res.status(), await res.text()).toBe(200);
+  await expect(row(page, t.number)).toContainText('Urgent');
+
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(page.getByText('1 ticket was changed by someone else')).toBeVisible();
+  await page.waitForTimeout(1000);
+  expect((await getTicket(desk, t.id))['status']).toBe('resolved');
   await desk.api.dispose();
 });

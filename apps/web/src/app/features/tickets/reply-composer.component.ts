@@ -9,6 +9,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
+import { DRAFT_PREFIX } from '../../core/storage/composer-drafts';
 import { ButtonDirective } from '../../ui/button/button.directive';
 import { CalloutComponent } from '../../ui/callout/callout.component';
 import { IconComponent } from '../../ui/icon/icon.component';
@@ -27,7 +28,6 @@ export interface ComposerDraft {
 export type ComposerSend = (draft: ComposerDraft) => Promise<string | null>;
 
 const MAX_LENGTH = 50_000;
-const DRAFT_PREFIX = 'rs.draft.';
 
 function draftStorage(): Storage | null {
   try {

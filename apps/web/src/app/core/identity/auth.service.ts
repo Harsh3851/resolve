@@ -1,3 +1,4 @@
+import { clearComposerDrafts } from '../storage/composer-drafts';
 import { DOCUMENT } from '@angular/common';
 import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import {
@@ -194,6 +195,7 @@ export class AuthService {
         ? list.map((w) => (w.id === workspaceId ? { ...w, role: result.role } : w))
         : [...list, { ...result.workspace, role: result.role }],
     );
+    clearComposerDrafts();
     this._activeId.set(workspaceId);
   }
 
@@ -395,6 +397,7 @@ export class AuthService {
   }
 
   private clear(): void {
+    clearComposerDrafts();
     this.clearTimer();
     this.epoch++;
     // Stops any reconnect loop and discards refreshes still in flight (N1): a signed-out tab

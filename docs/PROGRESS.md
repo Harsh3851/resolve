@@ -697,3 +697,19 @@ Open / next:
 - **L6 (backend):** truncate inbound HTML before sanitising.
 - **Backend need:** a test-only `MAIL_NEW_ACCOUNT_VERIFY_HOUR`/`DAY` setting. The 30/h platform-wide verification cap is what made full e2e runs flaky.
 - **Board:** the board still follows the status filter (L2).
+## Phase 3 web final-check fix N1 and Phase 5 web slice 1 (30-11-2026, Frontend)
+
+- **N1 fixed.** Bulk changes are queued and never dropped; an Undo or a second shortcut during a change in flight runs right after it.
+  - Undo reverts only tickets still at the version the change produced; others get "changed by someone else".
+  - Bulk responses (`results[].ticket`) are applied at once.
+  - Composer drafts are cleared on sign-out and workspace switch.
+  - E2E covers the queue and the conflict.
+- **Phase 5 web, slice 1** (e337efb):
+  - The ticket AI panel (triage, cited draft, actions, live `ai.*` updates, degraded states) as its own lazy chunk; initial bundle 388 kB.
+  - Settings › AI and the AI call log.
+  - Still to come: needs-human acknowledgements and stale drafts (waiting for the AI team's contract), e2e with recorded AI output, LEARNING section.
+- **Backend requests:**
+  - Bulk `expectedUpdatedAt` per ticket (or If-Match), so Undo cannot overwrite a change made between check and write.
+  - A thread paging query (`before=<messageId>`) for "Load earlier messages".
+  - A test-only replay provider (`AI_REPLAY_CASSETTES=<path>`, NODE_ENV=test only) so web e2e can drive triage/drafts/actions through the real API from recorded output. The running API has no replay mode, and the Groq base URL is fixed.
+- **Repo owner:** the select guard is a static e2e test; moving it into an ESLint rule needs the root ESLint config.

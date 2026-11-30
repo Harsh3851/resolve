@@ -4,6 +4,9 @@
       <h1>Inbox</h1>
       <span class="view-name" data-testid="inbox-heading">{{ heading() }}</span>
       <rs-live-indicator />
+      @if (bulkPending()) {
+        <span class="refreshing" role="status" data-testid="bulk-saving">Saving changes…</span>
+      }
       @if (refreshing()) {
         <span class="refreshing" role="status">Refreshing…</span>
       }
@@ -59,7 +62,6 @@
         [caret]="true"
         size="sm"
         variant="primary"
-        [disabled]="bulkBusy()"
         triggerTestId="bulk-menu"
         (selected)="onBulk($event)"
       />

@@ -187,7 +187,9 @@ export class InboxPageComponent {
   /** The row that holds keyboard focus; null until the person focuses one (review H2). */
   protected readonly focusedId = signal<string | null>(null);
   protected readonly fresh = signal<ReadonlySet<string>>(new Set());
-  protected readonly bulkBusy = signal(false);
+  /** Bulk changes queued or in flight (they run one at a time, never dropped). */
+  protected readonly bulkPending = signal(0);
+  private bulkQueue: Promise<void> = Promise.resolve();
   protected readonly bulkTag = signal<'add' | 'remove' | null>(null);
   protected readonly bulkTagValue = signal('');
   protected readonly mode = signal<'list' | 'board'>(
@@ -623,8 +625,9 @@ export class InboxPageComponent {
 
   /**
    * Applies one change to explicit targets: optimistic at once, saved through the bulk API,
-   * then an Undo toast (reverting each ticket to its previous value). Closing, or touching
-   * more than BULK_CONFIRM_THRESHOLD tickets, asks first (review H2).
+   * then an Undo toast. Changes are queued and sent one at a time, never dropped: a second
+   * shortcut or an Undo clicked while a change is in flight runs right after it (final check
+   * N1). Closing, or touching more than BULK_CONFIRM_THRESHOLD tickets, asks first (H2).
    */
   private async runBulk(
     action: BulkAction,
@@ -634,7 +637,7 @@ export class InboxPageComponent {
     undoable = true,
   ): Promise<void> {
     const id = this.workspaceId();
-    if (!id || !targets.length || this.bulkBusy()) return;
+    if (!id || !targets.length) return;
     const count = targets.length;
     const noun = `${count} ${count === 1 ? 'ticket' : 'tickets'}`;
     const closing = action.type === 'status' && action.status === 'closed';
@@ -649,6 +652,7 @@ export class InboxPageComponent {
       });
       if (!ok) return;
     }
+    // Shown at once; sent when its turn in the queue comes.
     const base = new Map((this.page()?.tickets ?? []).map((t) => [t.id, t]));
     const before = targets.map((t) => base.get(t.id) ?? t);
     const patchIds: number[] = [];
@@ -659,23 +663,50 @@ export class InboxPageComponent {
       patchIds.push(added.id);
     }
     this.patches.set(set);
-    this.bulkBusy.set(true);
+    if (undoable) this.clearSelection();
+    await this.enqueue(() => this.sendBulk(id, action, before, patchIds, noun, verb, undoable));
+  }
+
+  private enqueue(task: () => Promise<void>): Promise<void> {
+    this.bulkPending.update((n) => n + 1);
+    const run = this.bulkQueue.then(task).finally(() => {
+      this.bulkPending.update((n) => n - 1);
+    });
+    this.bulkQueue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async sendBulk(
+    workspaceId: string,
+    action: BulkAction,
+    before: readonly Ticket[],
+    patchIds: readonly number[],
+    noun: string,
+    verb: string,
+    undoable: boolean,
+  ): Promise<void> {
     try {
       const res = await firstValueFrom(
         this.api.bulk(
-          id,
-          targets.map((t) => t.id),
+          workspaceId,
+          before.map((t) => t.id),
           action,
         ),
       );
-      // The live event may already have delivered the new versions: settle against them.
+      // The response carries each ticket after the change: apply it (newer wins), then settle.
+      const after = new Map<string, string>();
+      for (const r of res.results) {
+        if (r.ticket) {
+          after.set(r.id, r.ticket.updatedAt);
+          this.applyServer(r.ticket);
+        }
+      }
       const now = new Map((this.page()?.tickets ?? []).map((t) => [t.id, t]));
       this.patches.update((s) =>
         patchIds.reduce((acc, p, i) => acc.settle(p, now.get(before[i]?.id ?? '')), s),
       );
       const changed = res.results.filter((r) => r.outcome === 'updated').map((r) => r.id);
       const missing = res.results.filter((r) => r.outcome === 'not_found').length;
-      this.clearSelection();
       const doneAt = Date.now();
       this.toast.success(`${verb}: ${noun}`, {
         ...(missing ? { description: `${missing} no longer exist.` } : {}),
@@ -686,6 +717,7 @@ export class InboxPageComponent {
                 run: () => {
                   void this.undo(
                     before.filter((t) => changed.includes(t.id)),
+                    after,
                     action,
                     doneAt,
                   );
@@ -698,12 +730,10 @@ export class InboxPageComponent {
     } catch (err: unknown) {
       this.patches.update((s) => patchIds.reduce((acc, p) => acc.drop(p), s));
       this.toast.error('Nothing was changed', { description: toAppError(err).message });
-    } finally {
-      this.bulkBusy.set(false);
     }
   }
 
-  /** Normally the stream delivers the new versions; if it does not within 8 s, refetch. */
+  /** Normally the response or the stream delivers the new versions; if not within 8 s, refetch. */
   private scheduleFallback(patchIds: readonly number[]): void {
     if (!this.patches().has(patchIds)) return;
     const timer = setTimeout(() => {
@@ -715,9 +745,14 @@ export class InboxPageComponent {
     this.fallbackTimers.add(timer);
   }
 
-  /** Puts each ticket back to its value before the change (one bulk call per old value). */
+  /**
+   * Puts each ticket back to its value before the change, unless someone changed it since
+   * (its version is no longer the one our change produced): those are left alone and named.
+   * Runs through the queue, so it is never lost behind a change in flight.
+   */
   private async undo(
     previous: readonly Ticket[],
+    after: ReadonlyMap<string, string>,
     action: BulkAction,
     doneAt: number,
   ): Promise<void> {
@@ -725,6 +760,37 @@ export class InboxPageComponent {
       this.toast.info('Too late to undo', { description: 'Change the tickets directly instead.' });
       return;
     }
+    await this.enqueue(async () => {
+      const ws = this.workspaceId();
+      if (!ws) return;
+      const onScreen = new Map((this.page()?.tickets ?? []).map((t) => [t.id, t]));
+      const untouched: Ticket[] = [];
+      let conflicts = 0;
+      for (const t of previous) {
+        let current = onScreen.get(t.id);
+        if (!current) {
+          try {
+            current = (await firstValueFrom(this.api.get(ws, t.id))).ticket;
+          } catch {
+            current = undefined;
+          }
+        }
+        const expected = after.get(t.id);
+        if (current && expected && current.updatedAt === expected) untouched.push(t);
+        else conflicts++;
+      }
+      if (conflicts) {
+        this.toast.info(
+          `${conflicts} ${conflicts === 1 ? 'ticket was' : 'tickets were'} changed by someone else`,
+          { description: 'Left as they are; Undo only reverts tickets nobody touched since.' },
+        );
+      }
+      // Queued: the reverting calls below run after this task (no deadlock in the queue).
+      void this.revert(untouched, action);
+    });
+  }
+
+  private async revert(previous: readonly Ticket[], action: BulkAction): Promise<void> {
     const groups = new Map<string, Ticket[]>();
     const keyOf = (t: Ticket): string => {
       switch (action.type) {
