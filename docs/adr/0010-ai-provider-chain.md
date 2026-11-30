@@ -1,7 +1,7 @@
 # ADR-0010: AI provider chain with graceful degradation and data protection
 
 Status: Accepted; amended 28-11-2026 (Phase 0 review H5, L12; Phase 0 re-review N1) and
-30-11-2026 (Phase 5 implementation notes below).
+30-11-2026 (Phase 5 implementation notes and quality round below) and 01-12-2026 (review fixes).
 
 **Context.** We rely on free tiers (Groq gpt-oss models, Gemini Flash-Lite, Cloudflare Workers
 AI) whose limits are unverified and change without notice. AI must never block ticket intake.
@@ -83,3 +83,36 @@ lock-in) and are tested with recorded responses.
   node:http(s) with a pinned custom `lookup` (no undici dependency), per-family IP block lists,
   allowlisted host, signed requests (`X-Resolve-Signature: t=..,v1=HMAC(secret,
 t.METHOD.path.sha256(body))`), no redirects, a deadline and a 64 KB response cap.
+
+**Phase 5 quality round (30-11-2026).** Measured on a tune set and on a held-out set written
+before any prompt change (`apps/api/evals/ai`, before: `baseline-v1.json`, after: `baseline.json`).
+
+- Drafts (`draft-v3`) are a list of sentences, each with its own `sources`. The ground check works
+  per sentence and **removes** every factual sentence without a valid source (flag
+  `uncited_claims`); a draft whose every claim was removed becomes "no confident answer". Amounts,
+  numbers, time frames and money words (refund, credit, approved, within, days...) always count
+  as factual, and e-mail addresses, phone numbers and bare domains not found in the sources are
+  flagged like links. A free-text reply with inline `[n]` markers is still accepted (fallback).
+- Drafts try `GROQ_DRAFT_MODEL` (default `openai/gpt-oss-120b`) first and fall back to
+  `GROQ_MODEL` on the same provider. Breakers are per (provider, model), because free-tier rate
+  limits are per model; the platform request budget stays per provider.
+- Triage (`triage-v2`): explicit priority rubric with invented examples, keyword signals computed
+  by rules and shown to the model as hints, an optional per-workspace priority rubric written by
+  admins, and abstention: below the confidence floor a field is left for a person and listed in
+  `abstained`.
+- Configuration: Gemini is ignored unless `AI_GEMINI_ENABLED=true`, and production refuses to boot
+  with it unless `AI_GEMINI_PAID_TIER=true`; Workers AI generation needs `AI_WORKERS_AI_ENABLED`.
+
+**Phase 5 review fixes (01-12-2026, docs/reviews/phase-5.md).** No single check is the only
+guard. KB passages are untrusted input: scanned at ingest and retrieval, flagged ones never sent
+to a model, placeholder tokens in them neutralised. Draft sentences pass an output policy
+(unsupported citations by a lexical entailment proxy, unsupported refund/approval promises,
+credential requests, foreign links/contacts); held-back sentences need an explicit, recorded
+acknowledgement on the final text before any send (422 otherwise), and stale drafts are refused.
+Tool proposals need corroboration by the customer's own text; priority is applied only when
+confident, without an injection signal (rules or the triage model's own verdict) and, when
+raised, corroborated by keyword signals; otherwise it is a suggestion. Each workspace gets a fair
+share (default 25 %) of each provider's daily budget. The cache is skipped when redaction is off.
+Client refusals do not open breakers. Tool calls are https-only on ports 443/8443. AI counts as
+enabled only with the current consent version. `AI_REPLAY_CASSETTES` (test only) replays recorded
+output through the real code paths.

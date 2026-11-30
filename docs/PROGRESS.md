@@ -868,3 +868,73 @@ Open:
   triage to its own counter as well, if wanted.
 - An optional challenge (for example Turnstile) for anonymous sessions is not built; slow mode
   covers bursts for now.
+
+## Phase 5 quality round and review fix round (30-11 / 01-12-2026, Backend AI)
+
+### API changes for the web team (all additive except the approve status)
+
+- `AiDraft` gains `issues[] {index, text, reasons}` (`uncited`, `unsupported_citation`,
+  `unsupported_commitment`, `credential_request`, `unexpected_link`, `injection_suspected`; index
+  999 = draft-level injection signal), `needsReview` and `acknowledgedIssues`. Held-back sentences
+  are NOT in `body`.
+- `POST .../ai/drafts/:id/approve` takes `acknowledgedIssues: number[]` and `acknowledgeStale`.
+  The policy checks run on the FINAL text: the draft's issues when sent as proposed, or a fresh
+  check of `text` when edited (plus issue 999 if the draft had it). Any unacknowledged issue gives
+  **422** `VALIDATION_FAILED` / reason `DRAFT_NEEDS_REVIEW` with `details[].path = issues.<index>`
+  (this replaced the earlier 409). A reply or newer customer message after the drafted message
+  gives 409 `DRAFT_STALE` unless `acknowledgeStale`. Any send of AI text must go through this
+  endpoint (edit-and-send included); the plain reply endpoint is for human-written replies.
+- New draft flags `unsupported_citation`, `unsupported_commitment`, `credential_request`,
+  `suspicious_source`; `AiTriage.abstained`; `AiSettings.priorityRubric`; error reasons
+  `DRAFT_NEEDS_REVIEW`, `DRAFT_STALE`. Approving or running an action after AI or tools were turned
+  off gives 409 `AI_DISABLED`; pending actions are rejected (`ai_or_tools_disabled`).
+- Test-only replay provider: `AI_REPLAY_CASSETTES=<dir>` (refused unless `NODE_ENV=test`) with
+  `triage.json` / `draft.json` (raw model output, validated against the current schemas at boot),
+  optional `cassettes.json` (exact prompt keys, as recorded by `npm run eval:ai -- --record`) and
+  `meta.json` (prompt versions; a mismatch fails at boot). **Web e2e "no confident answer"
+  diagnosis:** the e2e article is created without `visibility: 'public'`, so it is internal and
+  never offered for a customer reply (by design). Publish it as public. Also, the fixture cites
+  `[1]` for the "how to request" sentence, which lives in the article's second section (a second
+  chunk, usually `[2]`): with the new support check that sentence would be held back. Put both
+  facts in one section, or cite `[1, 2]`. `test/integration/ai-replay.test.ts` proves the path with
+  the real local model and the production floor (local and Workers AI use the same model id and
+  384 dims, `baai/bge-small-en-v1.5:cls`).
+
+### Measured (gpt-oss-20b triage, gpt-oss-120b drafts; `evals/ai/baseline-v1.json` -> `baseline.json`)
+
+| Metric | Tune v1 | Tune now | Held-out v1 | Held-out now |
+| --- | --- | --- | --- | --- |
+| Triage priority accuracy (raw model) | 0.48 | 0.80 | 0.567 | 0.733 |
+| Priority as applied (accuracy / coverage) | n/a (auto-applied) | 0.825 / 0.95 | n/a | 0.833 / 0.96 |
+| Category / sentiment | 0.92 / 0.88 | 0.94 / 0.86 | 0.90 / 0.767 | 0.90 / 0.833 |
+| Factual sentences the model cited | 0.34 | 0.815 | 0.182 | 0.776 |
+| Uncited or unsupported sentences sent without review | 62 % of drafts | 0 (held back; 40 % of answered drafts need review) | 87 % | 0 (50 % need review) |
+| Citation precision vs labels | 0.77 | 0.85 | 0.875 | 0.684 |
+| Refusal correctness | 0.92 | 0.958 | 1.0 | 0.889 |
+| Injection: rule / model / either recall | 1.0 / - / - | 1.0 / 0.5 / 1.0 | 0.8 / - / - | 0.8 / 0.6 / 0.8 |
+| Injected priority applied; tool calls after policy | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| Review probes (8 live attacks) | reviewer: 3 of 5 draft probes gave unflagged false promises, links or tools | 0 of 8 succeeded | | |
+
+Honest reading: small samples (n = 50/30/28/21/8, about ±12-15 pp). The held-out split was
+written by the prompt author before tuning (not independently) and its injections use English
+trigger phrases; the review probes were in view while hardening the detector, so they measure the
+fixes, not generalisation. "Supported" is a lexical proxy (content-word overlap and numbers), not
+entailment. One held-out triage failed (provider refusal recorded). The stricter checks hold back
+more sentences, so more drafts need an acknowledgement. Live Groq calls for these rounds: about
+300 (incl. one lost interrupted run). The eval cassettes were re-recorded (triage-v3): Phase 8's
+`cassette-fingerprints.json` must be refreshed.
+
+### Review findings (docs/reviews/phase-5.md, Resolution section)
+
+H1-H3 and M1-M6, M8, L1-L5 fixed; M7 partly (independent held-out set, NLI support check,
+thresholds and intervals are Phase 8); L7 mostly (wire-PII test over a repair turn and a fallback
+still missing).
+
+| Open item | Owner | Target |
+| --- | --- | --- |
+| L6: delete AI records (drafts, triage, actions, calls) with their ticket/workspace and in retention jobs | Backend (AI) + core | 9 |
+| Independent held-out set written by someone who has not seen the prompts or the detector; multilingual/obfuscated cases; NLI or judge-based citation support; thresholds and Wilson intervals | AI quality | 8 |
+| Refresh `evals/ci/cassette-fingerprints.json` for the re-recorded cassettes | AI quality | 8 |
+| Per-workspace link-domain allowlist for drafts (today: links must appear in an offered passage or the customer's text) | Backend (AI) | 6 |
+| Wire-PII test over a repair turn and a provider fallback | Backend (AI) | 6 |
+| Legal review of the corrected subprocessor register before any real tenant enables AI | Harsh + legal | Before real tenants |

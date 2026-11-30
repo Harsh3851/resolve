@@ -12,18 +12,40 @@ the current terms (and the tier actually purchased) by the reviewer.
 | Cloudflare (Workers AI) | LLM generation fallback (`@cf/meta/llama-3.1-8b-instruct`)                       | Same as Groq                                                                                                                          | Only for workspaces that opted in (`workersAiOptIn`)                                                                    | Cloudflare states Workers AI customer content is not used to train models                                                                                                                        | As above                                                                                                                   | No       |
 | Cloudflare (Workers AI) | Embeddings (`@cf/baai/bge-small-en-v1.5`, Phase 4)                               | KB passages (tenant-authored); ticket text used as a retrieval query, PII-minimised first                                             | Platform subprocessor (like hosting) whenever the KB is used                                                            | As above                                                                                                                                                                                         | Vectors stored with KB chunks for the life of the document                                                                 | No       |
 
-Controls that apply to every row (ADR-0010, ARCHITECTURE 9):
+Controls that apply to every row (ADR-0010, ARCHITECTURE 9; corrected after the Phase 5 review,
+docs/reviews/phase-5.md M8):
 
 - AI is off per workspace until an owner or admin enables it with the current consent version;
-  actor, time and version are stored and audited (`ai.consent_recorded`).
+  actor, time and version are stored and audited (`ai.consent_recorded`). A new consent version
+  switches AI off until it is accepted again. Opting into Gemini or Workers AI is recorded as its
+  own consent event.
 - A provider that is not in the workspace's allowed list (with its opt-in where required) is
-  never called, including as a fallback.
-- PII redaction is on by default (emails, phone numbers, Luhn-checked cards, IBANs, postcodes,
-  street addresses, the customer's known name and email); an admin can turn it off, which is
-  audited and recorded on every AI call log entry.
-- Prompts and provider keys are never logged or stored; the call log keeps metadata only.
-- Nothing produced by a model is sent to a customer or executed without a member's approval.
+  never called, including as a fallback. Gemini is also off platform-wide unless
+  `AI_GEMINI_ENABLED=true`, and production refuses it without `AI_GEMINI_PAID_TIER=true`.
+- **What redaction covers (best effort, pattern-based).** On by default; an admin can turn it off
+  (audited, and recorded on every call-log entry). It masks: e-mail addresses (incl. plus tags),
+  phone numbers (7-15 digits, international formats), Luhn-valid card numbers (spaces, dashes,
+  dots), IBANs (mod-97, any case, spaced or not), UK postcodes, US ZIP+4, labelled 5-6 digit codes
+  and Indian PIN codes after a place name, street addresses with a common street suffix, Aadhaar,
+  PAN, SSN and passport-style numbers, UPI ids, pasted passwords/one-time codes and common API-key
+  formats, and the customer's known name and e-mail anywhere in the text. It does NOT detect
+  free-text personal data (other people's names, health or order details described in words),
+  unusual formats, or data inside attachments. Quoted reply history and signatures are stripped.
+- **What is not redacted.** Knowledge-base passages are sent as written (tenant-authored); they are
+  scanned for prompt injection at ingest and at retrieval, and flagged passages are never sent.
+  With redaction turned off, ticket text is sent unmasked.
+- **What is stored.** The call log (`ai_calls`) keeps metadata only (no prompts, no outputs).
+  The response cache (`ai_cache`, 7 days) holds validated model output with placeholders, and only
+  when redaction is on: with redaction off nothing is cached. Drafts and triage summaries are
+  stored with real values re-inserted (never inside links; cards, IBANs and ids only as the last
+  four characters; secrets never); they currently have no deletion path of their own (open item
+  L6: ticket and workspace deletion must remove them).
+- Provider keys are never logged or stored outside the environment.
+- Nothing produced by a model is sent to a customer or executed without a member's approval;
+  drafts with held-back sentences need an explicit acknowledgement or an edit.
 
-Open items for the reviewer: confirm each provider's current retention period for API inputs,
-the processing locations, the DPA to sign per provider, and whether the Groq plan in production
-offers zero data retention.
+Open items for the reviewer (unknown today, not to be assumed): each provider's retention period
+for API inputs, processing locations and transfer basis (GDPR SCCs, India DPDP Act), the DPA to
+sign per provider and its sub-subprocessors, and whether the Groq plan in production offers zero
+data retention. The register stays a draft until a legal review signs these off; no real tenant
+may enable AI before that.

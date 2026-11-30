@@ -863,6 +863,19 @@ ADR-0010 (Phase 5 notes).
 - **Realtime.** `ai.triage.completed` (tickets.read), `ai.draft.changed` and `ai.action.changed`
   (drafts.read), plus `ticket.updated` for AI-written fields and `aiStatus`.
 
+- **Quality round and review fixes (30-11 / 01-12-2026, docs/reviews/phase-5.md).** Drafts use
+  `draft-v3` (one item per sentence with its own `sources`), drafts try `GROQ_DRAFT_MODEL`
+  (gpt-oss-120b) first with per-model breakers. KB passages are untrusted: scanned at ingest
+  (`kb_chunks.suspicious`) and at retrieval, flagged ones are never offered. Each sentence passes
+  the ground check and output policy (`grounding.ts`, `policy.ts`): uncited, unsupported by its
+  passage, unsupported refund/approval promises, credential requests and foreign links are held
+  back as `issues`; approve re-runs the checks on the final text and needs every issue
+  acknowledged (422 `DRAFT_NEEDS_REVIEW`), and refuses stale drafts (409 `DRAFT_STALE`). Tools must
+  be corroborated by the customer's own text; priority is applied only when confident, without an
+  injection signal (rules or the triage model's verdict) and, for a raise, corroborated by keyword
+  signals. Turning AI or tools off cancels pending actions. Each workspace gets a fair share of the
+  provider budget. A test-only replay provider (`AI_REPLAY_CASSETTES`) serves recorded output.
+
 ## 10. RAG pipeline
 
 ADR-0011 holds the rationale.

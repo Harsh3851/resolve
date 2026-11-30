@@ -721,3 +721,25 @@ transactional provider before paid tenants.
   (`op()`), because of the global `sanitizeFilter`.
 - Kysely raw `sql` in an update's `set` is refused by the tenant guard; an expression builder
   (`eb('table.col', '+', 1)`) passes.
+
+### Phase 5 review fixes: defence in depth for AI output
+
+- **Indirect injection** (`policy.ts#scanPassage`, `drafts.ts#retrieve`): a KB article is often
+  uploaded third-party content, so passages are scanned at ingest and at retrieval and a flagged
+  one never reaches the model. Tool proposals must be backed by the customer's own words
+  (`corroborateTool`), so text in a passage can never cause one.
+- **No single guard** (`prompts/safety.ts`, `triage.ts`): the detector normalises look-alike
+  letters, zero-width characters and base64 and knows seven more languages, but it is only one
+  signal. The triage model returns its own injection verdict, priority changes need corroborating
+  keywords, tools need customer-text corroboration, and every draft sentence passes the output
+  policy whatever the detector said. The reviewer's eight live attacks now all fail.
+- **Grounding with teeth** (`grounding.ts#checkGrounding`): a sentence is held back when it is
+  uncited, not supported by its cited passage (a lexical entailment proxy), promises an
+  unsupported refund or approval, asks for credentials or carries a foreign link. Approving re-runs
+  the checks on the final text, edited or not, and every remaining issue needs an explicit,
+  recorded acknowledgement.
+
+Interview Q: **"Your detector is a regex; isn't that easy to bypass?"** Yes, which is why it is
+not the gate. The gates are structural: passages are filtered before the prompt, tools need
+corroboration from the customer's text, priority needs keyword evidence, and output sentences are
+checked on their own, so a bypassed detector costs a flag, not a false refund promise.
