@@ -1,0 +1,138 @@
+name: Nightly
+
+# Load-sensitive and paid work that must not gate pull requests (Phase 8, ADR-0014):
+# KB performance numbers, wall-clock timing budgets, and the live AI eval.
+on:
+  schedule:
+    - cron: '30 21 * * *' # 03:00 IST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: 22
+  MONGOMS_VERSION: 7.0.24
+  MYSQL_HOST: 127.0.0.1
+  MYSQL_PORT: 3306
+  MYSQL_USER: resolve
+  MYSQL_PASSWORD: ci-only-password
+  MYSQL_DATABASE: resolve
+  REQUIRE_INTEGRATION: '1'
+
+jobs:
+  perf-kb:
+    name: KB performance (recorded numbers, non-blocking)
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: '${{ env.NODE_VERSION }}', cache: npm }
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/mongodb-binaries
+          key: mongodb-binaries-${{ runner.os }}-${{ env.MONGOMS_VERSION }}
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/resolve/models
+          key: embedding-model-${{ hashFiles('apps/api/src/modules/kb/embeddings/model-files.ts') }}
+      - run: npm ci
+      - run: npm run build:shared
+      # Thresholds live in the perf scripts (memory budget, linear-time inputs); exit 1 on a miss.
+      - name: perf:kb
+        run: |
+          set -o pipefail
+          npm run perf:kb -w @resolve/api 2>&1 | tee "$RUNNER_TEMP/perf-kb.txt"
+      - if: always()
+        name: Job summary
+        run: |
+          {
+            echo '## KB performance (nightly)'
+            echo
+            echo '```'
+            tail -n 120 "$RUNNER_TEMP/perf-kb.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: perf-kb
+          path: ${{ runner.temp }}/perf-kb.txt
+          retention-days: 90
+
+  timing:
+    name: Timing budgets (ticket list p95, enumeration-safe timing)
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    env:
+      MYSQL_TEST_DATABASE: resolve_test_citiming
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: ci-root-password
+          MYSQL_DATABASE: resolve_test_citiming
+          MYSQL_USER: resolve
+          MYSQL_PASSWORD: ci-only-password
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: '${{ env.NODE_VERSION }}', cache: npm }
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/mongodb-binaries
+          key: mongodb-binaries-${{ runner.os }}-${{ env.MONGOMS_VERSION }}
+      - run: npm ci
+      - run: npm run build:shared
+      - run: npm run test:timing -w @resolve/api
+
+  live-evals:
+    name: Live AI eval (re-record cassettes, per-provider report)
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    env:
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: '${{ env.NODE_VERSION }}', cache: npm }
+      - run: npm ci
+      - run: npm run build:shared
+      - name: Skip without provider secrets
+        id: keys
+        run: |
+          if [ -z "$GROQ_API_KEY" ]; then
+            echo 'GROQ_API_KEY is not set: live eval skipped.' >> "$GITHUB_STEP_SUMMARY"
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+      # Records missing/changed prompts live and writes the refreshed cassettes. They are uploaded
+      # for review; committing them (with `npm run eval:fingerprint -- --write`) stays a human step.
+      - if: steps.keys.outputs.present == 'true'
+        name: Live eval (record)
+        run: |
+          set -o pipefail
+          npm run eval:ai -w @resolve/api -- --record | tee "$RUNNER_TEMP/ai-live.json"
+      - if: steps.keys.outputs.present == 'true'
+        name: Gate the live numbers against the thresholds
+        run: npm run eval:fingerprint -w @resolve/api -- --write && npm run eval:ci -w @resolve/api -- --only ai --out-dir "$RUNNER_TEMP/eval-report"
+      - if: always() && steps.keys.outputs.present == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ai-live-eval
+          path: |
+            ${{ runner.temp }}/ai-live.json
+            ${{ runner.temp }}/eval-report
+            apps/api/evals/ai/cassettes
+            apps/api/evals/ci/cassette-fingerprints.json
+          retention-days: 30
