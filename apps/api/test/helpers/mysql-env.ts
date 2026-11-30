@@ -25,7 +25,12 @@ export function mysqlTestConfig(): Config['mysql'] | undefined {
     password: env['MYSQL_PASSWORD'] ?? '',
     database,
     poolSize: 4,
-    ssl: { mode: 'disabled' },
+    // TiDB Cloud requires TLS: MYSQL_TEST_SSL=verify-identity runs the suites against it with the
+    // public CA bundle (docs/DEPLOY.md, "TiDB check"). Local servers stay plain-text.
+    ssl:
+      env['MYSQL_TEST_SSL'] === 'verify-identity'
+        ? { mode: 'verify-identity', ca: 'system' }
+        : { mode: 'disabled' },
   };
 }
 

@@ -1,0 +1,71 @@
+import type { Logger } from 'pino';
+import type { Mailer } from '../infra/mail/mailer.js';
+
+/*
+ * Fatal-error alerting for the free tier (Phase 9): one email to ALERT_EMAIL when the process
+ * fails to start or crashes, at most one per `minIntervalMs` per process (a crash loop does not
+ * flood the inbox or the Gmail quota). Render's own deploy-failure and health-check
+ * notifications cover the cases where the process cannot even send mail. Only the error's name,
+ * message and stack are sent: never request data, headers or configuration.
+ */
+
+export interface FatalAlerter {
+  /** Sends the alert (bounded by `timeoutMs`); never throws. */
+  notify(event: string, err: unknown): Promise<void>;
+}
+
+const MAX_TEXT = 4_000;
+
+function describe(err: unknown): string {
+  if (err instanceof Error) return `${err.name}: ${err.message}\n\n${err.stack ?? ''}`;
+  return String(err);
+}
+
+export function createFatalAlerter(opts: {
+  to: string | undefined;
+  mailer: Mailer;
+  logger: Logger;
+  meta: { env: string; version: string };
+  minIntervalMs?: number;
+  timeoutMs?: number;
+  now?: () => number;
+}): FatalAlerter {
+  const minInterval = opts.minIntervalMs ?? 10 * 60_000;
+  const timeout = opts.timeoutMs ?? 5_000;
+  const now = opts.now ?? Date.now;
+  let last = Number.NEGATIVE_INFINITY;
+  return {
+    async notify(event, err) {
+      if (!opts.to) return;
+      const at = now();
+      if (at - last < minInterval) return;
+      last = at;
+      const text = [
+        `resolve-api ${opts.meta.env} ${opts.meta.version}: ${event} at ${new Date(at).toISOString()}`,
+        '',
+        describe(err).slice(0, MAX_TEXT),
+        '',
+        'Logs: Render dashboard > resolve-api > Logs. Runbook: docs/DEPLOY.md, "Incidents".',
+      ].join('\n');
+      const send = opts.mailer.send({
+        to: opts.to,
+        subject: `[resolve-api] ${event}`,
+        text,
+        html: `<pre>${text.replace(/[&<>]/g, (c) => `&#${String(c.charCodeAt(0))};`)}</pre>`,
+        tag: 'security_notice',
+      });
+      let timer: NodeJS.Timeout | undefined;
+      const limit = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeout);
+        timer.unref();
+      });
+      try {
+        await Promise.race([send, limit]);
+      } catch (e) {
+        opts.logger.warn({ err: e }, 'fatal alert email not sent');
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    },
+  };
+}

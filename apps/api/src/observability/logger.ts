@@ -9,6 +9,8 @@ export const REDACT_PATHS = [
   'req.headers.cookie',
   'req.headers["x-api-key"]',
   'req.headers["x-resolve-signature"]',
+  'req.headers["x-resolve-proxy-secret"]',
+  'req.headers["x-resolve-operator-token"]',
   'res.headers["set-cookie"]',
   ...[
     'password',

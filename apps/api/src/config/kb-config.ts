@@ -68,6 +68,9 @@ const kbEnvSchema = z
     }
   });
 
+/** Every environment variable this module reads (config completeness test, Phase 9). */
+export const KB_ENV_KEYS: readonly string[] = Object.keys(kbEnvSchema.shape);
+
 export interface KbConfig {
   embeddings: {
     provider: 'workers-ai' | 'local';

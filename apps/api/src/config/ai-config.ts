@@ -96,6 +96,9 @@ const aiEnvSchema = z
     }
   });
 
+/** Every environment variable this module reads (config completeness test, Phase 9). */
+export const AI_ENV_KEYS: readonly string[] = Object.keys(aiEnvSchema.shape);
+
 export interface AiProviderCredentials {
   groq: { apiKey: string; model: string } | null;
   gemini: { apiKey: string; model: string } | null;

@@ -7,6 +7,8 @@ services:
     name: resolve-api
     runtime: docker
     plan: free
+    # Singapore: next to Atlas and TiDB in AWS ap-southeast-1 (docs/DEPLOY-SETUP.md).
+    region: singapore
     dockerContext: .
     dockerfilePath: ./apps/api/Dockerfile
     healthCheckPath: /health
@@ -112,5 +114,90 @@ services:
         value: '12000'
       - key: ROLE
         value: all
-      # Optional Brevo fallback relay: add SMTP_FALLBACK_HOST/PORT/SECURE/USER/PASSWORD in the
-      # dashboard (USER/PASSWORD as secrets) to enable it.
+      # Phase 9 (DEPLOY.md): every variable the API reads is listed here (config completeness
+      # test). Values are the production defaults; secrets and per-deploy values are sync: false.
+      - key: LOG_LEVEL
+        value: info
+      - key: ALERT_EMAIL
+        sync: false
+      - key: ACCESS_TOKEN_PREVIOUS_SECRET
+        sync: false
+      - key: SHUTDOWN_GRACE_MS
+        value: '10000'
+      - key: DRAIN_DELAY_MS
+        value: '5000'
+      - key: READINESS_TIMEOUT_MS
+        value: '2000'
+      - key: RATE_LIMIT_WINDOW_MS
+        value: '60000'
+      - key: RATE_LIMIT_MAX_PER_IP
+        value: '3000'
+      - key: MYSQL_POOL_SIZE
+        value: '5'
+      - key: MAIL_DAILY_BUDGET
+        value: '400'
+      - key: MAIL_PRIORITY_RESERVE
+        value: '100'
+      - key: MAIL_MESSAGE_ID_DOMAIN
+        sync: false
+      - key: SMTP_SECURE
+        value: 'true'
+      # Optional Brevo fallback relay (smtp-relay.brevo.com:587); leave HOST empty to disable.
+      - key: SMTP_FALLBACK_HOST
+        sync: false
+      - key: SMTP_FALLBACK_PORT
+        value: '587'
+      - key: SMTP_FALLBACK_SECURE
+        value: 'false'
+      - key: SMTP_FALLBACK_USER
+        sync: false
+      - key: SMTP_FALLBACK_PASSWORD
+        sync: false
+      - key: IMAP_HOST
+        value: imap.gmail.com
+      - key: IMAP_PORT
+        value: '993'
+      - key: IMAP_SECURE
+        value: 'true'
+      - key: IMAP_MAILBOX
+        value: INBOX
+      - key: IMAP_POLL_INTERVAL_MS
+        value: '60000'
+      - key: INBOUND_ADDRESS
+        sync: false
+      - key: INBOUND_TRUSTED_AUTHSERV_IDS
+        value: mx.google.com
+      - key: SSE_HEARTBEAT_MS
+        value: '25000'
+      - key: SSE_MAX_PER_USER
+        value: '5'
+      - key: SSE_MAX_PER_WORKSPACE
+        value: '500'
+      - key: SSE_MAX_PER_INSTANCE
+        value: '2000'
+      # Phase 4 knowledge base: embeddings from Cloudflare Workers AI (production refuses the
+      # in-process model). Token scope: Account > Workers AI > Read (DEPLOY-SETUP.md).
+      - key: EMBEDDINGS_PROVIDER
+        value: workers-ai
+      - key: EMBEDDINGS_FALLBACK
+        value: none
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false
+      - key: CLOUDFLARE_API_TOKEN
+        sync: false
+      - key: EMBEDDINGS_BATCH_SIZE
+        value: '32'
+      - key: EMBEDDINGS_MAX_RPM
+        value: '300'
+      - key: EMBEDDINGS_TIMEOUT_MS
+        value: '10000'
+      - key: KB_MAX_CHUNKS_PER_WORKSPACE
+        value: '20000'
+      - key: KB_EMBED_DAILY_CHUNKS
+        value: '20000'
+      - key: KB_VECTOR_CACHE_MB
+        value: '64'
+      - key: JOBS_CONCURRENCY
+        value: '2'
+      - key: AI_WORKSPACE_BUDGET_SHARE
+        value: '0.25'

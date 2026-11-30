@@ -2,8 +2,8 @@ import { randomBytes } from 'node:crypto';
 import { isIP } from 'node:net';
 import * as z from 'zod';
 import { parseEncryptionKeys, type EncryptionKey } from '../infra/security/encryption.js';
-import { parseAiConfig, type AiConfig } from './ai-config.js';
-import { parseKbConfig, type KbConfig } from './kb-config.js';
+import { AI_ENV_KEYS, parseAiConfig, type AiConfig } from './ai-config.js';
+import { KB_ENV_KEYS, parseKbConfig, type KbConfig } from './kb-config.js';
 import { DEFAULT_MAIL_LIMITS } from '../infra/mail/guarded-mailer.js';
 
 const port = z.coerce.number().int().min(1).max(65535);
@@ -183,6 +183,11 @@ const envSchema = z
      * SHA-256 (hex) of the operator token that may pause outbound mail (`X-Resolve-Operator-Token`
      * on /api/v1/ops/*, FC-M1). Unset: the operator API answers 404.
      */
+    /**
+     * Where fatal errors (startup failure, crash) are emailed, at most one mail per 10 minutes
+     * (Phase 9 alerting; Render's own deploy/crash notifications cover the rest).
+     */
+    ALERT_EMAIL: z.email().optional(),
     OPERATOR_TOKEN_SHA256: z
       .string()
       .regex(/^[a-f0-9]{64}$/, 'a 64-character lower-case hex SHA-256')
@@ -381,6 +386,8 @@ export interface Config {
   proxySecret: string | undefined;
   /** SHA-256 (hex) of the operator token (outbound-mail kill switch); undefined disables it. */
   operatorTokenSha256: string | undefined;
+  /** Recipient of fatal-error alerts; undefined disables them. */
+  alertEmail: string | undefined;
   appBaseUrl: string;
   auth: {
     /** Signing secret for access tokens; generated per process outside production. */
@@ -463,6 +470,11 @@ export class ConfigError extends Error {
 }
 
 /** Parses and validates configuration. Throws ConfigError listing every problem (never values). */
+/** Every environment variable the API reads (config completeness test, Phase 9). */
+export const ENV_KEYS: readonly string[] = [
+  ...new Set([...Object.keys(envSchema.shape), ...AI_ENV_KEYS, ...KB_ENV_KEYS]),
+];
+
 export function loadConfig(source: NodeJS.ProcessEnv): Config {
   const result = envSchema.safeParse(source);
   const kb = parseKbConfig(source);
@@ -502,6 +514,7 @@ export function loadConfig(source: NodeJS.ProcessEnv): Config {
     drainDelayMs: e.DRAIN_DELAY_MS ?? (e.NODE_ENV === 'production' ? 5_000 : 0),
     proxySecret: e.PROXY_SHARED_SECRET,
     operatorTokenSha256: e.OPERATOR_TOKEN_SHA256,
+    alertEmail: e.ALERT_EMAIL,
     appBaseUrl: e.APP_BASE_URL ?? e.CORS_ORIGINS[0] ?? 'http://localhost:4200',
     auth: {
       // Outside production a missing secret is generated per process (never a hardcoded value).

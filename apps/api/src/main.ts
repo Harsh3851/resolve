@@ -9,6 +9,8 @@ import { createMongo, mongoReadiness } from './infra/mongo/connection.js';
 import { createMysql, mysqlReadiness } from './infra/mysql/db.js';
 import { createShutdown } from './lifecycle/shutdown.js';
 import { setSystemScopeAuditor } from './infra/tenancy/context.js';
+import { createMailer } from './infra/mail/mailer.js';
+import { createFatalAlerter } from './observability/alerts.js';
 import { createLogger } from './observability/logger.js';
 
 const ROOT_ENV_FILE = fileURLToPath(new URL('../../../.env', import.meta.url));
@@ -29,6 +31,17 @@ function bootConfig(): Config {
 const config = bootConfig();
 const logger = createLogger(config.logLevel, { env: config.env });
 const version = readVersion();
+// Fatal errors are emailed to ALERT_EMAIL (at most one per 10 minutes), Phase 9.
+const alerter = createFatalAlerter({
+  to: config.alertEmail,
+  mailer: createMailer(config.mail, logger),
+  logger,
+  meta: { env: config.env, version },
+});
+/** Logs, alerts (bounded wait) and shuts down with `code`. */
+const fail = (event: string, err: unknown, code: number): void => {
+  void alerter.notify(event, err).finally(() => void shutdown(event, code));
+};
 setSystemScopeAuditor((entry) => {
   // Routine queue polling is audited at debug; every other entry stays at info.
   if (entry.routine) logger.debug({ systemScope: entry }, 'system scope entered');
@@ -107,7 +120,7 @@ const shutdown = createShutdown({
 
 server.on('error', (err) => {
   logger.fatal({ err }, 'http server error');
-  process.exit(1);
+  void alerter.notify('http server error', err).finally(() => process.exit(1));
 });
 
 const STARTUP_MYSQL_TIMEOUT_MS = 60_000;
@@ -148,7 +161,7 @@ async function boot(): Promise<void> {
 
 boot().catch((err: unknown) => {
   logger.fatal({ err }, 'startup failed');
-  void shutdown('startupFailed', 1);
+  fail('startupFailed', err, 1);
 });
 
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
@@ -156,9 +169,9 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
 }
 process.on('unhandledRejection', (reason) => {
   logger.fatal({ err: reason }, 'unhandled promise rejection');
-  void shutdown('unhandledRejection', 1);
+  fail('unhandledRejection', reason, 1);
 });
 process.on('uncaughtException', (err) => {
   logger.fatal({ err }, 'uncaught exception');
-  void shutdown('uncaughtException', 1);
+  fail('uncaughtException', err, 1);
 });
