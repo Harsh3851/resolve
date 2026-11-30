@@ -1,5 +1,6 @@
 import type { Request, RequestHandler } from 'express';
 import type { Principal } from '../../modules/context.js';
+import { networkPrefix } from '../../infra/security/ip-prefix.js';
 import { clientIpKey, createRateLimiter } from './rate-limit.js';
 
 interface Window {
@@ -16,6 +17,10 @@ export interface AuthLimits {
   /** Failed logins per account across all IPs (distributed credential stuffing): lockout. */
   loginPerAccount: Window;
   signupPerIp: Window;
+  /** Sign-ups per IPv4 /24 or IPv6 /56 network (rotating addresses inside one network, FC-M1). */
+  signupPerNetwork: Window;
+  /** Sign-ups across all clients (bounds new-account mail volume however many networks, FC-M1). */
+  signupGlobal: Window;
   forgotPerIpEmail: Window;
   forgotPerIp: Window;
   /** Token-bearing public routes (verify, reset, invite preview/accept-new) per IP. */
@@ -35,6 +40,8 @@ export const DEFAULT_AUTH_LIMITS: AuthLimits = {
   loginPerIp: { windowMs: 15 * MIN, limit: 100 },
   loginPerAccount: { windowMs: 60 * MIN, limit: 20 },
   signupPerIp: { windowMs: 60 * MIN, limit: 20 },
+  signupPerNetwork: { windowMs: 60 * MIN, limit: 40 },
+  signupGlobal: { windowMs: 60 * MIN, limit: 300 },
   forgotPerIpEmail: { windowMs: 60 * MIN, limit: 5 },
   forgotPerIp: { windowMs: 60 * MIN, limit: 30 },
   tokenPerIp: { windowMs: 15 * MIN, limit: 30 },
@@ -119,7 +126,16 @@ export function createAuthLimiters(
         ...(known ? { skip: (req: Request) => known(bodyEmail(req), req.ip) } : {}),
       }),
     ],
-    signup: [createRateLimiter({ name: 'signup-ip', ...limits.signupPerIp })],
+    // Narrowest first, so a request refused per address or network does not use global capacity.
+    signup: [
+      createRateLimiter({ name: 'signup-ip', ...limits.signupPerIp }),
+      createRateLimiter({
+        name: 'signup-net',
+        ...limits.signupPerNetwork,
+        key: (req) => networkPrefix(req.ip),
+      }),
+      createRateLimiter({ name: 'signup-global', ...limits.signupGlobal, key: () => 'all' }),
+    ],
     forgot: [
       createRateLimiter({ name: 'forgot-ip', ...limits.forgotPerIp }),
       createRateLimiter({ name: 'forgot-ip-email', ...limits.forgotPerIpEmail, key: ipEmail }),

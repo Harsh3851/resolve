@@ -5,7 +5,12 @@ import type { Logger } from 'pino';
 import type { Config } from '../../config/config.js';
 
 export type MailTag =
-  'verify_email' | 'reset_password' | 'invite' | 'account_exists' | 'ticket_reply';
+  | 'verify_email'
+  | 'reset_password'
+  | 'invite'
+  | 'account_exists'
+  | 'security_notice'
+  | 'ticket_reply';
 
 /** Threading headers for conversation mail (RFC 5322 ids WITHOUT angle brackets). */
 export interface MailThreading {
@@ -23,6 +28,11 @@ export interface MailMessage {
   tag: MailTag;
   /** Workspace the mail is sent for (per-workspace send budgets). */
   workspaceId?: string;
+  /**
+   * Verification mail for an account created in the last 24 h (sign-up, or a resend for it):
+   * budgeted in its own capped slice, never in the reset reserve (final check FC-M1).
+   */
+  newAccount?: boolean;
   /** Display name for the From header (the address always comes from MAIL_FROM). */
   fromName?: string;
   threading?: MailThreading;

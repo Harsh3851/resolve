@@ -43,8 +43,9 @@ export function linkWithToken(baseUrl: string, path: string, token: string): str
 }
 
 export const mailTemplates = {
-  verifyEmail: (to: string, url: string) =>
-    render(
+  /** `newAccount`: verification for an account created in the last 24 h (FC-M1 budget slice). */
+  verifyEmail: (to: string, url: string, newAccount = false): MailMessage => ({
+    ...render(
       'verify_email',
       to,
       'Confirm your email for Resolve',
@@ -54,6 +55,8 @@ export const mailTemplates = {
       ],
       { label: 'Confirm email', url },
     ),
+    ...(newAccount ? { newAccount: true } : {}),
+  }),
   accountExists: (to: string, loginUrl: string, resetUrl: string) =>
     render(
       'account_exists',
@@ -76,6 +79,12 @@ export const mailTemplates = {
       ],
       { label: 'Reset password', url },
     ),
+  /** To workspace owners: keys revoked because their creator reset the password (RL5). */
+  apiKeysRevokedByReset: (to: string, workspaceName: string, count: number) =>
+    render('security_notice', to, 'API keys were revoked in one of your Resolve workspaces', [
+      `${String(count)} API key(s) in the workspace "${inertName(workspaceName)}" were revoked because the member who created them reset their password.`,
+      'Integrations using those keys stop working. If they are still needed, create new keys in the workspace settings.',
+    ]),
   invite: (to: string, workspaceName: string, inviterName: string, role: string, url: string) =>
     render(
       'invite',

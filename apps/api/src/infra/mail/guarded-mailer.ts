@@ -26,6 +26,12 @@ export interface MailLimits {
   replyReserve?: number;
   /** Customer replies per workspace per day (one tenant cannot drain the reply slice). */
   replyPerWorkspaceDay?: number;
+  /**
+   * Platform-wide caps on verification mail for NEW accounts (FC-M1). That mail is outside the
+   * priority reserve, so throwaway sign-ups can never stop password resets of existing accounts.
+   */
+  newAccountVerifyHour?: number;
+  newAccountVerifyDay?: number;
 }
 
 export const DEFAULT_MAIL_LIMITS: MailLimits = {
@@ -36,6 +42,8 @@ export const DEFAULT_MAIL_LIMITS: MailLimits = {
   perClass: { ticket_reply: { perRecipientHour: 20, perRecipientDay: 60 } },
   replyReserve: 150,
   replyPerWorkspaceDay: 100,
+  newAccountVerifyHour: 30,
+  newAccountVerifyDay: 100,
 };
 
 /**
@@ -49,6 +57,7 @@ const MAIL_CLASS: Readonly<Partial<Record<MailTag, 'reset' | 'verify' | 'notice'
   verify_email: 'verify',
   invite: 'notice',
   account_exists: 'notice',
+  security_notice: 'notice',
 };
 /** Mail that keeps the account usable; invites and notices may not eat into its reserve. */
 const PRIORITY_TAGS: ReadonlySet<MailTag> = new Set(['verify_email', 'reset_password']);
@@ -117,13 +126,20 @@ export class GuardedMailer implements Mailer {
     // shares `nonPriority` (budget - priority reserve); within that, customer replies own
     // `replyReserve`, so invites/notices are capped at nonPriority - replyReserve, and each
     // workspace's replies are capped per day.
-    const isPriority = PRIORITY_TAGS.has(message.tag);
+    // Verification for a brand-new account is not "keep an existing account usable" mail: it gets
+    // its own hourly/daily slice inside the non-priority budget (FC-M1).
+    const isNewAccount = message.newAccount === true;
+    const isPriority = PRIORITY_TAGS.has(message.tag) && !isNewAccount;
     const isReply = message.tag === 'ticket_reply';
     const nonPriority = this.limits.dailyBudget - this.limits.priorityReserve;
     const noticeBudget = nonPriority - (this.limits.replyReserve ?? 0);
     const budget = isPriority ? this.limits.dailyBudget : isReply ? nonPriority : noticeBudget;
     const budgetOk =
+      (!isNewAccount ||
+        ((await take('mail:newacct:h', HOUR, this.limits.newAccountVerifyHour ?? nonPriority)) &&
+          (await take('mail:newacct:d', DAY, this.limits.newAccountVerifyDay ?? nonPriority)))) &&
       (isPriority ||
+        isNewAccount ||
         (isReply
           ? !message.workspaceId ||
             (await take(

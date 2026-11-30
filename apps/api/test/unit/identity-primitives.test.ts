@@ -12,6 +12,7 @@ import { AppendOnlyPlugin, AUDIT_RETENTION_REASON } from '../../src/infra/mysql/
 import { GuardedMailer, MailQuotaError } from '../../src/infra/mail/guarded-mailer.js';
 import { MemoryQuotaStore } from '../../src/infra/quota/quota-store.js';
 import { errorHandler } from '../../src/http/middleware/error-handler.js';
+import { createRateLimiter } from '../../src/http/middleware/rate-limit.js';
 import { DEFAULT_AUTH_LIMITS, scaleAuthLimits } from '../../src/http/middleware/auth-limits.js';
 import express from 'express';
 import request from 'supertest';
@@ -333,8 +334,7 @@ describe('review fixes (Phase 2): primitives', () => {
     ]);
     const refused = burst.filter((r) => r.status === 'rejected');
     expect(refused.length).toBeGreaterThan(0);
-    for (const r of refused)
-      expect(r.reason).toBeInstanceOf(CapacityError);
+    for (const r of refused) expect(r.reason).toBeInstanceOf(CapacityError);
     // Idle again: both paths behave identically (no cached failure).
     await expect(h.verifyDummy('anything')).resolves.toBeUndefined();
     expect((await h.verify(stored, 'nope')).ok).toBe(false);
@@ -435,5 +435,33 @@ describe('AppendOnlyPlugin hardening (M6)', () => {
     const del = () => db.deleteFrom('audit_logs').compile();
     expect(() => runAsSystem('some other maintenance', del)).toThrow(TenantScopeError);
     expect(() => runAsSystem(AUDIT_RETENTION_REASON, del)).not.toThrow();
+  });
+});
+
+describe('FC-L1: lockout counting around overload', () => {
+  it('counts a 503 raised after the password check, but not a pre-check saturation 503', async () => {
+    const app = express();
+    app.use((req, _res, next) => {
+      req.log = silentLogger;
+      next();
+    });
+    const limiter = createRateLimiter({
+      name: 'fc-l1',
+      windowMs: 60_000,
+      limit: 2,
+      skipSuccessfulRequests: true,
+    });
+    app.get('/pre', limiter, (_req, res) => {
+      res.status(503).end();
+    });
+    app.get('/post', limiter, (_req, res) => {
+      (res.locals as { credentialChecked?: boolean }).credentialChecked = true;
+      res.status(503).end();
+    });
+    app.use(errorHandler);
+    for (let n = 0; n < 5; n++) expect((await request(app).get('/pre')).status).toBe(503);
+    expect((await request(app).get('/post')).status).toBe(503);
+    expect((await request(app).get('/post')).status).toBe(503);
+    expect((await request(app).get('/post')).status).toBe(429);
   });
 });

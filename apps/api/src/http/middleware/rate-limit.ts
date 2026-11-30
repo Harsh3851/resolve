@@ -42,8 +42,10 @@ export function createRateLimiter(opts: RateLimitOptions): RequestHandler {
       ? {
           skipSuccessfulRequests: true,
           // Overload (503) is not a failed attempt: it must not feed lockout buckets (RL3).
-          requestWasSuccessful: (_req: Request, res: { statusCode: number }) =>
-            res.statusCode < 400 || res.statusCode === 503,
+          requestWasSuccessful: (
+            _req: Request,
+            res: { statusCode: number; locals: { credentialChecked?: boolean } },
+          ) => res.statusCode < 400 || (res.statusCode === 503 && !res.locals.credentialChecked),
         }
       : {}),
     ...(opts.skip ? { skip: opts.skip } : {}),

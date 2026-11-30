@@ -55,6 +55,8 @@ export const RELAXED_LIMITS: Partial<AuthLimits> = {
   loginPerIp: { windowMs: 60_000, limit: 10_000 },
   loginPerAccount: { windowMs: 60_000, limit: 10_000 },
   signupPerIp: { windowMs: 60_000, limit: 10_000 },
+  signupPerNetwork: { windowMs: 60_000, limit: 10_000 },
+  signupGlobal: { windowMs: 60_000, limit: 10_000 },
   forgotPerIpEmail: { windowMs: 60_000, limit: 10_000 },
   forgotPerIp: { windowMs: 60_000, limit: 10_000 },
   tokenPerIp: { windowMs: 60_000, limit: 10_000 },
@@ -164,6 +166,8 @@ export function startInstance(
       dailyBudget: 1_000_000,
       priorityReserve: 100,
       replyReserve: 0,
+      newAccountVerifyHour: 1_000_000,
+      newAccountVerifyDay: 1_000_000,
       ...opts.mailLimits,
     },
     inviteLimits: {

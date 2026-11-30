@@ -121,9 +121,12 @@ describe('H1: invite and mail abuse', () => {
 
   it('reserves part of the daily budget for verification and reset mail', async () => {
     await withInstance(
-      { quotas: new MemoryQuotaStore(), mailLimits: { dailyBudget: 4, priorityReserve: 2 } },
+      {
+        quotas: new MemoryQuotaStore(),
+        mailLimits: { dailyBudget: 5, priorityReserve: 2, replyReserve: 0 },
+      },
       async (i) => {
-        // Sign-up spends 1 (verify, priority). Notices may use only budget - reserve = 2.
+        // Non-priority = budget - reserve = 3: the new-account verify mail takes 1, invites the rest.
         const owner = await createUser(i);
         expect((await invite(i, owner, uniqueEmail())).status).toBe(201);
         expect((await invite(i, owner, uniqueEmail())).status).toBe(201);

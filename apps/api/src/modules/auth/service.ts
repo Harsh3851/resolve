@@ -42,6 +42,8 @@ export const RESET_PASSWORD_TTL_MS = 30 * 60_000;
 export const MAX_LIVE_RESET_TOKENS = 3;
 /** Live sessions per user; the oldest is revoked when a new one would exceed it (review L9). */
 export const MAX_LIVE_SESSIONS = 50;
+/** Accounts younger than this send verification mail from the new-account slice (FC-M1). */
+export const NEW_ACCOUNT_MS = 86_400_000;
 
 /** A session plus the cookie material the router sets. */
 export interface IssuedSession {
@@ -89,6 +91,10 @@ export interface AuthServiceDeps {
     meta: RequestMeta,
   ) => Promise<{ workspaceId: string; keyId: string }[]>;
   publishApiKeysRevoked: (keys: readonly { workspaceId: string; keyId: string }[]) => Promise<void>;
+  /** Tells workspace owners which keys a reset revoked (RL5 follow-up); best effort. */
+  notifyKeysRevokedByReset?: (
+    keys: readonly { workspaceId: string; keyId: string }[],
+  ) => Promise<void>;
   /** Networks an account signed in from (exempt from the per-account lockout, review M3). */
   knownNetworks?: KnownNetworks;
 }
@@ -211,7 +217,7 @@ export class AuthService {
       throw err;
     }
     await this.deps.mailer.send(
-      mailTemplates.verifyEmail(input.email, this.link('/auth/verify-email', verifyToken)),
+      mailTemplates.verifyEmail(input.email, this.link('/auth/verify-email', verifyToken), true),
     );
   }
 
@@ -293,6 +299,7 @@ export class AuthService {
     const user = await authRepository.findUserByEmail(this.db, input.email);
     if (!user) {
       await this.passwords.verifyDummy(input.password);
+      meta.credentialChecked = true; // later failures (e.g. 503 at the audit write) count (FC-L1)
       await this.deps.audit.record({
         action: 'auth.login_failed',
         actor: { type: 'anonymous' },
@@ -302,6 +309,7 @@ export class AuthService {
       throw invalidCredentials();
     }
     const { ok, needsRehash } = await this.passwords.verify(user.password_hash, input.password);
+    meta.credentialChecked = true;
     if (!ok || user.disabled_at) {
       await this.deps.audit.record({
         action: 'auth.login_failed',
@@ -587,7 +595,12 @@ export class AuthService {
     });
     try {
       await this.deps.mailer.send(
-        mailTemplates.verifyEmail(user.email, this.link('/auth/verify-email', token)),
+        mailTemplates.verifyEmail(
+          user.email,
+          this.link('/auth/verify-email', token),
+          // Accounts younger than a day stay in the new-account slice (FC-M1).
+          Date.now() - user.created_at.getTime() < NEW_ACCOUNT_MS,
+        ),
       );
     } catch (err) {
       if (err instanceof MailQuotaError && err.quota === 'recipient') {
@@ -694,6 +707,11 @@ export class AuthService {
     if (!userId) throw tokenInvalid();
     await this.deps.events.publish({ type: 'sessions.revoked', userId, familyIds: 'all' });
     await this.deps.publishApiKeysRevoked(revokedKeys);
+    if (revokedKeys.length > 0 && this.deps.notifyKeysRevokedByReset) {
+      const keys = revokedKeys;
+      const notify = this.deps.notifyKeysRevokedByReset;
+      this.deps.background.run('mail.api_keys_revoked', () => notify(keys));
+    }
   }
 
   /** Changes the password and revokes every other session (the current one stays signed in). */

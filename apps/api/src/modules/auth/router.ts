@@ -47,7 +47,15 @@ export function registerAuthRoutes(bind: Bind, auth: AuthService, limits: AuthLi
   });
 
   bind(CONTRACTS.login, limits.login, async ({ body }, req, res) => {
-    sendSession(res, await auth.login(body, requestMeta(req)));
+    const meta = requestMeta(req);
+    try {
+      sendSession(res, await auth.login(body, meta));
+    } catch (err) {
+      // Only overload raised BEFORE the password check is exempt from lockout counting (FC-L1).
+      if (meta.credentialChecked)
+        (res.locals as { credentialChecked?: boolean }).credentialChecked = true;
+      throw err;
+    }
   });
 
   bind(CONTRACTS.refresh, limits.refresh, async (_input, req, res) => {

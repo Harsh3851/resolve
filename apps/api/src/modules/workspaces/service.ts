@@ -112,6 +112,22 @@ export class WorkspacesService {
     return row?.role;
   }
 
+  /** Name and owner addresses of a live workspace (security notices), read in its tenant scope. */
+  async ownerContacts(
+    workspaceId: string,
+  ): Promise<{ name: string; emails: string[] } | undefined> {
+    const ws = toWorkspaceId(workspaceId);
+    return runInTenant({ workspaceId: ws }, async () => {
+      const row = await repo.findWorkspace(this.db, ws);
+      if (!row) return undefined;
+      const members = await repo.listMembers(this.db, ws);
+      return {
+        name: row.name,
+        emails: members.filter((m) => m.role === 'owner').map((m) => m.email),
+      };
+    });
+  }
+
   workspaceIsLive(workspaceId: string): Promise<boolean> {
     return repo.workspaceIsLive(this.db, workspaceId);
   }

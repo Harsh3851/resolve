@@ -6,6 +6,8 @@ export interface RequestMeta {
   requestId?: string;
   ip: string | null;
   userAgent: string | null;
+  /** Set by login once the password has been checked: later errors count as failed attempts. */
+  credentialChecked?: boolean;
 }
 
 export type Principal =

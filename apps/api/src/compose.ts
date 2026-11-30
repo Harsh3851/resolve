@@ -19,6 +19,7 @@ import {
   type MailLimits,
 } from './infra/mail/guarded-mailer.js';
 import { createMailer, type Mailer } from './infra/mail/mailer.js';
+import { mailTemplates } from './infra/mail/templates.js';
 import { createMongoQuotaStore } from './infra/mongo/quota-store.js';
 import type { QuotaStore } from './infra/quota/quota-store.js';
 import { createSystemEventBus, type SystemEventBus } from './infra/mongo/system-events.js';
@@ -141,6 +142,24 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     listWorkspaces: (userId) => workspaces.summariesForUser(userId),
     revokeUserApiKeys: (trx, userId, meta) => apiKeys.revokeAllKeysOfUser(trx, userId, meta),
     publishApiKeysRevoked: (keys) => apiKeys.publishRevoked(keys),
+    // RL5 follow-up: owners learn which integrations a member's password reset cut off.
+    notifyKeysRevokedByReset: async (keys) => {
+      const perWorkspace = new Map<string, number>();
+      for (const k of keys)
+        perWorkspace.set(k.workspaceId, (perWorkspace.get(k.workspaceId) ?? 0) + 1);
+      for (const [workspaceId, count] of perWorkspace) {
+        const contacts = await workspaces.ownerContacts(workspaceId);
+        for (const email of contacts?.emails ?? []) {
+          try {
+            await mailer.send(
+              mailTemplates.apiKeysRevokedByReset(email, contacts?.name ?? '', count),
+            );
+          } catch (err) {
+            logger.warn({ err, workspaceId }, 'owner notice about revoked API keys not sent');
+          }
+        }
+      }
+    },
     knownNetworks,
   });
   const invites = new InvitesService(
