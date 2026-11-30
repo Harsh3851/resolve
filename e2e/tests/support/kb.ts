@@ -12,12 +12,18 @@ Annual plans can be refunded in full within 14 days of the first payment. Monthl
 
 To request the refund, go to Settings > Billing > Plan > Cancel subscription and follow the prompts.`;
 
-/** Creates the published refund article through the API and waits until it is searchable. */
+/** Creates the published, public refund article through the API and waits until it is searchable. */
 export async function publishRefundArticle(desk: Desk): Promise<{ id: string; chunkId: string }> {
   const base = `/api/v1/workspaces/${desk.workspaceId}/kb/documents`;
   const created = await desk.api.post(base, {
     headers: bearer(desk),
-    data: { title: 'Refund policy', body: REFUND_ARTICLE, status: 'published' },
+    // Public: drafts for customer replies only cite public articles (internal ones are never offered).
+    data: {
+      title: 'Refund policy',
+      body: REFUND_ARTICLE,
+      status: 'published',
+      visibility: 'public',
+    },
   });
   expect([200, 201], await created.text()).toContain(created.status());
   const id = ((await created.json()) as { document: { id: string } }).document.id;

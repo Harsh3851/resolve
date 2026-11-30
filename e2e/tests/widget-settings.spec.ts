@@ -5,6 +5,9 @@ import { addMember, openDesk } from './support/ticketing.js';
 
 // Phase 7 web: the chat widget settings against the real API.
 
+// These flows drive the real API, its job queue and the live stream: give each test room for a
+// loaded CI machine (explicit per-test timeouts below still win). No fixed waits for state.
+test.describe.configure({ timeout: 90_000 });
 test.beforeEach(async ({ page }) => {
   await freshPreferences(page);
 });

@@ -20,13 +20,6 @@ async function waitSearchable(page: Page): Promise<void> {
   await expect(page.getByTestId('kb-doc-index')).toHaveText(/Searchable/, { timeout: 120_000 });
 }
 
-/**
- * Replayed drafts currently come back as "no confident answer" although the refund article
- * is indexed; the AI team is diagnosing it (Phase 5 web review M5). These tests run again as
- * soon as that is fixed (remove the fixme).
- */
-const DRAFTS_PENDING = 'replayed drafts return no confident answer (AI team diagnosing, M5)';
-
 test.beforeEach(async ({ page }) => {
   await freshPreferences(page);
 });
@@ -41,7 +34,17 @@ test('write, publish, index live, search and open the cited passage; edit confli
   await page.goto('/knowledge');
   await page.getByTestId('kb-new').click();
   await page.getByTestId('kb-title').fill('Refund policy');
-  await page.getByTestId('kb-body').fill(ARTICLE);
+  await page.getByTestId('kb-body').fill(`${ARTICLE}\n\n<script>window.pwned = 1</script>`);
+
+  await test.step('the unsaved preview is the server sanitiser render', async () => {
+    await page.getByTestId('kb-preview-tab').click();
+    await expect(page.getByTestId('kb-preview-note')).toBeVisible();
+    await expect(page.getByTestId('kb-preview').locator('h2').first()).toHaveText('Refund window');
+    await expect(page.getByTestId('kb-preview').locator('script')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Write (Markdown)' }).click();
+    await page.getByTestId('kb-body').fill(ARTICLE);
+  });
+
   await page.getByTestId('kb-save').click();
   await expect(page.getByTestId('kb-doc-title')).toHaveText('Refund policy');
   await expect(page.getByTestId('kb-doc-status')).toHaveText('Draft');
@@ -161,7 +164,6 @@ test('upload: limits are explained, the file indexes live, agents read only', as
 });
 
 test('an AI citation opens the cited passage of the article', async ({ page }) => {
-  test.fixme(true, DRAFTS_PENDING);
   test.setTimeout(240_000);
   const owner = await createAccount({ workspaceName: 'KB Citation Desk' });
   const desk: Desk = await openDesk(owner);

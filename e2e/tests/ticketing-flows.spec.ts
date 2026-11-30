@@ -23,6 +23,9 @@ async function openInbox(page: Page): Promise<void> {
   await expect(page.getByTestId('live-indicator')).toHaveAttribute('data-state', 'live');
 }
 
+// These flows drive the real API, its job queue and the live stream: give each test room for a
+// loaded CI machine (explicit per-test timeouts below still win). No fixed waits for state.
+test.describe.configure({ timeout: 90_000 });
 test.beforeEach(async ({ page }) => {
   await freshPreferences(page);
 });
@@ -63,7 +66,8 @@ test('a ticket created through the API appears live; reply, note, assign, tag an
     await expect(reply.getByTestId('delivery')).toContainText(/Queued|Sent/);
     await expect(page.getByTestId('composer-text')).toHaveValue('');
     await expectMail('ticket_reply', customer, text);
-    await expect(reply.getByTestId('delivery')).toContainText('Sent', { timeout: 20_000 });
+    // Delivery runs on the job queue: allow for a loaded machine.
+    await expect(reply.getByTestId('delivery')).toContainText('Sent', { timeout: 45_000 });
     // Replies default to "waiting on the customer".
     await expect(page.getByTestId('ticket-status')).toContainText('Pending');
   });
@@ -438,7 +442,7 @@ test('inbox: keyboard and bulk actions, saved views, and the failure paths', asy
     await expect(row(page, b.number).locator('.subject-link')).toBeFocused();
   });
 
-  await test.step('filters live in the URL and save as a view', async () => {
+  await test.step('filters live in the URL and save as a server view with a count', async () => {
     await page.getByTestId('filter-panel').locator('summary').click();
     await page.getByTestId('filter-panel').getByLabel('Urgent').check();
     await expect(page).toHaveURL(/priority=urgent/);
@@ -446,15 +450,19 @@ test('inbox: keyboard and bulk actions, saved views, and the failure paths', asy
     await page.getByRole('button', { name: 'Save view' }).click();
     await page.getByLabel('View name').fill('My urgent');
     await page.getByLabel('View name').press('Enter');
-    await expect(page.getByRole('button', { name: 'My urgent', exact: true })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    // The accessible name carries the count ("My urgent, 3 tickets") once it arrives.
+    const saved = page.getByRole('button', { name: /^My urgent\b/ });
+    await expect(saved).toHaveAttribute('aria-pressed', 'true');
+    // Saved on the server, not in this browser.
+    expect(
+      await page.evaluate(() =>
+        Object.keys(localStorage).some((k) => k.startsWith('rs.inbox.views')),
+      ),
+    ).toBe(false);
     await page.reload();
-    await expect(page.getByRole('button', { name: 'My urgent', exact: true })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    await expect(saved).toHaveAttribute('aria-pressed', 'true');
+    await expect(saved.getByTestId('view-count')).toContainText('3', { timeout: 20_000 });
+    await expect(page.locator('[data-view="open"]').getByTestId('view-count')).toBeVisible();
     await page.getByTestId('ticket-search').fill('zzz-no-such-ticket');
     await expect(page.getByTestId('inbox-no-match')).toBeVisible();
     await page.getByRole('button', { name: 'Back to open tickets' }).click();
