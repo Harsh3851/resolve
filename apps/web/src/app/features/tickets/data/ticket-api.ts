@@ -48,6 +48,11 @@ export class TicketApi {
     );
   }
 
+  /** Tells a widget visitor that an agent is typing (the API throttles and ignores other channels). */
+  typing(workspaceId: string, ticketId: string): Observable<void> {
+    return this.api.send('post', endpoint('sendTicketTyping', { workspaceId, ticketId }));
+  }
+
   create(workspaceId: string, body: CreateTicketRequest) {
     return this.api.post(endpoint('createTicket', { workspaceId }), body, ticketSchema);
   }

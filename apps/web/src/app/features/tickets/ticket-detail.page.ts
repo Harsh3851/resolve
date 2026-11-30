@@ -189,6 +189,11 @@ export class TicketDetailPageComponent {
   });
 
   private loadSeq = 0;
+  private lastTyping = 0;
+  private visitorTypingTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The widget visitor is typing (from `conversation.typing`), shown for a few seconds. */
+  protected readonly visitorTyping = signal(false);
+  protected readonly isWidget = computed(() => this.ticket()?.channel === 'widget');
   /** Seq of the last ticket event applied: orders same-millisecond versions. */
   private lastSeq = 0;
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
@@ -263,6 +268,7 @@ export class TicketDetailPageComponent {
     });
 
     inject(DestroyRef).onDestroy(() => {
+      if (this.visitorTypingTimer) clearTimeout(this.visitorTypingTimer);
       if (this.threadRefresh) clearTimeout(this.threadRefresh);
     });
 
@@ -350,6 +356,15 @@ export class TicketDetailPageComponent {
           const tieWins = event.seq > this.lastSeq;
           this.lastSeq = Math.max(this.lastSeq, event.seq);
           this.applyServer(event.data.ticket, tieWins);
+        }
+        break;
+      case 'conversation.typing':
+        if (event.data.ticketId === current.id && event.data.author === 'visitor') {
+          this.visitorTyping.set(true);
+          if (this.visitorTypingTimer) clearTimeout(this.visitorTypingTimer);
+          this.visitorTypingTimer = setTimeout(() => {
+            this.visitorTyping.set(false);
+          }, 6000);
         }
         break;
       case 'message.created':
@@ -564,6 +579,16 @@ export class TicketDetailPageComponent {
       unverified: this.ticket()?.unverifiedSender ?? false,
       approve: (approval) => panel.approveFromComposer(event.draft, approval),
     });
+  }
+
+  /** While an agent types on a widget ticket, tell the visitor (at most every 3 s). */
+  protected onComposerTyping(): void {
+    const ws = this.workspaceId();
+    const t = this.base();
+    const now = Date.now();
+    if (!ws || t?.channel !== 'widget' || now - this.lastTyping < 3000) return;
+    this.lastTyping = now;
+    this.api.typing(ws, t.id).subscribe({ error: () => undefined });
   }
 
   /** An approved AI draft was sent through the reply path: show it like any reply. */

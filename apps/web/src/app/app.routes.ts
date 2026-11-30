@@ -194,6 +194,14 @@ export const routes: Routes = [
               import('./features/settings/channels.page').then((m) => m.ChannelsPageComponent),
           },
           {
+            path: 'widget',
+            title: 'Chat widget',
+            data: { permission: 'channels.manage' },
+            canActivate: [permission],
+            loadComponent: () =>
+              import('./features/settings/widget.page').then((m) => m.WidgetPageComponent),
+          },
+          {
             path: 'sla',
             title: 'SLA policies',
             data: { permission: 'workspace.read' },

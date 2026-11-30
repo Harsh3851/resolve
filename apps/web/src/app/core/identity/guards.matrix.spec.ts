@@ -34,6 +34,7 @@ describe('permissionGuard over ROLE_PERMISSIONS (table-driven)', () => {
         'invites',
         'members',
         'sla',
+        'widget',
         'workspace',
       ].sort(),
     );

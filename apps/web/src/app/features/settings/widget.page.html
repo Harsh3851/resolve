@@ -1,0 +1,328 @@
+<rs-page-header
+  heading="Chat widget"
+  description="A chat bubble for your website. Conversations arrive in the inbox as tickets."
+/>
+
+@let s = settings();
+@if (loadError(); as error) {
+  <rs-error-state [error]="error" heading="Could not load the widget settings" (retry)="load()" />
+} @else if (!s) {
+  <div class="state" aria-busy="true"><rs-skeleton [lines]="5" /></div>
+} @else {
+  <section class="section" aria-labelledby="w-status" data-testid="widget-status">
+    <div class="section-head">
+      <div>
+        <h2 id="w-status">
+          Status
+          <rs-badge [tone]="s.enabled ? 'success' : 'neutral'" [dot]="true">{{
+            s.enabled ? 'On' : 'Off'
+          }}</rs-badge>
+        </h2>
+        <p>The widget shows only on the origins you allow below.</p>
+      </div>
+      <button
+        type="button"
+        rsButton
+        [variant]="s.enabled ? 'secondary' : 'primary'"
+        [loading]="saving() === 'enabled'"
+        (click)="setEnabled(!s.enabled)"
+        data-testid="widget-toggle"
+      >
+        {{ s.enabled ? 'Turn off' : 'Turn on' }}
+      </button>
+    </div>
+    @if (s.enabled && !s.allowedOrigins.length) {
+      <div class="section-body">
+        <rs-callout tone="warning"
+          >Add at least one allowed origin, or the widget renders nowhere.</rs-callout
+        >
+      </div>
+    }
+  </section>
+
+  <section class="section" aria-labelledby="w-origins" data-testid="widget-origins">
+    <div class="section-head">
+      <div>
+        <h2 id="w-origins">Allowed origins</h2>
+        <p>Exact sites (scheme and host) that may load the widget; up to {{ maxOrigins }}.</p>
+      </div>
+    </div>
+    <div class="section-body">
+      <ul class="origin-list" role="list">
+        @for (o of s.allowedOrigins; track o) {
+          <li class="origin">
+            <code>{{ o }}</code>
+            <button
+              type="button"
+              rsButton
+              size="sm"
+              variant="ghost"
+              [attr.aria-label]="'Remove ' + o"
+              (click)="removeOrigin(o)"
+            >
+              <rs-icon name="x" />
+            </button>
+          </li>
+        } @empty {
+          <li class="muted">No origins yet.</li>
+        }
+      </ul>
+      <form class="inline" (submit)="addOrigin($event)">
+        <label class="rs-visually-hidden" for="w-origin">New origin</label>
+        <input
+          id="w-origin"
+          class="rs-input"
+          placeholder="https://www.example.com"
+          [value]="originDraft()"
+          [attr.aria-invalid]="!!originError()"
+          [attr.aria-describedby]="originError() ? 'w-origin-error' : null"
+          (input)="originDraft.set($any($event.target).value)"
+          data-testid="widget-origin-input"
+        />
+        <button type="submit" rsButton size="sm" [loading]="saving() === 'origins'">Add</button>
+      </form>
+      @if (originError(); as e) {
+        <p class="error" id="w-origin-error" role="alert" data-testid="widget-origin-error">
+          {{ e }}
+        </p>
+      }
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="w-look">
+    <div class="section-head">
+      <div>
+        <h2 id="w-look">Appearance</h2>
+        <p>The preview updates as you type; visitors see it after you save.</p>
+      </div>
+    </div>
+    <div class="section-body look">
+      <form class="look-form" (submit)="saveAppearance($event)" data-testid="widget-appearance">
+        <label class="field"
+          ><span>Title</span>
+          <input
+            class="rs-input"
+            maxlength="60"
+            [value]="title()"
+            (input)="title.set($any($event.target).value)"
+            data-testid="widget-title"
+          />
+        </label>
+        <label class="field"
+          ><span>Greeting</span>
+          <textarea
+            class="rs-input"
+            rows="3"
+            maxlength="280"
+            [value]="greeting()"
+            (input)="greeting.set($any($event.target).value)"
+            data-testid="widget-greeting"
+          ></textarea>
+        </label>
+        <div class="field">
+          <label for="w-accent">Accent colour</label>
+          <span class="inline">
+            <input
+              type="color"
+              aria-label="Pick a colour"
+              [value]="accent()"
+              (input)="accent.set($any($event.target).value)"
+            />
+            <input
+              id="w-accent"
+              class="rs-input short"
+              maxlength="7"
+              [value]="accent()"
+              (input)="accent.set($any($event.target).value)"
+            />
+          </span>
+          @if (contrast() && contrast() < 4.5) {
+            <span class="warn" role="status" data-testid="widget-contrast"
+              >White text on this colour has a contrast of {{ contrast().toFixed(1) }}:1, below
+              4.5:1. Pick a darker colour.</span
+            >
+          }
+        </div>
+        <label class="field"
+          ><span>Position</span>
+          <select
+            data-local-state
+            class="rs-input"
+            (change)="position.set($any($event.target).value)"
+          >
+            <option value="right" [selected]="position() === 'right'">Bottom right</option>
+            <option value="left" [selected]="position() === 'left'">Bottom left</option>
+          </select>
+        </label>
+        <label class="field"
+          ><span>Language (e.g. en, en-IN)</span>
+          <input
+            class="rs-input short"
+            maxlength="5"
+            [value]="locale()"
+            (input)="locale.set($any($event.target).value)"
+          />
+        </label>
+        <label class="rs-check"
+          ><input
+            type="checkbox"
+            [checked]="kbSuggestions()"
+            (change)="kbSuggestions.set($any($event.target).checked)"
+          />
+          Suggest public help articles before a chat starts</label
+        >
+        @if (appearanceError(); as e) {
+          <rs-callout tone="danger" [live]="true">{{ e }}</rs-callout>
+        }
+        <div class="form-actions">
+          <button
+            type="submit"
+            rsButton
+            variant="primary"
+            [loading]="saving() === 'appearance'"
+            data-testid="widget-save"
+          >
+            Save appearance
+          </button>
+        </div>
+      </form>
+      <div
+        class="preview"
+        [class.left]="position() === 'left'"
+        aria-label="Preview"
+        role="img"
+        data-testid="widget-preview"
+      >
+        <div class="pv-panel">
+          <div class="pv-head" [style.background]="accent()">{{ title() || 'Support' }}</div>
+          <div class="pv-body">
+            <p class="pv-bubble">{{ greeting() || 'Hi! How can we help?' }}</p>
+          </div>
+          <div class="pv-input">Type a message…</div>
+        </div>
+        <span class="pv-launcher" [style.background]="accent()" aria-hidden="true"
+          ><rs-icon name="messages" [size]="18"
+        /></span>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="w-install" data-testid="widget-install">
+    <div class="section-head">
+      <div>
+        <h2 id="w-install">Install</h2>
+        <p>
+          Paste before <code>&lt;/body&gt;</code> on each allowed site. The key is public by design.
+        </p>
+      </div>
+      @if (s.publicKey) {
+        <button
+          type="button"
+          rsButton
+          size="sm"
+          variant="ghost"
+          [loading]="saving() === 'key'"
+          (click)="rotateKey()"
+          data-testid="widget-rotate-key"
+        >
+          <rs-icon name="refresh-cw" /> Rotate key
+        </button>
+      }
+    </div>
+    <div class="section-body">
+      @if (snippet(); as code) {
+        <pre class="snippet" data-testid="widget-snippet">{{ code }}</pre>
+        <button type="button" rsButton size="sm" (click)="copy('snippet', code)">
+          <rs-icon [name]="copied() === 'snippet' ? 'check' : 'copy'" />
+          {{ copied() === 'snippet' ? 'Copied' : 'Copy snippet' }}
+        </button>
+      } @else {
+        <p class="muted">Turn the widget on to get its key and snippet.</p>
+      }
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="w-identity" data-testid="widget-identity">
+    <div class="section-head">
+      <div>
+        <h2 id="w-identity">Identity verification</h2>
+        <p>
+          Prove which signed-in user is chatting, so their conversations are tied to their account.
+          Visitors who are not verified are labelled as unverified in the inbox.
+        </p>
+      </div>
+    </div>
+    <div class="section-body identity">
+      <span class="inline">
+        <label for="w-mode">Verification</label>
+        <select
+          data-local-state
+          id="w-mode"
+          class="rs-input short-select"
+          (change)="identityMode.set($any($event.target).value)"
+        >
+          <option value="off" [selected]="identityMode() === 'off'">Off</option>
+          <option value="optional" [selected]="identityMode() === 'optional'">Optional</option>
+          <option value="required" [selected]="identityMode() === 'required'">Required</option>
+        </select>
+        <button
+          type="button"
+          rsButton
+          size="sm"
+          [loading]="saving() === 'identity'"
+          (click)="saveIdentityMode()"
+        >
+          Save
+        </button>
+      </span>
+      <p class="muted">
+        Secret: {{ s.identity.secretSet ? 'set' : 'not set' }}
+        @if (s.identity.secretRotatedAt) {
+          · issued {{ formatDateTime(s.identity.secretRotatedAt) }}
+        }
+      </p>
+      @if (secret(); as value) {
+        <div class="secret-panel" data-testid="widget-secret">
+          <p>
+            <strong>Copy the secret now.</strong> It is shown only once; store it on your server.
+          </p>
+          <code class="secret">{{ value }}</code>
+          <button
+            type="button"
+            rsButton
+            size="sm"
+            variant="primary"
+            (click)="copy('secret', value)"
+          >
+            <rs-icon [name]="copied() === 'secret' ? 'check' : 'copy'" />
+            {{ copied() === 'secret' ? 'Copied' : 'Copy secret' }}
+          </button>
+          <p class="muted">
+            Sign with an expiry (recommended): a leaked page stops working when it passes.
+          </p>
+          <pre class="snippet">{{ identitySample }}</pre>
+          <button type="button" rsButton size="sm" variant="ghost" (click)="secret.set(null)">
+            I have stored it
+          </button>
+        </div>
+      }
+      <div class="form-actions">
+        <button
+          type="button"
+          rsButton
+          size="sm"
+          [loading]="saving() === 'secret'"
+          (click)="rotateSecret()"
+          data-testid="widget-rotate-secret"
+        >
+          {{ s.identity.secretSet ? 'Issue a new secret' : 'Create a secret' }}
+        </button>
+        @if (s.identity.secretSet) {
+          <button type="button" rsButton size="sm" variant="ghost" (click)="removeSecret()">
+            Remove secret
+          </button>
+        }
+      </div>
+    </div>
+  </section>
+}

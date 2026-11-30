@@ -5,6 +5,7 @@ import {
   computed,
   effect,
   input,
+  output,
   untracked,
   signal,
   viewChild,
@@ -232,6 +233,8 @@ export class ReplyComposerComponent {
    * never become reply text by switching modes (review M4). Never holds tokens.
    */
   readonly draftKey = input<string | null>(null);
+  /** Fires while the person types a reply (the page throttles it into typing signals). */
+  readonly typing = output();
 
   private readonly box = viewChild<ElementRef<HTMLTextAreaElement>>('box');
   protected readonly maxLength = MAX_LENGTH;
@@ -347,6 +350,7 @@ export class ReplyComposerComponent {
 
   protected onInput(value: string): void {
     this.setDraft(this.mode(), value);
+    if (this.mode() === 'reply' && value.trim()) this.typing.emit();
   }
 
   private setDraft(mode: ComposerMode, value: string): void {

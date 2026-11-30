@@ -69,3 +69,10 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.typing {
+  margin: 0;
+  color: var(--rs-text-muted);
+  font: var(--rs-text-body-sm);
+  font-style: italic;
+}

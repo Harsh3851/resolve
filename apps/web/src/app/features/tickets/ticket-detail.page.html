@@ -39,6 +39,9 @@
           <rs-status-badge [value]="t.status" data-testid="ticket-status" />
           <rs-priority-badge [value]="t.priority" />
           <span class="muted" data-testid="ticket-sender">{{ customerLabel() }}</span>
+          @if (isWidget()) {
+            <rs-badge size="sm" icon="messages">Chat widget</rs-badge>
+          }
           @if (riskText(); as warn) {
             <rs-badge tone="danger" icon="triangle-alert" size="sm" data-testid="sender-risk">{{
               warn
@@ -113,6 +116,9 @@
           <!-- The AI panel is its own lazy chunk, created on idle; the ticket never waits. -->
           <ng-container #aiHost />
 
+          @if (visitorTyping()) {
+            <p class="typing" role="status" data-testid="visitor-typing">The visitor is typing…</p>
+          }
           @if (readOnly()) {
             @if (t.status === 'closed' && !t.mergedIntoId) {
               <rs-callout tone="neutral" icon="archive" heading="This ticket is closed">
@@ -144,6 +150,7 @@
               [recipient]="t.customer.email"
               [send]="sendDraft"
               [draftKey]="workspaceId() + '.' + t.id"
+              (typing)="onComposerTyping()"
             />
           } @else {
             <rs-callout tone="neutral" icon="eye" data-testid="read-only-role">

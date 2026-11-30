@@ -80,6 +80,23 @@ export function isRisky(risk: SenderRisk): boolean {
 
 /** "Name ‹email›" with the address always visible; just the address without a name. */
 export function senderLabel(name: string | null, email: string): string {
+  // A widget visitor's name is self-chosen and unverified: shown defanged and labelled.
+  if (isWidgetVisitor(email)) {
+    const typed = name?.trim();
+    return typed ? `${defang(typed)} (unverified visitor)` : 'Unverified visitor';
+  }
   const shown = name?.trim() ?? '';
   return shown && shown.toLowerCase() !== email.toLowerCase() ? `${shown} ‹${email}›` : email;
+}
+
+/** Anonymous widget visitors get a placeholder address; their name is whatever they typed. */
+export function isWidgetVisitor(email: string): boolean {
+  return email.toLowerCase().endsWith('@widget.invalid');
+}
+
+/** Makes URLs and domains in a visitor-chosen name inert to read ("evil[.]com", "hxxps"). */
+export function defang(name: string): string {
+  return name
+    .replace(/https?/gi, (m) => m.replace(/t/gi, 'x'))
+    .replace(/([a-z0-9])\.(?=[a-z0-9])/gi, '$1[.]');
 }
