@@ -265,6 +265,7 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
       now: Date,
       newTicket: boolean,
       session?: ClientSession,
+      flags: { inbound?: boolean } = {},
     ): Promise<CustomerDoc> {
       const doc = await m.customers
         .findOneAndUpdate(
@@ -272,8 +273,10 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
           {
             // workspaceId and email come from the equality filter on insert (the guard forbids
             // setting workspaceId in an update document).
-            $setOnInsert: { createdAt: now },
+            $setOnInsert: { createdAt: now, ...(flags.inbound ? {} : { firstInboundAt: null }) },
             $set: { lastSeenAt: now, updatedAt: now, ...(name ? { name } : {}) },
+            // First mail FROM the customer (outbound to customers who never wrote is capped, H2).
+            ...(flags.inbound ? { $min: { firstInboundAt: now } } : {}),
             $inc: { ticketCount: newTicket ? 1 : 0 },
           },
           { upsert: true, new: true, ...opts(session) },
@@ -291,6 +294,19 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
     },
 
     // ---------------------------------------------------------------- inbound receipts
+
+    /** Receipts since `since` (optionally from one sender domain): flood caps, review M2. */
+    countReceiptsSince(since: Date, senderDomain?: string): Promise<number> {
+      return m.receipts
+        .countDocuments({
+          ...ws,
+          ...(senderDomain ? { senderDomain } : {}),
+          // Mail already held back does not count against the caps (only what was ingested).
+          outcome: op({ $ne: 'throttled' }),
+          receivedAt: op({ $gte: since }),
+        })
+        .exec();
+    },
 
     receiptExists(providerMessageId: string): Promise<boolean> {
       return m.receipts

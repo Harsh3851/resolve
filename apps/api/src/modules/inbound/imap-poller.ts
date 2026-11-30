@@ -1,6 +1,7 @@
 import type { Logger } from 'pino';
 import type { Clock } from '../../infra/clock.js';
-import type { MailboxConnector } from '../../infra/mail/imap-client.js';
+import type { MailboxConnector, QuarantineRecord } from '../../infra/mail/imap-client.js';
+import { isTransientError } from '../../infra/transient.js';
 import type { ChannelsService } from '../channels/service.js';
 import { parseMime, type InboundEmail } from './email.js';
 import { plusTagFor, splitPlusTag } from './filters.js';
@@ -18,7 +19,15 @@ import type { InboundPipeline } from './pipeline.js';
 export interface CheckpointStore {
   get(id: string): Promise<{ uidValidity: string; lastUid: number } | null>;
   set(id: string, uidValidity: string, lastUid: number, now: Date): Promise<void>;
+  recordFailure(id: string, uid: number, now: Date): Promise<number>;
 }
+
+export interface QuarantineStore {
+  add(record: QuarantineRecord): Promise<void>;
+}
+
+/** Transient failures of one message tolerated before it is quarantined (review C1). */
+export const MAX_TRANSIENT_FAILURES = 5;
 
 export interface PollStats {
   fetched: number;
@@ -27,6 +36,8 @@ export interface PollStats {
   ignored: number;
   unrouted: number;
   malformed: number;
+  /** Messages set aside (poison or repeatedly failing) so the inbox keeps moving. */
+  quarantined: number;
   resynced: boolean;
   /** More messages are waiting than one poll handles. */
   more: boolean;
@@ -35,6 +46,7 @@ export interface PollStats {
 export interface ImapPollerDeps {
   connector: MailboxConnector;
   checkpoints: CheckpointStore;
+  quarantine: QuarantineStore;
   channels: ChannelsService;
   pipeline: InboundPipeline;
   /** The shared inbox address whose plus-addresses are routed. */
@@ -65,6 +77,7 @@ export class ImapPoller {
       ignored: 0,
       unrouted: 0,
       malformed: 0,
+      quarantined: 0,
       resynced: false,
       more: false,
     };
@@ -91,7 +104,23 @@ export class ImapPoller {
         const raw = oversized ? await session.fetchHeaders(uid) : await session.fetchSource(uid);
         if (raw) {
           stats.fetched++;
-          await this.handle(raw, oversized, size, stats);
+          try {
+            await this.handle(raw, oversized, size, stats);
+          } catch (err) {
+            // One message must never block the shared inbox for every tenant (review C1):
+            // permanent failures are quarantined at once, transient ones after a bounded streak.
+            const transient = isTransientError(err);
+            if (transient) {
+              const streak = await this.deps.checkpoints.recordFailure(
+                id,
+                uid,
+                this.deps.clock.now(),
+              );
+              if (streak < MAX_TRANSIENT_FAILURES) throw err; // checkpoint stays: retried next poll
+            }
+            await this.quarantine(raw, uid, transient ? 'transient_exhausted' : 'poison', err);
+            stats.quarantined++;
+          }
         }
         await this.deps.checkpoints.set(id, uidValidity, uid, this.deps.clock.now());
       }
@@ -105,15 +134,39 @@ export class ImapPoller {
     }
   }
 
+  private async quarantine(
+    raw: Buffer,
+    uid: number,
+    reason: 'poison' | 'transient_exhausted',
+    err: unknown,
+  ): Promise<void> {
+    const head = raw.subarray(0, 64 * 1024).toString('latin1');
+    const header = (name: string) =>
+      new RegExp(`^${name}:[ \\t]*(.*)$`, 'im').exec(head)?.[1]?.trim().slice(0, 500) ?? null;
+    const error = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+    // Alertable: someone must look at quarantined mail (it is kept 30 days for re-import).
+    this.log.error({ uid, reason, error: error.slice(0, 300) }, 'inbound message quarantined');
+    await this.deps.quarantine.add({
+      source: 'imap',
+      reason,
+      mailbox: this.deps.connector.id,
+      uid,
+      messageId: header('message-id'),
+      from: header('from'),
+      subject: header('subject'),
+      error,
+      raw,
+      now: this.deps.clock.now(),
+    });
+  }
+
   private async handle(raw: Buffer, oversized: boolean, size: number, stats: PollStats) {
     let email: InboundEmail;
     try {
       email = await parseMime(raw, 'imap', { headersOnly: oversized, omittedForSize: size });
     } catch (err) {
-      // A message that cannot be parsed must not block the mailbox: log and move on.
       stats.malformed++;
-      this.log.warn({ err }, 'unparseable message skipped');
-      return;
+      throw err;
     }
     const tag = plusTagFor(email, this.deps.inboxAddress);
     const route = tag ? splitPlusTag(tag) : null;
@@ -123,7 +176,7 @@ export class ImapPoller {
       return;
     }
     const outcome = await this.deps.channels.withAddressKey(route.addressKey, (channel) =>
-      this.deps.pipeline.deliver(channel, email),
+      this.deps.pipeline.deliver(channel, email, { raw }),
     );
     if (!outcome) {
       stats.unrouted++;
@@ -132,6 +185,7 @@ export class ImapPoller {
     }
     if (outcome.status === 'accepted') stats.accepted++;
     else if (outcome.status === 'duplicate') stats.duplicates++;
+    else if (outcome.status === 'throttled') stats.quarantined++;
     else stats.ignored++;
   }
 }

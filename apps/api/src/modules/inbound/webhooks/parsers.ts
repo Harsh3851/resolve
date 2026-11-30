@@ -167,13 +167,32 @@ export function parsePostmark(body: Buffer): InboundEmail {
 
 export async function parseSendgrid(body: Buffer, contentType: string): Promise<InboundEmail> {
   const form = await parseForm(body, contentType);
+  // Provider verdicts (form fields set by SendGrid) under reserved names, overwriting any header
+  // of the same name the sender may have written.
+  let envelopeFrom = '';
+  try {
+    const env = JSON.parse(form.fields.get('envelope') ?? '{}') as { from?: unknown };
+    if (typeof env.from === 'string') envelopeFrom = env.from;
+  } catch {
+    throw new MalformedPayloadError('envelope is not JSON');
+  }
+  const verdicts = (h: ReadonlyMap<string, string>) => {
+    const out = new Map(h);
+    out.set('x-sendgrid-dkim', (form.fields.get('dkim') ?? '').slice(0, 2_000));
+    out.set('x-sendgrid-spf', (form.fields.get('SPF') ?? '').slice(0, 100));
+    out.set('x-sendgrid-envelope-from', envelopeFrom.slice(0, 254));
+    return out;
+  };
   const raw = form.fields.get('email');
-  if (raw) return parseMime(raw, 'sendgrid');
+  if (raw) {
+    const parsed = await parseMime(raw, 'sendgrid');
+    return { ...parsed, headers: verdicts(parsed.headers) };
+  }
   const headerBlock = form.fields.get('headers');
   if (!headerBlock && !form.fields.has('from')) {
     throw new MalformedPayloadError('not a SendGrid Inbound Parse payload');
   }
-  const headers = parseHeaderBlock(headerBlock ?? '');
+  const headers = verdicts(parseHeaderBlock(headerBlock ?? ''));
   let envelopeTo: string[] = [];
   try {
     const env = JSON.parse(form.fields.get('envelope') ?? '{}') as { to?: unknown };
@@ -231,7 +250,14 @@ export async function parseMailgun(body: Buffer, contentType: string): Promise<M
       throw new MalformedPayloadError('message-headers is not JSON');
     }
   }
-  const headers = headerMap(pairs);
+  // Only Mailgun's own form fields count as verdicts; same-named mail headers are discarded.
+  const headers = headerMap(pairs.filter(([k]) => !/^x-mailgun-/i.test(k)));
+  headers.set('x-mailgun-spf', (f.get('X-Mailgun-Spf') ?? '').slice(0, 100));
+  headers.set(
+    'x-mailgun-dkim-check-result',
+    (f.get('X-Mailgun-Dkim-Check-Result') ?? '').slice(0, 100),
+  );
+  headers.set('x-mailgun-sender', (f.get('sender') ?? '').slice(0, 254));
   return {
     timestamp,
     token,

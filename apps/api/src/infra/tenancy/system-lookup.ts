@@ -74,11 +74,14 @@ async function lookupWorkspaceId(
     case 'channelRouteKeyHash':
       if (!Buffer.isBuffer(l.value))
         throw new TenantScopeError('channelRouteKeyHash lookup needs a hash');
+      // Channels of soft-deleted workspaces never receive mail (review L1).
       row = await db
         .selectFrom('channels')
+        .innerJoin('workspaces', 'workspaces.id', 'channels.workspace_id')
         .select('channels.workspace_id')
         .where('channels.route_key_hash', '=', l.value)
         .where('channels.enabled', '=', 1)
+        .where('workspaces.deleted_at', 'is', null)
         .executeTakeFirst();
       break;
     case 'channelAddressKey':
@@ -86,9 +89,11 @@ async function lookupWorkspaceId(
         throw new TenantScopeError('channelAddressKey lookup needs a key');
       row = await db
         .selectFrom('channels')
+        .innerJoin('workspaces', 'workspaces.id', 'channels.workspace_id')
         .select('channels.workspace_id')
         .where('channels.address_key', '=', l.value)
         .where('channels.enabled', '=', 1)
+        .where('workspaces.deleted_at', 'is', null)
         .executeTakeFirst();
       break;
   }

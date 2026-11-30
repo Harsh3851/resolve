@@ -28,6 +28,12 @@ export interface MailMessage {
   tag: MailTag;
   /** Workspace the mail is sent for (per-workspace send budgets). */
   workspaceId?: string;
+  /** The workspace is in its first days (lower reply allowance, review H2). */
+  workspaceYoung?: boolean;
+  /** The recipient never wrote to the workspace (capped unsolicited allowance, review H2). */
+  unsolicited?: boolean;
+  /** Member who wrote the reply (per-member cap across workspaces, review H2). */
+  senderUserId?: string;
   /**
    * Verification mail for an account created in the last 24 h (sign-up, or a resend for it):
    * budgeted in its own capped slice, never in the reset reserve (final check FC-M1).

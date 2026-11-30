@@ -290,6 +290,10 @@ export class JobQueue {
     const typeFilter = types ? { type: { $in: [...types] } } : {};
     const groups = await this.model.aggregate<{ _id: string | null }>([
       { $match: { status: 'queued', priorityClass: cls, runAt: { $lte: now }, ...typeFilter } },
+      // Bounded scan (review L3): only the oldest due jobs are grouped, so the cost of a claim
+      // does not grow with the backlog. The {status, priorityClass, runAt} index serves it.
+      { $sort: { runAt: 1 } },
+      { $limit: 1_000 },
       { $group: { _id: '$workspaceId', first: { $min: '$runAt' } } },
       { $sort: { first: 1 } },
       { $limit: 200 },

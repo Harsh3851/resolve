@@ -26,6 +26,12 @@ export interface MailLimits {
   replyReserve?: number;
   /** Customer replies per workspace per day (one tenant cannot drain the reply slice). */
   replyPerWorkspaceDay?: number;
+  /** Replies per workspace per day while the workspace is young (first 7 days), review H2. */
+  replyYoungWorkspaceDay?: number;
+  /** Replies per workspace per day to customers who never wrote in (agent/API tickets), H2. */
+  replyUnsolicitedPerWorkspaceDay?: number;
+  /** Replies per sending member per day, across all their workspaces, H2. */
+  replyPerUserDay?: number;
   /**
    * Platform-wide caps on verification mail for NEW accounts (FC-M1). That mail is outside the
    * priority reserve, so throwaway sign-ups can never stop password resets of existing accounts.
@@ -42,6 +48,9 @@ export const DEFAULT_MAIL_LIMITS: MailLimits = {
   perClass: { ticket_reply: { perRecipientHour: 20, perRecipientDay: 60 } },
   replyReserve: 150,
   replyPerWorkspaceDay: 100,
+  replyYoungWorkspaceDay: 20,
+  replyUnsolicitedPerWorkspaceDay: 10,
+  replyPerUserDay: 150,
   newAccountVerifyHour: 30,
   newAccountVerifyDay: 100,
 };
@@ -141,12 +150,7 @@ export class GuardedMailer implements Mailer {
       (isPriority ||
         isNewAccount ||
         (isReply
-          ? !message.workspaceId ||
-            (await take(
-              `mail:reply:ws:${message.workspaceId}`,
-              DAY,
-              this.limits.replyPerWorkspaceDay ?? nonPriority,
-            ))
+          ? await this.takeReplyCaps(message, take, nonPriority)
           : await take('mail:global:notice', DAY, noticeBudget))) &&
       (isPriority || (await take('mail:global:nonpriority', DAY, nonPriority))) &&
       (await take('mail:global', DAY, this.limits.dailyBudget));
@@ -159,11 +163,53 @@ export class GuardedMailer implements Mailer {
       );
       throw new MailQuotaError('budget');
     }
+    if (isReply && message.workspaceId) {
+      const used = await this.store.peek(`mail:reply:ws:${message.workspaceId}`, DAY, now);
+      if (used * 2 > nonPriority) {
+        // Alertable: one workspace is using more than half of the shared reply budget.
+        this.logger.warn({ workspaceId: message.workspaceId, used }, 'workspace reply volume high');
+      }
+    }
     try {
       await this.inner.send(message);
     } catch (err) {
       await refundAll(); // nothing went out
       throw err;
     }
+  }
+
+  /** Per-workspace (lower while young), unsolicited and per-member reply caps (review H2). */
+  private async takeReplyCaps(
+    message: MailMessage,
+    take: (key: string, windowMs: number, limit: number) => Promise<boolean>,
+    nonPriority: number,
+  ): Promise<boolean> {
+    const ws = message.workspaceId;
+    if (!ws) return true;
+    const wsCap = message.workspaceYoung
+      ? (this.limits.replyYoungWorkspaceDay ?? nonPriority)
+      : (this.limits.replyPerWorkspaceDay ?? nonPriority);
+    if (!(await take(`mail:reply:ws:${ws}`, DAY, wsCap))) return false;
+    if (
+      message.unsolicited &&
+      !(await take(
+        `mail:reply:unsolicited:ws:${ws}`,
+        DAY,
+        this.limits.replyUnsolicitedPerWorkspaceDay ?? nonPriority,
+      ))
+    ) {
+      return false;
+    }
+    if (
+      message.senderUserId &&
+      !(await take(
+        `mail:reply:user:${message.senderUserId}`,
+        DAY,
+        this.limits.replyPerUserDay ?? nonPriority,
+      ))
+    ) {
+      return false;
+    }
+    return true;
   }
 }

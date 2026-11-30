@@ -1,41 +1,80 @@
 import type { Logger } from 'pino';
+import type { Clock } from '../../infra/clock.js';
+import type { QuarantineRecord } from '../../infra/mail/imap-client.js';
 import type { InboundChannel } from '../channels/service.js';
 import type { InboundOutcome, TicketsService } from '../tickets/service.js';
 import type { InboundEmail } from './email.js';
 import { classify, replyTokenIn } from './filters.js';
+import { isSenderVerified } from './sender-auth.js';
+
+export interface InboundPipelineDeps {
+  tickets: TicketsService;
+  /** Our own addresses (MAIL_FROM, the shared inbox), for loop detection. */
+  ownAddresses: readonly string[];
+  /** authserv-ids of our receiving MTA whose Authentication-Results are trusted (Gmail). */
+  trustedAuthservIds: readonly string[];
+  quarantine: { add(record: QuarantineRecord): Promise<void> };
+  clock: Clock;
+  logger: Logger;
+}
 
 /**
  * The one inbound pipeline shared by the IMAP poller and the provider webhooks (ARCHITECTURE
- * 7.1): loop/bounce/auto-reply filtering, then idempotent persistence and threading in the
- * tickets service. Runs in the channel's tenant scope.
+ * 7.1): loop/bounce/auto-reply filtering, sender authentication, then idempotent persistence,
+ * threading and flood caps in the tickets service. Mail over a flood cap is quarantined with its
+ * raw source for later import. Runs in the channel's tenant scope.
  */
 export class InboundPipeline {
-  constructor(
-    private readonly tickets: TicketsService,
-    private readonly ownAddresses: readonly string[],
-    private readonly logger: Logger,
-  ) {}
+  constructor(private readonly deps: InboundPipelineDeps) {}
 
-  async deliver(channel: InboundChannel, email: InboundEmail): Promise<InboundOutcome> {
-    const reason = classify(email, { ownAddresses: this.ownAddresses });
-    const log = this.logger.child({
+  async deliver(
+    channel: InboundChannel,
+    email: InboundEmail,
+    opts: { raw?: Buffer | null; source?: 'imap' | 'webhook' } = {},
+  ): Promise<InboundOutcome> {
+    const log = this.deps.logger.child({
       workspaceId: channel.workspaceId,
       channelId: channel.id,
       provider: email.provider,
     });
+    const reason = classify(email, { ownAddresses: this.deps.ownAddresses });
     if (reason) {
-      const status = await this.tickets.recordIgnored(channel.workspaceId, email, reason);
+      const status = await this.deps.tickets.recordIgnored(channel.workspaceId, email, reason);
       log.info({ reason, status }, 'inbound mail ignored');
       return { status };
     }
-    const outcome = await this.tickets.ingestInbound(
+    const senderVerified = isSenderVerified(email, {
+      trustedAuthservIds: this.deps.trustedAuthservIds,
+    });
+    const outcome = await this.deps.tickets.ingestInbound(
       channel.workspaceId,
       channel.id,
       email,
       replyTokenIn(email),
+      senderVerified,
     );
+    if (outcome.status === 'throttled') {
+      log.warn({ cap: outcome.cap }, 'inbound mail over a flood cap; quarantined');
+      await this.deps.quarantine.add({
+        source: opts.source ?? (email.provider === 'imap' ? 'imap' : 'webhook'),
+        reason: 'throttled',
+        routedWorkspaceId: channel.workspaceId,
+        messageId: email.messageId,
+        from: email.from?.address ?? null,
+        subject: email.subject,
+        error: `flood cap: ${outcome.cap ?? 'unknown'}`,
+        raw: opts.raw ?? null,
+        now: this.deps.clock.now(),
+      });
+      return outcome;
+    }
     log.info(
-      { status: outcome.status, ticketId: outcome.ticketId, created: outcome.created },
+      {
+        status: outcome.status,
+        ticketId: outcome.ticketId,
+        created: outcome.created,
+        senderVerified,
+      },
       'inbound mail processed',
     );
     return outcome;

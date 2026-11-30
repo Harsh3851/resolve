@@ -54,6 +54,8 @@ export interface TicketDoc {
   mergedIntoId: ObjectId | null;
   /** Random token in the Reply-To plus-address, a threading fallback when headers are lost. */
   replyToken: string;
+  /** Opened by inbound mail whose sender failed authentication (SPF/DKIM/DMARC), review M1. */
+  unverifiedSender: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -96,6 +98,7 @@ const ticketSchema = new Schema<TicketDoc>(
     },
     mergedIntoId: { type: Schema.Types.ObjectId, default: null },
     replyToken: { type: String, required: true },
+    unverifiedSender: { type: Boolean, default: false },
     createdAt: { type: Date, required: true },
     updatedAt: { type: Date, required: true },
   },
@@ -144,6 +147,8 @@ export interface MessageDoc {
     to: string[];
     cc: string[];
     subject: string | null;
+    /** Inbound only: the sender passed SPF/DKIM/DMARC per our receiving server (review M1). */
+    senderVerified?: boolean | null;
   } | null;
   attachments: AttachmentDoc[];
   attachmentsOmitted: number;
@@ -175,6 +180,7 @@ const messageSchema = new Schema<MessageDoc>(
           to: { type: [String], default: [] },
           cc: { type: [String], default: [] },
           subject: { type: String, default: null },
+          senderVerified: { type: Boolean, default: null },
         },
         { _id: false },
       ),
@@ -228,6 +234,8 @@ export interface CustomerDoc {
   email: string;
   name: string | null;
   ticketCount: number;
+  /** First mail FROM this customer; outbound mail to customers who never wrote is capped (H2). */
+  firstInboundAt: Date | null;
   lastSeenAt: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -239,6 +247,7 @@ const customerSchema = new Schema<CustomerDoc>(
     email: { type: String, required: true },
     name: { type: String, default: null },
     ticketCount: { type: Number, default: 0 },
+    firstInboundAt: { type: Date, default: null },
     lastSeenAt: { type: Date, required: true },
     createdAt: { type: Date, required: true },
     updatedAt: { type: Date, required: true },
@@ -255,8 +264,10 @@ export interface InboundReceiptDoc {
   provider: string;
   /** RFC 5322 Message-ID (without angle brackets): the idempotency key of inbound mail. */
   providerMessageId: string;
-  outcome: 'ticket' | 'ignored';
+  outcome: 'ticket' | 'ignored' | 'throttled';
   reason: string | null;
+  /** Lower-cased sender domain (flood caps per domain, review M2). */
+  senderDomain: string | null;
   ticketId: ObjectId | null;
   receivedAt: Date;
 }
@@ -266,8 +277,9 @@ const receiptSchema = new Schema<InboundReceiptDoc>(
     workspaceId: { type: String, required: true },
     provider: { type: String, required: true },
     providerMessageId: { type: String, required: true },
-    outcome: { type: String, enum: ['ticket', 'ignored'], required: true },
+    outcome: { type: String, enum: ['ticket', 'ignored', 'throttled'], required: true },
     reason: { type: String, default: null },
+    senderDomain: { type: String, default: null },
     ticketId: { type: Schema.Types.ObjectId, default: null },
     receivedAt: { type: Date, required: true },
   },
@@ -276,6 +288,8 @@ const receiptSchema = new Schema<InboundReceiptDoc>(
 // One receipt per Message-ID per workspace, whatever provider delivered it (IMAP and a webhook
 // may both see the same mail).
 receiptSchema.index({ workspaceId: 1, providerMessageId: 1 }, { unique: true });
+receiptSchema.index({ workspaceId: 1, receivedAt: -1 });
+receiptSchema.index({ workspaceId: 1, senderDomain: 1, receivedAt: -1 });
 receiptSchema.index({ receivedAt: 1 }, { expireAfterSeconds: 30 * 86_400 });
 
 /** Mailgun webhook `token` replay cache (5 min signature window, kept 15 min). */
@@ -307,6 +321,9 @@ export interface ImapCheckpointDoc {
   _id: string;
   uidValidity: string;
   lastUid: number;
+  /** UID of a message whose handling keeps failing transiently, and how often it failed. */
+  failingUid: number | null;
+  failures: number;
   updatedAt: Date;
 }
 
@@ -316,11 +333,66 @@ const imapCheckpointSchema = markSystemSchema(
       _id: { type: String, required: true },
       uidValidity: { type: String, required: true },
       lastUid: { type: Number, required: true },
+      failingUid: { type: Number, default: null },
+      failures: { type: Number, default: 0 },
       updatedAt: { type: Date, required: true },
     },
     { collection: 'imap_checkpoints', versionKey: false },
   ),
 );
+
+// ------------------------------------------------------------------ inbound quarantine (system)
+
+/**
+ * Inbound mail that was not turned into a ticket because handling it failed (poison message) or a
+ * flood cap was reached. The raw message (capped) is kept for inspection and later import, so a
+ * single bad message can never block the shared inbox (review C1). System collection: poison mail
+ * may not be routable to any workspace; `routedWorkspaceId` records it when known.
+ */
+export interface InboundQuarantineDoc {
+  _id: Types.ObjectId;
+  source: 'imap' | 'webhook';
+  reason: 'poison' | 'transient_exhausted' | 'throttled';
+  mailbox: string | null;
+  uid: number | null;
+  routedWorkspaceId: string | null;
+  messageId: string | null;
+  from: string | null;
+  subject: string | null;
+  error: string | null;
+  size: number;
+  raw: Buffer | null;
+  createdAt: Date;
+}
+
+/** Raw bytes kept per quarantined message. */
+export const QUARANTINE_RAW_BYTES = 1024 * 1024;
+
+const quarantineSchema = markSystemSchema(
+  new Schema<InboundQuarantineDoc>(
+    {
+      source: { type: String, enum: ['imap', 'webhook'], required: true },
+      reason: {
+        type: String,
+        enum: ['poison', 'transient_exhausted', 'throttled'],
+        required: true,
+      },
+      mailbox: { type: String, default: null },
+      uid: { type: Number, default: null },
+      routedWorkspaceId: { type: String, default: null },
+      messageId: { type: String, default: null },
+      from: { type: String, default: null },
+      subject: { type: String, default: null },
+      error: { type: String, default: null },
+      size: { type: Number, default: 0 },
+      raw: { type: Buffer, default: null },
+      createdAt: { type: Date, required: true },
+    },
+    { collection: 'inbound_quarantine', versionKey: false },
+  ),
+);
+quarantineSchema.index({ createdAt: 1 }, { expireAfterSeconds: 30 * 86_400 });
+quarantineSchema.index({ routedWorkspaceId: 1, reason: 1, createdAt: -1 });
 
 // ------------------------------------------------------------------ registry
 
@@ -335,6 +407,7 @@ export interface TicketingModels {
   receipts: Model<InboundReceiptDoc>;
   webhookTokens: Model<WebhookTokenDoc>;
   imapCheckpoints: Model<ImapCheckpointDoc>;
+  quarantine: Model<InboundQuarantineDoc>;
 }
 
 export function ticketingModels(connection: Connection): TicketingModels {
@@ -345,6 +418,7 @@ export function ticketingModels(connection: Connection): TicketingModels {
     receipts: model(connection, 'InboundReceipt', receiptSchema),
     webhookTokens: model(connection, 'InboundWebhookToken', webhookTokenSchema),
     imapCheckpoints: model(connection, 'ImapCheckpoint', imapCheckpointSchema),
+    quarantine: model(connection, 'InboundQuarantine', quarantineSchema),
   };
 }
 

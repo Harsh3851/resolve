@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-unsafe-class-instance-assignment -- Mongoose types SchemaTypeOptions (and the driver WriteConcern) as classes; schema definitions are plain option objects by design */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 import mongoose, { Schema, type ClientSession, type Connection, type Model } from 'mongoose';
 import type { SseActor, SseEventType } from '@resolve/shared';
@@ -116,6 +117,20 @@ export const EVENTS_COLLECTION = 'events';
 
 // ------------------------------------------------------------------ transactions
 
+/**
+ * Upper bound of one event's serialised data (review H3): events carry ids and small summaries,
+ * so replaying the 24 h window never means loading message bodies. A bigger payload is a bug.
+ */
+export const MAX_EVENT_BYTES = 16 * 1024;
+
+function checkEventSize(type: string, data: unknown): void {
+  const json = JSON.stringify(data) as string | undefined;
+  const bytes = Buffer.byteLength(json ?? '');
+  if (bytes > MAX_EVENT_BYTES) {
+    throw new Error(`event ${type} is ${String(bytes)} bytes (max ${String(MAX_EVENT_BYTES)})`);
+  }
+}
+
 export interface PendingEvent {
   type: SseEventType;
   data: unknown;
@@ -174,8 +189,19 @@ export async function runOutboxTransaction<T>(
   opts: OutboxOptions = {},
 ): Promise<OutboxResult<T>> {
   const workspaceId = tenantScope('runOutboxTransaction');
-  return serialised(workspaceId, () => runTransaction(connection, jobs, workspaceId, fn, opts));
+  // A nested outbox transaction for the same workspace would wait for itself forever (L2).
+  if (inOutbox.getStore() === workspaceId) {
+    throw new Error('nested runOutboxTransaction for the same workspace');
+  }
+  return serialised(workspaceId, () =>
+    inOutbox.run(workspaceId, () => runTransaction(connection, jobs, workspaceId, fn, opts)),
+  );
 }
+
+const inOutbox = new AsyncLocalStorage<string>();
+/** Transactions queued per workspace and process before callers get "busy" (L2). */
+export const MAX_QUEUED_TRANSACTIONS = 200;
+const queued = new Map<string, number>();
 
 /*
  * Every transaction of a workspace increments the same `<ws>:events` counter, so concurrent ones
@@ -186,9 +212,20 @@ export async function runOutboxTransaction<T>(
 const tails = new Map<string, Promise<unknown>>();
 
 function serialised<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const depth = queued.get(key) ?? 0;
+  if (depth >= MAX_QUEUED_TRANSACTIONS) {
+    return Promise.reject(new TransactionConflictError(new Error('workspace write queue is full')));
+  }
+  queued.set(key, depth + 1);
   const previous = tails.get(key) ?? Promise.resolve();
   const run = previous.then(fn, fn);
-  const tail = run.catch(() => undefined);
+  const tail = run
+    .catch(() => undefined)
+    .finally(() => {
+      const left = (queued.get(key) ?? 1) - 1;
+      if (left <= 0) queued.delete(key);
+      else queued.set(key, left);
+    });
   tails.set(key, tail);
   void tail.then(() => {
     if (tails.get(key) === tail) tails.delete(key);
@@ -213,12 +250,17 @@ async function runTransaction<T>(
       const pendingJobs: JobSpec[] = [];
       const tx: OutboxTx = {
         session,
-        emit: (type, data, actor) => pending.push({ type, data, actor }),
+        emit: (type, data, actor) => {
+          checkEventSize(type, data);
+          pending.push({ type, data, actor });
+        },
         enqueue: (job) => pendingJobs.push(job),
       };
       session.startTransaction({
         readConcern: { level: 'snapshot' },
         writeConcern: { w: 'majority' },
+        // A hung commit must not hold the workspace's write queue indefinitely (L2).
+        maxCommitTimeMS: 10_000,
       });
       try {
         const result = await fn(tx);
@@ -267,6 +309,7 @@ export async function appendEventsInSession(
 ): Promise<EventDoc[]> {
   const workspaceId = tenantScope('appendEventsInSession');
   if (events.length === 0) return [];
+  for (const e of events) checkEventSize(e.type, e.data);
   const first = await allocateSequence(connection, 'events', events.length, session);
   const docs = events.map((e, i) => ({
     _id: new mongoose.Types.ObjectId(),

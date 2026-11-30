@@ -1,9 +1,12 @@
 import type { Logger } from 'pino';
-import { PermanentJobError } from '../../infra/jobs/queue.js';
+import { PermanentJobError, type JobQueue } from '../../infra/jobs/queue.js';
 import type { JobHandler } from '../../infra/jobs/runner.js';
 import { isDuplicateKey } from '../../infra/mysql/transactions.js';
 import { toWorkspaceId } from '../../infra/tenancy/context.js';
+import type { Clock } from '../../infra/clock.js';
+import { MailQuotaError } from '../../infra/mail/guarded-mailer.js';
 import type { Mailer } from '../../infra/mail/mailer.js';
+import { windowEnd } from '../../infra/quota/quota-store.js';
 import type { AuditRecord, AuditService } from '../audit/service.js';
 import type { ChannelsService } from '../channels/service.js';
 import { plusAddress } from '../inbound/filters.js';
@@ -30,8 +33,15 @@ function requireWorkspace(workspaceId: string | null) {
   return toWorkspaceId(workspaceId);
 }
 
+const HOUR = 3_600_000;
+const DAY = 86_400_000;
+/** Workspaces younger than this get the lower reply allowance (review H2). */
+const YOUNG_WORKSPACE_MS = 7 * DAY;
+
 export interface TicketJobDeps {
   tickets: TicketsService;
+  queue: JobQueue;
+  clock: Clock;
   channels: ChannelsService;
   audit: AuditService;
   mailer: Mailer;
@@ -56,6 +66,10 @@ export function mailSendHandler(deps: TicketJobDeps): JobHandler {
     if (!loaded?.message.email || !loaded.message.delivery) return; // deleted or not a reply
     if (loaded.message.delivery.status === 'sent') return;
     const { message, ticket } = loaded;
+    const now = deps.clock.now();
+    const young =
+      loaded.workspaceCreatedAt !== null &&
+      now.getTime() - loaded.workspaceCreatedAt.getTime() < YOUNG_WORKSPACE_MS;
     const email = message.email;
     if (!email) return;
     const channel = await deps.channels.replyChannel(ws, ticket.channelId);
@@ -72,7 +86,13 @@ export function mailSendHandler(deps: TicketJobDeps): JobHandler {
         html,
         tag: 'ticket_reply',
         workspaceId: ws,
-        ...(channel ? { fromName: channel.name } : {}),
+        workspaceYoung: young,
+        unsolicited: !loaded.customerContacted,
+        ...(message.authorType === 'agent' && message.authorId
+          ? { senderUserId: message.authorId }
+          : {}),
+        // Fixed pattern: tenant names never stand alone on platform mail (review L5).
+        fromName: `${channel?.name ?? 'Support'} via Resolve`,
         threading: {
           messageId: email.messageId,
           ...(email.inReplyTo ? { inReplyTo: email.inReplyTo } : {}),
@@ -81,6 +101,32 @@ export function mailSendHandler(deps: TicketJobDeps): JobHandler {
         },
       });
     } catch (err) {
+      if (err instanceof MailQuotaError) {
+        // A quota refusal is not a delivery failure (review M3): nothing was sent, so defer to
+        // the quota window's end without consuming attempts; only real failures reach the DLQ.
+        const runAt = new Date(
+          windowEnd(err.quota === 'recipient' ? HOUR : DAY, Date.now()).getTime() +
+            Math.floor(Math.random() * 5 * 60_000),
+        );
+        await deps.tickets.recordDelivery(ws, messageId, {
+          status: 'queued',
+          attempts: message.delivery?.attempts ?? 0,
+          error: `waiting for mail budget (${err.quota}) until ${runAt.toISOString()}`,
+        });
+        await deps.queue.enqueue({
+          type: MAIL_SEND_JOB,
+          workspaceId: ws,
+          payload: { messageId },
+          runAt,
+          idempotencyKey: `mail:${messageId}:deferred:${String(runAt.getTime())}`,
+          maxAttempts: job.maxAttempts,
+        });
+        deps.logger.info(
+          { workspaceId: ws, messageId, quota: err.quota, runAt },
+          'reply deferred until the mail budget resets',
+        );
+        return;
+      }
       const error = (err instanceof Error ? err.message : String(err)).slice(0, 300);
       await deps.tickets.recordDelivery(ws, messageId, {
         status: job.finalAttempt ? 'failed' : 'queued',

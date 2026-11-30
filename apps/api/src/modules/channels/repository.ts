@@ -10,12 +10,16 @@ export const channelsRepository = {
     await db.insertInto('channels').values(row).execute();
   },
 
-  /** Oldest first (ORDER BY ... ASC; the guard currently rejects DESC, see PROGRESS). */
+  /**
+   * Live channels, oldest first. Deleted channels stay as tombstones (enabled = 0) so their
+   * address key is never reused (review H1); they are invisible to every read below.
+   */
   list(db: Kysely<Database>, workspaceId: string): Promise<ChannelRow[]> {
     return db
       .selectFrom('channels')
       .selectAll()
       .where('channels.workspace_id', '=', workspaceId)
+      .where('channels.enabled', '=', 1)
       .orderBy('channels.id')
       .execute();
   },
@@ -26,6 +30,7 @@ export const channelsRepository = {
       .selectAll()
       .where('channels.workspace_id', '=', workspaceId)
       .where('channels.id', '=', id)
+      .where('channels.enabled', '=', 1)
       .executeTakeFirst();
   },
 
@@ -83,12 +88,29 @@ export const channelsRepository = {
     return Number(r.numUpdatedRows) > 0;
   },
 
-  async delete(db: Kysely<Database>, workspaceId: string, id: string): Promise<boolean> {
+  /**
+   * Tombstones a channel: disabled, webhook secrets wiped, address key kept forever (unique
+   * index), so no workspace can ever claim the key and receive this channel's mail (review H1).
+   */
+  async tombstone(
+    db: Kysely<Database>,
+    workspaceId: string,
+    id: string,
+    now: Date,
+  ): Promise<boolean> {
     const r = await db
-      .deleteFrom('channels')
+      .updateTable('channels')
+      .set({
+        enabled: 0,
+        route_key_hash: null,
+        basic_auth_hash: null,
+        signing_secret_enc: null,
+        updated_at: now,
+      })
       .where('channels.workspace_id', '=', workspaceId)
       .where('channels.id', '=', id)
+      .where('channels.enabled', '=', 1)
       .executeTakeFirst();
-    return Number(r.numDeletedRows) > 0;
+    return Number(r.numUpdatedRows) > 0;
   },
 };

@@ -59,6 +59,67 @@ const toInbound = (workspaceId: WorkspaceId, r: ChannelRow): InboundChannel => (
 
 const signingAad = (channelId: string) => `channels:${channelId}:signing_secret`;
 
+/** Mailbox names nobody may claim as a vanity address key (RFC 2142 and common roles). */
+export const RESERVED_ADDRESS_KEYS: ReadonlySet<string> = new Set([
+  'abuse',
+  'admin',
+  'administrator',
+  'billing',
+  'compliance',
+  'contact',
+  'help',
+  'helpdesk',
+  'hostmaster',
+  'info',
+  'legal',
+  'mailer-daemon',
+  'marketing',
+  'no-reply',
+  'noc',
+  'noreply',
+  'payments',
+  'postmaster',
+  'privacy',
+  'resolve',
+  'root',
+  'sales',
+  'security',
+  'support',
+  'sysadmin',
+  'team',
+  'webmaster',
+  'www',
+]);
+
+/** Channel names become the From display name on platform mail; these impersonate (L5). */
+const BRAND_TERMS = [
+  'paypal',
+  'google',
+  'gmail',
+  'apple',
+  'icloud',
+  'microsoft',
+  'outlook',
+  'office365',
+  'amazon',
+  'facebook',
+  'meta',
+  'instagram',
+  'whatsapp',
+  'netflix',
+  'bank',
+  'irs',
+  'hmrc',
+  'fedex',
+  'dhl',
+  'ups',
+  'resolve',
+  'security team',
+  'account security',
+  'it helpdesk',
+  'administrator',
+];
+
 export interface ChannelsServiceDeps {
   db: Kysely<Database>;
   audit: AuditService;
@@ -67,6 +128,8 @@ export interface ChannelsServiceDeps {
   appBaseUrl: string;
   /** Shared IMAP inbox base address; null when IMAP is not configured. */
   inboundAddress: string | null;
+  /** Slug of the request's workspace (vanity address keys must derive from it). */
+  workspaceSlug: (ctx: TenantContext) => Promise<string>;
   logger: Logger;
 }
 
@@ -126,6 +189,7 @@ export class ChannelsService {
         'EMAIL_NOT_VERIFIED',
       );
     }
+    await this.checkNameAndKey(ctx, input);
     const id = ulid();
     const now = new Date();
     const provider = input.webhookProvider;
@@ -203,6 +267,38 @@ export class ChannelsService {
     };
   }
 
+  /**
+   * Vanity address keys must be the workspace's own slug or start with `<slug>--`, and never a
+   * reserved mailbox name (review H1); channel names cannot impersonate well-known brands or
+   * security senders, since they become the display name on platform mail (L5).
+   */
+  private async checkNameAndKey(ctx: TenantContext, input: CreateChannelRequest): Promise<void> {
+    const issues: { path: string; message: string }[] = [];
+    if (input.addressKey !== undefined) {
+      const slug = await this.deps.workspaceSlug(ctx);
+      // `<slug>--suffix`: slugs never contain `--`, so this cannot collide with another slug.
+      const ownSlug = input.addressKey === slug || input.addressKey.startsWith(`${slug}--`);
+      if (!ownSlug) {
+        issues.push({
+          path: 'body.addressKey',
+          message: `must be the workspace slug "${slug}" or start with "${slug}--"`,
+        });
+      } else if (RESERVED_ADDRESS_KEYS.has(input.addressKey)) {
+        issues.push({ path: 'body.addressKey', message: 'is a reserved address' });
+      }
+    }
+    const name = input.name.toLowerCase();
+    if (BRAND_TERMS.some((t) => name.includes(t))) {
+      issues.push({
+        path: 'body.name',
+        message: 'must not impersonate a brand or a security sender',
+      });
+    }
+    if (issues.length > 0) {
+      throw new AppError(400, 'VALIDATION_FAILED', 'Request validation failed', issues);
+    }
+  }
+
   async rotate(ctx: TenantContext, channelId: string): Promise<ChannelWithSecretsResponse> {
     const existing = await repo.find(this.db, ctx.workspaceId, channelId);
     if (!existing) throw AppError.notFound('Channel not found');
@@ -249,7 +345,7 @@ export class ChannelsService {
 
   async delete(ctx: TenantContext, channelId: string): Promise<void> {
     const deleted = await withTransaction(this.db, async (trx) => {
-      const done = await repo.delete(trx, ctx.workspaceId, channelId);
+      const done = await repo.tombstone(trx, ctx.workspaceId, channelId, new Date());
       if (done) {
         await this.deps.audit.record(
           {

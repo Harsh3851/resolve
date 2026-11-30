@@ -4,11 +4,14 @@ import type { Logger } from 'pino';
 import type { Bind } from '../../http/contract-route.js';
 import { AppError } from '../../http/errors.js';
 import { tenantContext } from '../../http/middleware/auth.js';
+import { createRateLimiter } from '../../http/middleware/rate-limit.js';
 import type { RealtimeHub } from './hub.js';
 import { eventsRepository } from './repository.js';
 
 /** Replay window (ADR-0008): at most this many events; beyond it the client gets `reset`. */
 export const REPLAY_LIMIT = 1_000;
+/** Bytes one reconnect may replay before the client is told to resync (review H3). */
+export const REPLAY_MAX_BYTES = 2 * 1024 * 1024;
 const RETRY_MS = 3_000;
 
 /** `exp` of the (already verified) bearer JWT, so the stream ends when the token does. */
@@ -39,11 +42,37 @@ function parseLastEventId(raw: string | string[] | undefined): number | null {
   return Number(value);
 }
 
+/** `sub` of the (already verified) bearer JWT: the reconnect limiter's key. */
+function tokenSubject(header: string | undefined): string {
+  const token = /^Bearer\s+(\S+)$/i.exec(header ?? '')?.[1] ?? '';
+  try {
+    const payload = JSON.parse(
+      Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8'),
+    ) as { sub?: unknown };
+    if (typeof payload.sub === 'string') return payload.sub;
+  } catch {
+    // fall through
+  }
+  return 'unknown';
+}
+
 export function registerRealtimeRoutes(
   bind: Bind,
-  deps: { hub: RealtimeHub; connection: Connection; logger: Logger },
+  deps: {
+    hub: RealtimeHub;
+    connection: Connection;
+    logger: Logger;
+    /** Stream opens per user per minute (reconnect storms replay history, review H3). */
+    reconnectsPerMinute?: number;
+  },
 ): void {
-  bind(CONTRACTS.streamEvents, [], async (_input, req, res) => {
+  const reconnects = createRateLimiter({
+    name: 'sse-reconnect',
+    windowMs: 60_000,
+    limit: deps.reconnectsPerMinute ?? 30,
+    key: (req) => tokenSubject(req.headers.authorization),
+  });
+  bind(CONTRACTS.streamEvents, [reconnects], async (_input, req, res) => {
     const ctx = tenantContext(res);
     if (ctx.principal.kind !== 'user' || !ctx.role) {
       throw AppError.forbidden('Event streams need a signed-in member');
@@ -87,28 +116,51 @@ export function registerRealtimeRoutes(
     try {
       const events = eventsRepository(deps.connection, ctx.workspaceId);
       const head = await events.head();
+      const reset = (reason: 'retention' | 'ahead_of_head' | 'replay_limit', at: number) => {
+        sub.lastSeq = at;
+        sub.write(
+          `id: ${String(at)}\nevent: reset\ndata: ${JSON.stringify({ reason, headSeq: at })}\n\n`,
+        );
+      };
       if (lastEventId === null) {
         sub.lastSeq = head;
       } else if (lastEventId > head) {
-        sub.lastSeq = head;
-        sub.write(
-          `id: ${String(head)}\nevent: reset\ndata: ${JSON.stringify({ reason: 'ahead_of_head', headSeq: head })}\n\n`,
-        );
+        reset('ahead_of_head', head);
+      } else if (head - lastEventId > REPLAY_LIMIT) {
+        reset('replay_limit', head);
       } else {
-        const missed = await events.after(lastEventId, REPLAY_LIMIT + 1);
-        const first = missed[0];
-        const gap =
-          missed.length > REPLAY_LIMIT ||
-          (first !== undefined && first.seq !== lastEventId + 1) ||
-          (first === undefined && head > lastEventId);
-        if (gap) {
-          sub.lastSeq = Math.max(head, missed.at(-1)?.seq ?? 0);
-          sub.write(
-            `id: ${String(sub.lastSeq)}\nevent: reset\ndata: ${JSON.stringify({ reason: 'retention', headSeq: sub.lastSeq })}\n\n`,
-          );
-        } else {
+        // Streamed replay (review H3): events come from a cursor in small batches, writes wait
+        // for the socket to drain, and the total is capped in events and bytes, so a paused or
+        // slow client never makes the instance hold its whole backlog in memory.
+        const release = await deps.hub.acquireReplay();
+        try {
           sub.lastSeq = lastEventId;
-          for (const e of missed) sub.deliver(e);
+          let expected = lastEventId + 1;
+          let bytes = 0;
+          let outcome: 'complete' | 'retention' | 'replay_limit' = 'complete';
+          const cursor = events.cursorAfter(lastEventId, REPLAY_LIMIT);
+          try {
+            for await (const e of cursor) {
+              if (sub.isClosed) break;
+              if (e.seq !== expected) {
+                outcome = 'retention';
+                break;
+              }
+              expected++;
+              bytes += sub.deliver(e);
+              if (bytes > REPLAY_MAX_BYTES) {
+                outcome = 'replay_limit';
+                break;
+              }
+              if (sub.isBlocked) await sub.drained();
+            }
+          } finally {
+            await cursor.close();
+          }
+          if (outcome === 'complete' && expected - 1 < head) outcome = 'retention';
+          if (outcome !== 'complete') reset(outcome, Math.max(head, sub.lastSeq));
+        } finally {
+          release();
         }
       }
       sub.write(

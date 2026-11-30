@@ -177,6 +177,8 @@ const envSchema = z
     ENCRYPTION_KEYS: z.string().optional(),
     /** Shared support inbox whose plus-addresses route mail to channels (defaults to IMAP_USER). */
     INBOUND_ADDRESS: z.email().optional(),
+    /** Receiving MTA ids whose Authentication-Results we trust for sender verification (M1). */
+    INBOUND_TRUSTED_AUTHSERV_IDS: csv.default(['mx.google.com']),
     /** Poll the shared inbox over IMAP (production adapter on the free plan, ADR-0016). */
     IMAP_ENABLED: bool.default(false),
     IMAP_HOST: z.string().min(1).default('imap.gmail.com'),
@@ -410,6 +412,8 @@ export interface TicketingConfig {
   mailMaxAttempts: number;
   /** Shared inbox base address for plus-addressing; null when no inbox is configured. */
   inboundAddress: string | null;
+  /** authserv-ids whose Authentication-Results headers are trusted (the IMAP inbox's MTA). */
+  trustedAuthservIds: readonly string[];
   imap:
     | {
         host: string;
@@ -524,6 +528,7 @@ export function loadConfig(source: NodeJS.ProcessEnv): Config {
       mailMaxAttempts: e.MAIL_SEND_MAX_ATTEMPTS,
       inboundAddress:
         e.INBOUND_ADDRESS ?? (e.IMAP_ENABLED && e.IMAP_USER?.includes('@') ? e.IMAP_USER : null),
+      trustedAuthservIds: e.INBOUND_TRUSTED_AUTHSERV_IDS,
       imap:
         e.IMAP_ENABLED && e.IMAP_USER && e.IMAP_PASSWORD
           ? {

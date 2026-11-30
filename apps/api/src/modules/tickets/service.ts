@@ -38,7 +38,7 @@ import type { InboundEmail } from '../inbound/email.js';
 import { sseActorOf, SYSTEM_ACTOR } from '../realtime/publisher.js';
 import type { SlaService } from '../sla/service.js';
 import type { WorkspacesService } from '../workspaces/service.js';
-import { toMessage, toTicket } from './mapping.js';
+import { toMessage, toMessageSummary, toTicket } from './mapping.js';
 import {
   decodeCursor,
   ticketsRepository,
@@ -78,6 +78,7 @@ export interface TicketsServiceDeps {
   mailMaxAttempts: number;
   /** Resolves once collections and indexes exist (first transaction waits for it). */
   ready?: () => Promise<void>;
+  inboundLimits?: Partial<InboundLimits>;
 }
 
 /** Who performs a change: an API principal or the system (inbound mail, SLA jobs). */
@@ -128,10 +129,32 @@ function statusPatch(t: TicketDoc, next: TicketStatus, now: Date) {
 }
 
 export interface InboundOutcome {
-  status: 'accepted' | 'duplicate' | 'ignored';
+  status: 'accepted' | 'duplicate' | 'ignored' | 'throttled';
   ticketId?: string;
   created?: boolean;
+  /** Which flood cap refused the mail (status `throttled`). */
+  cap?: 'sender' | 'domain' | 'workspace_hour' | 'workspace_day';
 }
+
+/** Inbound flood caps (review M2). Mail beyond them is quarantined, not turned into tickets. */
+export interface InboundLimits {
+  perSenderWindow: number;
+  senderWindowMs: number;
+  perDomainHour: number;
+  perWorkspaceHour: number;
+  perWorkspaceDay: number;
+}
+
+export const DEFAULT_INBOUND_LIMITS: InboundLimits = {
+  perSenderWindow: FLOOD_LIMIT,
+  senderWindowMs: FLOOD_WINDOW_MS,
+  perDomainHour: 60,
+  perWorkspaceHour: 300,
+  perWorkspaceDay: 2_000,
+};
+
+const domainOf = (address: string | undefined): string | null =>
+  address?.includes('@') ? address.slice(address.lastIndexOf('@') + 1).toLowerCase() : null;
 
 export class TicketsService {
   constructor(private readonly deps: TicketsServiceDeps) {}
@@ -182,7 +205,9 @@ export class TicketsService {
       type: AUDIT_RECORD_JOB,
       workspaceId,
       payload: { entry },
-      maxAttempts: 20,
+      // Effectively unlimited (cap 10 min between tries): an audit row must not be lost because
+      // MySQL was down for a few hours (review L4).
+      maxAttempts: 1_000,
       ...(actor.ctx?.meta.requestId ? { requestId: actor.ctx.meta.requestId } : {}),
     });
   }
@@ -296,6 +321,7 @@ export class TicketsService {
           counts: { inbound: 1, outbound: 0, notes: 0 },
           mergedIntoId: null,
           replyToken: replyToken(),
+          unverifiedSender: false,
           createdAt: now,
           updatedAt: now,
         },
@@ -319,7 +345,11 @@ export class TicketsService {
       );
       const dto = toTicket(ticket);
       tx.emit('ticket.created', { ticket: dto }, actor.sse);
-      tx.emit('message.created', { ticketId: dto.id, message: toMessage(message) }, actor.sse);
+      tx.emit(
+        'message.created',
+        { ticketId: dto.id, message: toMessageSummary(message) },
+        actor.sse,
+      );
       this.enqueueAll(tx, slaJobs(ws, dto.id, base));
       this.audit(tx, ws, actor, 'ticket.created', dto.id, { number: ticket.number, source: 'api' });
       return dto;
@@ -431,6 +461,18 @@ export class TicketsService {
   ): Promise<MessageResult> {
     const actor = actorFromContext(ctx);
     const ws = ctx.workspaceId;
+    // Outbound mail leaves through the platform's address: only verified people may send it
+    // (review H2). A member needs a verified email; an API key needs a verified owner.
+    const verified =
+      ctx.principal.kind === 'user'
+        ? ctx.principal.emailVerified
+        : (await this.deps.workspaces.outboundProfile(ws))?.verifiedOwner === true;
+    if (!verified) {
+      throw AppError.forbidden(
+        'Verify your email address before emailing customers',
+        'EMAIL_NOT_VERIFIED',
+      );
+    }
     const id = this.parseId(ticketId);
     const pre = this.requireOpenForChange(await this.repo(ws).findTicket(id));
     const reopenTargets =
@@ -507,7 +549,7 @@ export class TicketsService {
       const result = { message: toMessage(message), ticket: toTicket(updated) };
       tx.emit(
         'message.created',
-        { ticketId: result.ticket.id, message: result.message },
+        { ticketId: result.ticket.id, message: toMessageSummary(message) },
         actor.sse,
       );
       tx.emit('ticket.updated', { ticket: result.ticket, changes }, actor.sse);
@@ -552,7 +594,7 @@ export class TicketsService {
       const result = { message: toMessage(message), ticket: toTicket(updated) };
       tx.emit(
         'message.created',
-        { ticketId: result.ticket.id, message: result.message },
+        { ticketId: result.ticket.id, message: toMessageSummary(message) },
         actor.sse,
       );
       this.audit(tx, ws, actor, 'ticket.note_added', result.ticket.id, {
@@ -719,7 +761,7 @@ export class TicketsService {
         { targetId: dto.id, sourceIds: sourceDtos.map((s) => s.id) },
         actor.sse,
       );
-      tx.emit('message.created', { ticketId: dto.id, message: toMessage(note) }, actor.sse);
+      tx.emit('message.created', { ticketId: dto.id, message: toMessageSummary(note) }, actor.sse);
       tx.emit(
         'ticket.updated',
         { ticket: dto, changes: ['tags', 'counts', 'lastMessageAt'] },
@@ -901,12 +943,26 @@ export class TicketsService {
   async loadForDelivery(
     workspaceId: WorkspaceId,
     messageId: string,
-  ): Promise<{ message: MessageDoc; ticket: TicketDoc } | null> {
+  ): Promise<{
+    message: MessageDoc;
+    ticket: TicketDoc;
+    /** The customer has written to this workspace (else the reply is unsolicited, H2). */
+    customerContacted: boolean;
+    workspaceCreatedAt: Date | null;
+  } | null> {
     const repo = this.repo(workspaceId);
     const message = await repo.findMessageById(this.parseId(messageId));
     if (message?.direction !== 'out' || !message.email) return null;
     const ticket = await repo.findTicket(message.ticketId);
-    return ticket ? { message, ticket } : null;
+    if (!ticket) return null;
+    const customer = await repo.findCustomerByEmail(ticket.customer.email);
+    const profile = await this.deps.workspaces.outboundProfile(workspaceId);
+    return {
+      message,
+      ticket,
+      customerContacted: Boolean(customer?.firstInboundAt),
+      workspaceCreatedAt: profile?.createdAt ?? null,
+    };
   }
 
   /** Records a delivery attempt's outcome and emits `message.updated`. */
@@ -979,10 +1035,35 @@ export class TicketsService {
       providerMessageId: email.messageId,
       outcome: 'ignored',
       reason,
+      senderDomain: domainOf(email.from?.address),
       ticketId: null,
       receivedAt: this.now(),
     });
     return inserted ? 'ignored' : 'duplicate';
+  }
+
+  /** Checks the flood caps; returns the cap that is exhausted, if any. */
+  private async floodCap(
+    repo: TicketsRepository,
+    email: InboundEmail,
+    customerId: string | null,
+  ): Promise<InboundOutcome['cap'] | null> {
+    const l = { ...DEFAULT_INBOUND_LIMITS, ...this.deps.inboundLimits };
+    const now = this.now().getTime();
+    const hourAgo = new Date(now - 3_600_000);
+    if (customerId) {
+      const recent = await repo.countRecentInbound(customerId, new Date(now - l.senderWindowMs));
+      if (recent >= l.perSenderWindow) return 'sender';
+    }
+    const domain = domainOf(email.from?.address);
+    if (domain && (await repo.countReceiptsSince(hourAgo, domain)) >= l.perDomainHour) {
+      return 'domain';
+    }
+    if ((await repo.countReceiptsSince(hourAgo)) >= l.perWorkspaceHour) return 'workspace_hour';
+    if ((await repo.countReceiptsSince(new Date(now - 86_400_000))) >= l.perWorkspaceDay) {
+      return 'workspace_day';
+    }
+    return null;
   }
 
   /** Finds the conversation an inbound mail belongs to (headers first, then the reply token). */
@@ -1013,22 +1094,34 @@ export class TicketsService {
     channelId: string,
     email: InboundEmail,
     replyTokenValue: string | null,
+    senderVerified = false,
   ): Promise<InboundOutcome> {
     const repo = this.repo(workspaceId);
     if (await repo.receiptExists(email.messageId)) return { status: 'duplicate' };
     const from = email.from;
     if (!from) return { status: await this.recordIgnored(workspaceId, email, 'no_sender') };
     const known = await repo.findCustomerByEmail(from.address);
-    if (known) {
-      const recent = await repo.countRecentInbound(
-        String(known._id),
-        new Date(this.now().getTime() - FLOOD_WINDOW_MS),
-      );
-      if (recent >= FLOOD_LIMIT)
-        return { status: await this.recordIgnored(workspaceId, email, 'flood') };
+    const cap = await this.floodCap(repo, email, known ? String(known._id) : null);
+    if (cap) {
+      const inserted = await repo.insertReceipt({
+        provider: email.provider,
+        providerMessageId: email.messageId,
+        outcome: 'throttled',
+        reason: cap,
+        senderDomain: domainOf(from.address),
+        ticketId: null,
+        receivedAt: this.now(),
+      });
+      return inserted ? { status: 'throttled', cap } : { status: 'duplicate' };
     }
     const target = await this.threadTarget(repo, email, replyTokenValue);
-    const reply = target && target.status !== 'closed' ? target : null;
+    // A mail continues a conversation only when its sender is that conversation's customer AND
+    // passed authentication; otherwise (spoofed From, a CC'd third party, a leaked Message-ID or
+    // reply token) it opens a new ticket flagged unverified (review M1).
+    const sameCustomer = target?.customer.email === from.address;
+    const reply =
+      target && target.status !== 'closed' && sameCustomer && senderVerified ? target : null;
+    const unverifiedSender = !senderVerified;
     const targets = reply
       ? reply.status === 'resolved'
         ? await this.targets(workspaceId, reply.priority)
@@ -1039,7 +1132,9 @@ export class TicketsService {
       return await this.tx(async (tx) => {
         const r = this.repo(workspaceId);
         const now = this.now();
-        const customer = await r.upsertCustomer(from.address, from.name, now, !reply, tx.session);
+        const customer = await r.upsertCustomer(from.address, from.name, now, !reply, tx.session, {
+          inbound: true,
+        });
         const messageId = new mongoose.Types.ObjectId();
         const ticketId = reply?._id ?? new mongoose.Types.ObjectId();
         const receipt = await r.insertReceipt(
@@ -1048,6 +1143,7 @@ export class TicketsService {
             providerMessageId: email.messageId,
             outcome: 'ticket',
             reason: null,
+            senderDomain: domainOf(from.address),
             ticketId,
             receivedAt: now,
           },
@@ -1071,6 +1167,7 @@ export class TicketsService {
               to: email.to.map((a) => a.address),
               cc: email.cc.map((a) => a.address),
               subject: email.subject,
+              senderVerified,
             },
             attachments: email.attachments,
             attachmentsOmitted: email.attachmentsOmitted,
@@ -1107,7 +1204,7 @@ export class TicketsService {
           const changes = ['lastMessageAt', ...(fresh.status !== next ? ['status'] : [])];
           tx.emit(
             'message.created',
-            { ticketId: String(ticket._id), message: toMessage(message) },
+            { ticketId: String(ticket._id), message: toMessageSummary(message) },
             SYSTEM_ACTOR,
           );
           tx.emit('ticket.updated', { ticket: toTicket(ticket), changes }, SYSTEM_ACTOR);
@@ -1138,6 +1235,7 @@ export class TicketsService {
               counts: { inbound: 1, outbound: 0, notes: 0 },
               mergedIntoId: null,
               replyToken: replyToken(),
+              unverifiedSender,
               createdAt: now,
               updatedAt: now,
             },
@@ -1148,7 +1246,7 @@ export class TicketsService {
           tx.emit('ticket.created', { ticket: dto }, SYSTEM_ACTOR);
           tx.emit(
             'message.created',
-            { ticketId: dto.id, message: toMessage(message) },
+            { ticketId: dto.id, message: toMessageSummary(message) },
             SYSTEM_ACTOR,
           );
           this.enqueueAll(tx, slaJobs(workspaceId, dto.id, state));

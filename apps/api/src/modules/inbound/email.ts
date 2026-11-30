@@ -74,18 +74,57 @@ export function parseMessageIdList(raw: string | null | undefined): string[] {
 
 const canonical = (address: string) => address.trim().normalize('NFC').toLowerCase();
 
+/** Address-list caps: hostile headers must never produce documents that fail to store. */
+export const MAX_ADDRESSES = 50;
+const MAX_ADDRESS_CHARS = 254;
+const MAX_NAME_CHARS = 200;
+
+function address(raw: string, name: string | undefined): InboundAddress | null {
+  const value = canonical(raw);
+  if (!value || value.length > MAX_ADDRESS_CHARS) return null;
+  const display = name
+    ?.replace(/[\r\n]+/g, ' ')
+    .trim()
+    .slice(0, MAX_NAME_CHARS);
+  return { address: value, name: display === undefined || display === '' ? null : display };
+}
+
 function flatten(list: readonly Address[] | undefined): InboundAddress[] {
   const out: InboundAddress[] = [];
+  const push = (raw: string | undefined, name: string | undefined) => {
+    const a = raw ? address(raw, name) : null;
+    if (a && out.length < MAX_ADDRESSES) out.push(a);
+  };
   for (const a of list ?? []) {
     if (a.group) {
-      for (const m of a.group) {
-        if (m.address) out.push({ address: canonical(m.address), name: m.name || null });
-      }
-    } else if (a.address) {
-      out.push({ address: canonical(a.address), name: a.name || null });
+      for (const m of a.group) push(m.address, m.name);
+    } else {
+      push(a.address, a.name);
     }
   }
-  return out.slice(0, 100);
+  return out;
+}
+
+function cleanList(list: readonly InboundAddress[]): InboundAddress[] {
+  return list
+    .map((a) => address(a.address, a.name ?? undefined))
+    .filter((a): a is InboundAddress => a !== null)
+    .slice(0, MAX_ADDRESSES);
+}
+
+/** Tolerant attachment metadata: blank names and types get safe defaults, sizes are clamped. */
+export function normaliseAttachment(a: InboundAttachment, index: number): InboundAttachment {
+  // eslint-disable-next-line no-control-regex -- NUL and line breaks are stripped from file names
+  const name = a.name.replace(/[\r\n\u0000]+/g, ' ').trim();
+  const type = a.contentType.trim().toLowerCase();
+  return {
+    name: (name ? name : `attachment-${String(index + 1)}`).slice(0, 255),
+    size: Number.isFinite(a.size) && a.size > 0 ? Math.floor(a.size) : 0,
+    contentType: /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+/.test(type)
+      ? type.slice(0, 127)
+      : 'application/octet-stream',
+    sha256: a.sha256,
+  };
 }
 
 /** Parses a header value such as `"Ann" <ann@x.com>, bob@y.com`. */
@@ -245,7 +284,7 @@ export function buildInboundEmail(input: {
     .replace(/[\r\n]+/g, ' ')
     .trim()
     .slice(0, 250);
-  const { kept, omitted } = capAttachments(input.attachments);
+  const { kept, omitted } = capAttachments(input.attachments.map(normaliseAttachment));
   return {
     provider: input.provider,
     messageId:
@@ -253,10 +292,13 @@ export function buildInboundEmail(input: {
       synthesiseMessageId([input.from?.address, input.date, subject, text.slice(0, 2_000)]),
     inReplyTo: input.inReplyTo,
     references: input.references,
-    from: input.from,
-    to: input.to,
-    cc: input.cc,
-    deliveredTo: input.deliveredTo.map(canonical),
+    from: input.from ? address(input.from.address, input.from.name ?? undefined) : null,
+    to: cleanList(input.to),
+    cc: cleanList(input.cc),
+    deliveredTo: input.deliveredTo
+      .map(canonical)
+      .filter((a) => a.length > 0 && a.length <= MAX_ADDRESS_CHARS)
+      .slice(0, MAX_ADDRESSES),
     subject: subject || '(no subject)',
     text: text || '(empty message)',
     html,
@@ -312,9 +354,9 @@ export async function parseMime(
     const content =
       typeof a.content === 'string' ? Buffer.from(a.content, 'utf8') : new Uint8Array(a.content);
     return {
-      name: (a.filename ?? `attachment-${String(i + 1)}`).slice(0, 255),
+      name: a.filename ?? `attachment-${String(i + 1)}`,
       size: content.byteLength,
-      contentType: a.mimeType.slice(0, 127),
+      contentType: typeof a.mimeType === 'string' ? a.mimeType : '',
       sha256: sha256Hex(content),
     };
   });

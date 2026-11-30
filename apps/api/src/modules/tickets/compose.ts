@@ -11,6 +11,7 @@ import { JobQueue } from '../../infra/jobs/queue.js';
 import { JobRunner, type RunnerOptions } from '../../infra/jobs/runner.js';
 import {
   imapCheckpoints,
+  inboundQuarantine,
   imapConnector,
   type MailboxConnector,
 } from '../../infra/mail/imap-client.js';
@@ -43,7 +44,7 @@ import { SlaService } from '../sla/service.js';
 import type { WorkspacesService } from '../workspaces/service.js';
 import { auditRecordHandler, mailSendHandler, slaCheckHandler } from './jobs.js';
 import { registerTicketRoutes } from './router.js';
-import { AUDIT_RECORD_JOB, MAIL_SEND_JOB, TicketsService } from './service.js';
+import { AUDIT_RECORD_JOB, MAIL_SEND_JOB, TicketsService, type InboundLimits } from './service.js';
 import { SLA_CHECK_JOB } from './sla-timers.js';
 
 export const IMAP_POLL_JOB = 'imap.poll';
@@ -52,6 +53,7 @@ export const DEFAULT_TICKETING_CONFIG: TicketingConfig = {
   messageIdDomain: 'resolve.localhost',
   mailMaxAttempts: 8,
   inboundAddress: null,
+  trustedAuthservIds: ['mx.google.com'],
   imap: undefined,
   sse: { heartbeatMs: 25_000, maxPerUser: 5, maxPerWorkspace: 500, maxPerInstance: 2_000 },
 };
@@ -70,6 +72,9 @@ export interface TicketingComposeOptions {
   /** Change-stream factory override (fault-injection tests). */
   watch?: WatchFn;
   inboundPerIpPerMinute?: number;
+  inboundLimits?: Partial<InboundLimits>;
+  /** SSE stream opens per user per minute (default 30). */
+  sseReconnectsPerMinute?: number;
 }
 
 export interface TicketingModule {
@@ -157,6 +162,7 @@ export function composeTicketing(deps: {
     secrets: new SecretBox(opts.encryptionKeys ?? []),
     appBaseUrl: deps.appBaseUrl,
     inboundAddress: config.inboundAddress,
+    workspaceSlug: async (ctx) => (await deps.workspaces.get(ctx)).slug,
     logger,
   });
   const sla = new SlaService(deps.db, deps.audit, publisher, logger);
@@ -171,12 +177,21 @@ export function composeTicketing(deps: {
     mailFrom: deps.mailFrom,
     mailMaxAttempts: config.mailMaxAttempts,
     ready,
+    ...(opts.inboundLimits ? { inboundLimits: opts.inboundLimits } : {}),
   });
+  const quarantine = inboundQuarantine(deps.mongo);
   const ownAddresses = [
     addressOf(deps.mailFrom),
     ...(config.inboundAddress ? [config.inboundAddress] : []),
   ].map((a) => a.trim().toLowerCase());
-  const pipeline = new InboundPipeline(tickets, ownAddresses, logger);
+  const pipeline = new InboundPipeline({
+    tickets,
+    ownAddresses,
+    trustedAuthservIds: config.trustedAuthservIds,
+    quarantine,
+    clock,
+    logger,
+  });
 
   const hub = new RealtimeHub({
     logger,
@@ -208,6 +223,8 @@ export function composeTicketing(deps: {
 
   const jobDeps = {
     tickets,
+    queue,
+    clock,
     channels,
     audit: deps.audit,
     mailer: deps.mailer,
@@ -249,6 +266,7 @@ export function composeTicketing(deps: {
     const p = new ImapPoller({
       connector,
       checkpoints: imapCheckpoints(deps.mongo),
+      quarantine,
       channels,
       pipeline,
       inboxAddress: config.inboundAddress,
@@ -317,7 +335,14 @@ export function composeTicketing(deps: {
       registerTicketRoutes(bind, tickets);
       registerSlaRoutes(bind, sla);
       registerChannelRoutes(bind, channels);
-      registerRealtimeRoutes(bind, { hub, connection: deps.mongo, logger });
+      registerRealtimeRoutes(bind, {
+        hub,
+        connection: deps.mongo,
+        logger,
+        ...(opts.sseReconnectsPerMinute
+          ? { reconnectsPerMinute: opts.sseReconnectsPerMinute }
+          : {}),
+      });
     },
     start: () => {
       ready().catch((err: unknown) => {

@@ -128,6 +128,13 @@ export class WorkspacesService {
     });
   }
 
+  /** Creation time and verified-owner flag for outbound mail rules (tenant scope). */
+  outboundProfile(
+    workspaceId: string,
+  ): Promise<{ createdAt: Date; verifiedOwner: boolean } | undefined> {
+    return repo.outboundProfile(this.db, workspaceId);
+  }
+
   workspaceIsLive(workspaceId: string): Promise<boolean> {
     return repo.workspaceIsLive(this.db, workspaceId);
   }

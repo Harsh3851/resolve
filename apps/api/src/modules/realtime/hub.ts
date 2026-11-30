@@ -21,6 +21,8 @@ export interface HubLimits {
   maxBufferedBytes?: number;
   /** Live events held while a new subscriber is still replaying history. */
   maxReplayBuffer?: number;
+  /** Replays running at once per instance; further reconnects wait their turn. */
+  maxConcurrentReplays?: number;
 }
 
 export type OpenRefusal = 'user' | 'workspace' | 'instance' | 'draining';
@@ -114,21 +116,40 @@ export class Subscriber {
     this.deliver(event);
   }
 
-  /** Sends an event once, in seq order, if the subscriber's role may see it. */
-  deliver(event: EventDoc): void {
-    if (this.closed || event.seq <= this.lastSeq) return;
+  /** True while the socket is not accepting writes (replay waits for `drained()`). */
+  get isBlocked(): boolean {
+    return this.blocked;
+  }
+
+  /** Resolves when the socket drains (or the stream closes): replay backpressure. */
+  drained(): Promise<void> {
+    if (!this.blocked || this.closed) return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = () => {
+        this.init.res.off('drain', done);
+        this.init.res.off('close', done);
+        resolve();
+      };
+      this.init.res.on('drain', done);
+      this.init.res.on('close', done);
+    });
+  }
+
+  /** Sends an event once, in seq order, if the subscriber's role may see it; returns bytes sent. */
+  deliver(event: EventDoc): number {
+    if (this.closed || event.seq <= this.lastSeq) return 0;
     this.lastSeq = event.seq;
     const permission = SSE_EVENT_PERMISSIONS[event.type];
-    if (!hasPermission(this.role, permission)) return;
-    this.write(
-      eventFrame(event.seq, event.type, {
-        seq: event.seq,
-        type: event.type,
-        data: event.data,
-        actor: event.actor,
-        createdAt: new Date(event.createdAt).toISOString(),
-      }),
-    );
+    if (!hasPermission(this.role, permission)) return 0;
+    const frame = eventFrame(event.seq, event.type, {
+      seq: event.seq,
+      type: event.type,
+      data: event.data,
+      actor: event.actor,
+      createdAt: new Date(event.createdAt).toISOString(),
+    });
+    this.write(frame);
+    return Buffer.byteLength(frame);
   }
 
   /** Ends replay mode: buffered live events newer than the replayed history are sent in order. */
@@ -169,10 +190,31 @@ export class RealtimeHub {
   private total = 0;
   private draining = false;
   private heartbeat: NodeJS.Timeout | undefined;
+  /** Concurrent replays per instance (each holds at most one cursor batch in memory). */
+  private replaySlots: number;
+  private readonly replayWaiters: (() => void)[] = [];
   private readonly log: Logger;
 
   constructor(private readonly deps: RealtimeHubDeps) {
     this.log = deps.logger.child({ component: 'sse' });
+    this.replaySlots = deps.limits.maxConcurrentReplays ?? 8;
+  }
+
+  /** Semaphore around replays (review H3): returns the release function. */
+  async acquireReplay(): Promise<() => void> {
+    if (this.replaySlots > 0) {
+      this.replaySlots--;
+    } else {
+      await new Promise<void>((resolve) => this.replayWaiters.push(resolve));
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const next = this.replayWaiters.shift();
+      if (next) next();
+      else this.replaySlots++;
+    };
   }
 
   start(): void {
@@ -214,7 +256,7 @@ export class RealtimeHub {
       init.role,
       this,
       this.deps.limits.maxBufferedBytes ?? 1024 * 1024,
-      this.deps.limits.maxReplayBuffer ?? 5_000,
+      this.deps.limits.maxReplayBuffer ?? 2_000,
     );
     let ws = this.byWorkspace.get(init.workspaceId);
     if (!ws) this.byWorkspace.set(init.workspaceId, (ws = new Set()));

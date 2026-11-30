@@ -1,6 +1,6 @@
 import { ImapFlow } from 'imapflow';
 import type { Connection } from 'mongoose';
-import { ticketingModels } from '../mongo/models/ticketing.js';
+import { QUARANTINE_RAW_BYTES, ticketingModels } from '../mongo/models/ticketing.js';
 
 /*
  * IMAP access for the shared support inbox (ADR-0016: Gmail over IMAPS with an app password).
@@ -149,16 +149,80 @@ export function imapConnector(settings: ImapSettings): MailboxConnector {
 export function imapCheckpoints(connection: Connection) {
   const model = ticketingModels(connection).imapCheckpoints;
   return {
-    async get(id: string): Promise<{ uidValidity: string; lastUid: number } | null> {
+    async get(id: string): Promise<{
+      uidValidity: string;
+      lastUid: number;
+      failingUid: number | null;
+      failures: number;
+    } | null> {
       const doc = await model.findById(id).lean();
-      return doc ? { uidValidity: doc.uidValidity, lastUid: doc.lastUid } : null;
+      return doc
+        ? {
+            uidValidity: doc.uidValidity,
+            lastUid: doc.lastUid,
+            // Checkpoints written before the failure counters existed lack these fields.
+            failingUid: (doc as Partial<typeof doc>).failingUid ?? null,
+            failures: (doc as Partial<typeof doc>).failures ?? 0,
+          }
+        : null;
     },
+    /** Advances the checkpoint and clears any failure streak. */
     async set(id: string, uidValidity: string, lastUid: number, now: Date): Promise<void> {
       await model.updateOne(
         { _id: id },
-        { $set: { uidValidity, lastUid, updatedAt: now } },
+        { $set: { uidValidity, lastUid, failingUid: null, failures: 0, updatedAt: now } },
         { upsert: true },
       );
+    },
+    /** Records one more transient failure of `uid`; returns the streak length. */
+    async recordFailure(id: string, uid: number, now: Date): Promise<number> {
+      const current = await model.findById(id).lean();
+      const previous = (current as Partial<NonNullable<typeof current>> | null)?.failures ?? 0;
+      const failures = current?.failingUid === uid ? previous + 1 : 1;
+      await model.updateOne(
+        { _id: id },
+        { $set: { failingUid: uid, failures, updatedAt: now } },
+        { upsert: false },
+      );
+      return failures;
+    },
+  };
+}
+
+export interface QuarantineRecord {
+  source: 'imap' | 'webhook';
+  reason: 'poison' | 'transient_exhausted' | 'throttled';
+  mailbox?: string;
+  uid?: number;
+  routedWorkspaceId?: string;
+  messageId?: string | null;
+  from?: string | null;
+  subject?: string | null;
+  error?: string;
+  raw?: Buffer | null;
+  now: Date;
+}
+
+/** Stores a quarantined inbound message (system collection, 30-day TTL). */
+export function inboundQuarantine(connection: Connection) {
+  const model = ticketingModels(connection).quarantine;
+  return {
+    async add(r: QuarantineRecord): Promise<void> {
+      const raw = r.raw ?? null;
+      await model.create({
+        source: r.source,
+        reason: r.reason,
+        mailbox: r.mailbox ?? null,
+        uid: r.uid ?? null,
+        routedWorkspaceId: r.routedWorkspaceId ?? null,
+        messageId: r.messageId?.slice(0, 500) ?? null,
+        from: r.from?.slice(0, 254) ?? null,
+        subject: r.subject?.slice(0, 250) ?? null,
+        error: r.error?.slice(0, 1_000) ?? null,
+        size: raw?.length ?? 0,
+        raw: raw ? raw.subarray(0, QUARANTINE_RAW_BYTES) : null,
+        createdAt: r.now,
+      });
     },
   };
 }

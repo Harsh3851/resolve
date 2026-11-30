@@ -1,4 +1,4 @@
-import type { Message, Ticket } from '@resolve/shared';
+import type { Message, MessageSummary, Ticket } from '@resolve/shared';
 import type { MessageDoc, TicketDoc } from '../../infra/mongo/models/ticketing.js';
 
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
@@ -30,6 +30,7 @@ export function toTicket(t: TicketDoc): Ticket {
     closedAt: iso(t.closedAt),
     lastMessageAt: t.lastMessageAt.toISOString(),
     counts: { inbound: t.counts.inbound, outbound: t.counts.outbound, notes: t.counts.notes },
+    unverifiedSender: t.unverifiedSender,
     mergedIntoId: t.mergedIntoId ? String(t.mergedIntoId) : null,
     createdAt: t.createdAt.toISOString(),
     updatedAt: t.updatedAt.toISOString(),
@@ -54,6 +55,7 @@ export function toMessage(m: MessageDoc): Message {
           to: [...m.email.to],
           cc: [...m.email.cc],
           subject: m.email.subject,
+          senderVerified: m.email.senderVerified ?? null,
         }
       : null,
     attachments: m.attachments.map((a) => ({
@@ -69,6 +71,28 @@ export function toMessage(m: MessageDoc): Message {
           attempts: m.delivery.attempts,
           lastError: m.delivery.lastError,
           sentAt: iso(m.delivery.sentAt),
+        }
+      : null,
+    createdAt: m.createdAt.toISOString(),
+  };
+}
+
+/** Realtime event payload for a message: no body, just a preview (review H3). */
+export function toMessageSummary(m: MessageDoc): MessageSummary {
+  return {
+    id: String(m._id),
+    ticketId: String(m.ticketId),
+    direction: m.direction,
+    authorType: m.authorType,
+    authorId: m.authorId,
+    preview: m.text.replace(/\s+/g, ' ').trim().slice(0, 280),
+    attachmentCount: m.attachments.length,
+    delivery: m.delivery
+      ? {
+          status: m.delivery.status,
+          attempts: m.delivery.attempts,
+          lastError: m.delivery.lastError,
+          sentAt: m.delivery.sentAt ? m.delivery.sentAt.toISOString() : null,
         }
       : null,
     createdAt: m.createdAt.toISOString(),

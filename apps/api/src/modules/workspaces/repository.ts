@@ -66,6 +66,29 @@ export const workspacesRepository = {
       .executeTakeFirst();
   },
 
+  /** Creation time and whether an owner has a verified email (outbound mail rules, review H2). */
+  async outboundProfile(
+    db: Kysely<Database>,
+    id: string,
+  ): Promise<{ createdAt: Date; verifiedOwner: boolean } | undefined> {
+    const ws = await db
+      .selectFrom('workspaces')
+      .select('workspaces.created_at')
+      .where('workspaces.id', '=', id)
+      .where('workspaces.deleted_at', 'is', null)
+      .executeTakeFirst();
+    if (!ws) return undefined;
+    const owner = await db
+      .selectFrom('memberships')
+      .innerJoin('users', 'users.id', 'memberships.user_id')
+      .select('memberships.user_id')
+      .where('memberships.workspace_id', '=', id)
+      .where('memberships.role', '=', 'owner')
+      .where('users.email_verified_at', 'is not', null)
+      .executeTakeFirst();
+    return { createdAt: ws.created_at, verifiedOwner: owner !== undefined };
+  },
+
   async workspaceIsLive(db: Kysely<Database>, id: string): Promise<boolean> {
     const row = await db
       .selectFrom('workspaces')
