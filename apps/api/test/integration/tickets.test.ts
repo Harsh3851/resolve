@@ -1,7 +1,11 @@
 /* eslint-disable @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment -- supertest response bodies are untyped JSON; each value is asserted with expect() */
 import {
   bulkTicketsResponseSchema,
+  messageResponseSchema,
   messageResultSchema,
+  savedViewListResponseSchema,
+  savedViewResponseSchema,
+  ticketCountsResponseSchema,
   ticketDetailResponseSchema,
   ticketListResponseSchema,
   ticketSchema,
@@ -436,7 +440,7 @@ describe('merge and bulk', () => {
     const res = bulkTicketsResponseSchema.parse(
       (await bulk({ type: 'addTags', tags: ['x', 'y'] })).body,
     );
-    expect(res.results).toEqual([
+    expect(res.results.map(({ id, outcome }) => ({ id, outcome }))).toEqual([
       { id: a.id, outcome: 'updated' },
       { id: b.id, outcome: 'updated' },
       { id: 'aaaaaaaaaaaaaaaaaaaaaaaa', outcome: 'not_found' },
@@ -590,5 +594,178 @@ describe('outbound mail abuse controls (Phase 3 review H2, M3)', () => {
     } finally {
       await local.api.stop();
     }
+  });
+});
+
+describe('web team endpoints: single message, bulk results, counts, saved views', () => {
+  it("fetches one message of a ticket (never another ticket's)", async () => {
+    const owner = await createUser(inst);
+    const t1 = await createTicket(inst, owner);
+    const t2 = await createTicket(inst, owner, { subject: 'Other' });
+    const note = messageResultSchema.parse(
+      (
+        await request(inst.app)
+          .post(`${ws(owner)}/tickets/${t1.id}/notes`)
+          .set(bearer(owner.accessToken))
+          .send({ text: 'Full internal note text' })
+      ).body,
+    );
+    const got = await request(inst.app)
+      .get(`${ws(owner)}/tickets/${t1.id}/messages/${note.message.id}`)
+      .set(bearer(owner.accessToken));
+    expect(got.status).toBe(200);
+    expect(messageResponseSchema.parse(got.body).message).toMatchObject({
+      id: note.message.id,
+      text: 'Full internal note text',
+    });
+    const wrongTicket = await request(inst.app)
+      .get(`${ws(owner)}/tickets/${t2.id}/messages/${note.message.id}`)
+      .set(bearer(owner.accessToken));
+    expect(wrongTicket.status).toBe(404);
+    const other = await createUser(inst);
+    const foreign = await request(inst.app)
+      .get(`${ws(other)}/tickets/${t1.id}/messages/${note.message.id}`)
+      .set(bearer(other.accessToken));
+    expect(foreign.status).toBe(404);
+  });
+
+  it('bulk results carry the updated tickets', async () => {
+    const owner = await createUser(inst);
+    const t = await createTicket(inst, owner);
+    const missing = '0123456789abcdef01234567';
+    const res = bulkTicketsResponseSchema.parse(
+      (
+        await request(inst.app)
+          .post(`${ws(owner)}/tickets/bulk`)
+          .set(bearer(owner.accessToken))
+          .send({ ticketIds: [t.id, missing], action: { type: 'status', status: 'pending' } })
+      ).body,
+    );
+    expect(res.results).toEqual([
+      { id: t.id, outcome: 'updated', ticket: expect.objectContaining({ status: 'pending' }) },
+      { id: missing, outcome: 'not_found', ticket: null },
+    ]);
+  });
+
+  it('counts tickets per status, mine, unassigned and per saved view; views are permissioned', async () => {
+    const owner = await createUser(inst);
+    const agent = await addMember(inst, owner, owner.workspaceId, 'agent');
+    const a = await createTicket(inst, owner);
+    await createTicket(inst, owner, { subject: 'Second' });
+    await createTicket(inst, owner, { subject: 'Third', priority: 'urgent' });
+    await request(inst.app)
+      .post(`${ws(owner)}/tickets/${a.id}/assign`)
+      .set(bearer(owner.accessToken))
+      .send({ assigneeId: owner.userId });
+
+    // Views: a personal one for the agent, a shared one by the owner; the agent cannot share.
+    const personal = await request(inst.app)
+      .post(`${ws(agent)}/views`)
+      .set(bearer(agent.accessToken))
+      .send({ name: 'Urgent', filters: { priority: 'urgent', status: 'open,pending' } });
+    expect(personal.status).toBe(201);
+    const agentShared = await request(inst.app)
+      .post(`${ws(agent)}/views`)
+      .set(bearer(agent.accessToken))
+      .send({ name: 'Team', scope: 'shared', filters: { assignee: 'none' } });
+    expect(agentShared.status).toBe(403);
+    const shared = await request(inst.app)
+      .post(`${ws(owner)}/views`)
+      .set(bearer(owner.accessToken))
+      .send({ name: 'Unassigned', scope: 'shared', filters: { assignee: 'none' } });
+    expect(shared.status).toBe(201);
+    const invalid = await request(inst.app)
+      .post(`${ws(owner)}/views`)
+      .set(bearer(owner.accessToken))
+      .send({ name: 'Bad', filters: { status: 'nonsense' } });
+    expect(invalid.status).toBe(400);
+    const unknownKey = await request(inst.app)
+      .post(`${ws(owner)}/views`)
+      .set(bearer(owner.accessToken))
+      .send({ name: 'Bad', filters: { cursor: 'abc' } });
+    expect(unknownKey.status).toBe(400);
+
+    const agentViews = savedViewListResponseSchema.parse(
+      (
+        await request(inst.app)
+          .get(`${ws(agent)}/views`)
+          .set(bearer(agent.accessToken))
+      ).body,
+    ).views;
+    expect(agentViews.map((v) => v.name).sort()).toEqual(['Unassigned', 'Urgent']);
+    const ownerViews = savedViewListResponseSchema.parse(
+      (
+        await request(inst.app)
+          .get(`${ws(owner)}/views`)
+          .set(bearer(owner.accessToken))
+      ).body,
+    ).views;
+    expect(ownerViews.map((v) => v.name)).toEqual(['Unassigned']); // not the agent's personal one
+
+    const personalId = savedViewResponseSchema.parse(personal.body).view.id;
+    const sharedId = savedViewResponseSchema.parse(shared.body).view.id;
+    // The owner cannot see or edit the agent's personal view; the agent cannot edit shared ones.
+    expect(
+      (
+        await request(inst.app)
+          .patch(`${ws(owner)}/views/${personalId}`)
+          .set(bearer(owner.accessToken))
+          .send({ name: 'Mine' })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await request(inst.app)
+          .delete(`${ws(agent)}/views/${sharedId}`)
+          .set(bearer(agent.accessToken))
+      ).status,
+    ).toBe(403);
+
+    const counts = await request(inst.app)
+      .get(`${ws(agent)}/ticket-counts`)
+      .set(bearer(agent.accessToken));
+    expect(counts.status).toBe(200);
+    expect(counts.headers['cache-control']).toBe('private, max-age=5');
+    expect(ticketCountsResponseSchema.parse(counts.body)).toMatchObject({
+      status: { open: 3, pending: 0, resolved: 0, closed: 0 },
+      mine: 0,
+      unassigned: 2,
+      views: { [personalId]: 1, [sharedId]: 2 },
+    });
+    const ownerCounts = ticketCountsResponseSchema.parse(
+      (
+        await request(inst.app)
+          .get(`${ws(owner)}/ticket-counts`)
+          .set(bearer(owner.accessToken))
+      ).body,
+    );
+    expect(ownerCounts.mine).toBe(1);
+    expect(Object.keys(ownerCounts.views)).toEqual([sharedId]);
+
+    const renamed = await request(inst.app)
+      .patch(`${ws(agent)}/views/${personalId}`)
+      .set(bearer(agent.accessToken))
+      .send({ name: 'Hot', position: 3 });
+    expect(savedViewResponseSchema.parse(renamed.body).view).toMatchObject({
+      name: 'Hot',
+      position: 3,
+    });
+    expect(
+      (
+        await request(inst.app)
+          .delete(`${ws(agent)}/views/${personalId}`)
+          .set(bearer(agent.accessToken))
+      ).status,
+    ).toBe(204);
+    // Other workspaces see nothing.
+    const other = await createUser(inst);
+    expect(
+      (
+        await request(inst.app)
+          .patch(`${ws(other)}/views/${sharedId}`)
+          .set(bearer(other.accessToken))
+          .send({ name: 'x' })
+      ).status,
+    ).toBe(404);
   });
 });

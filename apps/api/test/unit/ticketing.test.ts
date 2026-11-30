@@ -1,11 +1,12 @@
 import { EventEmitter } from 'node:events';
 import type { ServerResponse } from 'node:http';
 import { describe, expect, it } from 'vitest';
-import { GuardedMailer } from '../../src/infra/mail/guarded-mailer.js';
+import { DEFAULT_MAIL_LIMITS, GuardedMailer } from '../../src/infra/mail/guarded-mailer.js';
 import { MemoryQuotaStore } from '../../src/infra/quota/quota-store.js';
 import { parseEncryptionKeys, SecretBox } from '../../src/infra/security/encryption.js';
 import { isTransientError } from '../../src/infra/transient.js';
 import { isSenderVerified } from '../../src/modules/inbound/sender-auth.js';
+import { parsePostmark } from '../../src/modules/inbound/webhooks/parsers.js';
 import {
   buildInboundEmail,
   capAttachments,
@@ -331,6 +332,67 @@ describe('realtime hub', () => {
     expect(s.isClosed).toBe(true);
     expect(h.size).toBe(0);
   });
+
+  it('closing a paused (blocked) stream frees its replay slot; a full queue is refused (RM3)', async () => {
+    const h = new RealtimeHub({
+      logger: silentLogger,
+      limits: {
+        perUser: 10,
+        perWorkspace: 10,
+        perInstance: 10,
+        heartbeatMs: 60_000,
+        maxConcurrentReplays: 1,
+        maxReplayQueue: 1,
+        replaySlotTimeoutMs: 200,
+      },
+      resolveRole: () => Promise.resolve('agent'),
+    });
+    const res = new FakeRes();
+    let destroyed = false;
+    res.destroy = () => {
+      destroyed = true;
+      res.writableEnded = true;
+    };
+    const s = h.register({
+      workspaceId: 'W',
+      userId: 'u',
+      sessionId: 's',
+      role: 'agent',
+      res: res as unknown as ServerResponse,
+      expiresAt: Date.now() + 60_000,
+    });
+    const release = await h.acquireReplay();
+    expect(release).not.toBeNull();
+    res.full = true;
+    s.deliver(ev(1)); // the client stopped reading: the socket is blocked
+    expect(s.isBlocked).toBe(true);
+    let resolved: boolean | null = null;
+    const waiting = s.drained(60_000).then((ok) => (resolved = ok));
+    // Reviewer probe: a second replay waits for the slot; a third is refused at once (queue bound).
+    const second = h.acquireReplay(5_000);
+    expect(await h.acquireReplay(5_000)).toBeNull();
+    s.close('token_expired'); // never emits 'close' on a socket that stopped reading
+    await waiting;
+    expect(resolved).toBe(true); // the replay loop wakes up...
+    expect(destroyed).toBe(true); // ...and the socket is destroyed, not left half-ended
+    release?.(); // which lets the router release its slot
+    expect(await second).not.toBeNull();
+    // A drained() wait also gives up at its deadline (the router then ends the stream).
+    const r2 = new FakeRes();
+    r2.full = true;
+    const s2 = h.register({
+      workspaceId: 'W',
+      userId: 'u2',
+      sessionId: 's',
+      role: 'agent',
+      res: r2 as unknown as ServerResponse,
+      expiresAt: Date.now() + 60_000,
+    });
+    s2.deliver(ev(1));
+    expect(await s2.drained(50)).toBe(false);
+    // And a slot that never frees up times out instead of waiting forever.
+    expect(await h.acquireReplay(50)).toBeNull();
+  });
 });
 
 describe('mail guard budget slices for customer replies', () => {
@@ -467,6 +529,71 @@ describe('Phase 3 review hardening (units)', () => {
     expect(isSenderVerified(viaPostmark, opts)).toBe(false);
   });
 
+  it('parses Authentication-Results per RFC 8601 with PSL alignment (RM2)', () => {
+    const opts = { trustedAuthservIds: ['mx.google.com'] };
+    const check = (value: string, from = 'ann@customer.example') =>
+      isSenderVerified(
+        email({
+          from: { address: from, name: null },
+          headers: new Map([['authentication-results', value]]),
+        }),
+        opts,
+      );
+    // A real Gmail-style header (folded, with comments).
+    const gmail = [
+      'mx.google.com;',
+      '       dkim=pass header.i=@customer.example header.s=s1 header.b=AbC123;',
+      '       spf=pass (google.com: domain of ann@customer.example designates 192.0.2.1 as permitted sender) smtp.mailfrom=ann@customer.example;',
+      '       dmarc=pass (p=NONE sp=NONE dis=NONE) header.from=customer.example',
+    ].join('\r\n');
+    expect(check(gmail)).toBe(true);
+    // Reviewer vectors: a quoted envelope local part, a pass for another From, a bare-suffix d=.
+    expect(
+      check(
+        'mx.google.com; spf=fail (google.com: domain of "x;dmarc=pass"@evil.example does not designate 192.0.2.9 as permitted sender) smtp.mailfrom="x;dmarc=pass"@evil.example',
+      ),
+    ).toBe(false);
+    expect(check('mx.google.com; dmarc=pass header.from=evil.example')).toBe(false);
+    expect(check('mx.google.com; dkim=pass header.d=example')).toBe(false);
+    expect(check('mx.google.com; dmarc=pass')).toBe(false); // no header.from to compare
+    expect(
+      check('mx.google.com; spf=neutral (dmarc=pass; dkim=pass) smtp.mailfrom=x@evil.example'),
+    ).toBe(false);
+    expect(check('mx.google.com.evil.example; dmarc=pass header.from=customer.example')).toBe(
+      false,
+    );
+    expect(check('mx.google.com; spf=pass (unterminated smtp.mailfrom=ann@customer.example')).toBe(
+      false,
+    );
+    // Relaxed alignment by organisational domain (public suffix list, private suffixes too).
+    expect(check('mx.google.com; dkim=pass header.d=mail.customer.example')).toBe(true);
+    expect(check('mx.google.com; dkim=pass header.d=other.co.uk', 'x@shop.co.uk')).toBe(false);
+    expect(check('mx.google.com; dkim=pass header.d=mail.shop.co.uk', 'x@shop.co.uk')).toBe(true);
+    expect(check('mx.google.com; dkim=pass header.d=b.github.io', 'x@a.github.io')).toBe(false);
+    expect(check('mx.google.com; spf=pass smtp.mailfrom="odd;local"@customer.example')).toBe(true);
+  });
+
+  it('drops an ambiguous Postmark SPF verdict (two Received-SPF headers, RL1)', () => {
+    const body = (spf: string[]) =>
+      Buffer.from(
+        JSON.stringify({
+          MessageID: 'pm-1',
+          FromFull: { Email: 'ann@customer.example', Name: 'Ann' },
+          ToFull: [{ Email: 'support@inbound.example.com' }],
+          Subject: 'Hi',
+          TextBody: 'x',
+          Headers: spf.map((Value) => ({ Name: 'Received-SPF', Value })),
+        }),
+      );
+    const pass =
+      'Pass (sender SPF authorized) identity=mailfrom; envelope-from=ann@customer.example';
+    const opts = { trustedAuthservIds: [] };
+    expect(isSenderVerified(parsePostmark(body([pass])), opts)).toBe(true);
+    expect(isSenderVerified(parsePostmark(body([pass, 'Fail identity=mailfrom'])), opts)).toBe(
+      false,
+    );
+  });
+
   it('caps young workspaces, unsolicited replies and each member across workspaces (H2)', async () => {
     const sent: string[] = [];
     const guard = new GuardedMailer(
@@ -512,5 +639,65 @@ describe('Phase 3 review hardening (units)', () => {
     for (const i of [8, 9, 10, 11, 12])
       member.push(await reply(i, { workspaceId: `W${String(i % 2)}`, senderUserId: 'U1' }));
     expect(member.filter(Boolean)).toHaveLength(4);
+  });
+
+  it('sybil accounts and workspaces cannot drain replies, sign-up verification or resets (RH1)', async () => {
+    // Re-review probe with production limits: 2 verified accounts, 20 young workspaces, 20
+    // replies each (API-key replies are charged to the key creator, so they carry senderUserId).
+    const guard = new GuardedMailer(
+      { send: () => Promise.resolve() },
+      new MemoryQuotaStore(),
+      DEFAULT_MAIL_LIMITS,
+      silentLogger,
+    );
+    const send = (extra: Record<string, unknown>, tag = 'ticket_reply', to = 'x@x.example') =>
+      guard.send({ to, subject: 's', text: 't', html: 'h', tag, ...extra } as never).then(
+        () => true,
+        () => false,
+      );
+    let accepted = 0;
+    for (let w = 0; w < 20; w++) {
+      const account = `A${String(w % 2)}`;
+      for (let i = 0; i < 20; i++) {
+        const ok = await send(
+          {
+            workspaceId: `SYBIL${String(w)}`,
+            workspaceYoung: true,
+            senderUserId: account,
+            accountId: account,
+          },
+          'ticket_reply',
+          `c${String(w)}-${String(i)}@victim.example`,
+        );
+        if (ok) accepted++;
+      }
+    }
+    expect(accepted).toBe(DEFAULT_MAIL_LIMITS.replyYoungPoolDay); // one shared young pool
+    // Another tenant's reply, a new user's verification mail and a reset still go out.
+    expect(
+      await send(
+        { workspaceId: 'MATURE', senderUserId: 'U9', accountId: 'A9' },
+        'ticket_reply',
+        'k@c.example',
+      ),
+    ).toBe(true);
+    expect(await send({ newAccount: true }, 'verify_email', 'new@user.example')).toBe(true);
+    expect(await send({}, 'reset_password', 'old@user.example')).toBe(true);
+    // Even mature workspaces cannot push replies into the new-account slice.
+    let mature = 0;
+    for (let i = 0; i < 400; i++) {
+      const ok = await send(
+        {
+          workspaceId: `M${String(i % 40)}`,
+          senderUserId: `U${String(i % 40)}`,
+          accountId: `A${String(i % 40)}`,
+        },
+        'ticket_reply',
+        `m${String(i)}@c.example`,
+      );
+      if (ok) mature++;
+    }
+    expect(mature).toBeLessThan(400);
+    expect(await send({ newAccount: true }, 'verify_email', 'new2@user.example')).toBe(true);
   });
 });

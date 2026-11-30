@@ -53,6 +53,42 @@ describe('job queue', () => {
     expect(order.indexOf(WS_B)).toBeLessThanOrEqual(1);
   });
 
+  it('a saturated tenant with a huge backlog hides neither other tenants nor system jobs (RH2)', async () => {
+    // Re-review probe: 1200 old jobs for A, then one for B and one system job. Claims used to
+    // return A x4 then null, because only the 1000 oldest due jobs were looked at.
+    const queue = new JobQueue(mongo.connection, { workspaceCap: 4 });
+    const old = new Date(Date.now() - 3_600_000);
+    await sys(() =>
+      mongo.connection.collection('jobs').insertMany(
+        Array.from({ length: 1200 }, (_, i) => ({
+          type: 'probe.t',
+          workspaceId: WS_A,
+          payload: {},
+          status: 'queued',
+          priorityClass: 'interactive',
+          attempts: 0,
+          maxAttempts: 3,
+          runAt: new Date(old.getTime() + i),
+          idempotencyKey: `probe:${i}`,
+          createdAt: old,
+          updatedAt: old,
+        })),
+      ),
+    );
+    await sys(() => queue.enqueue({ type: 'probe.t', workspaceId: WS_B }));
+    await sys(() => queue.enqueueSystem({ type: 'probe.t', workspaceId: null }));
+    const seen: (string | null)[] = [];
+    for (let i = 0; i < 8; i++) {
+      const job = await sys(() => queue.claim('w', ['interactive'], ['probe.t']));
+      seen.push(job ? job.workspaceId : 'none');
+    }
+    expect(seen[0]).toBeNull(); // the system lane goes first
+    expect(seen).toContain(WS_B);
+    expect(seen.filter((w) => w === WS_A)).toHaveLength(4); // capped while its jobs run
+    expect(seen.slice(-2)).toEqual(['none', 'none']);
+    await sys(() => mongo.connection.collection('jobs').deleteMany({ type: 'probe.t' }));
+  });
+
   it('only claims the job types it is asked for (several runners share the collection)', async () => {
     const queue = new JobQueue(mongo.connection);
     await sys(() => queue.enqueue({ type: 'other.module', workspaceId: WS_A }));

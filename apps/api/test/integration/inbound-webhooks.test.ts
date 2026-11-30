@@ -1,7 +1,12 @@
 /* eslint-disable @typescript-eslint/no-unsafe-member-access -- supertest response bodies are untyped JSON; each value is asserted with expect() */
 import { createHash, createHmac } from 'node:crypto';
-import { ticketDetailResponseSchema, ticketListResponseSchema } from '@resolve/shared';
+import {
+  createApiKeyResponseSchema,
+  ticketDetailResponseSchema,
+  ticketListResponseSchema,
+} from '@resolve/shared';
 import request from 'supertest';
+import type { MailMessage } from '../../src/infra/mail/mailer.js';
 import { ticketingModels } from '../../src/infra/mongo/models/ticketing.js';
 import { runAsSystem } from '../../src/infra/tenancy/context.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -391,6 +396,216 @@ describe('inbound flood caps (Phase 3 review M2)', () => {
     expect((await postmark(c, spoof)).body.status).toBe('accepted');
     const list = await tickets(owner);
     expect(list).toHaveLength(2);
-    expect(list.find((t) => t.unverifiedSender && t.subject.startsWith('Re:'))).toBeDefined();
+    const original = list.find((t) => t.subject === 'Where is my order?');
+    // Merge cue (re-review RL2): the new ticket points at the conversation it referenced.
+    expect(list.find((t) => t.unverifiedSender && t.subject.startsWith('Re:'))).toMatchObject({
+      possibleDuplicateOfId: original?.id,
+    });
+    expect(original?.possibleDuplicateOfId).toBeNull();
+  });
+});
+
+describe('outbound mail budget charging (re-review RH1)', () => {
+  it('spoofed inbound mail does not make a customer "contacted"; API-key replies are charged to the key creator', async () => {
+    const seen: MailMessage[] = [];
+    const local = startTicketingInstance(stores, {
+      mailer: {
+        send: (m) => {
+          if (m.tag === 'ticket_reply') seen.push(m);
+          return Promise.resolve();
+        },
+      },
+    });
+    try {
+      // Created through the shared instance (this one's mailer keeps only replies).
+      const owner = await createUser(inst);
+      const c = await createChannel(local, owner, { webhookProvider: 'postmark' });
+      const send = (body: unknown) =>
+        request(local.app)
+          .post(`${API}/inbound/email/postmark/${c.routeKey ?? ''}`)
+          .set('Authorization', basic(c))
+          .send(body as object);
+      // Unauthenticated mail in Ann's name (no SPF/DKIM verdict).
+      expect((await send(postmarkBody())).body.status).toBe('accepted');
+      const key = createApiKeyResponseSchema.parse(
+        (
+          await request(local.app)
+            .post(`${API}/workspaces/${owner.workspaceId}/api-keys`)
+            .set(bearer(owner.accessToken))
+            .send({ name: 'Server key', scopes: ['tickets.read', 'messages.reply'] })
+        ).body,
+      );
+      const replyWithKey = async () => {
+        const list = ticketListResponseSchema.parse(
+          (
+            await request(local.app)
+              .get(`${API}/workspaces/${owner.workspaceId}/tickets?limit=100`)
+              .set(bearer(key.secret))
+          ).body,
+        ).tickets;
+        const t = list[0];
+        if (!t) throw new Error('fixture');
+        const res = await request(local.app)
+          .post(`${API}/workspaces/${owner.workspaceId}/tickets/${t.id}/replies`)
+          .set(bearer(key.secret))
+          .send({ text: 'Looking into it.' });
+        expect(res.status).toBe(201);
+        await settleJobs(local);
+      };
+      await replyWithKey();
+      expect(seen.at(-1)).toMatchObject({
+        unsolicited: true, // the spoofed mail did not unlock the solicited allowance
+        senderUserId: owner.userId, // the key's creator, under the per-member cap
+        accountId: owner.userId, // the owning account, under the per-account cap
+      });
+      // Authenticated mail from Ann (aligned SPF pass) does make her a contacted customer.
+      const verified = postmarkBody(
+        {},
+        {
+          'Received-SPF':
+            'Pass (sender SPF authorized) identity=mailfrom; client-ip=192.0.2.1; envelope-from=ann.customer@example.com',
+        },
+      );
+      expect((await send(verified)).body.status).toBe('accepted');
+      await replyWithKey();
+      expect(seen.at(-1)).toMatchObject({ unsolicited: false, senderUserId: owner.userId });
+    } finally {
+      await local.api.stop();
+    }
+  });
+});
+
+describe('flood caps and the quarantine (re-review RH3, RM1)', () => {
+  const SPF_PASS =
+    'Pass (sender SPF authorized) identity=mailfrom; client-ip=192.0.2.1; envelope-from=ann.customer@example.com';
+  const quarantine = () => ticketingModels(stores.mongo.connection).quarantine;
+
+  it('keeps payloads only within budget, then metadata, then hourly summaries', async () => {
+    await quarantine().deleteMany({});
+    const local = startTicketingInstance(stores, {
+      ticketing: {
+        inboundLimits: { perWorkspaceHour: 2, perDomainHour: 10_000, perSenderWindow: 10_000 },
+        quarantineLimits: {
+          payloadPerWorkspaceDay: 3,
+          payloadPerHour: 100,
+          payloadBytesPerDay: 10 * 1024 * 1024,
+          recordsPerWorkspaceDay: 6,
+          recordsPerHour: 100,
+        },
+      },
+    });
+    try {
+      const owner = await createUser(inst);
+      const c = await createChannel(local, owner, { webhookProvider: 'postmark' });
+      const statuses: string[] = [];
+      for (let i = 0; i < 12; i++) {
+        const res = await request(local.app)
+          .post(`${API}/inbound/email/postmark/${c.routeKey ?? ''}`)
+          .set('Authorization', basic(c))
+          .send(
+            postmarkBody({
+              FromFull: { Email: `flood${String(i)}@spam.example`, Name: 'x' },
+              TextBody: 'x'.repeat(90_000),
+            }),
+          );
+        statuses.push(res.body.status as string);
+      }
+      expect(statuses.filter((s) => s === 'accepted')).toHaveLength(2);
+      expect(statuses.filter((s) => s === 'throttled')).toHaveLength(10);
+      const docs = await quarantine().find({ routedWorkspaceId: owner.workspaceId }).lean();
+      const records = docs.filter((d) => d.summaryKey === null);
+      expect(records).toHaveLength(6); // record cap per workspace per day
+      expect(records.filter((d) => d.payload === 'full')).toHaveLength(3); // payload cap
+      expect(records.filter((d) => d.payload === 'none' && d.email === null)).toHaveLength(3);
+      expect(docs.find((d) => d.summaryKey !== null)?.count).toBe(4); // only counted
+      const stored = docs.reduce((n, d) => n + d.storedBytes, 0);
+      expect(stored).toBeLessThan(3 * 200 * 1024);
+      expect(docs.every((d) => d.raw === null && d.expiresAt > d.createdAt)).toBe(true);
+    } finally {
+      await local.api.stop();
+    }
+  });
+
+  it('a flood does not lock out a verified known customer; an admin can release held mail once', async () => {
+    await quarantine().deleteMany({});
+    const local = startTicketingInstance(stores, {
+      ticketing: {
+        inboundLimits: { perWorkspaceHour: 2, perDomainHour: 10_000, perSenderWindow: 10_000 },
+      },
+    });
+    try {
+      const owner = await createUser(inst);
+      const c = await createChannel(local, owner, { webhookProvider: 'postmark' });
+      const send = async (body: unknown) =>
+        (
+          await request(local.app)
+            .post(`${API}/inbound/email/postmark/${c.routeKey ?? ''}`)
+            .set('Authorization', basic(c))
+            .send(body as object)
+        ).body.status as string;
+      // Ann writes in (authenticated): she is now a known customer.
+      expect(await send(postmarkBody({}, { 'Received-SPF': SPF_PASS }))).toBe('accepted');
+      // A flood from strangers fills the workspace's hourly cap.
+      const flood = [];
+      for (let i = 0; i < 4; i++) {
+        flood.push(
+          await send(
+            postmarkBody({ FromFull: { Email: `f${String(i)}@spam.example`, Name: 'x' } }),
+          ),
+        );
+      }
+      expect(flood).toEqual(['accepted', 'throttled', 'throttled', 'throttled']);
+      // Ann's authenticated mail still gets through (exempt); a spoof in her name does not.
+      expect(await send(postmarkBody({}, { 'Received-SPF': SPF_PASS }))).toBe('accepted');
+      expect(await send(postmarkBody({ Subject: 'Spoofed' }))).toBe('throttled');
+
+      const ws = `${API}/workspaces/${owner.workspaceId}`;
+      const listed = await request(local.app)
+        .get(`${ws}/inbound/quarantine`)
+        .set(bearer(owner.accessToken));
+      expect(listed.status).toBe(200);
+      const entries = listed.body.entries as {
+        id: string;
+        subject: string;
+        releasable: boolean;
+        senderVerified: boolean;
+      }[];
+      expect(entries).toHaveLength(4);
+      expect(entries.every((e) => e.releasable)).toBe(true);
+      const spoof = entries.find((e) => e.subject === 'Spoofed');
+      if (!spoof) throw new Error('fixture');
+      expect(spoof.senderVerified).toBe(false);
+      const released = await request(local.app)
+        .post(`${ws}/inbound/quarantine/${spoof.id}/release`)
+        .set(bearer(owner.accessToken));
+      expect(released.status).toBe(200);
+      expect(released.body.status).toBe('accepted');
+      const list = await tickets(owner);
+      const ticket = list.find((t) => t.id === released.body.ticketId);
+      // Released with its original verdict: a new, unverified ticket (never threaded).
+      expect(ticket).toMatchObject({ subject: 'Spoofed', unverifiedSender: true });
+      const again = await request(local.app)
+        .post(`${ws}/inbound/quarantine/${spoof.id}/release`)
+        .set(bearer(owner.accessToken));
+      expect(again.status).toBe(409);
+      const after = await request(local.app)
+        .get(`${ws}/inbound/quarantine`)
+        .set(bearer(owner.accessToken));
+      expect(
+        (after.body.entries as { id: string; releasedTicketId: string | null }[]).find(
+          (e) => e.id === spoof.id,
+        )?.releasedTicketId,
+      ).toBe(released.body.ticketId);
+      // Another workspace's admin cannot see or release it.
+      const other = await createUser(inst);
+      const foreign = await request(local.app)
+        .post(
+          `${API}/workspaces/${other.workspaceId}/inbound/quarantine/${entries[0]?.id ?? ''}/release`,
+        )
+        .set(bearer(other.accessToken));
+      expect(foreign.status).toBe(409);
+    } finally {
+      await local.api.stop();
+    }
   });
 });

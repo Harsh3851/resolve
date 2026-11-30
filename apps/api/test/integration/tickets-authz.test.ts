@@ -35,14 +35,14 @@ import {
  * 400 (input routes) or 200 (reads) and nothing is mutated; denied callers get exactly 403.
  * The event stream is probed with an invalid Last-Event-ID (400 once authorised).
  */
-const PHASE3_TAGS = new Set(['tickets', 'sla', 'channels', 'realtime']);
+const PHASE3_TAGS = new Set(['tickets', 'sla', 'channels', 'realtime', 'inbound']);
 const contracts = (Object.values(CONTRACTS) as ApiContract[]).filter(
   (c) => c.path.includes(':workspaceId') && PHASE3_TAGS.has(c.tag),
 );
-const SECONDARY = /:(ticketId|messageId|channelId|priority)/g;
+const SECONDARY = /:(ticketId|messageId|channelId|priority|viewId|quarantineId)/g;
 const hasInput = (c: ApiContract) =>
   c.body !== undefined ||
-  /:(ticketId|messageId|channelId|priority)/.test(c.path) ||
+  /:(ticketId|messageId|channelId|priority|viewId|quarantineId)/.test(c.path) ||
   c.stream !== undefined;
 
 let stores: Stores;
@@ -107,7 +107,7 @@ afterAll(async () => {
 
 describe('Phase 3 authorisation matrix', () => {
   it('covers every workspace-scoped ticketing contract', () => {
-    expect(contracts.length).toBe(18);
+    expect(contracts.length).toBe(26);
     for (const c of contracts) expect(c.permission).toBeDefined();
   });
 
@@ -156,7 +156,9 @@ describe('Phase 3 authorisation matrix', () => {
       .post(`${API}/workspaces/${owner.workspaceId}/tickets/bulk`)
       .set(bearer(owner.accessToken))
       .send({ ticketIds: [foreign.ticketId], action: { type: 'status', status: 'closed' } });
-    expect(bulk.body.results).toEqual([{ id: foreign.ticketId, outcome: 'not_found' }]);
+    expect(bulk.body.results).toEqual([
+      { id: foreign.ticketId, outcome: 'not_found', ticket: null },
+    ]);
     const theirs = await request(inst.app)
       .get(`${API}/workspaces/${outsider.workspaceId}/tickets/${foreign.ticketId}`)
       .set(bearer(outsider.accessToken));

@@ -367,6 +367,49 @@ describe('address keys cannot be reused or squatted (review H1)', () => {
     expect((await createChannel(inst, owner, { addressKey: slug })).addressKey).toBe(slug);
   });
 
+  it('after a slug change, another workspace cannot create sibling keys under the old slug; homoglyph brands are refused (RL1)', async () => {
+    const a = await createUser(inst);
+    const b = await createUser(inst);
+    const oldSlug = await slugOf(a);
+    await createChannel(inst, a, { addressKey: `${oldSlug}--orders` });
+    const renamed = await request(inst.app)
+      .patch(ws(a))
+      .set(bearer(a.accessToken))
+      .send({ slug: `${oldSlug}-new` });
+    expect(renamed.status).toBe(200);
+    // B takes A's old slug (slugs are free after a rename)...
+    const took = await request(inst.app)
+      .patch(ws(b))
+      .set(bearer(b.accessToken))
+      .send({ slug: oldSlug });
+    expect(took.status).toBe(200);
+    // ...but cannot publish look-alike addresses next to A's.
+    for (const addressKey of [`${oldSlug}--billing`, oldSlug]) {
+      const sibling = await request(inst.app)
+        .post(`${ws(b)}/channels`)
+        .set(bearer(b.accessToken))
+        .send({ name: 'Billing', addressKey });
+      expect(sibling.status).toBe(409);
+      expect(sibling.body.error.reason).toBe('ADDRESS_KEY_TAKEN');
+    }
+    // A's own new slug works as before.
+    expect((await createChannel(inst, a, { addressKey: `${oldSlug}-new--help` })).addressKey).toBe(
+      `${oldSlug}-new--help`,
+    );
+    // Brand look-alikes: Cyrillic "а", separators, digits.
+    for (const name of ['PаyPal Support', 'P.a.y.P.a.l', 'G00gle Accounts', 'rnicrosoft help']) {
+      const res = await request(inst.app)
+        .post(`${ws(b)}/channels`)
+        .set(bearer(b.accessToken))
+        .send({ name });
+      expect(res.status, name).toBe(400);
+    }
+    // Short terms only as whole words: an ordinary name stays allowed.
+    expect((await createChannel(inst, b, { name: 'Startup Support' })).addressKey).toMatch(
+      /^[a-z2-9]{20}$/,
+    );
+  });
+
   it('channels of a deleted workspace receive no mail (review L1)', async () => {
     const owner = await createUser(inst);
     const slug = await slugOf(owner);

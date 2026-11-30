@@ -123,10 +123,12 @@ describe('H1: invite and mail abuse', () => {
     await withInstance(
       {
         quotas: new MemoryQuotaStore(),
-        mailLimits: { dailyBudget: 5, priorityReserve: 2, replyReserve: 0 },
+        // The new-account verification slice is a hard partition (Phase 3 re-review RH1).
+        mailLimits: { dailyBudget: 5, priorityReserve: 2, replyReserve: 0, newAccountVerifyDay: 1 },
       },
       async (i) => {
-        // Non-priority = budget - reserve = 3: the new-account verify mail takes 1, invites the rest.
+        // Non-priority = budget - reserve = 3: the new-account verify mail takes its slice of 1,
+        // invites the rest.
         const owner = await createUser(i);
         expect((await invite(i, owner, uniqueEmail())).status).toBe(201);
         expect((await invite(i, owner, uniqueEmail())).status).toBe(201);
