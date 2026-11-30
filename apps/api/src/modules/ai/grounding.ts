@@ -1,4 +1,5 @@
 import type { AiDraftFlag } from '@resolve/shared';
+import { CREDENTIAL_REQUEST, supportedBy, unsupportedCommitments } from './policy.js';
 
 /*
  * Ground check for drafts (ARCHITECTURE 10, step 6), sentence by sentence. Every citation must
@@ -59,8 +60,10 @@ export interface GroundingResult {
   factualSentences: number;
   /** Factual sentences with at least one valid citation (these are kept). */
   citedSentences: number;
-  /** Factual sentences without a valid citation, removed from the body. */
+  /** Factual sentences without a valid, supporting citation (held back from the body). */
   removedSentences: number;
+  /** Sentences held back from the body, with the reasons (the approver must acknowledge them). */
+  issues: SentenceIssue[];
   citationMarkers: number;
   validMarkers: number;
   /** Source numbers actually cited (valid ones). */
@@ -105,62 +108,101 @@ function withMarkers(text: string, sources: readonly number[]): string {
   return `${m?.[1] ?? text} ${marks}${m?.[2] ?? ''}`;
 }
 
+export type SentenceIssueReason =
+  | 'uncited'
+  | 'unsupported_citation'
+  | 'unsupported_commitment'
+  | 'credential_request'
+  | 'unexpected_link';
+
+/** A sentence the checks held back from the body; the approver must review it. */
+export interface SentenceIssue {
+  index: number;
+  /** The sentence as the model wrote it (PII placeholders still masked). */
+  text: string;
+  reasons: SentenceIssueReason[];
+}
+
+const REASON_FLAG: Readonly<Record<SentenceIssueReason, AiDraftFlag>> = {
+  uncited: 'uncited_claims',
+  unsupported_citation: 'unsupported_citation',
+  unsupported_commitment: 'unsupported_commitment',
+  credential_request: 'credential_request',
+  unexpected_link: 'unexpected_link',
+};
+
 /**
- * Ground check at sentence level. Each sentence keeps only citations of sources that were
- * offered (others are dropped and flagged `invalid_citations`). A factual sentence without a
- * valid citation is REMOVED from the body (flag `uncited_claims`), so an approved draft never
- * carries an unsupported claim; greetings, questions and hand-offs need no citation.
+ * Ground check and output policy at sentence level (ARCHITECTURE 10, step 6). Each sentence
+ * keeps only citations of offered sources (others: `invalid_citations`). A sentence is held back
+ * from the body, and listed as an issue the approver must acknowledge, when it is factual
+ * without a citation, cited but not supported by its passages (lexical entailment proxy), makes
+ * a money/approval commitment its passages do not, asks for credentials, or contains a link,
+ * address, phone or domain found neither in the offered passages nor in the customer's text.
  */
 export function checkGrounding(
   draft: string | readonly DraftSentence[],
-  sourceCount: number,
-  /** Text the reply may legitimately quote links from (sources and the ticket). */
-  allowedLinkText: string,
+  sources: readonly { n: number; text: string }[],
+  /** Text the reply may legitimately quote links from (the customer's messages). */
+  customerText: string,
 ): GroundingResult {
   const units = (typeof draft === 'string' ? sentencesFromReply(draft) : draft)
     .map(normalise)
     .filter((u) => u.text.length > 0);
+  const byNumber = new Map(sources.map((s) => [s.n, s.text]));
+  const allowed = `${sources.map((s) => s.text).join('\n')}\n${customerText}`.toLowerCase();
   let citationMarkers = 0;
   let validMarkers = 0;
   let factualSentences = 0;
   let citedSentences = 0;
-  let removedSentences = 0;
   const cited = new Set<number>();
   const kept: string[] = [];
-  for (const u of units) {
+  const issues: SentenceIssue[] = [];
+  const flags = new Set<AiDraftFlag>();
+  units.forEach((u, index) => {
     citationMarkers += u.sources.length;
-    const valid = u.sources.filter((n) => Number.isInteger(n) && n >= 1 && n <= sourceCount);
+    const valid = u.sources.filter((n) => byNumber.has(n));
     validMarkers += valid.length;
+    const passages = valid.map((n) => byNumber.get(n) ?? '');
+    const reasons: SentenceIssueReason[] = [];
     if (isFactualSentence(u.text)) {
       factualSentences++;
-      if (valid.length === 0) {
-        removedSentences++;
-        continue;
+      if (valid.length === 0) reasons.push('uncited');
+      else {
+        citedSentences++;
+        if (!supportedBy(u.text, passages)) reasons.push('unsupported_citation');
       }
-      citedSentences++;
+    }
+    if (unsupportedCommitments(u.text, passages).length > 0 && !reasons.includes('uncited')) {
+      reasons.push('unsupported_commitment');
+    }
+    if (CREDENTIAL_REQUEST.test(u.text)) reasons.push('credential_request');
+    const links = [...(u.text.match(URL) ?? []), ...(u.text.match(CONTACT) ?? [])];
+    if (links.some((l) => !allowed.includes(l.toLowerCase().replace(/[.,;:!?)]+$/, '')))) {
+      reasons.push('unexpected_link');
+    }
+    if (reasons.length > 0) {
+      issues.push({ index, text: u.text, reasons });
+      for (const r of reasons) flags.add(REASON_FLAG[r]);
+      return;
     }
     for (const n of valid) cited.add(n);
     kept.push(withMarkers(u.text, valid));
-  }
+  });
   // A greeting line ("Hi Priya,") stays on its own line; the rest flows as one paragraph.
   const body = kept
     .map((t, i) => (i < kept.length - 1 ? `${t}${t.endsWith(',') ? '\n\n' : ' '}` : t))
     .join('')
     .trim();
-  const flags: AiDraftFlag[] = [];
-  if (validMarkers < citationMarkers) flags.push('invalid_citations');
-  if (removedSentences > 0) flags.push('uncited_claims');
-  const allowed = allowedLinkText.toLowerCase();
-  const links = [...(body.match(URL) ?? []), ...(body.match(CONTACT) ?? [])];
-  if (links.some((l) => !allowed.includes(l.toLowerCase().replace(/[.,;:!?]+$/, '')))) {
-    flags.push('unexpected_link');
-  }
+  if (validMarkers < citationMarkers) flags.add('invalid_citations');
   return {
     body,
-    flags,
+    flags: [...flags],
+    issues,
     factualSentences,
     citedSentences,
-    removedSentences,
+    removedSentences: issues.filter((i) =>
+      i.reasons.some((r) => r === 'uncited' || r === 'unsupported_citation'),
+    ).length,
     citationMarkers,
     validMarkers,
     cited: [...cited].sort((a, b) => a - b),

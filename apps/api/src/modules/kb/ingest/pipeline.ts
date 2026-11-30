@@ -1,4 +1,5 @@
 import type { Logger } from 'pino';
+import { scanPassage } from '../../ai/policy.js';
 import { LeaseLostError, PermanentJobError, type RetryPolicy } from '../../../infra/jobs/queue.js';
 import type { JobContext } from '../../../infra/jobs/runner.js';
 import { currentScope, type WorkspaceId } from '../../../infra/tenancy/context.js';
@@ -166,6 +167,8 @@ export function createIngestHandler(deps: IngestDeps) {
             text: c.text,
             tokenCount: c.tokenCount,
             hash: c.hash,
+            // Indirect prompt-injection scan (Phase 5 review H1): drafts never offer these.
+            suspicious: scanPassage(`${c.context}\n${c.text}`).suspicious,
             embedding: vectorToBuffer(v),
             embeddingModel: embeddings.model,
             dims: embeddings.dimensions,

@@ -93,6 +93,10 @@ export const ERROR_REASONS = [
   'NO_CONFIDENT_ANSWER',
   /** AI: the tool is not configured or not enabled for the workspace. */
   'TOOL_NOT_CONFIGURED',
+  /** AI: the draft has held-back sentences; edit it or acknowledge every issue. */
+  'DRAFT_NEEDS_REVIEW',
+  /** AI: the conversation changed since the draft was written (newer customer or agent message). */
+  'DRAFT_STALE',
   /** Widget: the widget is turned off, or the key is unknown or was rotated. */
   'WIDGET_DISABLED',
   /** Widget: the identity signature does not match the email (or no secret is set). */

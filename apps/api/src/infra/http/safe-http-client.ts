@@ -34,7 +34,8 @@ export type SafeHttpErrorCode =
   | 'response_too_large'
   | 'timeout'
   | 'network_error'
-  | 'header_not_allowed';
+  | 'header_not_allowed'
+  | 'port_not_allowed';
 
 export class SafeHttpError extends Error {
   constructor(
@@ -189,6 +190,11 @@ export class SafeHttpClient {
     }
     if (url.username || url.password) {
       throw new SafeHttpError('credentials_in_url', 'URLs must not contain credentials');
+    }
+    // Only the standard TLS ports, so status/timeout differences cannot map arbitrary ports
+    // (review L3). The test/development client (allowHttp) may use any port.
+    if (!this.opts.allowHttp && url.port !== '' && url.port !== '443' && url.port !== '8443') {
+      throw new SafeHttpError('port_not_allowed', 'Only ports 443 and 8443 are allowed');
     }
     const host = normaliseHost(url.hostname);
     if (allowedHosts && !allowedHosts.some((h) => normaliseHost(h) === host)) {

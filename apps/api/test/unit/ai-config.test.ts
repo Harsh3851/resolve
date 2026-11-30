@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { parseAiConfig } from '../../src/config/ai-config.js';
+import { providersFromConfig } from '../../src/modules/ai/compose.js';
+import { cassetteKey } from '../../src/modules/ai/providers/replay.js';
 
 /** AI provider configuration: optional keys, Gemini off unless enabled, production guard. */
 const KEY = 'gsk_test_key_0123456789abcdef';
@@ -42,5 +47,42 @@ describe('AI config', () => {
     );
     expect(issues({ GROQ_MODEL: 'bad model!' }).join()).toContain('GROQ_MODEL');
     expect(issues({ AI_DAILY_BUDGET_GROQ: '0' }).join()).toContain('AI_DAILY_BUDGET_GROQ');
+  });
+});
+
+describe('test-only replay provider', () => {
+  it('is refused outside NODE_ENV=test and replays recorded or default output', async () => {
+    expect(issues({ AI_REPLAY_CASSETTES: '/tmp/x' }).join()).toContain('NODE_ENV=test');
+    expect(issues({ NODE_ENV: 'production', AI_REPLAY_CASSETTES: '/tmp/x' }).join()).toContain(
+      'NODE_ENV=test',
+    );
+    const dir = mkdtempSync(join(tmpdir(), 'replay-'));
+    const req = {
+      system: 'You are the triage classifier',
+      messages: [],
+      json: true,
+      maxTokens: 1,
+      temperature: 0,
+    };
+    writeFileSync(join(dir, 'triage.json'), JSON.stringify({ category: 'billing' }));
+    writeFileSync(
+      join(dir, 'cassettes.json'),
+      JSON.stringify({
+        [cassetteKey('replay', { ...req, system: 'exact' })]: { text: '{"exact":true}' },
+      }),
+    );
+    const cfg = parseAiConfig({ NODE_ENV: 'test', AI_REPLAY_CASSETTES: dir });
+    expect(cfg.ok).toBe(true);
+    if (!cfg.ok) return;
+    const [p] = providersFromConfig(cfg.config);
+    expect((await p?.complete(req, new AbortController().signal))?.text).toBe(
+      '{"category":"billing"}',
+    );
+    expect(
+      (await p?.complete({ ...req, system: 'exact' }, new AbortController().signal))?.text,
+    ).toBe('{"exact":true}');
+    await expect(
+      p?.complete({ ...req, system: 'other' }, new AbortController().signal),
+    ).rejects.toMatchObject({ kind: 'bad_request' });
   });
 });

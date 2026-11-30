@@ -96,6 +96,8 @@ export interface KbChunkDoc {
   text: string;
   tokenCount: number;
   hash: string;
+  /** Flagged by the AI layer's passage scan at ingest (looks like a prompt injection, Phase 5). */
+  suspicious?: boolean;
   /** float32 little-endian x dims (BinData). */
   embedding: Buffer;
   embeddingModel: string;
@@ -200,6 +202,7 @@ const chunkSchema = new Schema<KbChunkDoc>(
     text: { type: String, required: true },
     tokenCount: { type: Number, required: true },
     hash: { type: String, required: true },
+    suspicious: { type: Boolean, default: false },
     embedding: { type: Buffer, required: true },
     embeddingModel: { type: String, required: true },
     dims: { type: Number, required: true },

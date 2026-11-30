@@ -28,6 +28,7 @@ import {
   hang,
   isDraft,
   resetAiTables,
+  sourceWith,
   result,
   say,
   setDailyQuota,
@@ -93,13 +94,9 @@ async function calls(workspaceId: string) {
 
 const REFUND_ARTICLE = `# Refunds
 
-## Refund window
+## Refund window and timing
 
-Annual plans can get a refund in full within 14 days of the first payment. Monthly plans are never refunded for the current month.
-
-## Refund timing
-
-Card refunds take 5 to 10 business days to appear on your statement.`;
+Annual plans can get a refund in full within 14 days of the first payment. Monthly plans are never refunded for the current month. Card refunds take 5 to 10 business days to appear on your statement.`;
 
 const INTERNAL_ARTICLE = `# Internal refund overrides
 
@@ -244,10 +241,11 @@ describe('triage', () => {
     await settleAi(inst);
     expect(inst.groq.calls('triage')).toBe(1);
     const ticket = await getTicket(owner, t.id);
+    // "high" is not corroborated by any keyword signal (nobody is blocked): suggested, not applied.
     expect(ticket.ticket).toMatchObject({
       aiStatus: 'triaged',
       category: 'billing',
-      priority: 'high',
+      priority: 'normal',
       sentiment: -1,
     });
     const ai = await ticketAi(owner, t.id);
@@ -257,8 +255,9 @@ describe('triage', () => {
       sentiment: 'negative',
       language: 'en',
       provider: 'groq',
-      promptVersion: 'triage-v2',
-      applied: { category: true, priority: true, sentiment: true },
+      promptVersion: 'triage-v3',
+      applied: { category: true, priority: false, sentiment: true },
+      abstained: ['priority'],
       injectionSuspected: false,
     });
     const events = await runInTenant({ workspaceId: toWorkspaceId(owner.workspaceId) }, () =>
@@ -584,8 +583,7 @@ describe('cited drafts and the approval workflow', () => {
       result(
         isDraft(req)
           ? draftJson({
-              reply:
-                'Annual plans can get a refund in full within 14 days [1]. We also refund monthly plans at any time without questions [7]. Refunds are always instant for premium customers.',
+              reply: `Annual plans can get a refund in full within 14 days [${String(sourceWith(req, '14 days'))}]. We also refund monthly plans at any time without questions [7]. Refunds are always instant for premium customers.`,
             })
           : triageJson(),
       );

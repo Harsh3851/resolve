@@ -17,6 +17,7 @@ import type { TicketsService } from '../tickets/service.js';
 import type { AiGateway } from './gateway.js';
 import { AI_RETRY_LIMIT, aiRetryDelayMs, draftJob, triageJob, type TriagePayload } from './jobs.js';
 import { toTriage } from './mapping.js';
+import { priorityCorroborated } from './policy.js';
 import { Redactor } from './privacy/redact.js';
 import { detectInjection, leaksCanary } from './prompts/safety.js';
 import {
@@ -46,8 +47,12 @@ import type { AiSettingsService } from './settings.js';
  * ticket flow itself never depends on this.
  */
 
-/** Minimum confidence before a triage value is written to the ticket. */
-export const APPLY_CONFIDENCE = { category: 0.6, priority: 0.6, sentiment: 0.5 } as const;
+/**
+ * Minimum confidence before a triage value is written to the ticket. Priority also needs keyword
+ * corroboration to be RAISED to high/urgent and no injection signal; otherwise it stays a
+ * suggestion an agent can accept (review M6).
+ */
+export const APPLY_CONFIDENCE = { category: 0.6, priority: 0.7, sentiment: 0.5 } as const;
 const MAX_CUSTOMER_MESSAGES = 3;
 
 type Field = 'category' | 'priority' | 'sentiment';
@@ -96,6 +101,7 @@ export class TriageService {
     const messages = customer.map((m) => redactor.redact(m.text, 4_000));
     const raw = [t.subject, ...customer.map((m) => m.text)].join('\n');
     const verdict = detectInjection(raw);
+    const signals = prioritySignals(raw);
 
     const result = await this.deps.gateway.run({
       workspaceId: ws,
@@ -107,7 +113,7 @@ export class TriageService {
         categories: settings.categories,
         subject,
         messages,
-        signals: prioritySignals(raw),
+        signals,
       }),
       schema: triageOutputSchema(),
       maxTokens: 400,
@@ -176,16 +182,21 @@ export class TriageService {
       category !== null &&
       out.confidence.category >= APPLY_CONFIDENCE.category &&
       !owned('category');
+    // Layered: the rule detector OR the model's own injection verdict blocks any priority change.
+    const injection = verdict.suspected || out.injection;
     const applyPriority =
       out.confidence.priority >= APPLY_CONFIDENCE.priority &&
       !owned('priority') &&
-      !verdict.suspected;
+      !injection &&
+      priorityCorroborated(out.priority, signals);
     const applySentiment =
       out.confidence.sentiment >= APPLY_CONFIDENCE.sentiment && !owned('sentiment');
     const sentimentScore = SENTIMENT_SCORE[out.sentiment];
     // Low confidence: the field is left for a person (abstention), and the record says so.
     const abstained = (['category', 'priority', 'sentiment'] as const).filter(
-      (f) => out.confidence[f] < APPLY_CONFIDENCE[f],
+      (f) =>
+        out.confidence[f] < APPLY_CONFIDENCE[f] ||
+        (f === 'priority' && !owned('priority') && !applyPriority),
     );
 
     const applied = {
@@ -226,7 +237,7 @@ export class TriageService {
             provider: result.provider,
             model: result.model,
             promptVersion: TRIAGE_PROMPT_VERSION,
-            injectionSuspected: verdict.suspected || leaked,
+            injectionSuspected: injection || leaked,
             newOverrides,
             updatedAt: now,
           },

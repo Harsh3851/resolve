@@ -44,6 +44,16 @@ const aiEnvSchema = z
     AI_DAILY_BUDGET_GROQ: positiveInt.max(1_000_000).default(900),
     AI_DAILY_BUDGET_GEMINI: positiveInt.max(1_000_000).default(450),
     AI_DAILY_BUDGET_WORKERS_AI: positiveInt.max(1_000_000).default(1_000),
+    /**
+     * Fair share: the most of each provider's daily budget one workspace may use (0-1), so a few
+     * busy tenants cannot drain the shared free tier for everyone.
+     */
+    AI_WORKSPACE_BUDGET_SHARE: z.coerce.number().gt(0).max(1).default(0.25),
+    /**
+     * TEST ONLY: replay recorded model output from this directory instead of calling providers
+     * (modules/ai/providers/replay.ts). Refused unless NODE_ENV=test.
+     */
+    AI_REPLAY_CASSETTES: z.string().min(1).optional(),
     /** Per-request timeout of one provider call (each call also gets the purpose budget). */
     AI_PROVIDER_TIMEOUT_MS: positiveInt.max(60_000).default(12_000),
   })
@@ -69,6 +79,13 @@ const aiEnvSchema = z
           'CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN are required when AI_WORKERS_AI_ENABLED=true',
       });
     }
+    if (env.AI_REPLAY_CASSETTES !== undefined && env.NODE_ENV !== 'test') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['AI_REPLAY_CASSETTES'],
+        message: 'is a test-only setting and requires NODE_ENV=test',
+      });
+    }
     if (env.NODE_ENV === 'production' && env.AI_GEMINI_ENABLED && !env.AI_GEMINI_PAID_TIER) {
       ctx.addIssue({
         code: 'custom',
@@ -91,6 +108,9 @@ export interface AiConfig {
   draftModels: Partial<Record<'groq' | 'gemini' | 'workers-ai', string[]>>;
   dailyBudgets: { groq: number; gemini: number; 'workers-ai': number };
   providerTimeoutMs: number;
+  workspaceBudgetShare: number;
+  /** Test-only replay directory (NODE_ENV=test), else null. */
+  replayDir: string | null;
 }
 
 /** Returns the AI config, or the list of problems (`path: message`, never values). */
@@ -131,6 +151,8 @@ export function parseAiConfig(
         'workers-ai': e.AI_DAILY_BUDGET_WORKERS_AI,
       },
       providerTimeoutMs: e.AI_PROVIDER_TIMEOUT_MS,
+      workspaceBudgetShare: e.AI_WORKSPACE_BUDGET_SHARE,
+      replayDir: e.AI_REPLAY_CASSETTES ?? null,
     },
   };
 }
@@ -141,4 +163,6 @@ export const DEFAULT_AI_CONFIG: AiConfig = {
   draftModels: {},
   dailyBudgets: { groq: 900, gemini: 450, 'workers-ai': 1_000 },
   providerTimeoutMs: 12_000,
+  workspaceBudgetShare: 0.25,
+  replayDir: null,
 };

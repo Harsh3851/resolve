@@ -44,11 +44,23 @@ export function triageJson(o: Partial<Record<string, unknown>> = {}): string {
   });
 }
 
+/** Number of the prompt's first source block containing `needle` (1 when none does). */
+export function sourceWith(req: LlmRequest | null, needle: string): number {
+  const prompt = req?.messages[0]?.content ?? '';
+  for (const m of prompt.matchAll(/<<<SOURCE (\d+) id=\w+>>>\n([\s\S]*?)\n<<<END_SOURCE/g)) {
+    if ((m[2] ?? '').toLowerCase().includes(needle.toLowerCase())) return Number(m[1]);
+  }
+  return 1;
+}
+
 /**
- * A draft answer in the draft-v3 sentence format (each sentence with its sources). Passing
- * `reply` switches to the free-text fallback format with inline [n] markers.
+ * A draft answer in the draft-v3 sentence format (each sentence with the source that supports
+ * it, found in the prompt). Passing `reply` switches to the free-text fallback format.
  */
-export function draftJson(o: Partial<Record<string, unknown>> = {}): string {
+export function draftJson(
+  o: Partial<Record<string, unknown>> = {},
+  req: LlmRequest | null = null,
+): string {
   const base =
     o['reply'] !== undefined
       ? {}
@@ -57,11 +69,11 @@ export function draftJson(o: Partial<Record<string, unknown>> = {}): string {
             { text: 'Hi [NAME_1], thanks for reaching out.', sources: [] },
             {
               text: 'Annual plans can be refunded in full within 14 days of the first payment.',
-              sources: [1],
+              sources: [sourceWith(req, '14 days')],
             },
             {
               text: 'Card refunds take 5 to 10 business days to appear on your statement.',
-              sources: [1],
+              sources: [sourceWith(req, 'business days')],
             },
           ],
         };
@@ -81,7 +93,7 @@ export const isDraft = (req: LlmRequest) => req.system.includes('You draft repli
 export class ScriptedProvider implements LlmProvider {
   readonly requests: LlmRequest[] = [];
   readonly script: Responder[] = [];
-  fallback: Responder = (req) => result(isDraft(req) ? draftJson() : triageJson());
+  fallback: Responder = (req) => result(isDraft(req) ? draftJson({}, req) : triageJson());
 
   constructor(
     readonly id: AiProvider,
@@ -108,7 +120,7 @@ export class ScriptedProvider implements LlmProvider {
   reset(): void {
     this.requests.length = 0;
     this.script.length = 0;
-    this.fallback = (req) => result(isDraft(req) ? draftJson() : triageJson());
+    this.fallback = (req) => result(isDraft(req) ? draftJson({}, req) : triageJson());
   }
 }
 

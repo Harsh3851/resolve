@@ -133,7 +133,7 @@ describe('PII redaction on the wire', () => {
         ? triageJson({ summary: 'Customer [NAME_1] wants invoices sent to [EMAIL_2].' })
         : draftJson({
             reply:
-              'Hi [NAME_1], to update card details open Settings > Billing > Payment method [1]. We will email the confirmation to [EMAIL_1] [1]. Your old card [CARD_1] will no longer be charged [1].',
+              'Hi [NAME_1], to update card details open Settings > Billing > Payment method [1]. We will email the confirmation to [EMAIL_1] [1]. Your old card [CARD_1] is replaced by the new card in Settings > Billing > Payment method [1].',
           });
     const t = await createTicket(inst, owner, {
       subject: `Update billing address for ${PII.name}`,

@@ -29,7 +29,8 @@ import {
   triagePayloadSchema,
 } from './jobs.js';
 import { GeminiProvider, GroqProvider, WorkersAiProvider } from './providers/adapters.js';
-import { ProviderChain, type ChainOptions } from './providers/chain.js';
+import { ProviderChain, type ChainOptions, type ProviderBudget } from './providers/chain.js';
+import { ReplayProvider } from './providers/replay.js';
 import type { FetchLike, LlmProvider } from './providers/types.js';
 import { AiRepository } from './repository.js';
 import { registerAiRoutes } from './router.js';
@@ -72,6 +73,8 @@ export interface AiModule {
 
 /** Default adapters from configured credentials (a provider without a key is skipped). */
 export function providersFromConfig(config: AiConfig, fetchImpl: FetchLike = fetch): LlmProvider[] {
+  // Test-only replay (config refuses it outside NODE_ENV=test): recorded output, no network.
+  if (config.replayDir) return [new ReplayProvider(config.replayDir)];
   const p = config.providers;
   return [
     ...(p.groq ? [new GroqProvider(p.groq.apiKey, p.groq.model, fetchImpl)] : []),
@@ -89,13 +92,44 @@ export function providersFromConfig(config: AiConfig, fetchImpl: FetchLike = fet
   ];
 }
 
+/**
+ * Platform-wide daily request budget per provider (durable, shared by every instance), then the
+ * workspace's fair share of it, so a few busy tenants cannot drain the free tier for everyone
+ * (review M1). A refused share gives the platform unit back.
+ */
+export function fairShareBudget(
+  quotas: QuotaStore,
+  config: Pick<AiConfig, 'dailyBudgets' | 'workspaceBudgetShare'>,
+  now: () => number,
+): ProviderBudget {
+  return {
+    reserve: async (provider, workspaceId) => {
+      const at = now();
+      const total = config.dailyBudgets[provider];
+      if (!(await quotas.reserve(`ai:provider:${provider}`, DAY_MS, total, at))) return false;
+      if (!workspaceId) return true;
+      const share = Math.max(1, Math.floor(total * config.workspaceBudgetShare));
+      if (await quotas.reserve(`ai:provider:${provider}:${workspaceId}`, DAY_MS, share, at)) {
+        return true;
+      }
+      await quotas.refund(`ai:provider:${provider}`, DAY_MS, at);
+      return false;
+    },
+  };
+}
+
 /** Adapts the Phase 4 module: public passages only (drafts go to customers), with full text. */
 export function kbPortFromModule(kb: Pick<KbModule, 'search' | 'repo'>): KbPort {
   return {
     retrieveForTicket: (ws, ticket) =>
       kb.search.retrieveForTicket(ws, ticket, { audience: 'customer', k: 6 }),
     passages: async (ws, ids) =>
-      new Map((await kb.repo.getChunks(ws, [...ids])).map((c) => [String(c._id), c.text])),
+      new Map(
+        (await kb.repo.getChunks(ws, [...ids])).map((c) => [
+          String(c._id),
+          { text: c.text, suspicious: c.suspicious === true },
+        ]),
+      ),
   };
 }
 
@@ -122,21 +156,11 @@ export function composeAi(deps: {
   const chain = new ProviderChain({
     providers: opts.providers ?? providersFromConfig(config, opts.fetch),
     providerTimeoutMs: config.providerTimeoutMs,
-    // Platform-wide daily request budget per provider (durable, shared by every instance).
-    budget: {
-      reserve: (provider) =>
-        deps.quotas.reserve(
-          `ai:provider:${provider}`,
-          DAY_MS,
-          config.dailyBudgets[provider],
-          clock.now().getTime(),
-        ),
-    },
+    budget: fairShareBudget(deps.quotas, config, () => clock.now().getTime()),
     ...opts.chain,
   });
-  const http =
-    opts.http ??
-    new SafeHttpClient({ allowHttp: opts.production !== true, defaultTimeoutMs: 5_000 });
+  // https only, to ports 443/8443, in every environment; tests inject their own client (L3).
+  const http = opts.http ?? new SafeHttpClient({ allowHttp: false, defaultTimeoutMs: 5_000 });
   const settings = new AiSettingsService({
     repo: settingsRepo,
     calls: repo,

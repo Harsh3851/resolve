@@ -83,6 +83,10 @@ export interface AiDraftDoc {
   body: string;
   noConfidentAnswer: boolean;
   flags: AiDraftFlag[];
+  /** Sentences held back by the ground check / output policy (older drafts: absent). */
+  issues?: { index: number; text: string; reasons: string[] }[];
+  needsReview?: boolean;
+  acknowledgedIssues?: number[] | null;
   citations: DraftCitationDoc[];
   confidence: number | null;
   grounding: {
@@ -240,6 +244,21 @@ const draftSchema = new Schema<AiDraftDoc>(
     body: { type: String, default: '' },
     noConfidentAnswer: { type: Boolean, default: false },
     flags: { type: [String], default: [] },
+    issues: {
+      type: [
+        new Schema(
+          {
+            index: { type: Number, required: true },
+            text: { type: String, default: '' },
+            reasons: { type: [String], default: [] },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
+    needsReview: { type: Boolean, default: false },
+    acknowledgedIssues: { type: [Number], default: null },
     citations: { type: [citationSchema], default: [] },
     confidence: { type: Number, default: null },
     grounding: {
@@ -637,6 +656,15 @@ export class AiRepository {
       }
     }
     return created;
+  }
+
+  /** Rejects every proposed or approved (not yet running) action: AI or tools were turned off. */
+  async cancelPendingActions(ws: WorkspaceId, now: Date): Promise<number> {
+    const r = await this.m.actions.updateMany(
+      { workspaceId: ws, status: op({ $in: ['proposed', 'approved'] }) },
+      { $set: { status: 'rejected', rejectReason: 'ai_or_tools_disabled', updatedAt: now } },
+    );
+    return r.modifiedCount;
   }
 
   transitionAction(

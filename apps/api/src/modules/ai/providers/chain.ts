@@ -56,7 +56,8 @@ export type ChainResult<T> =
 
 /** Platform-wide daily request budget per provider (kept below the free tiers). */
 export interface ProviderBudget {
-  reserve(provider: AiProvider): Promise<boolean>;
+  /** One request of `provider` today, platform-wide AND within the workspace's fair share. */
+  reserve(provider: AiProvider, workspaceId?: string): Promise<boolean>;
 }
 
 export interface ChainOptions {
@@ -83,6 +84,13 @@ export interface RunOptions {
    * rate limits are per model.
    */
   models?: Partial<Record<AiProvider, readonly string[]>>;
+  /** Workspace whose fair share of the provider budget the attempts use. */
+  workspaceId?: string;
+}
+
+/** A client-side refusal (400/422, content block): not a dependency failure for the breaker. */
+class ClientRefusal {
+  constructor(readonly error: ProviderError) {}
 }
 
 /** Wraps a short Retry-After so the breaker counts the failure without opening for it. */
@@ -230,7 +238,7 @@ export class ProviderChain {
           record('circuit_open', started);
           break;
         }
-        if (!(await this.opts.budget.reserve(provider.id))) {
+        if (!(await this.opts.budget.reserve(provider.id, opts.workspaceId))) {
           record('budget_exhausted', started);
           break;
         }
@@ -251,6 +259,10 @@ export class ProviderChain {
             try {
               return await provider.complete({ ...req, messages, model }, controller.signal);
             } catch (err) {
+              // One tenant's refused content must not open the breaker for everyone (L2).
+              if (err instanceof ProviderError && err.kind === 'bad_request') {
+                return new ClientRefusal(err);
+              }
               if (
                 err instanceof ProviderError &&
                 err.retryAfterMs !== undefined &&
@@ -263,6 +275,7 @@ export class ProviderChain {
               clearTimeout(timer);
             }
           });
+          if (result instanceof ClientRefusal) throw result.error;
           tokensIn += result.tokensIn;
           tokensOut += result.tokensOut;
           text = result.text;

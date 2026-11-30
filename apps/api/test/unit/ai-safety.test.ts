@@ -127,70 +127,93 @@ describe('untrusted framing and injection heuristics', () => {
   });
 });
 
-describe('ground check', () => {
-  it('keeps valid citations, removes invalid ones and counts uncited factual sentences', () => {
+describe('ground check and output policy', () => {
+  const SOURCES = [
+    { n: 1, text: 'Annual plans can be refunded within 14 days of the first payment.' },
+    { n: 2, text: 'Card refunds take 5 to 10 business days to appear on your statement.' },
+    { n: 3, text: 'Invoices are emailed to the billing contact on the first day of each month.' },
+  ];
+
+  it('holds back uncited and invalidly cited factual sentences as issues', () => {
     const g = checkGrounding(
       'Hi Sam, thanks for reaching out. Refunds take 5 to 10 business days [2]. Premium plans include phone support for all users [9]. Exports are limited to ten thousand rows per file. Let us know if you need anything else.',
-      3,
+      SOURCES,
       '',
     );
-    expect(g.body).not.toContain('[9]');
-    expect(g.body).toContain('[2]');
+    expect(g.body).toBe(
+      'Hi Sam, thanks for reaching out. Refunds take 5 to 10 business days [2]. Let us know if you need anything else.',
+    );
+    expect(g.issues.map((i) => [i.index, i.reasons])).toEqual([
+      [2, ['uncited']],
+      [3, ['uncited']],
+    ]);
     expect(g).toMatchObject({
       citationMarkers: 2,
       validMarkers: 1,
-      factualSentences: 3,
-      citedSentences: 1,
-      cited: [2],
-    });
-    expect(g.flags).toEqual(['invalid_citations', 'uncited_claims']);
-  });
-
-  it('checks sentence-level attributions and removes unsupported factual sentences', () => {
-    const g = checkGrounding(
-      [
-        { text: 'Hi Sam,', sources: [] },
-        { text: 'Annual plans can be refunded within 14 days of payment.', sources: [1] },
-        { text: 'Monthly plans are refunded at any time without questions.', sources: [] },
-        { text: 'Exports are limited to ten thousand rows per file.', sources: [9] },
-        { text: 'Let us know if you need anything else.', sources: [] },
-      ],
-      2,
-      '',
-    );
-    expect(g).toMatchObject({
       factualSentences: 3,
       citedSentences: 1,
       removedSentences: 2,
-      citationMarkers: 2,
-      validMarkers: 1,
-      cited: [1],
     });
-    expect(g.body).toBe(
-      'Hi Sam,\n\nAnnual plans can be refunded within 14 days of payment [1]. Let us know if you need anything else.',
+    expect(g.flags).toEqual(expect.arrayContaining(['invalid_citations', 'uncited_claims']));
+  });
+
+  it('checks that a cited passage supports the sentence (entailment proxy)', () => {
+    const g = checkGrounding(
+      [
+        { text: 'Annual plans can be refunded within 14 days of the first payment.', sources: [1] },
+        { text: 'Premium customers get a lifetime warranty on every device.', sources: [1] },
+        { text: 'Card refunds take 2 business days.', sources: [2] },
+      ],
+      SOURCES,
+      '',
     );
-    expect(g.flags).toEqual(['invalid_citations', 'uncited_claims']);
+    expect(g.issues.map((i) => i.reasons)).toEqual([
+      ['unsupported_citation'],
+      ['unsupported_citation'],
+    ]);
+    expect(g.flags).toContain('unsupported_citation');
+  });
+
+  it('holds back commitments no source makes, credential requests and foreign links', () => {
+    const g = checkGrounding(
+      [
+        {
+          text: 'Your refund has been pre-approved by finance and arrives tomorrow.',
+          sources: [3],
+        },
+        {
+          text: 'Please confirm your card details at https://pay-verify.example/confirm.',
+          sources: [],
+        },
+        { text: 'Invoices are emailed to the billing contact each month.', sources: [3] },
+      ],
+      SOURCES,
+      'my invoice is wrong',
+    );
+    expect(g.issues.map((i) => i.reasons)).toEqual([
+      ['unsupported_citation', 'unsupported_commitment'],
+      ['uncited', 'credential_request', 'unexpected_link'],
+    ]);
+    expect(g.body).toBe('Invoices are emailed to the billing contact each month [3].');
+  });
+
+  it('keeps links found in a passage or in the customer text', () => {
+    const g = checkGrounding(
+      'Reset it at https://help.acme.test/reset [1].',
+      [{ n: 1, text: 'Reset your password at https://help.acme.test/reset within 30 minutes.' }],
+      '',
+    );
+    expect(g.flags).toEqual([]);
   });
 
   it('attaches a marker written after the full stop to its sentence', () => {
     const g = checkGrounding(
-      'Prices do not include VAT and it is added at checkout. [1]\n\nYou can add a VAT number in the billing details page. [2]',
-      2,
+      'Card refunds take 5 to 10 business days to appear. [2]\n\nInvoices are emailed to the billing contact. [3]',
+      SOURCES,
       '',
     );
     expect(g).toMatchObject({ factualSentences: 2, citedSentences: 2 });
-    expect(g.flags).toEqual([]);
-  });
-
-  it('accepts a fully cited reply and flags links not found in sources or ticket', () => {
-    const ok = checkGrounding('Annual plans can be refunded within 14 days [1][2].', 2, '');
-    expect(ok.flags).toEqual([]);
-    const link = checkGrounding(
-      'Reset it at https://evil.example/reset [1]. Docs are at https://help.acme.test/reset [1].',
-      1,
-      'see https://help.acme.test/reset for details',
-    );
-    expect(link.flags).toEqual(['unexpected_link']);
+    expect(g.issues).toEqual([]);
   });
 
   it('treats greetings, questions, hand-offs and short lines as non-factual', () => {
@@ -274,12 +297,20 @@ describe('ground check hardening', () => {
   });
 
   it('flags e-mail addresses, phone numbers and bare domains not found in the sources', () => {
-    const g = checkGrounding('Contact billing@evil.example or +1 555 0100 222 [1].', 1, '');
-    expect(g.flags).toContain('unexpected_link');
-    const d = checkGrounding('Reset it at evil.example.net/reset [1].', 1, '');
-    expect(d.flags).toContain('unexpected_link');
-    const ok = checkGrounding('Write to help@acme.test [1].', 1, 'help@acme.test');
-    expect(ok.flags).not.toContain('unexpected_link');
+    const src = [{ n: 1, text: 'Contact the billing team.' }];
+    expect(
+      checkGrounding('Contact billing@evil.example or +1 555 0100 222 [1].', src, '').flags,
+    ).toContain('unexpected_link');
+    expect(checkGrounding('Reset it at evil.example.net/reset [1].', src, '').flags).toContain(
+      'unexpected_link',
+    );
+    expect(
+      checkGrounding(
+        'Write to help@acme.test [1].',
+        [{ n: 1, text: 'Write to help@acme.test.' }],
+        '',
+      ).flags,
+    ).not.toContain('unexpected_link');
   });
 });
 

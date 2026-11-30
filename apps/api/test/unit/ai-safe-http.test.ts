@@ -147,6 +147,9 @@ describe('SafeHttpClient requests', () => {
 
   it('refuses http in production mode, credentials in URLs and hosts outside the allowlist', async () => {
     const prod = new SafeHttpClient({ allowHttp: false });
+    expect(await code(prod.request({ method: 'GET', url: 'https://example.com:8080/' }))).toBe(
+      'port_not_allowed',
+    );
     expect(await code(prod.request({ method: 'GET', url: 'http://example.com/' }))).toBe(
       'scheme_not_allowed',
     );

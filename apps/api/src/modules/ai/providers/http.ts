@@ -6,6 +6,25 @@ const MAX_RESPONSE_CHARS = 1_000_000;
 /** Longest Retry-After honoured; beyond it the provider is treated as down for this call. */
 const MAX_RETRY_AFTER_MS = 10 * 60_000;
 
+/** Reads a body with a byte cap, stopping (and cancelling the stream) past it (review L1). */
+async function readCapped(res: Response, maxBytes: number): Promise<string | null> {
+  if (!res.body) return '';
+  const reader = (res.body as ReadableStream<Uint8Array>).getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 /** Parses Retry-After (delta seconds or HTTP date) into milliseconds. */
 export function parseRetryAfter(value: string | null, now = Date.now()): number | undefined {
   if (!value) return undefined;
@@ -52,14 +71,15 @@ export async function postJson(
       cause: err,
     });
   }
-  let text: string;
+  let text: string | null;
   try {
-    text = await res.text();
-  } catch {
+    text = await readCapped(res, MAX_RESPONSE_CHARS);
+  } catch (err) {
+    if (err instanceof ProviderError) throw err;
     if (signal.aborted) throw new ProviderError('timeout', provider, 'provider call timed out');
     throw new ProviderError('network_error', provider, 'provider response interrupted', null);
   }
-  if (text.length > MAX_RESPONSE_CHARS) {
+  if (text === null) {
     throw new ProviderError('bad_response', provider, 'provider response too large', res.status);
   }
   if (!res.ok) {

@@ -99,7 +99,8 @@ function fromRow(row: AiSettingsRow | undefined): EffectiveAiSettings {
   const workers = row.workers_ai_opt_in === 1;
   const categories = asList(row.categories);
   return {
-    enabled: row.ai_enabled === 1,
+    // A consent text change (new AI_CONSENT_VERSION) switches AI off until it is accepted (L4).
+    enabled: row.ai_enabled === 1 && row.consent_version === AI_CONSENT_VERSION,
     consent:
       row.consent_at && row.consent_version
         ? { by: row.consent_by, at: row.consent_at, version: row.consent_version }
@@ -218,6 +219,9 @@ export class AiSettingsService {
     }
 
     const enabling = input.enabled === true && !current.enabled;
+    const disablingTools =
+      (current.enabled && input.enabled === false) ||
+      (current.toolsEnabled && input.toolsEnabled === false);
     if (enabling && input.consentVersion !== AI_CONSENT_VERSION) {
       throw AppError.withReason(
         409,
@@ -262,6 +266,8 @@ export class AiSettingsService {
         ...next,
       });
     }
+    // Turning AI or tools off cancels every pending proposal at once (review M3).
+    if (disablingTools) await this.deps.calls.cancelPendingActions(ws, now);
     if (input.logRetentionDays !== undefined && input.logRetentionDays < current.logRetentionDays) {
       await this.deps.calls.pruneCalls(
         ws,
@@ -280,6 +286,22 @@ export class AiSettingsService {
         meta: { consentVersion: AI_CONSENT_VERSION, providers: allowed },
         request,
       });
+    }
+    // Opting into a provider with weaker data terms is a consent event of its own (L4).
+    for (const [provider, before, after] of [
+      ['gemini', current.geminiOptIn, geminiOptIn],
+      ['workers-ai', current.workersAiOptIn, workersAiOptIn],
+    ] as const) {
+      if (!before && after) {
+        await this.deps.audit.record({
+          action: 'ai.consent_recorded',
+          workspaceId: ws,
+          actor: actorOf(ctx.principal),
+          target: { type: 'workspace', id: ws },
+          meta: { consentVersion: AI_CONSENT_VERSION, providerOptIn: provider },
+          request,
+        });
+      }
     }
     await this.deps.audit.record({
       action: 'ai.settings_updated',

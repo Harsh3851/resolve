@@ -112,6 +112,15 @@ export class ActionService {
     const userId = ctx.principal.kind === 'user' ? ctx.principal.userId : null;
     if (!userId) throw AppError.forbidden('Actions are approved by a signed-in member');
     const { detail, action } = await this.pending(ctx, ticketId, actionId);
+    const settings = await this.deps.settings.effective(ws);
+    if (!settings.enabled || !settings.toolsEnabled) {
+      throw AppError.withReason(
+        409,
+        'CONFLICT',
+        'AI_DISABLED',
+        'AI or agent tools are turned off for this workspace',
+      );
+    }
     if (
       (detail.ticket.unverifiedSender || action.requiresConfirmation) &&
       !input.confirmUnverifiedSender
@@ -231,6 +240,11 @@ export class ActionService {
       updatedAt: now,
     });
     if (!claimed) return; // not approved (or already running/done): nothing to execute
+    const settings = await this.deps.settings.effective(ws);
+    if (!settings.enabled || !settings.toolsEnabled) {
+      await this.finish(ws, claimed, { ok: false, message: 'AI or agent tools were turned off' });
+      return;
+    }
     const approver = claimed.decidedBy;
     const role = approver ? await this.deps.workspaces.membershipRole(ws, approver) : undefined;
     if (!approver || !role || !hasPermission(role, 'agentActions.approve')) {
@@ -324,6 +338,9 @@ export class ActionService {
           maxResponseBytes: ORDER_RESPONSE_MAX_BYTES,
           allowedHosts: [cfg.allowedHost],
         });
+        if (!/\bjson\b/i.test(res.headers['content-type'] ?? '')) {
+          throw new AppError(502, 'SERVICE_UNAVAILABLE', 'The order endpoint did not return JSON');
+        }
         if (res.status < 200 || res.status >= 300) {
           throw new AppError(
             502,

@@ -121,7 +121,9 @@ export class AiGateway {
     const ladder = this.deps.chain.ladder(req.settings.providers, models);
     const hash = promptHash(req.purpose, req.promptVersion, req.system, req.user);
 
-    if (!req.bypassCache && ladder.length > 0) {
+    // Without redaction prompts and outputs carry raw personal data: never cached (review M8).
+    const cacheable = req.redaction.applied;
+    if (!req.bypassCache && cacheable && ladder.length > 0) {
       const keys = ladder.map((l) => cacheKey(hash, l.provider.id, l.model));
       const hits = await this.deps.repo.cacheLookup(ws, keys);
       // Prefer the earliest provider in chain order that has a cached answer.
@@ -182,6 +184,7 @@ export class AiGateway {
         budgetMs: budget.budgetMs,
         ...(budget.firstMs ? { firstProviderMaxMs: budget.firstMs } : {}),
         ...(models ? { models } : {}),
+        workspaceId: ws,
       },
     );
     await this.account(ws, day, result.tokensIn, result.tokensOut);
@@ -201,18 +204,19 @@ export class AiGateway {
       return { ok: false, reason: result.reason, callId };
     }
 
-    await this.deps.repo
-      .cacheStore(ws, {
-        key: cacheKey(hash, result.provider, result.model),
-        purpose: req.purpose,
-        provider: result.provider,
-        model: result.model,
-        response: result.data,
-        createdAt: this.deps.clock.now(),
-      })
-      .catch((err: unknown) => {
-        this.deps.logger.warn({ err, workspaceId: ws }, 'ai cache write failed');
-      });
+    if (cacheable)
+      await this.deps.repo
+        .cacheStore(ws, {
+          key: cacheKey(hash, result.provider, result.model),
+          purpose: req.purpose,
+          provider: result.provider,
+          model: result.model,
+          response: result.data,
+          createdAt: this.deps.clock.now(),
+        })
+        .catch((err: unknown) => {
+          this.deps.logger.warn({ err, workspaceId: ws }, 'ai cache write failed');
+        });
     const callId = await this.log(req, {
       outcome: 'ok',
       provider: result.provider,

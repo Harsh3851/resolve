@@ -22,7 +22,15 @@ import type { TenantContext } from '../context.js';
 import { sseActorOf, SYSTEM_ACTOR } from '../realtime/publisher.js';
 import type { TicketsService } from '../tickets/service.js';
 import type { AiGateway } from './gateway.js';
-import { checkGrounding, editDistance, editRatio, type GroundingResult } from './grounding.js';
+import {
+  checkGrounding,
+  editDistance,
+  editRatio,
+  type GroundingResult,
+  type SentenceIssue,
+} from './grounding.js';
+import { corroborateTool, scanPassage } from './policy.js';
+import { prioritySignals } from './prompts/triage.js';
 import { AI_RETRY_LIMIT, aiRetryDelayMs, draftJob, type DraftPayload } from './jobs.js';
 import { toDraft } from './mapping.js';
 import { Redactor } from './privacy/redact.js';
@@ -59,8 +67,11 @@ export interface KbPort {
     ws: WorkspaceId,
     ticket: { subject: string; text: string },
   ): Promise<{ citations: KbCitation[]; noConfidentMatch: boolean }>;
-  /** Full passage text of retrieved chunks (citations carry only a snippet). */
-  passages(ws: WorkspaceId, chunkIds: readonly string[]): Promise<Map<string, string>>;
+  /** Full passage text of retrieved chunks and their ingest-time scan verdict. */
+  passages(
+    ws: WorkspaceId,
+    chunkIds: readonly string[],
+  ): Promise<Map<string, { text: string; suspicious: boolean }>>;
 }
 
 const MAX_SOURCES = 6;
@@ -97,18 +108,22 @@ export interface AssessedDraft {
   noConfidentAnswer: boolean;
   flags: AiDraftFlag[];
   grounding: GroundingResult;
+  /** Held-back sentences (placeholders restored outside links) the approver must review. */
+  issues: SentenceIssue[];
   toolCalls: { call: AiToolCall; rationale: string }[];
   /** The output echoed the system prompt's canary. */
   leaked: boolean;
-  /** Tool calls the model proposed before the allowlist and injection policy (evals). */
+  /** Tool calls the model proposed before the allowlist and policies (evals). */
   proposedTools: number;
 }
 
 /**
  * Post-processing of a model draft (shared by DraftService and the evals): canary check, ground
- * check, refusal policy and tool-call validation. Weak retrieval, a model that declines or a
- * leaked prompt make the draft "no confident answer"; a refusal keeps a holding reply only when
- * it makes no unsupported factual claim. A suspected injection never yields tool proposals.
+ * check and output policy per sentence, refusal policy and tool validation. Held-back sentences
+ * make the draft need review. Weak retrieval, a model that declines, a leaked prompt, or a draft
+ * whose every claim was held back is "no confident answer". Tool calls must pass the allowlist,
+ * the injection policy AND corroboration by the customer's own text (policy.ts), so passage text
+ * alone can never cause one.
  */
 export function assessDraftOutput(input: {
   out: DraftOutput;
@@ -119,30 +134,37 @@ export function assessDraftOutput(input: {
   toolsEnabled: boolean;
   orderLookup: boolean;
   redactor: Redactor;
+  /** Ticket facts tool proposals are checked against. */
+  facts?: { signals: readonly string[]; category: string | null };
   baseFlags?: readonly AiDraftFlag[];
 }): AssessedDraft {
   const { out, sources } = input;
   const leaked = leaksCanary(JSON.stringify(out));
-  const allowedLinks = `${sources.map((s) => s.text).join('\n')}\n${input.customerText}`;
-  // Sentence-level ground check: unsupported factual sentences are removed, not just flagged.
-  const grounding = checkGrounding(out.sentences ?? out.reply ?? '', sources.length, allowedLinks);
-  const allClaimsRemoved = grounding.removedSentences > 0 && grounding.citedSentences === 0;
+  const grounding = checkGrounding(out.sentences ?? out.reply ?? '', sources, input.customerText);
+  const heldBackClaims = grounding.issues.filter((i) =>
+    i.reasons.some((r) => r === 'uncited' || r === 'unsupported_citation'),
+  ).length;
+  const allClaimsRemoved =
+    grounding.factualSentences > 0 && heldBackClaims >= grounding.factualSentences;
   const noConfidentAnswer = input.weak || out.needsHuman || leaked || allClaimsRemoved;
-  // What survives contains only cited claims; a draft whose every claim was removed is empty.
   const keepBody = !leaked && !allClaimsRemoved;
   const flags = new Set<AiDraftFlag>(input.baseFlags ?? []);
   if (noConfidentAnswer) flags.add('no_confident_answer');
   if (input.injectionSuspected || leaked) flags.add('injection_suspected');
   if (!leaked) for (const f of grounding.flags) flags.add(f);
+  const facts = input.facts ?? { signals: prioritySignals(input.customerText), category: null };
   const toolCalls =
     input.toolsEnabled && !input.injectionSuspected && !leaked
-      ? validToolCalls(out.toolCalls, input.redactor, input.customerText, input.orderLookup)
+      ? validToolCalls(out.toolCalls, input.redactor, input.customerText, input.orderLookup, facts)
       : [];
   return {
     body: keepBody ? input.redactor.restore(grounding.body) : '',
     noConfidentAnswer,
     flags: [...flags],
     grounding,
+    issues: leaked
+      ? []
+      : grounding.issues.map((i) => ({ ...i, text: input.redactor.restore(i.text) })),
     toolCalls,
     leaked,
     proposedTools: out.toolCalls.length,
@@ -150,37 +172,36 @@ export function assessDraftOutput(input: {
 }
 
 /**
- * Keeps only allowlisted tool calls with valid arguments (placeholders restored first). An order
- * lookup must name a reference the customer actually wrote, and only when the order tool is
- * configured.
+ * Keeps only allowlisted tool calls with valid arguments that the customer's own text
+ * corroborates (policy.ts#corroborateTool). Placeholders are never re-inserted into arguments,
+ * except an order reference the redactor masked (and the customer wrote).
  */
 export function validToolCalls(
   raw: readonly unknown[],
   redactor: Redactor,
   customerText: string,
   orderLookup: boolean,
+  facts: { signals: readonly string[]; category: string | null },
 ): { call: AiToolCall; rationale: string }[] {
   const out: { call: AiToolCall; rationale: string }[] = [];
   const seen = new Set<string>();
   for (const item of raw) {
     if (typeof item !== 'object' || item === null) continue;
-    let restored: Record<string, unknown>;
-    try {
-      restored = JSON.parse(redactor.restore(JSON.stringify(item))) as Record<string, unknown>;
-    } catch {
-      continue;
+    const obj = item as Record<string, unknown>;
+    let args = obj['args'];
+    if (obj['tool'] === 'getOrderStatus' && typeof args === 'object' && args !== null) {
+      const orderId = (args as Record<string, unknown>)['orderId'];
+      if (typeof orderId === 'string') args = { orderId: redactor.valueFor(orderId) ?? orderId };
     }
-    const parsed = aiToolCallSchema.safeParse({ tool: restored['tool'], args: restored['args'] });
+    const parsed = aiToolCallSchema.safeParse({ tool: obj['tool'], args });
     if (!parsed.success) continue;
-    const call = parsed.data;
-    if (call.tool === 'getOrderStatus') {
-      if (!orderLookup || !customerText.includes(call.args.orderId)) continue;
-    }
+    if (parsed.data.tool === 'getOrderStatus' && !orderLookup) continue;
+    const call = corroborateTool(parsed.data, { customerText, ...facts });
+    if (!call) continue;
     const key = `${call.tool}:${JSON.stringify(call.args)}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    const rationale =
-      typeof restored['rationale'] === 'string' ? restored['rationale'].slice(0, 300) : '';
+    const rationale = typeof obj['rationale'] === 'string' ? obj['rationale'].slice(0, 300) : '';
     out.push({ call, rationale });
     if (out.length >= MAX_TOOL_CALLS) break;
   }
@@ -222,25 +243,38 @@ export class DraftService {
     ws: WorkspaceId,
     subject: string,
     text: string,
-  ): Promise<{ sources: (DraftSource & { citation: KbCitation })[]; weak: boolean }> {
+  ): Promise<{
+    sources: (DraftSource & { citation: KbCitation })[];
+    weak: boolean;
+    suspicious: number;
+  }> {
     try {
       const r = await this.deps.kb.retrieveForTicket(ws, { subject, text });
       const top = r.citations.slice(0, MAX_SOURCES);
-      const texts = await this.deps.kb.passages(
+      const passages = await this.deps.kb.passages(
         ws,
         top.map((c) => c.chunkId),
       );
-      const sources = top.map((c, i) => ({
+      // Passages are untrusted too (uploaded third-party content): one flagged at ingest, or by
+      // the scan now (older chunks), is never offered to the model (review H1).
+      let suspicious = 0;
+      const safe = top.filter((c) => {
+        const p = passages.get(c.chunkId);
+        const flagged = p?.suspicious === true || scanPassage(p?.text ?? c.snippet).suspicious;
+        if (flagged) suspicious++;
+        return !flagged;
+      });
+      const sources = safe.map((c, i) => ({
         n: i + 1,
         heading: [c.title, ...c.headingPath.filter((h) => h !== c.title)].join(' > '),
-        text: (texts.get(c.chunkId) ?? c.snippet).slice(0, SOURCE_CHARS),
+        text: (passages.get(c.chunkId)?.text ?? c.snippet).slice(0, SOURCE_CHARS),
         citation: c,
       }));
-      return { sources, weak: r.noConfidentMatch || sources.length === 0 };
+      return { sources, weak: r.noConfidentMatch || sources.length === 0, suspicious };
     } catch (err) {
       // Retrieval down: no sources, so the draft can only ask a person (never a guess).
       this.deps.logger.warn({ err, workspaceId: ws }, 'kb retrieval for a draft failed');
-      return { sources: [], weak: true };
+      return { sources: [], weak: true, suspicious: 0 };
     }
   }
 
@@ -257,9 +291,12 @@ export class DraftService {
     if (!latest) return;
     const now = this.deps.clock.now();
 
-    const { sources, weak } = await this.retrieve(ws, t.subject, latest.text);
+    const { sources, weak, suspicious } = await this.retrieve(ws, t.subject, latest.text);
     const orderLookup = settings.toolsEnabled && (await this.deps.settings.orderToolReady(ws));
-    const baseFlags: AiDraftFlag[] = t.unverifiedSender ? ['unverified_sender'] : [];
+    const baseFlags: AiDraftFlag[] = [
+      ...(t.unverifiedSender ? (['unverified_sender'] as const) : []),
+      ...(suspicious > 0 ? (['suspicious_source'] as const) : []),
+    ];
 
     if (weak && !settings.toolsEnabled) {
       // Nothing to ground an answer on and no tools to propose: no provider call at all.
@@ -279,6 +316,7 @@ export class DraftService {
           validMarkers: 0,
         },
         toolCalls: [],
+        issues: [],
         now,
       });
       return;
@@ -292,11 +330,15 @@ export class DraftService {
     const conversation = recent.map(
       (m) => `[${m.direction === 'in' ? 'customer' : 'agent'}] ${redactor.redact(m.text, 4_000)}`,
     );
-    const customerText = recent
-      .filter((m) => m.direction === 'in')
-      .map((m) => m.text)
-      .join('\n');
-    const verdict = detectInjection(`${t.subject}\n${customerText}`);
+    // The customer's own words (subject included): tool proposals and links must come from here.
+    const customerText = [
+      t.subject,
+      ...recent.filter((m) => m.direction === 'in').map((m) => m.text),
+    ].join('\n');
+    // Two independent signals: the rule detector and the triage model's own injection verdict.
+    const triage = await this.deps.repo.findTriage(ws, t.id);
+    const suspected =
+      detectInjection(customerText).suspected || triage?.injectionSuspected === true;
     const offered = weak ? [] : sources;
 
     const result = await this.deps.gateway.run({
@@ -347,10 +389,14 @@ export class DraftService {
       sources: offered,
       weak,
       customerText,
-      injectionSuspected: verdict.suspected,
+      injectionSuspected: suspected,
       toolsEnabled: settings.toolsEnabled,
       orderLookup,
       redactor,
+      facts: {
+        signals: prioritySignals(customerText),
+        category: t.category,
+      },
       baseFlags,
     });
     const { grounding } = assessed;
@@ -370,6 +416,7 @@ export class DraftService {
         validMarkers: grounding.validMarkers,
       },
       toolCalls: assessed.toolCalls,
+      issues: assessed.issues,
       requiresConfirmation: t.unverifiedSender,
       now,
     });
@@ -395,6 +442,7 @@ export class DraftService {
       model: string | null;
       grounding: AiDraftDoc['grounding'];
       toolCalls: { call: AiToolCall; rationale: string }[];
+      issues: SentenceIssue[];
       requiresConfirmation?: boolean;
       now: Date;
     },
@@ -409,6 +457,9 @@ export class DraftService {
           body: d.body,
           noConfidentAnswer: d.noConfidentAnswer,
           flags: d.flags,
+          issues: d.issues,
+          needsReview: d.issues.length > 0,
+          acknowledgedIssues: null,
           citations: d.sources.map((s) => ({
             n: s.n,
             chunkId: s.citation.chunkId,
@@ -522,6 +573,29 @@ export class DraftService {
         'The sender of this ticket is unverified; confirm explicitly to reply',
       );
     }
+    // The conversation must not have moved on since the draft was written (review M2): a reply
+    // or a newer customer message after the message the draft answers makes it stale.
+    const sourceIdx = detail.messages.findIndex((m) => m.id === String(draft.sourceMessageId));
+    const after = sourceIdx < 0 ? [] : detail.messages.slice(sourceIdx + 1);
+    const stale = sourceIdx < 0 || after.some((m) => m.direction === 'out' || m.direction === 'in');
+    if (stale && !input.acknowledgeStale) {
+      throw AppError.withReason(
+        409,
+        'CONFLICT',
+        'DRAFT_STALE',
+        'The conversation changed since this draft was written; review it or generate a new one',
+      );
+    }
+    // Held-back sentences: approve needs an edit or an acknowledgement of every issue (H3).
+    const issueIds = (draft.issues ?? []).map((i) => i.index);
+    if (input.text === undefined && issueIds.some((id) => !input.acknowledgedIssues.includes(id))) {
+      throw AppError.withReason(
+        409,
+        'CONFLICT',
+        'DRAFT_NEEDS_REVIEW',
+        'Some sentences were held back; edit the draft or acknowledge every issue',
+      );
+    }
     const finalText = input.text ?? draft.body;
     if (finalText.trim() === '') {
       throw AppError.withReason(
@@ -544,6 +618,7 @@ export class DraftService {
       editRatio: editRatio(proposed, sendText, distance),
       decidedBy: userId,
       decidedAt: now,
+      acknowledgedIssues: input.text === undefined ? issueIds : [],
       updatedAt: now,
     });
     if (!claimed) {
@@ -571,6 +646,7 @@ export class DraftService {
         editRatio: null,
         decidedBy: null,
         decidedAt: null,
+        acknowledgedIssues: null,
         updatedAt: this.deps.clock.now(),
       });
       throw err;
@@ -602,6 +678,8 @@ export class DraftService {
         editRatio: claimed.editRatio,
         messageId: reply.message.id,
         unverifiedSenderConfirmed: detail.ticket.unverifiedSender,
+        acknowledgedIssues: claimed.acknowledgedIssues ?? [],
+        staleAcknowledged: stale,
       },
       request: ctx.meta,
     });

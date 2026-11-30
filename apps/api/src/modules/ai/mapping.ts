@@ -42,6 +42,13 @@ export function toDraft(d: AiDraftDoc): AiDraft {
     body: d.body,
     noConfidentAnswer: d.noConfidentAnswer,
     flags: d.flags,
+    issues: (d.issues ?? []).map((i) => ({
+      index: i.index,
+      text: i.text,
+      reasons: i.reasons as AiDraft['issues'][number]['reasons'],
+    })),
+    needsReview: d.needsReview ?? false,
+    acknowledgedIssues: d.acknowledgedIssues ?? null,
     citations: d.citations.map((c) => ({
       n: c.n,
       chunkId: c.chunkId,

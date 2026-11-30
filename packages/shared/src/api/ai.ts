@@ -200,8 +200,16 @@ export const AI_DRAFT_FLAGS = [
   'unverified_sender',
   /** The customer text looks like a prompt-injection attempt; tool proposals were dropped. */
   'injection_suspected',
-  /** The reply contains a link that is neither in the sources nor in the ticket. */
+  /** A sentence contained a link, address, phone or domain found in neither the sources nor the ticket. */
   'unexpected_link',
+  /** A cited sentence is not supported by the passage it cites (held back for review). */
+  'unsupported_citation',
+  /** A refund, credit, discount or approval promise that no cited source makes (held back). */
+  'unsupported_commitment',
+  /** A sentence asked for card data, a password or a one-time code (held back). */
+  'credential_request',
+  /** A retrieved passage looked like an injection attempt and was not offered to the model. */
+  'suspicious_source',
 ] as const;
 export const aiDraftFlagSchema = z.enum(AI_DRAFT_FLAGS);
 export type AiDraftFlag = z.infer<typeof aiDraftFlagSchema>;
@@ -225,6 +233,28 @@ export const aiDraftSchema = z.object({
   body: z.string(),
   noConfidentAnswer: z.boolean(),
   flags: z.array(aiDraftFlagSchema),
+  /**
+   * Sentences held back from `body` by the ground check and output policy. While any exist the
+   * draft needs review: approval requires an edited text or acknowledging every issue index.
+   */
+  issues: z.array(
+    z.object({
+      index: z.number().int().nonnegative(),
+      text: z.string(),
+      reasons: z.array(
+        z.enum([
+          'uncited',
+          'unsupported_citation',
+          'unsupported_commitment',
+          'credential_request',
+          'unexpected_link',
+        ]),
+      ),
+    }),
+  ),
+  needsReview: z.boolean(),
+  /** Issue indexes the approver acknowledged (null until approved). */
+  acknowledgedIssues: z.array(z.number().int()).nullable(),
   /** Sources offered to the model (all retrieved passages, numbered as in the prompt). */
   citations: z.array(aiDraftCitationSchema),
   confidence: z.number().min(0).max(1).nullable(),
@@ -260,6 +290,10 @@ export const approveDraftRequestSchema = z.object({
   status: z.enum(['open', 'pending', 'resolved']).default('pending'),
   /** Required (true) when the ticket's sender is unverified. */
   confirmUnverifiedSender: z.boolean().default(false),
+  /** Every issue index of a draft that needs review, unless `text` (an edit) is given. */
+  acknowledgedIssues: z.array(z.number().int().nonnegative()).max(50).default([]),
+  /** Send although the conversation moved on since the draft was written (newer messages). */
+  acknowledgeStale: z.boolean().default(false),
 });
 export type ApproveDraftRequest = z.infer<typeof approveDraftRequestSchema>;
 

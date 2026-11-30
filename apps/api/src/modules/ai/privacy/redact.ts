@@ -14,7 +14,7 @@ import { minimisePii, type PiiEntity } from '../../../infra/privacy/pii.js';
  * payment data back to a mailbox; they come back as their last four characters.
  */
 
-export type RedactionType = PiiEntity['type'] | 'ADDRESS' | 'NAME';
+export type RedactionType = PiiEntity['type'] | 'ADDRESS' | 'NAME' | 'ID' | 'UPI' | 'SECRET';
 
 export interface RedactionEntity {
   type: RedactionType;
@@ -29,7 +29,73 @@ const ADDRESS = new RegExp(
   'giu',
 );
 
-const PLACEHOLDER = /\[(EMAIL|CARD|IBAN|PHONE|POSTCODE|ADDRESS|NAME)_(\d{1,4})\]/g;
+const PLACEHOLDER = /\[(EMAIL|CARD|IBAN|PHONE|POSTCODE|ADDRESS|NAME|ID|UPI|SECRET)_(\d{1,4})\]/g;
+const URL_SPAN = /\b(?:https?:\/\/|www\.)[^\s<>()]+/gi;
+
+function luhn(digits: string): boolean {
+  let sum = 0;
+  let double = false;
+  for (let i = digits.length - 1; i >= 0; i--) {
+    let d = digits.charCodeAt(i) - 48;
+    if (double) {
+      d *= 2;
+      if (d > 9) d -= 9;
+    }
+    sum += d;
+    double = !double;
+  }
+  return sum % 10 === 0;
+}
+
+function ibanValid(raw: string): boolean {
+  const iban = raw.replace(/\s+/g, '').toUpperCase();
+  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(iban)) return false;
+  let rem = 0;
+  for (const ch of iban.slice(4) + iban.slice(0, 4)) {
+    const code = ch.charCodeAt(0);
+    for (const c of code >= 65 ? String(code - 55) : ch)
+      rem = (rem * 10 + (c.charCodeAt(0) - 48)) % 97;
+  }
+  return rem === 1;
+}
+
+/**
+ * Formats the shared minimiser does not cover (review M5), applied first: secrets, UPI ids,
+ * national ids (PAN, Aadhaar, SSN, passport), card numbers with dots, lower-case or unspaced
+ * IBANs, and Indian PIN codes after a place name. Patterns are bounded (linear).
+ */
+const EXTRA: readonly [RedactionType, RegExp, (m: string) => boolean][] = [
+  [
+    'SECRET',
+    /\b(?:password|passcode|pwd|otp|one[- ]time code|pin)\s*(?:is|:|=)\s*\S{3,64}/gi,
+    () => true,
+  ],
+  [
+    'SECRET',
+    /\b(?:sk|pk|rk)[-_](?:live|test)[-_][A-Za-z0-9]{8,64}\b|\bgh[pousr]_[A-Za-z0-9]{20,64}\b|\bAKIA[A-Z0-9]{16}\b/g,
+    () => true,
+  ],
+  [
+    'UPI',
+    /\b[\w.-]{2,64}@(?:ok[a-z]{2,10}|ybl|upi|paytm|ibl|axl|apl|icici|sbi|hdfcbank|axisbank|freecharge|kotak)\b(?!\.[a-z])/gi,
+    () => true,
+  ],
+  ['ID', /\b[A-PR-WYa-pr-wy][1-9]\d{6}\b/g, () => true],
+  [
+    'CARD',
+    /\b\d{4}(?:[ .-]\d{4}){3}\b|\b\d{4}[ .-]\d{6}[ .-]\d{5}\b/g,
+    (m) => luhn(m.replace(/\D/g, '')),
+  ],
+  [
+    'IBAN',
+    /\b[a-zA-Z]{2}\d{2}(?:[ ]?[a-zA-Z0-9]{4}){2,7}(?:[ ]?[a-zA-Z0-9]{1,4})?\b/g,
+    (m) => ibanValid(m),
+  ],
+  ['ID', /\b[A-Z]{5}\d{4}[A-Z]\b/g, () => true],
+  ['ID', /\b[2-9]\d{3}[ -]?\d{4}[ -]?\d{4}\b/g, (m) => m.replace(/\D/g, '').length === 12],
+  ['POSTCODE', /(?<=\b\p{Lu}\p{Ll}{2,30}[ ,]{1,2})[1-9]\d{5}\b/gu, () => true],
+  ['ID', /\b\d{3}-\d{2}-\d{4}\b/g, () => true],
+];
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -64,7 +130,12 @@ export class Redactor {
   redact(input: string, maxChars: number): string {
     if (!this.enabled) return minimiseQuotesOnly(input, maxChars);
     // Placeholders typed by the customer must not alias real ones on restore.
-    const cleaned = input.replace(PLACEHOLDER, (_m, t: string, n: string) => `(${t} ${n})`);
+    let cleaned = input
+      .slice(0, maxChars)
+      .replace(PLACEHOLDER, (_m, t: string, n: string) => `(${t} ${n})`);
+    for (const [type, re, accept] of EXTRA) {
+      cleaned = cleaned.replace(re, (m) => (accept(m) ? this.placeholder(type, m) : m));
+    }
     const minimised = minimisePii(cleaned, maxChars);
     // Re-key the minimiser's placeholders into this prompt-wide map in one pass.
     const local = new Map(minimised.entities.map((e) => [e.placeholder, e]));
@@ -103,20 +174,32 @@ export class Redactor {
     return out;
   }
 
-  /** Re-inserts real values for this prompt's placeholders (cards/IBANs only partially). */
+  /**
+   * Re-inserts real values for this prompt's placeholders. Never inside a URL (a link could carry
+   * customer data to a third party, review M4: placeholders there are dropped). Cards, IBANs and
+   * national ids come back only as their last four characters; secrets never come back.
+   */
   restore(output: string): string {
     const byPlaceholder = new Map(this.entities.map((e) => [e.placeholder, e]));
-    const restored = output.replace(PLACEHOLDER, (m, type: string) => {
+    const outsideUrls = output.replace(URL_SPAN, (url) => url.replace(PLACEHOLDER, ''));
+    const restored = outsideUrls.replace(PLACEHOLDER, (m, type: string) => {
       const e = byPlaceholder.get(m);
       // A name placeholder the prompt never issued (the model invented a greeting) is dropped.
       if (!e) return type === 'NAME' ? '\uE000' : m;
-      if (e.type === 'CARD' || e.type === 'IBAN') {
-        const tail = e.value.replace(/[\s-]/g, '').slice(-4);
-        return `[${e.type === 'CARD' ? 'card' : 'account'} ending ${tail}]`;
-      }
+      const tail = e.value.replace(/[\s.-]/g, '').slice(-4);
+      if (e.type === 'CARD') return `[card ending ${tail}]`;
+      if (e.type === 'IBAN') return `[account ending ${tail}]`;
+      if (e.type === 'ID') return `[id ending ${tail}]`;
+      if (e.type === 'SECRET') return '[removed]';
       return e.value;
     });
     return restored.replace(/ ?\uE000/g, '').replace(/ +([,.!?])/g, '$1');
+  }
+
+  /** The value behind one exact placeholder (typed tool arguments only), else undefined. */
+  valueFor(token: string): string | undefined {
+    const e = this.entities.find((x) => x.placeholder === token.trim());
+    return e && (e.type === 'PHONE' || e.type === 'POSTCODE') ? e.value : undefined;
   }
 
   /** Every masked value (tests assert none of them reaches a provider payload). */
