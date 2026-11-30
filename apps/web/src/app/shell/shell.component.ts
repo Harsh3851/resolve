@@ -7,6 +7,8 @@ import {
   DestroyRef,
   ElementRef,
   Injector,
+  type ComponentRef,
+  ViewContainerRef,
   afterNextRender,
   computed,
   effect,
@@ -40,6 +42,8 @@ import { AuthService } from '../core/identity/auth.service';
 import { ROLE_LABELS } from '../core/identity/roles';
 import { ConfirmService } from '../ui/dialog/confirm.service';
 import type { TicketCounts } from '../features/tickets/data/ticket-counts';
+import type { DemoOverlayComponent } from '../features/demo/demo-overlay.component';
+import { readDemoSession } from '../features/demo/demo-storage';
 import { ToastService } from '../ui/toast/toast.service';
 
 const SEQUENCE_TIMEOUT_MS = 1200;
@@ -119,6 +123,10 @@ export class ShellComponent {
     return u ? { name: u.displayName, email: u.email } : null;
   });
   protected readonly resender = new VerificationResend();
+  private readonly demoHost = viewChild('demoHost', { read: ViewContainerRef });
+  private demoRef: ComponentRef<DemoOverlayComponent> | null = null;
+  private demoSeq = 0;
+
   /** Loaded on demand so the ticket layer stays out of the initial bundle. */
   private readonly ticketCounts = signal<TicketCounts | null>(null);
   /** Nav badges: the inbox shows open + pending tickets, kept fresh by the event stream. */
@@ -224,10 +232,40 @@ export class ShellComponent {
       untracked(() => void this.startCounts(workspaceId));
     });
 
+    // Demo workspaces get a "resets in X min" banner and the guided tour (loaded on demand).
+    effect(() => {
+      const ws = this.auth.activeWorkspace()?.id ?? null;
+      const host = this.demoHost();
+      untracked(() => void this.syncDemo(ws, host ?? null));
+    });
+
     inject(DestroyRef).onDestroy(() => {
       this.palette.close();
       this.ticketCounts()?.stop();
     });
+  }
+
+  private async syncDemo(workspaceId: string | null, host: ViewContainerRef | null): Promise<void> {
+    const demo = readDemoSession();
+    const show = !!host && !!demo && demo.workspaceId === workspaceId;
+    const seq = ++this.demoSeq;
+    if (!show) {
+      this.demoRef?.destroy();
+      this.demoRef = null;
+      return;
+    }
+    if (this.demoRef) {
+      this.demoRef.setInput('session', demo);
+      return;
+    }
+    try {
+      const { DemoOverlayComponent } = await import('../features/demo/demo-overlay.component');
+      if (seq !== this.demoSeq || this.demoHost() !== host) return;
+      this.demoRef = host.createComponent(DemoOverlayComponent);
+      this.demoRef.setInput('session', demo);
+    } catch {
+      // Without the chunk there is no banner; the workspace itself still works.
+    }
   }
 
   private async startCounts(workspaceId: string | null): Promise<void> {

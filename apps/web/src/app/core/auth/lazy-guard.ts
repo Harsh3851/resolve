@@ -1,5 +1,5 @@
 import { Injector, inject, runInInjectionContext } from '@angular/core';
-import { type CanActivateFn } from '@angular/router';
+import { type CanActivateFn, type CanMatchFn } from '@angular/router';
 import { type GuardName } from '../identity/guards';
 
 /**
@@ -12,6 +12,16 @@ export function lazyGuard(name: GuardName): CanActivateFn {
     const injector = inject(Injector);
     return import('../identity/guards').then((m) =>
       runInInjectionContext(injector, () => m.GUARDS[name](route, state)),
+    );
+  };
+}
+
+/** `/`: the landing page matches only for signed-out visitors (same lazy loading as above). */
+export function lazySignedOutMatch(): CanMatchFn {
+  return () => {
+    const injector = inject(Injector);
+    return import('../identity/guards').then((m) =>
+      runInInjectionContext(injector, () => m.signedOutMatch()),
     );
   };
 }

@@ -28,6 +28,13 @@ export async function authGuard(
   return true;
 }
 
+/** `/` shows the landing page only to signed-out visitors (canMatch: others fall through). */
+export async function signedOutMatch(): Promise<boolean> {
+  const auth = inject(AuthService);
+  await auth.ensureRestored();
+  return auth.status() !== 'authenticated';
+}
+
 /** Sign-in and sign-up: a signed-in visitor goes straight to the app. */
 export async function guestGuard(route: ActivatedRouteSnapshot): GuardResult {
   const auth = inject(AuthService);

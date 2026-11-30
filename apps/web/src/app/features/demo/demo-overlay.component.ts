@@ -1,0 +1,323 @@
+import { LiveAnnouncer } from '@angular/cdk/a11y';
+import { DOCUMENT } from '@angular/common';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  ElementRef,
+  afterNextRender,
+  computed,
+  inject,
+  input,
+  signal,
+} from '@angular/core';
+import { NavigationEnd, Router } from '@angular/router';
+import { filter } from 'rxjs';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { AuthService } from '../../core/identity/auth.service';
+import { ButtonDirective } from '../../ui/button/button.directive';
+import { IconComponent } from '../../ui/icon/icon.component';
+import { type DemoSession, TOUR_KEY, clearDemoSession } from './demo-storage';
+
+interface TourStep {
+  readonly title: string;
+  readonly text: string;
+  /** Page the step belongs to (navigated to on Next/Back), or null to stay. */
+  readonly route: string | null;
+  /** What to outline on that page. */
+  readonly target: string;
+}
+
+const STEPS: readonly TourStep[] = [
+  {
+    title: 'The live inbox',
+    text: 'New email and chat land here as they happen, no refresh needed. Use j and k to move, x to select.',
+    route: '/inbox',
+    target: '[data-testid="ticket-list"]',
+  },
+  {
+    title: 'Open a ticket',
+    text: 'Open the first ticket in the list. The conversation, its details and the AI assistant sit side by side.',
+    route: '/inbox',
+    target: '[data-testid="ticket-row"]',
+  },
+  {
+    title: 'Triage and a cited draft',
+    text: 'The AI has classified the ticket and drafted a reply. Each sentence carries a numbered source from the knowledge base; open one to see the passage.',
+    route: null,
+    target: '[data-testid="ai-panel"]',
+  },
+  {
+    title: 'Approve, with review',
+    text: 'Sentences without a source are held back. Tick each one (or edit the reply), then approve. In the demo nothing is emailed.',
+    route: null,
+    target: '[data-testid="ai-review"]',
+  },
+  {
+    title: 'The knowledge base',
+    text: 'Drafts only cite these articles, and only public ones reach customers. Edit one and the change is indexed live.',
+    route: '/knowledge',
+    target: '[data-testid="kb-documents"]',
+  },
+  {
+    title: 'The chat widget',
+    text: 'One script tag puts this widget on your site. The preview is live: try changing the colour or the greeting.',
+    route: '/settings/widget',
+    target: '[data-testid="widget-preview"]',
+  },
+];
+
+const MINUTE = 60_000;
+
+/**
+ * Demo workspace chrome: a persistent "resets in X min" banner and a guided tour (6 steps:
+ * inbox, a ticket, triage + cited draft, approval, knowledge base, widget). Loaded on demand
+ * by the shell only in a demo workspace. The tour card is non-modal: the page stays usable.
+ */
+@Component({
+  selector: 'rs-demo-overlay',
+  imports: [ButtonDirective, IconComponent],
+  template: `
+    <div class="banner" [class.expired]="expired()" data-testid="demo-banner">
+      <rs-icon [name]="expired() ? 'clock' : 'timer'" [size]="16" />
+      <p>
+        @if (expired()) {
+          <strong>This demo workspace has reset.</strong> Start a new one to keep exploring.
+        } @else {
+          <strong>Demo workspace:</strong> resets in {{ remaining() }}. Sample data only.
+        }
+      </p>
+      @if (expired()) {
+        <button type="button" rsButton size="sm" variant="primary" (click)="restartDemo()">
+          Start a new demo
+        </button>
+      } @else if (step() === null) {
+        <button type="button" rsButton size="sm" variant="secondary" (click)="openTour(0)">
+          Take the tour
+        </button>
+      }
+    </div>
+
+    @if (current(); as s) {
+      <section
+        class="tour"
+        role="dialog"
+        aria-modal="false"
+        aria-labelledby="tour-title"
+        aria-describedby="tour-text"
+        (keydown.escape)="closeTour()"
+        data-testid="demo-tour"
+      >
+        <p class="count">Step {{ (step() ?? 0) + 1 }} of {{ steps.length }}</p>
+        <h2 id="tour-title" class="tour-title" tabindex="-1">{{ s.title }}</h2>
+        <p id="tour-text" class="tour-text">{{ s.text }}</p>
+        @if (missing()) {
+          <p class="hint" data-testid="demo-tour-hint">
+            {{
+              s.route === null
+                ? 'Open a ticket from the inbox to see this.'
+                : 'This part of the page is still loading.'
+            }}
+          </p>
+        }
+        <div class="tour-actions">
+          <button type="button" class="skip" (click)="closeTour()">Skip tour</button>
+          @if ((step() ?? 0) > 0) {
+            <button type="button" rsButton size="sm" variant="ghost" (click)="go(-1)">Back</button>
+          }
+          @if ((step() ?? 0) === 1) {
+            <button
+              type="button"
+              rsButton
+              size="sm"
+              variant="secondary"
+              (click)="openFirstTicket()"
+            >
+              Open the first ticket
+            </button>
+          }
+          <button
+            type="button"
+            rsButton
+            size="sm"
+            variant="primary"
+            (click)="go(1)"
+            data-testid="demo-tour-next"
+          >
+            {{ (step() ?? 0) === steps.length - 1 ? 'Finish' : 'Next' }}
+          </button>
+        </div>
+      </section>
+    }
+  `,
+  styleUrl: './demo-overlay.component.scss',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+})
+export class DemoOverlayComponent {
+  readonly session = input.required<DemoSession>();
+
+  private readonly router = inject(Router);
+  private readonly auth = inject(AuthService);
+  private readonly doc = inject(DOCUMENT);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly announcer = inject(LiveAnnouncer);
+  protected readonly steps = STEPS;
+
+  private readonly now = signal(Date.now());
+  protected readonly step = signal<number | null>(readTourStep());
+  protected readonly missing = signal(false);
+  protected readonly current = computed(() => {
+    const i = this.step();
+    return i === null ? null : (STEPS[i] ?? null);
+  });
+  private readonly left = computed(() => Date.parse(this.session().expiresAt) - this.now());
+  protected readonly expired = computed(() => this.left() <= 0);
+  protected readonly remaining = computed(() => {
+    const min = Math.max(1, Math.ceil(this.left() / MINUTE));
+    return min === 1 ? 'less than a minute' : `${min} min`;
+  });
+
+  private outlined: HTMLElement | null = null;
+  private finder: ReturnType<typeof setInterval> | null = null;
+
+  constructor() {
+    const clock = setInterval(() => {
+      this.now.set(Date.now());
+    }, 15_000);
+    inject(DestroyRef).onDestroy(() => {
+      clearInterval(clock);
+      this.stopFinder();
+      this.unmark();
+    });
+    this.router.events
+      .pipe(
+        filter((e): e is NavigationEnd => e instanceof NavigationEnd),
+        takeUntilDestroyed(),
+      )
+      .subscribe(() => {
+        this.highlight();
+      });
+    afterNextRender(() => {
+      this.highlight();
+    });
+  }
+
+  protected openTour(index: number): void {
+    this.setStep(index);
+    this.moveTo(STEPS[index]);
+    setTimeout(() => {
+      this.focusTitle();
+    });
+  }
+
+  protected go(delta: number): void {
+    const next = (this.step() ?? 0) + delta;
+    if (next >= STEPS.length) {
+      this.closeTour();
+      void this.announcer.announce('Tour finished', 'polite');
+      return;
+    }
+    if (next < 0) return;
+    this.setStep(next);
+    const s = STEPS[next];
+    this.moveTo(s);
+    if (s)
+      void this.announcer.announce(`Step ${next + 1} of ${STEPS.length}: ${s.title}`, 'polite');
+    setTimeout(() => {
+      this.focusTitle();
+    });
+  }
+
+  protected closeTour(): void {
+    this.setStep(null);
+    this.stopFinder();
+    this.unmark();
+  }
+
+  protected openFirstTicket(): void {
+    const link = this.doc.querySelector<HTMLAnchorElement>('[data-testid="ticket-row"] a[href]');
+    const href = link?.getAttribute('href');
+    if (href) {
+      this.setStep(2);
+      void this.router.navigateByUrl(href);
+    } else {
+      void this.router.navigateByUrl('/inbox');
+    }
+  }
+
+  protected async restartDemo(): Promise<void> {
+    clearDemoSession();
+    await this.auth.logout();
+    // Sign-out lands on the sign-in page; a demo visitor wants a new demo instead.
+    await this.router.navigateByUrl('/demo');
+  }
+
+  private setStep(index: number | null): void {
+    this.step.set(index);
+    try {
+      if (index === null) sessionStorage.setItem(TOUR_KEY, 'done');
+      else sessionStorage.setItem(TOUR_KEY, String(index));
+    } catch {
+      // The tour position just does not survive a reload.
+    }
+    this.highlight();
+  }
+
+  private moveTo(step: TourStep | undefined): void {
+    if (!step?.route) return;
+    const path = this.router.url.split(/[?#]/)[0];
+    if (path !== step.route) void this.router.navigateByUrl(step.route);
+  }
+
+  private focusTitle(): void {
+    this.host.nativeElement.querySelector<HTMLElement>('#tour-title')?.focus();
+  }
+
+  /** Outlines the step's target once it is on screen (pages load their data first). */
+  private highlight(): void {
+    this.stopFinder();
+    this.unmark();
+    const s = this.current();
+    this.missing.set(false);
+    if (!s) return;
+    let tries = 0;
+    const find = (): boolean => {
+      const el = this.doc.querySelector<HTMLElement>(s.target);
+      if (!el) return false;
+      this.outlined = el;
+      el.setAttribute('data-tour-target', '');
+      el.scrollIntoView({ block: 'nearest' });
+      return true;
+    };
+    if (find()) return;
+    this.finder = setInterval(() => {
+      tries++;
+      if (find() || tries > 20) {
+        if (tries > 20) this.missing.set(true);
+        this.stopFinder();
+      }
+    }, 250);
+  }
+
+  private stopFinder(): void {
+    if (this.finder) clearInterval(this.finder);
+    this.finder = null;
+  }
+
+  private unmark(): void {
+    this.outlined?.removeAttribute('data-tour-target');
+    this.outlined = null;
+  }
+}
+
+/** The tour opens on a fresh demo ("0"), resumes after a reload, and stays closed once done. */
+function readTourStep(): number | null {
+  try {
+    const raw = sessionStorage.getItem(TOUR_KEY);
+    if (raw === null || raw === 'done') return null;
+    const n = Number(raw);
+    return Number.isInteger(n) && n >= 0 && n < STEPS.length ? n : null;
+  } catch {
+    return null;
+  }
+}

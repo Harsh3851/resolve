@@ -1,0 +1,115 @@
+<rs-landing-nav />
+
+<main>
+  <section class="hero" aria-labelledby="top">
+    <div class="wrap hero-inner">
+      <div class="hero-copy">
+        <p class="eyebrow">AI support desk</p>
+        <h1 id="top" tabindex="-1">The AI support desk that shows its work.</h1>
+        <p class="lede">
+          A live inbox for email and chat, with AI drafts that cite your knowledge base sentence by
+          sentence and wait for a person to approve them.
+        </p>
+        <div class="ctas">
+          <a routerLink="/demo" rsButton variant="primary" size="lg" data-testid="landing-demo">
+            Try the live demo <rs-icon name="arrow-right" [size]="16" />
+          </a>
+          <a
+            routerLink="/auth/signup"
+            rsButton
+            variant="secondary"
+            size="lg"
+            data-testid="landing-signup"
+          >
+            Sign up
+          </a>
+        </div>
+        <p class="fine">
+          The demo is a temporary workspace with sample tickets; nothing you do there is kept.
+        </p>
+      </div>
+      <rs-product-shot class="hero-shot" />
+    </div>
+  </section>
+
+  <section id="features" class="section" tabindex="-1" aria-labelledby="features-title">
+    <div class="wrap">
+      <h2 id="features-title" class="section-title">
+        Everything a support team needs, nothing it has to trust blindly
+      </h2>
+      <ul class="features" role="list">
+        @for (f of features; track f.title) {
+          <li class="feature">
+            <span class="feature-icon" aria-hidden="true"
+              ><rs-icon [name]="f.icon" [size]="18"
+            /></span>
+            <h3>{{ f.title }}</h3>
+            <p>{{ f.text }}</p>
+          </li>
+        }
+      </ul>
+    </div>
+  </section>
+
+  <section id="how" class="section alt" tabindex="-1" aria-labelledby="how-title">
+    <div class="wrap">
+      <h2 id="how-title" class="section-title">How it works</h2>
+      <ol class="steps" role="list">
+        @for (s of steps; track s.title; let i = $index) {
+          <li class="step">
+            <span class="step-num" aria-hidden="true">{{ i + 1 }}</span>
+            <h3>{{ s.title }}</h3>
+            <p>{{ s.text }}</p>
+          </li>
+        }
+      </ol>
+    </div>
+  </section>
+
+  <section id="architecture" class="section" tabindex="-1" aria-labelledby="arch-title">
+    <div class="wrap arch">
+      <div>
+        <h2 id="arch-title" class="section-title">Under the hood</h2>
+        <p class="section-lede">
+          A typed Angular front end and a Node API that share their contracts, two databases for the
+          jobs they are good at, and an AI layer that has to show its sources.
+        </p>
+        <ul class="stack" role="list" aria-label="Technology">
+          @for (t of stack; track t) {
+            <li>{{ t }}</li>
+          }
+        </ul>
+      </div>
+      <rs-landing-architecture />
+    </div>
+  </section>
+
+  <section class="section cta" aria-labelledby="cta-title">
+    <div class="wrap cta-inner">
+      <h2 id="cta-title" class="section-title">See it on a real desk</h2>
+      <p class="section-lede">
+        Open a temporary workspace with sample tickets and a knowledge base, or start your own.
+      </p>
+      <div class="ctas">
+        <a routerLink="/demo" rsButton variant="primary" size="lg">Try the live demo</a>
+        <a routerLink="/auth/signup" rsButton variant="secondary" size="lg">Sign up</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <span class="logo small"><rs-brand-mark [size]="20" /> Resolve</span>
+    <nav aria-label="Footer">
+      <a routerLink="/auth/login">Sign in</a>
+      <a routerLink="/auth/signup">Sign up</a>
+      @if (githubUrl) {
+        <a [href]="githubUrl" rel="noopener" target="_blank">Source on GitHub</a>
+      } @else {
+        <span class="muted" data-testid="landing-github">Source on GitHub (link coming soon)</span>
+      }
+    </nav>
+    <span class="muted">© {{ year }} Resolve</span>
+  </div>
+</footer>

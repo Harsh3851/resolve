@@ -1,0 +1,102 @@
+:host {
+  display: block;
+}
+
+.banner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--rs-space-2) var(--rs-space-3);
+  align-items: center;
+  padding: var(--rs-space-2) var(--rs-gutter);
+  border-bottom: 1px solid var(--rs-info-border);
+  background: var(--rs-info-bg);
+  color: var(--rs-info-fg);
+  font: var(--rs-text-body-sm);
+
+  p {
+    flex: 1 1 14rem;
+    margin: 0;
+  }
+
+  &.expired {
+    border-color: var(--rs-warning-border);
+    background: var(--rs-warning-bg);
+    color: var(--rs-warning-fg);
+  }
+}
+
+.tour {
+  position: fixed;
+  right: var(--rs-space-4);
+  bottom: var(--rs-space-4);
+  z-index: calc(var(--rs-z-toast) - 1);
+  width: min(22rem, calc(100vw - 2 * var(--rs-space-4)));
+  padding: var(--rs-space-4);
+  border: 1px solid var(--rs-border);
+  border-radius: var(--rs-radius-lg);
+  background: var(--rs-surface-overlay);
+  box-shadow: var(--rs-shadow-4);
+}
+
+.count {
+  margin: 0;
+  color: var(--rs-accent-text);
+  font: var(--rs-text-overline);
+  letter-spacing: var(--rs-tracking-overline);
+  text-transform: uppercase;
+}
+
+.tour-title {
+  margin: var(--rs-space-1) 0;
+  font: var(--rs-text-title-sm);
+
+  &:focus {
+    outline: none;
+  }
+}
+
+.tour-text,
+.hint {
+  margin: 0;
+  color: var(--rs-text-muted);
+  font: var(--rs-text-body-sm);
+}
+
+.hint {
+  margin-top: var(--rs-space-2);
+  color: var(--rs-warning-fg);
+}
+
+.tour-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--rs-space-2);
+  align-items: center;
+  justify-content: flex-end;
+  margin-top: var(--rs-space-4);
+}
+
+.skip {
+  margin-right: auto;
+  padding: var(--rs-space-1);
+  border: 0;
+  background: none;
+  color: var(--rs-text-muted);
+  font: var(--rs-text-body-sm);
+  text-decoration: underline;
+  cursor: pointer;
+
+  &:focus-visible {
+    outline: 2px solid var(--rs-focus-ring);
+    outline-offset: 2px;
+  }
+}
+
+@media (max-width: 480px) {
+  .tour {
+    right: var(--rs-space-2);
+    bottom: var(--rs-space-2);
+    left: var(--rs-space-2);
+    width: auto;
+  }
+}

@@ -1,11 +1,12 @@
 import { type Routes } from '@angular/router';
-import { lazyGuard } from './core/auth/lazy-guard';
+import { lazyGuard, lazySignedOutMatch } from './core/auth/lazy-guard';
 import { DEV_ROUTES } from './dev-routes';
 
 const auth = lazyGuard('auth');
 const guest = lazyGuard('guest');
 const permission = lazyGuard('permission');
 const verified = lazyGuard('verified');
+const signedOutMatch = lazySignedOutMatch();
 
 /**
  * Every feature is lazy-loaded. Auth pages (paths match the links in emails: /auth/...,
@@ -13,6 +14,15 @@ const verified = lazyGuard('verified');
  * whose wildcard child is the 404 page.
  */
 export const routes: Routes = [
+  // Signed-out visitors get the landing page; everyone else falls through to the inbox.
+  {
+    path: '',
+    pathMatch: 'full',
+    canMatch: [signedOutMatch],
+    title: 'The AI support desk that shows its work',
+    loadComponent: () =>
+      import('./features/landing/landing.page').then((m) => m.LandingPageComponent),
+  },
   { path: '', pathMatch: 'full', redirectTo: 'inbox' },
   // Phase 1 paths.
   { path: 'login', redirectTo: 'auth/login' },
@@ -54,6 +64,20 @@ export const routes: Routes = [
         title: 'Confirm your email',
         loadComponent: () =>
           import('./features/auth/verify-email.page').then((m) => m.VerifyEmailPageComponent),
+      },
+    ],
+  },
+  {
+    // Live demo: opens a temporary seeded workspace (behind a flag until the backend exists).
+    path: 'demo',
+    loadComponent: () =>
+      import('./features/auth/auth-layout.component').then((m) => m.AuthLayoutComponent),
+    children: [
+      {
+        path: '',
+        title: 'Live demo',
+        loadComponent: () =>
+          import('./features/demo/demo-start.page').then((m) => m.DemoStartPageComponent),
       },
     ],
   },

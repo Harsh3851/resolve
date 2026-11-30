@@ -180,3 +180,10 @@ samp {
     outline-color: Highlight;
   }
 }
+
+// Demo tour: the element a tour step is about (set by the demo overlay).
+[data-tour-target] {
+  outline: 2px solid var(--rs-focus-ring);
+  outline-offset: 4px;
+  border-radius: var(--rs-radius-md);
+}
