@@ -27,6 +27,10 @@ for (const theme of ['light', 'dark'] as const) {
         await expect(page.getByTestId('api-status')).toContainText('API online');
         await expect(page.getByTestId('offline-banner')).toBeHidden();
       }
+      if (view.path === '/inbox') {
+        // The realtime indicator settles on "Live" once the event stream is open.
+        await expect(page.getByTestId('live-indicator')).toHaveAttribute('data-state', 'live');
+      }
       if (view.path === '/settings/members')
         await expect(page.getByTestId('member-row')).toHaveCount(1);
       await page.evaluate(() => document.fonts.ready);

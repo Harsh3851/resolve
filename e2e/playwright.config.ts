@@ -71,6 +71,8 @@ export default defineConfig({
             MAIL_PRIORITY_RESERVE: '1000',
             MAIL_OUTBOX_PATH: MAIL_OUTBOX,
             APP_BASE_URL: WEB_URL,
+            // Shared support inbox for plus-addressed channel addresses (IMAP stays off in e2e).
+            INBOUND_ADDRESS: 'support@resolve-e2e.test',
             MONGO_URI:
               process.env['MONGO_URI'] ??
               `mongodb://127.0.0.1:${MONGO_PORT}/resolve_e2e_web?replicaSet=rs0&directConnection=true`,
