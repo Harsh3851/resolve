@@ -33,6 +33,7 @@ export const SSE_EVENT_TYPES = [
   'ai.draft.changed',
   'ai.action.changed',
   'conversation.typing',
+  'csat.received',
 ] as const;
 export const sseEventTypeSchema = z.enum(SSE_EVENT_TYPES);
 export type SseEventType = z.infer<typeof sseEventTypeSchema>;
@@ -52,6 +53,7 @@ export const SSE_EVENT_PERMISSIONS: Readonly<Record<SseEventType, Permission>> =
   'ai.draft.changed': 'drafts.read',
   'ai.action.changed': 'drafts.read',
   'conversation.typing': 'tickets.read',
+  'csat.received': 'tickets.read',
 };
 
 export const SSE_EVENT_DATA = {
@@ -105,6 +107,13 @@ export const SSE_EVENT_DATA = {
     ticketId: objectIdSchema,
     author: z.enum(['visitor', 'agent']),
     userId: z.string().nullable(),
+  }),
+  /** A customer rated a resolved ticket through the CSAT link (Phase 6). */
+  'csat.received': z.object({
+    ticketId: objectIdSchema,
+    number: z.number().int(),
+    rating: z.number().int().min(1).max(5),
+    hasComment: z.boolean(),
   }),
 } as const satisfies Record<SseEventType, z.ZodType>;
 

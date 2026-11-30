@@ -247,6 +247,20 @@ export const ticketDetailResponseSchema = z.object({
 export type TicketDetailResponse = z.infer<typeof ticketDetailResponseSchema>;
 
 export const messageResponseSchema = z.object({ message: messageSchema });
+
+/** "Load earlier messages": a page of a thread, older than `before`, oldest first. */
+export const ticketMessagesQuerySchema = z.object({
+  /** Message id: return messages older than this one (omit for the newest page). */
+  before: objectIdSchema.optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+});
+export const ticketMessagesResponseSchema = z.object({
+  /** Chronological (oldest first). */
+  messages: z.array(messageSchema),
+  /** More (older) messages exist: pass the first message's id as `before`. */
+  hasMore: z.boolean(),
+});
+export type TicketMessagesResponse = z.infer<typeof ticketMessagesResponseSchema>;
 export type MessageResponse = z.infer<typeof messageResponseSchema>;
 
 /** Inbox nav badges: cheap counts, cached for a few seconds (Cache-Control: private). */
@@ -401,6 +415,15 @@ export const bulkTicketsRequestSchema = z.object({
     .max(100)
     .refine((ids) => new Set(ids).size === ids.length, 'ids must be unique'),
   action: bulkActionSchema,
+  /**
+   * Optimistic concurrency: ticket id -> the `updatedAt` the client last saw. A ticket that
+   * changed since is left alone and reported as `conflict` (with its current state), so an
+   * Undo can never overwrite a colleague's change. Tickets not listed are applied as before.
+   */
+  expectedUpdatedAt: z
+    .record(objectIdSchema, isoDateTimeSchema)
+    .refine((m) => Object.keys(m).length <= 100, 'at most 100 entries')
+    .optional(),
 });
 export type BulkTicketsRequest = z.infer<typeof bulkTicketsRequestSchema>;
 
@@ -408,7 +431,8 @@ export const bulkTicketsResponseSchema = z.object({
   results: z.array(
     z.object({
       id: objectIdSchema,
-      outcome: z.enum(['updated', 'unchanged', 'not_found']),
+      /** `conflict`: the ticket changed after `expectedUpdatedAt` (nothing was written). */
+      outcome: z.enum(['updated', 'unchanged', 'not_found', 'conflict']),
       /** The ticket after the action (null when not found), so lists update without refetching. */
       ticket: ticketSchema.nullable(),
     }),

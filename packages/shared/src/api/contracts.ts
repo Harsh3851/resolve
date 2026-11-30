@@ -16,6 +16,7 @@ import { AI_CONTRACTS } from './ai.js';
 import { KB_CONTRACTS } from './knowledge.js';
 import { auditLogQuerySchema, auditLogResponseSchema } from '../audit/audit.schemas.js';
 import { acceptedResponseSchema, listPageQuerySchema } from '../common/primitives.js';
+import { INTEGRATIONS_CONTRACTS } from './integrations.js';
 import { TICKETING_CONTRACTS } from './ticket-contracts.js';
 import { WIDGET_CONTRACTS } from './widget.js';
 import {
@@ -80,7 +81,10 @@ export interface ApiContract {
     | 'realtime'
     | 'inbound'
     | 'ai'
-    | 'widget';
+    | 'widget'
+    | 'webhooks'
+    | 'analytics'
+    | 'ops';
   readonly auth: AuthMode;
   /** Workspace permission required (workspace-scoped routes only). */
   readonly permission?: Permission;
@@ -96,8 +100,8 @@ export interface ApiContract {
   readonly responses: Readonly<Record<number, z.ZodType | null>>;
   /** Error statuses specific to this route, beyond the ones implied by auth/validation. */
   readonly errors?: readonly number[];
-  /** The 200 response is a stream of this media type (SSE) instead of JSON. */
-  readonly stream?: 'text/event-stream';
+  /** The 200 response is a stream of this media type (SSE, CSV) instead of JSON. */
+  readonly stream?: 'text/event-stream' | 'text/csv';
   /** The route reads the unparsed body itself (signed webhooks); accepted media types. */
   readonly rawBody?: readonly string[];
 }
@@ -495,6 +499,7 @@ export const CONTRACTS = {
   ...TICKETING_CONTRACTS,
   ...AI_CONTRACTS,
   ...WIDGET_CONTRACTS,
+  ...INTEGRATIONS_CONTRACTS,
 } as const satisfies Record<string, ApiContract>;
 
 export type ContractName = keyof typeof CONTRACTS;

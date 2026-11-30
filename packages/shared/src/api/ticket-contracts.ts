@@ -25,6 +25,8 @@ import {
   savedViewParamsSchema,
   savedViewResponseSchema,
   ticketCountsResponseSchema,
+  ticketMessagesQuerySchema,
+  ticketMessagesResponseSchema,
   updateSavedViewRequestSchema,
   slaPolicyListResponseSchema,
   slaPolicyParamsSchema,
@@ -166,6 +168,19 @@ export const TICKETING_CONTRACTS = {
     body: bulkTicketsRequestSchema,
     responses: { 200: bulkTicketsResponseSchema },
     errors: [503],
+  }),
+  listTicketMessages: contract({
+    operationId: 'listTicketMessages',
+    method: 'get',
+    path: `${WS}/tickets/:ticketId/messages`,
+    summary:
+      'A page of the thread, oldest first: the newest `limit` messages, or those older than `before` ("Load earlier messages").',
+    tag: 'tickets',
+    auth: 'bearerOrApiKey',
+    permission: 'tickets.read',
+    params: ticketParamsSchema,
+    query: ticketMessagesQuerySchema,
+    responses: { 200: ticketMessagesResponseSchema },
   }),
   getTicketMessage: contract({
     operationId: 'getTicketMessage',

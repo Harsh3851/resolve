@@ -78,7 +78,7 @@ export function buildOpenApiDocument(
     for (const [status, schema] of Object.entries(c.responses)) {
       responses[status] = c.stream
         ? {
-            description: 'Event stream',
+            description: c.stream === 'text/csv' ? 'CSV file' : 'Event stream',
             content: { [c.stream]: { schema: { type: 'string' } } },
           }
         : schema
@@ -165,6 +165,9 @@ export function buildOpenApiDocument(
       { name: 'inbound' },
       { name: 'ai' },
       { name: 'widget' },
+      { name: 'webhooks' },
+      { name: 'analytics' },
+      { name: 'ops' },
     ],
     paths,
     components: {
