@@ -40,6 +40,8 @@ export class SessionTokens {
   private lost: (() => void) | null = null;
   private forbidden: (() => void) | null = null;
   private inflight: Promise<RefreshAttempt> | null = null;
+  /** Bumped by `reset()`: results of attempts started before it are ignored. */
+  private generation = 0;
 
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private failures = 0;
@@ -101,16 +103,20 @@ export class SessionTokens {
     if (this.inflight) return this.inflight;
     const run = this.attempt;
     if (!run) return Promise.resolve({ kind: 'ended' } as const);
-    this.inflight = run()
+    const generation = this.generation;
+    const flight = run()
       .catch((error: unknown): RefreshAttempt => ({ kind: 'transient', error, retryAfterMs: null }))
-      .then((result) => {
+      .then((result): RefreshAttempt => {
+        // Signed out meanwhile: drop the result, never revive the token or the retry loop.
+        if (generation !== this.generation) return { kind: 'ended' };
         this.apply(result);
         return result;
       })
       .finally(() => {
-        this.inflight = null;
+        if (this.inflight === flight) this.inflight = null;
       });
-    return this.inflight;
+    this.inflight = flight;
+    return flight;
   }
 
   /**
@@ -139,6 +145,22 @@ export class SessionTokens {
       this._connection.set('ok');
       this.nextRetryAt.set(null);
     }
+  }
+
+  /**
+   * Sign-out: stop the reconnect loop at once, forget the token, release anyone waiting on a
+   * reconnect with null, and make any refresh still in flight a no-op when it lands.
+   */
+  reset(): void {
+    this.generation++;
+    this.accessToken = null;
+    this.inflight = null;
+    this.failures = 0;
+    this.clearRetry();
+    this._connection.set('ok');
+    const waiters = this.waiters;
+    this.waiters = [];
+    for (const resolve of waiters) resolve(null);
   }
 
   /** "Retry now" from the reconnecting UI. */

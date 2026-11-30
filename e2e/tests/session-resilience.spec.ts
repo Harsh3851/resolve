@@ -110,6 +110,45 @@ test.describe('in-app token refresh', () => {
   });
 });
 
+test('signing out during an outage never revives the session when the server returns (N1)', async ({
+  page,
+  context,
+}) => {
+  await page.goto('/settings/account');
+  await expect(page.getByRole('heading', { level: 1, name: 'Account and security' })).toBeVisible();
+
+  // Outage: refresh and logout cannot reach the server; an in-app request needs a refresh.
+  await page.route('**/api/v1/auth/refresh', (route) => route.abort('internetdisconnected'));
+  await page.route('**/api/v1/auth/logout', (route) => route.abort('internetdisconnected'));
+  await expireOnce(page);
+  await openMembersInApp(page);
+  await expect(page.getByTestId('reconnecting-banner')).toBeVisible();
+
+  await page.getByTestId('user-menu').click();
+  await page.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
+  await expect(page).toHaveURL(/reason=logout-pending/);
+
+  // Server back: record what the signed-out tab sends from now on.
+  const refreshes: number[] = [];
+  const logouts: number[] = [];
+  page.on('response', (r) => {
+    if (r.url().endsWith('/api/v1/auth/refresh')) refreshes.push(r.status());
+    if (r.url().endsWith('/api/v1/auth/logout')) logouts.push(r.status());
+  });
+  await page.unroute('**/api/v1/auth/refresh');
+  await page.unroute('**/api/v1/auth/logout');
+  await context.setOffline(true);
+  await context.setOffline(false);
+
+  // The pending server sign-out is sent and succeeds; no refresh revives the session.
+  await expect.poll(() => logouts, { timeout: 15_000 }).toContain(204);
+  await page.waitForTimeout(3_000); // longer than the first reconnect backoff that used to fire
+  expect(refreshes).toEqual([]);
+  expect((await context.cookies()).some((c) => c.name === '__Secure-rs_rt')).toBe(false);
+  await page.goto('/inbox');
+  await expect(page).toHaveURL(/\/auth\/login/);
+});
+
 test('a reload while Resolve answers 503 waits on a reconnect screen, then restores', async ({
   page,
 }) => {

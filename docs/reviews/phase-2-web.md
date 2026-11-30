@@ -115,3 +115,67 @@ Counts: 0 critical, 2 high, 9 medium, 7 low.
 | L7  | Partly               | Screenshot spec sleeps remain (opt-in docs run only); the long owner/invitee scenario is kept as one story with `test.step`s. Owner: Frontend, Phase 9 test hardening.                                                                                                                                                                                                                                                                                                                                                                                                                     |                                                                                                                                                                             |
 
 E2E setup: the API now also gets `AUTH_RATE_LIMIT_SCALE=50` and a large `MAIL_DAILY_BUDGET` (test-only switches from the backend team) on top of the per-test client address, MySQL `resolve_test_web` and the private Mongo on 27218.
+
+## Final check (29-11-2026, independent panel)
+
+Verified fix commits `fb0bfa2..881c68f`. Main HEAD has moved on, but `apps/web/src` is
+identical between `881c68f` and HEAD (`ded27d9`).
+
+**How it was verified**
+
+- I tested `881c68f` itself in a temporary scratchpad worktree. Its dependencies were linked
+  from the preview worktree, plus `busboy`/`pdfjs-dist`, which were added later. The worktree
+  was removed afterwards.
+- Web unit tests: **107/107 pass** (Karma, ChromeHeadless).
+- The e2e config could not run its own migrate step: `resolve_test_web` already holds later
+  Phase 3 migrations (`202611291100_create_channels`), and I did not alter that schema. So I
+  started the `881c68f` API and web myself on 3210/4210 with the config's environment
+  (`AUTH_RATE_LIMIT_SCALE=50`, `MAIL_DAILY_BUDGET=100000`, `resolve_test_web`, Mongo 27218)
+  and let Playwright reuse them.
+- Phase 2 e2e result: `auth-flows`, `workspace-flows` and `session-resilience` ran
+  **17/17 passed**. My own probes F1 and F2 are described below. All servers I started were
+  stopped.
+
+| ID | Result | Evidence |
+| --- | --- | --- |
+| H1 | **Fixed** | Only 401/403/400 (or a session-ended reason) end a session. Network, 5xx and 429 keep it, retry with backoff and jitter (honouring `Retry-After`), and show the reconnect banner, or the reconnect screen on reload. The in-app 503, network-abort and reload-during-503 e2e tests pass. **Is 400 right?** Yes for this API: the only 400 the refresh route returns is "Conflicting session cookies", and it clears both cookies, so retrying can never succeed and ending the session is correct. Residual risk (low): a non-envelope 400/403 from an intermediary (WAF, proxy error page) would also sign the user out. Consider requiring the API error envelope (`code` present) before treating 400/403 as ended. |
+| H2 | **Fixed** | The select only stages a value; "Save role" applies it. Demotions and any change to or from Owner go through a confirm (danger tone for demotions). The e2e test (two ArrowDown presses send no PATCH, Cancel reverts, Save + confirm sends exactly one) passes. Promotions below Owner save without a confirm, which is acceptable. |
+| M1 | **Fixed** | F1: on `/invite#token=…`, `location.href` is `/invite` and **`router.url` is `/invite`**, and Back goes to the previous page, not to a token entry. The router-state replace runs one tick later, and `sessionLost()` strips the fragment and never uses `/auth` or `/invite` as `returnUrl`, so the one-tick window cannot leak. The unit test `fragment-token.spec.ts` passes. |
+| M3 | **Fixed, one gap (new N1)** | `rs.logoutPending` cannot loop: `restore()` tries the server sign-out once per load, a successful sign-in clears the flag, and the flag is dropped when no CSRF cookie remains. Abuse is limited to forcing a sign-out, which is harmless. The e2e test (aborted logout, reload sends the logout and stays signed out) passes, and F2 confirmed the reload path. |
+| M8 | **Fixed** | `session-resilience.spec.ts` really refreshes inside the running app. It loads the page once, makes the next members call return 401, navigates by clicking, and asserts a single real `POST /auth/refresh` returning 200 and a retried request. Plus 503, abort, server-ended and two-tab cases. `guards.matrix.spec.ts` covers role × settings routes from `ROLE_PERMISSIONS`. |
+
+**New finding N1 (medium, sessions).** Signing out during an outage does not stop the
+background reconnect loop. Probe F2:
+1. Refresh returns 503, so the app shows "reconnecting".
+2. Sign out while logout cannot reach the server. The app shows the `logout-pending` notice.
+3. Connectivity returns. The still-scheduled retry sends `POST /auth/refresh`, which returns
+   **200** and rotates the family.
+4. On the login page, `AuthService` now holds `user` = the signed-out account and a valid
+   access token in memory (`status` stays `anonymous`). `applyToken` re-arms the proactive
+   refresh timer, so the family stays alive while the tab is open.
+5. The pending server sign-out is not retried when connectivity returns. It waits for the next
+   load or "Retry now".
+
+The UI cannot use this session (guards check `status`), and the next load finishes the sign-out,
+so this is not a bypass. But it contradicts "Sign out" and leaves the device active in the
+session list.
+
+Fix:
+- Add `SessionTokens.reset()` that clears the retry timer, `failures` and `nextRetryAt`, and
+  resolves waiters with `null`. Call it from `AuthService.clear()`.
+- Have `refreshAccessToken` discard results that arrive after an explicit sign-out.
+- While `rs.logoutPending` is set and the app comes back online, retry `serverLogout()`
+  instead of refreshing.
+- Add the F2 scenario to `session-resilience.spec.ts`.
+
+**Final verdict: APPROVED WITH CONDITIONS.** All Phase 2 web review findings (H1, H2, M1 to
+M9) are fixed and verified independently. Condition: fix N1 (small, contained to
+`SessionTokens.clear` and the logout-pending path) with a regression test before Phase 3 web
+work builds on the session layer. L1 and L7 stay open as recorded in the Resolution.
+
+## N1 resolution (30-11-2026, Frontend)
+
+| ID | Status | What changed |
+| --- | --- | --- |
+| N1 | **Fixed** | `SessionTokens.reset()` (called from `AuthService.clear()`) bumps a generation counter, cancels the retry timer, resets `failures` and the connection state, and resolves waiters with `null`. A refresh that settles after the reset is discarded in both `SessionTokens` (generation) and `AuthService.refreshAccessToken` (epoch), so no token, user or proactive timer comes back. While `rs.logoutPending` is set, the server sign-out is retried with backoff (2 s doubling, capped at 30 s) and on the window `online` event, never a refresh; it stops once it succeeds, the user signs in again, or no CSRF cookie remains. Regression: the F2 scenario in `session-resilience.spec.ts` (outage, sign out, server back: a logout 204 is sent, no refresh is sent, the refresh cookie is gone and `/inbox` redirects to sign-in), plus unit tests in `session-tokens.spec.ts` and `auth.service.spec.ts`. |
+| H1 residual | **Fixed** | `classifyRefreshError` ends a session on a 400/403 only when the body is the API error envelope (`code` present) and its reason is `SESSION_REVOKED`, `CSRF_FAILED` or `ORIGIN_NOT_ALLOWED`; an envelope 401 always ends it. A non-envelope 400/403 (WAF, proxy page) is treated as transient. The API's reason-less 400 "Conflicting session cookies" clears both cookies, so the next retry gets a 401 and the session still ends. |

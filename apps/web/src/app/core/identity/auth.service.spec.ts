@@ -4,7 +4,8 @@ import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { authInterceptor } from '../auth/auth.interceptor';
 import { SessionTokens } from '../auth/session-tokens';
-import { AuthService } from './auth.service';
+import { AuthService, classifyRefreshError } from './auth.service';
+import { type AppError } from '../api/app-error';
 
 const USER = {
   id: '01JDZ8Q6V3C2M4X7Y9B0N1P2R3',
@@ -160,5 +161,70 @@ describe('AuthService', () => {
     await out;
     expect(auth.status()).toBe('anonymous');
     expect(tokens.token).toBeNull();
+  });
+
+  it('signing out during an outage never revives the session; the pending logout is retried online (N1)', async () => {
+    const login = auth.login({ email: USER.email, password: 'x' });
+    backend.expectOne('/api/v1/auth/login').flush(session('t5'));
+    await flushMe(null);
+    await login;
+    spyOn(tokens, 'hasSessionCookie').and.returnValue(true);
+
+    // Outage: the refresh fails transiently and a reconnect loop starts.
+    const attempt = tokens.refresh();
+    await new Promise((r) => setTimeout(r));
+    backend.expectOne('/api/v1/auth/refresh').error(new ProgressEvent('error'));
+    await attempt;
+    expect(tokens.connection()).toBe('reconnecting');
+
+    // Sign out while the server is still unreachable.
+    const out = auth.logout();
+    backend.expectOne('/api/v1/auth/logout').error(new ProgressEvent('error'));
+    await out;
+    expect(auth.status()).toBe('anonymous');
+    expect(tokens.connection()).toBe('ok');
+    expect(localStorage.getItem('rs.logoutPending')).toBe('1');
+
+    // Back online: the pending server sign-out is sent, not a refresh.
+    window.dispatchEvent(new Event('online'));
+    await new Promise((r) => setTimeout(r));
+    backend.expectNone('/api/v1/auth/refresh');
+    backend.expectOne('/api/v1/auth/logout').flush(null, { status: 204, statusText: 'No Content' });
+    await new Promise((r) => setTimeout(r));
+    expect(localStorage.getItem('rs.logoutPending')).toBeNull();
+    expect(tokens.token).toBeNull();
+  });
+});
+
+describe('classifyRefreshError', () => {
+  const err = (
+    status: number,
+    code: AppError['code'],
+    reason: AppError['reason'] = null,
+  ): AppError => ({
+    kind: status >= 500 ? 'server' : 'client',
+    status,
+    code,
+    reason,
+    message: '',
+    requestId: null,
+    details: [],
+    retryAfterSeconds: null,
+  });
+
+  it('ends the session only on API envelopes that say so', () => {
+    expect(classifyRefreshError(err(401, 'UNAUTHENTICATED', 'SESSION_REVOKED')).kind).toBe('ended');
+    expect(classifyRefreshError(err(401, 'UNAUTHENTICATED')).kind).toBe('ended');
+    expect(classifyRefreshError(err(403, 'FORBIDDEN', 'CSRF_FAILED')).kind).toBe('ended');
+    expect(classifyRefreshError(err(403, 'FORBIDDEN', 'ORIGIN_NOT_ALLOWED')).kind).toBe('ended');
+  });
+
+  it('retries proxy or firewall pages and reason-less 400/403', () => {
+    expect(classifyRefreshError(err(403, null)).kind).toBe('transient');
+    expect(classifyRefreshError(err(400, null)).kind).toBe('transient');
+    expect(classifyRefreshError(err(401, null)).kind).toBe('transient');
+    expect(classifyRefreshError(err(403, 'FORBIDDEN')).kind).toBe('transient');
+    expect(classifyRefreshError(err(400, 'BAD_REQUEST')).kind).toBe('transient');
+    expect(classifyRefreshError(err(503, 'SERVICE_UNAVAILABLE')).kind).toBe('transient');
   });
 });

@@ -45,19 +45,23 @@ export function isTransient(error: AppError): boolean {
 
 /** Refresh outcome: only 401/403 (and 400 malformed cookies) with no transient cause end it. */
 export function classifyRefreshError(error: AppError): RefreshAttempt {
-  if (isTransient(error)) {
-    return {
-      kind: 'transient',
-      error: null,
-      retryAfterMs: error.retryAfterSeconds !== null ? error.retryAfterSeconds * 1000 : null,
-    };
-  }
-  const ended =
-    error.status === 401 ||
-    error.status === 403 ||
-    error.status === 400 ||
-    (error.reason !== null && SESSION_ENDED_REASONS.has(error.reason));
-  return ended ? { kind: 'ended' } : { kind: 'transient', error: null, retryAfterMs: null };
+  const transient: RefreshAttempt = {
+    kind: 'transient',
+    error: null,
+    retryAfterMs: error.retryAfterSeconds !== null ? error.retryAfterSeconds * 1000 : null,
+  };
+  if (isTransient(error)) return transient;
+  // Only the API's own error envelope may end a session: a proxy or firewall error page (no
+  // `code`) is retried, never treated as a sign-out.
+  const envelope = error.code !== null;
+  if (!envelope) return transient;
+  // 401 from the refresh route: no, expired or revoked refresh family.
+  if (error.status === 401) return { kind: 'ended' };
+  // 400/403 end the session only with a session reason (CSRF, Origin, revoked). The API's
+  // reason-less 400 ("conflicting session cookies") clears both cookies, so the retry gets a
+  // 401 and ends it then.
+  if (error.reason !== null && SESSION_ENDED_REASONS.has(error.reason)) return { kind: 'ended' };
+  return transient;
 }
 
 function deepest(snapshot: ActivatedRouteSnapshot): ActivatedRouteSnapshot {
@@ -104,6 +108,10 @@ export class AuthService {
     typeof BroadcastChannel === 'function' ? new BroadcastChannel(CHANNEL) : null;
 
   private authzTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Bumped whenever the session is cleared, to reject refresh results that arrive later. */
+  private epoch = 0;
+  private logoutRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private logoutRetries = 0;
 
   constructor() {
     this.tokens.register(
@@ -122,8 +130,15 @@ export class AuthService {
       }
     };
     this.channel?.addEventListener('message', onMessage);
+    // Back online with a sign-out still pending: finish it right away.
+    const onOnline = (): void => {
+      if (this.store.get(LOGOUT_PENDING_KEY) === '1') void this.retryPendingLogout();
+    };
+    this.doc.defaultView?.addEventListener('online', onOnline);
     inject(DestroyRef).onDestroy(() => {
       this.channel?.close();
+      this.doc.defaultView?.removeEventListener('online', onOnline);
+      this.clearLogoutRetry();
       this.clearTimer();
     });
   }
@@ -147,6 +162,7 @@ export class AuthService {
     const session = await firstValueFrom(this.api.login(credentials));
     // A new sign-in starts a new refresh family; any earlier pending sign-out is moot.
     this.store.remove(LOGOUT_PENDING_KEY);
+    this.clearLogoutRetry();
     await this.startSession(session);
   }
 
@@ -196,12 +212,47 @@ export class AuthService {
     } catch (err: unknown) {
       if (isTransient(toAppError(err))) {
         this.store.set(LOGOUT_PENDING_KEY, '1');
+        this.scheduleLogoutRetry();
         return false;
       }
       // 401/403: the family is already gone server-side.
     }
     this.store.remove(LOGOUT_PENDING_KEY);
+    this.clearLogoutRetry();
     return true;
+  }
+
+  /**
+   * While a server sign-out is pending, keep retrying it (backoff, and at once when the browser
+   * comes back online) until it succeeds, a new sign-in replaces the family, or the flag is gone.
+   */
+  private scheduleLogoutRetry(): void {
+    if (this.logoutRetryTimer) return;
+    const delay = Math.min(30_000, 2_000 * 2 ** this.logoutRetries);
+    this.logoutRetries++;
+    this.logoutRetryTimer = setTimeout(() => {
+      this.logoutRetryTimer = null;
+      void this.retryPendingLogout();
+    }, delay);
+  }
+
+  private async retryPendingLogout(): Promise<void> {
+    if (this.store.get(LOGOUT_PENDING_KEY) !== '1' || this._status() === 'authenticated') {
+      this.clearLogoutRetry();
+      return;
+    }
+    if (!this.tokens.hasSessionCookie()) {
+      this.store.remove(LOGOUT_PENDING_KEY);
+      this.clearLogoutRetry();
+      return;
+    }
+    await this.serverLogout();
+  }
+
+  private clearLogoutRetry(): void {
+    if (this.logoutRetryTimer) clearTimeout(this.logoutRetryTimer);
+    this.logoutRetryTimer = null;
+    this.logoutRetries = 0;
   }
 
   /** Ends the in-memory session after a change that revoked it server-side (password reset). */
@@ -318,8 +369,12 @@ export class AuthService {
   }
 
   private async refreshAccessToken(): Promise<RefreshAttempt> {
+    const epoch = this.epoch;
     try {
       const session = await firstValueFrom(this.api.refresh());
+      // Signed out while this refresh was in flight: never accept the result (N1). The rotated
+      // family is ended by the pending server sign-out.
+      if (epoch !== this.epoch) return { kind: 'ended' };
       this.applyToken(session);
       this._user.set(session.user);
       return { kind: 'token', token: session.accessToken };
@@ -341,6 +396,10 @@ export class AuthService {
 
   private clear(): void {
     this.clearTimer();
+    this.epoch++;
+    // Stops any reconnect loop and discards refreshes still in flight (N1): a signed-out tab
+    // must never pick a session back up when the server returns.
+    this.tokens.reset();
     this.tokens.set(null);
     this._user.set(null);
     this._workspaces.set([]);
