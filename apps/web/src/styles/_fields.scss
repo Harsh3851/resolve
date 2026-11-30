@@ -156,3 +156,83 @@ select.rs-field__input {
   color: var(--rs-text-subtle);
   font-variant-numeric: tabular-nums;
 }
+
+/*
+ * Compact native control (filters, pickers, inline editors) for dense screens such as the
+ * inbox and the ticket panel, where the labelled rs-field chrome is too tall.
+ */
+.rs-input {
+  width: 100%;
+  min-width: 0;
+  height: var(--rs-control-md);
+  padding: 0 var(--rs-space-2-5);
+  border: 1px solid var(--rs-border-control);
+  border-radius: var(--rs-radius-md);
+  background: var(--rs-surface-raised);
+  color: var(--rs-text);
+  font: var(--rs-text-body-sm);
+
+  &::placeholder {
+    color: var(--rs-text-subtle);
+    opacity: 1;
+  }
+
+  &:hover:not(:disabled) {
+    border-color: var(--rs-text-subtle);
+  }
+
+  &:focus-visible {
+    outline: none;
+    border-color: var(--rs-border-focus);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--rs-focus-ring) 22%, transparent);
+  }
+
+  &:disabled {
+    color: var(--rs-text-disabled);
+    cursor: not-allowed;
+  }
+
+  &[aria-invalid='true'] {
+    border-color: var(--rs-danger-border);
+  }
+}
+
+select.rs-input {
+  padding-inline-end: var(--rs-space-6);
+  appearance: none;
+  background:
+    linear-gradient(45deg, transparent 50%, var(--rs-text-subtle) 50%) right 0.85rem center / 4px
+      4px no-repeat,
+    linear-gradient(135deg, var(--rs-text-subtle) 50%, transparent 50%) right 0.6rem center / 4px
+      4px no-repeat,
+    var(--rs-surface-raised);
+  cursor: pointer;
+}
+
+textarea.rs-input {
+  height: auto;
+  padding: var(--rs-space-2-5) var(--rs-space-3);
+  font: var(--rs-text-body);
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.rs-input--sm {
+  height: var(--rs-control-sm);
+}
+
+.rs-check {
+  display: flex;
+  align-items: center;
+  gap: var(--rs-space-2);
+  min-height: 1.75rem;
+  font: var(--rs-text-body-sm);
+  cursor: pointer;
+
+  input {
+    width: 1rem;
+    height: 1rem;
+    margin: 0;
+    accent-color: var(--rs-accent);
+  }
+}

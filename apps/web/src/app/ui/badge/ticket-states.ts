@@ -1,16 +1,30 @@
+import type {
+  TicketPriority as SharedTicketPriority,
+  TicketStatus as SharedTicketStatus,
+} from '@resolve/shared';
 import { type IconName } from '../icon/icons';
 import { type BadgeTone } from './badge.component';
 
 /*
- * Visual vocabulary for ticket state. The value sets mirror the ticket model planned in
- * docs/ARCHITECTURE.md (section 3.2 tickets, section 9.1 triage); when Phase 3 adds the ticket schemas to packages/shared,
- * these unions are replaced by the shared types and the maps below stay as the UI mapping.
+ * Visual vocabulary for ticket state. Status and priority are the shared Phase 3 types
+ * (type-only imports keep zod out of the initial bundle); the arrays below are the UI order
+ * (most urgent first) and the maps are the UI mapping.
  */
-export const TICKET_PRIORITIES = ['urgent', 'high', 'normal', 'low'] as const;
-export type TicketPriority = (typeof TICKET_PRIORITIES)[number];
+export type TicketPriority = SharedTicketPriority;
+export const TICKET_PRIORITIES = [
+  'urgent',
+  'high',
+  'normal',
+  'low',
+] as const satisfies readonly TicketPriority[];
 
-export const TICKET_STATUSES = ['open', 'pending', 'resolved', 'closed'] as const;
-export type TicketStatus = (typeof TICKET_STATUSES)[number];
+export type TicketStatus = SharedTicketStatus;
+export const TICKET_STATUSES = [
+  'open',
+  'pending',
+  'resolved',
+  'closed',
+] as const satisfies readonly TicketStatus[];
 
 /** Triage scores sentiment from -1 to 1; the UI shows it in three buckets. */
 export const SENTIMENTS = ['positive', 'neutral', 'negative'] as const;

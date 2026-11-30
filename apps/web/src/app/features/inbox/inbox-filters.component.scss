@@ -1,0 +1,228 @@
+:host {
+  display: grid;
+  gap: var(--rs-space-2-5);
+}
+
+.views {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--rs-space-1);
+}
+
+.view {
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--rs-radius-full);
+  color: var(--rs-text-muted);
+
+  &:hover {
+    background: var(--rs-surface-hover);
+  }
+
+  &.current {
+    background: var(--rs-accent-soft);
+    color: var(--rs-accent-text);
+  }
+}
+
+.view-btn,
+.view-del {
+  border: 0;
+  background: none;
+  color: inherit;
+  font: var(--rs-text-body-sm);
+  cursor: pointer;
+}
+
+.view-btn {
+  padding: var(--rs-space-1) var(--rs-space-3);
+  border-radius: inherit;
+  font-weight: 500;
+}
+
+.view-del {
+  display: grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  margin-inline: calc(var(--rs-space-1) * -1) var(--rs-space-1);
+  border-radius: var(--rs-radius-full);
+
+  &:hover {
+    background: var(--rs-surface-active);
+  }
+}
+
+.view-btn:focus-visible,
+.view-del:focus-visible,
+.summary:focus-visible,
+.chip button:focus-visible {
+  outline: 2px solid var(--rs-focus-ring);
+  outline-offset: 2px;
+}
+
+.name-form,
+.tag-row {
+  display: flex;
+  align-items: center;
+  gap: var(--rs-space-1-5);
+}
+
+.name-form .rs-input {
+  width: 10rem;
+}
+
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--rs-space-2);
+}
+
+.search {
+  position: relative;
+  flex: 1 1 16rem;
+
+  .rs-input {
+    padding-inline-start: var(--rs-space-8);
+  }
+}
+
+.search-icon {
+  position: absolute;
+  top: 50%;
+  left: var(--rs-space-2-5);
+  color: var(--rs-text-subtle);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.panel {
+  flex: 0 1 auto;
+  min-width: 0;
+
+  &[open] {
+    flex-basis: 100%;
+  }
+}
+
+.summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rs-space-1-5);
+  height: var(--rs-control-md);
+  padding: 0 var(--rs-space-3);
+  border: 1px solid var(--rs-border-control);
+  border-radius: var(--rs-radius-md);
+  background: var(--rs-surface-raised);
+  font: var(--rs-text-body-sm);
+  font-weight: 500;
+  list-style: none;
+  cursor: pointer;
+
+  &::-webkit-details-marker {
+    display: none;
+  }
+}
+
+.count {
+  min-width: 1.25rem;
+  padding: 0 var(--rs-space-1);
+  border-radius: var(--rs-radius-full);
+  background: var(--rs-accent);
+  color: var(--rs-text-on-accent);
+  font: var(--rs-text-caption);
+  text-align: center;
+}
+
+.panel-body {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: var(--rs-space-4);
+  margin-top: var(--rs-space-2);
+  padding: var(--rs-space-4);
+  border: 1px solid var(--rs-border);
+  border-radius: var(--rs-radius-lg);
+  background: var(--rs-surface-raised);
+}
+
+.group {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+
+  legend {
+    margin-bottom: var(--rs-space-1);
+    font: var(--rs-text-body-sm);
+    font-weight: 600;
+  }
+}
+
+.selects {
+  display: grid;
+  grid-column: span 2;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: var(--rs-space-3);
+}
+
+.field {
+  display: grid;
+  gap: var(--rs-space-1);
+  font: var(--rs-text-body-sm);
+  font-weight: 500;
+}
+
+.hint,
+.error {
+  margin: var(--rs-space-1) 0 0;
+  color: var(--rs-text-muted);
+  font: var(--rs-text-caption);
+}
+
+.error {
+  color: var(--rs-danger-fg);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--rs-space-1-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rs-space-1);
+  padding: var(--rs-space-0-5) var(--rs-space-1) var(--rs-space-0-5) var(--rs-space-2-5);
+  border: 1px solid var(--rs-border);
+  border-radius: var(--rs-radius-full);
+  font: var(--rs-text-caption);
+
+  button {
+    display: grid;
+    place-items: center;
+    width: 1.25rem;
+    height: 1.25rem;
+    border: 0;
+    border-radius: var(--rs-radius-full);
+    background: none;
+    color: var(--rs-text-muted);
+    cursor: pointer;
+
+    &:hover {
+      background: var(--rs-surface-hover);
+    }
+  }
+}
+
+@media (max-width: 47.99rem) {
+  .selects {
+    grid-column: auto;
+  }
+}

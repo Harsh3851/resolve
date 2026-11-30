@@ -1,0 +1,107 @@
+<rs-page-header
+  heading="SLA policies"
+  description="Response and resolution targets per priority. Tickets show a countdown and a breach badge when a target is missed."
+/>
+
+@if (!canManage()) {
+  <rs-callout tone="info" icon="eye" data-testid="sla-read-only">
+    You can see the targets your team works to. Admins and owners can change them.
+  </rs-callout>
+}
+
+<section class="section" aria-labelledby="sla-list-title" data-testid="sla-policies">
+  <div class="section-head">
+    <div>
+      <h2 id="sla-list-title">Targets</h2>
+      <p>Changes apply to tickets created or re-prioritised afterwards.</p>
+    </div>
+  </div>
+  @let list = rows();
+  @if (loadError(); as error) {
+    <rs-error-state [error]="error" heading="Could not load SLA policies" (retry)="load()" />
+  } @else if (list) {
+    <ul class="rows" role="list">
+      @for (row of list; track row.priority) {
+        <li class="row sla-row" data-testid="sla-row" [attr.data-priority]="row.priority">
+          <div class="sla-name">
+            <rs-priority-badge [value]="row.priority" />
+            @if (row.policy) {
+              <span class="muted">Updated {{ formatDate(row.policy.updatedAt) }}</span>
+            } @else {
+              <span class="muted">No targets: no timers run</span>
+            }
+          </div>
+          @if (canManage()) {
+            <form class="sla-form" (submit)="$event.preventDefault(); save(row)">
+              @for (field of fields; track field) {
+                <fieldset class="target">
+                  <legend>{{ field === 'first' ? 'First response' : 'Resolution' }}</legend>
+                  <input
+                    class="rs-input"
+                    inputmode="numeric"
+                    [attr.aria-label]="
+                      styles[row.priority].label +
+                      (field === 'first' ? ' first response' : ' resolution') +
+                      ' amount'
+                    "
+                    [attr.data-testid]="field + '-value'"
+                    [value]="row[field].value"
+                    [attr.aria-invalid]="!!row.error"
+                    (input)="edit(row, field, 'value', $any($event.target).value)"
+                  />
+                  <select
+                    class="rs-input"
+                    [attr.aria-label]="
+                      styles[row.priority].label +
+                      (field === 'first' ? ' first response' : ' resolution') +
+                      ' unit'
+                    "
+                    [attr.data-testid]="field + '-unit'"
+                    (change)="edit(row, field, 'unit', $any($event.target).value)"
+                  >
+                    @for (u of units; track u) {
+                      <option [value]="u" [selected]="row[field].unit === u">{{ u }}</option>
+                    }
+                  </select>
+                </fieldset>
+              }
+              <div class="sla-actions">
+                <button type="submit" rsButton size="sm" variant="primary" [loading]="row.saving">
+                  {{ row.policy ? 'Save' : 'Set targets' }}
+                </button>
+                @if (row.policy) {
+                  <button
+                    type="button"
+                    rsButton
+                    size="sm"
+                    variant="ghost"
+                    [disabled]="row.saving"
+                    (click)="remove(row)"
+                  >
+                    Remove
+                  </button>
+                }
+              </div>
+              @if (row.error) {
+                <p class="sla-error" role="alert" data-testid="sla-error">{{ row.error }}</p>
+              }
+            </form>
+          } @else if (row.policy) {
+            <dl class="sla-read">
+              <div>
+                <dt>First response</dt>
+                <dd>{{ formatDuration(row.policy.firstResponseMins * 60000) }}</dd>
+              </div>
+              <div>
+                <dt>Resolution</dt>
+                <dd>{{ formatDuration(row.policy.resolutionMins * 60000) }}</dd>
+              </div>
+            </dl>
+          }
+        </li>
+      }
+    </ul>
+  } @else {
+    <div class="state" aria-busy="true"><rs-skeleton [lines]="4" /></div>
+  }
+</section>

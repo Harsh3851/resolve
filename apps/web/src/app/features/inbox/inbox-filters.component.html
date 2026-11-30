@@ -1,0 +1,225 @@
+<div class="views" role="group" aria-label="Views" data-testid="inbox-views">
+  @for (view of views(); track view.id) {
+    <span class="view" [class.current]="view.id === activeViewId()">
+      <button
+        type="button"
+        class="view-btn"
+        [attr.aria-pressed]="view.id === activeViewId()"
+        [attr.data-view]="view.id"
+        (click)="selectView(view)"
+      >
+        {{ view.name }}
+      </button>
+      @if (!view.builtIn) {
+        <button
+          type="button"
+          class="view-del"
+          [attr.aria-label]="'Delete view ' + view.name"
+          (click)="deleteView.emit(view)"
+        >
+          <rs-icon name="x" [size]="12" />
+        </button>
+      }
+    </span>
+  }
+  @if (activeViewId() === null) {
+    @if (naming()) {
+      <form class="name-form" (submit)="commitView($event)">
+        <label class="rs-visually-hidden" for="view-name">View name</label>
+        <input
+          #nameInput
+          id="view-name"
+          class="rs-input rs-input--sm"
+          maxlength="40"
+          placeholder="View name"
+          [value]="viewName()"
+          (input)="viewName.set($any($event.target).value)"
+          (keydown.escape)="cancelNaming()"
+        />
+        <button type="submit" rsButton size="sm" variant="primary">Save</button>
+        <button type="button" rsButton size="sm" variant="ghost" (click)="cancelNaming()">
+          Cancel
+        </button>
+      </form>
+    } @else {
+      <button type="button" rsButton size="sm" variant="ghost" (click)="startNaming()">
+        <rs-icon name="plus" /> Save view
+      </button>
+    }
+  }
+</div>
+
+<div class="bar">
+  <form class="search" role="search" (submit)="submitSearch($event)">
+    <rs-icon name="search" [size]="16" class="search-icon" />
+    <label class="rs-visually-hidden" for="ticket-search">Search tickets</label>
+    <input
+      id="ticket-search"
+      class="rs-input"
+      type="search"
+      enterkeyhint="search"
+      autocomplete="off"
+      placeholder="Search subject, customer or #number"
+      maxlength="200"
+      [value]="search()"
+      (input)="onSearch($any($event.target).value)"
+      data-testid="ticket-search"
+    />
+  </form>
+
+  <details class="panel" data-testid="filter-panel">
+    <summary class="summary">
+      <rs-icon name="funnel" [size]="16" />
+      Filters
+      @if (count()) {
+        <span class="count">{{ count() }}</span>
+      }
+    </summary>
+    <div class="panel-body">
+      <fieldset class="group">
+        <legend>Status</legend>
+        @for (s of statuses; track s) {
+          <label class="rs-check">
+            <input
+              type="checkbox"
+              [checked]="filter().statuses.includes(s)"
+              (change)="toggleStatus(s, $any($event.target).checked)"
+            />
+            {{ statusStyles[s].label }}
+          </label>
+        }
+        <p class="hint">None ticked means any status.</p>
+      </fieldset>
+      <fieldset class="group">
+        <legend>Priority</legend>
+        @for (p of priorities; track p) {
+          <label class="rs-check">
+            <input
+              type="checkbox"
+              [checked]="filter().priorities.includes(p)"
+              (change)="togglePriority(p, $any($event.target).checked)"
+            />
+            {{ priorityStyles[p].label }}
+          </label>
+        }
+      </fieldset>
+      <div class="group selects">
+        <label class="field">
+          <span>Assignee</span>
+          <select
+            class="rs-input"
+            [value]="filter().assignee ?? ''"
+            (change)="setAssignee($any($event.target).value)"
+            data-testid="filter-assignee"
+          >
+            <option value="" [selected]="!filter().assignee">Anyone</option>
+            <option value="me" [selected]="filter().assignee === 'me'">Me</option>
+            <option value="none" [selected]="filter().assignee === 'none'">Unassigned</option>
+            @for (m of otherMembers(); track m.userId) {
+              <option [value]="m.userId" [selected]="filter().assignee === m.userId">
+                {{ m.displayName }}
+              </option>
+            }
+          </select>
+        </label>
+        <label class="field">
+          <span>Channel</span>
+          <select
+            class="rs-input"
+            [value]="filter().channel ?? ''"
+            (change)="setChannel($any($event.target).value)"
+          >
+            <option value="" [selected]="!filter().channel">Any channel</option>
+            @for (c of channels; track c) {
+              <option [value]="c" [selected]="filter().channel === c">
+                {{ channelLabels[c] }}
+              </option>
+            }
+          </select>
+        </label>
+        <label class="field">
+          <span>SLA</span>
+          <select
+            class="rs-input"
+            [value]="filter().sla ?? ''"
+            (change)="setSla($any($event.target).value)"
+            data-testid="filter-sla"
+          >
+            <option value="" [selected]="!filter().sla">Any SLA state</option>
+            <option value="breached" [selected]="filter().sla === 'breached'">Breached</option>
+            <option value="ok" [selected]="filter().sla === 'ok'">Not breached</option>
+          </select>
+        </label>
+        <form class="field" (submit)="applyTag($event)">
+          <label for="filter-tag">Tag</label>
+          <span class="tag-row">
+            <input
+              id="filter-tag"
+              class="rs-input"
+              maxlength="40"
+              [placeholder]="filter().tag ?? 'e.g. billing'"
+              [value]="tagDraft()"
+              [attr.aria-invalid]="tagError()"
+              [attr.aria-describedby]="tagError() ? 'tag-error' : null"
+              (input)="tagDraft.set($any($event.target).value)"
+            />
+            <button type="submit" rsButton size="sm">Apply</button>
+          </span>
+          @if (tagError()) {
+            <span class="error" id="tag-error">Use 1-40 letters, digits, spaces, - _ :</span>
+          }
+        </form>
+        <label class="field">
+          <span>Sort by</span>
+          <span class="tag-row">
+            <select
+              class="rs-input"
+              [value]="filter().sort"
+              (change)="setSort($any($event.target).value)"
+            >
+              @for (s of sorts; track s) {
+                <option [value]="s" [selected]="filter().sort === s">{{ sortLabels[s] }}</option>
+              }
+            </select>
+            <button
+              type="button"
+              rsIconButton
+              variant="secondary"
+              size="md"
+              [label]="
+                filter().order === 'asc'
+                  ? 'Ascending; switch to descending'
+                  : 'Descending; switch to ascending'
+              "
+              (click)="toggleOrder()"
+            >
+              <rs-icon [name]="filter().order === 'asc' ? 'arrow-up' : 'arrow-down'" />
+            </button>
+          </span>
+        </label>
+      </div>
+    </div>
+  </details>
+</div>
+
+@if (chips().length) {
+  <ul class="chips" role="list" aria-label="Active filters">
+    @for (chip of chips(); track chip.key) {
+      <li class="chip">
+        {{ chip.label }}
+        <button
+          type="button"
+          [attr.aria-label]="'Remove filter ' + chip.label"
+          (click)="clearChip(chip)"
+        >
+          <rs-icon name="x" [size]="12" />
+        </button>
+      </li>
+    }
+    <li>
+      <button type="button" rsButton size="sm" variant="link" (click)="clearAll()">
+        Clear all
+      </button>
+    </li>
+  </ul>
+}

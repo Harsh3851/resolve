@@ -213,4 +213,23 @@ describe('SseClient (mocked stream)', () => {
     expect(await Promise.all([a, b])).toEqual(['one', 'one']);
     expect(calls.length).toBe(1);
   });
+  it('reconnect() drops a stalled connection at once and resumes with Last-Event-ID', async () => {
+    responses.push(
+      (signal) => streamResponse(['id: 7\nevent: a\ndata: one\n\n'], { keepOpen: true, signal }),
+      () => streamResponse(['id: 8\nevent: b\ndata: two\n\n'], { keepOpen: true }),
+    );
+    const conn = TestBed.inject(SseClient).connect('/e', { random: () => 1 });
+    const got: string[] = [];
+    const sub = conn.events.subscribe((m) => got.push(m.data));
+    for (let i = 0; i < 100 && got.length < 1; i++) await new Promise((r) => setTimeout(r, 5));
+    conn.reconnect();
+    for (let i = 0; i < 100 && got.length < 2; i++) await new Promise((r) => setTimeout(r, 5));
+    expect(got).toEqual(['one', 'two']);
+    expect(calls.length).toBe(2);
+    expect(calls[1]?.headers['Last-Event-ID']).toBe('7');
+    // The aborted first connection does not schedule a third one.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(calls.length).toBe(2);
+    sub.unsubscribe();
+  });
 });

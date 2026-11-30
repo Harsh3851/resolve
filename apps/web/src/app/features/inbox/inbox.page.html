@@ -1,78 +1,270 @@
 <div class="inbox">
-  <header class="bar">
-    <div class="title">
+  <header class="head">
+    <div class="title-row">
       <h1>Inbox</h1>
-      <rs-badge [dot]="true">Not connected yet</rs-badge>
+      <span class="view-name" data-testid="inbox-heading">{{ heading() }}</span>
+      <rs-live-indicator />
+      @if (refreshing()) {
+        <span class="refreshing" role="status">Refreshing…</span>
+      }
+      <span class="spacer"></span>
+      <div class="mode" role="group" aria-label="Layout">
+        <button
+          type="button"
+          [attr.aria-pressed]="mode() === 'list'"
+          (click)="setMode('list')"
+          data-testid="mode-list"
+        >
+          <rs-icon name="menu" [size]="14" /> List
+        </button>
+        <button
+          type="button"
+          [attr.aria-pressed]="mode() === 'board'"
+          (click)="setMode('board')"
+          data-testid="mode-board"
+        >
+          <rs-icon name="layers" [size]="14" /> Board
+        </button>
+      </div>
+      @if (canUpdate()) {
+        <a rsButton variant="primary" size="sm" routerLink="/tickets/new">
+          <rs-icon name="plus" /> New ticket
+        </a>
+      }
     </div>
-    <p class="lede">Email and chat conversations in one live queue.</p>
+    <rs-inbox-filters
+      [filter]="filter()"
+      [views]="views()"
+      [activeViewId]="activeView()?.id ?? null"
+      [members]="directory.assignable()"
+      [meId]="meId()"
+      (filterChange)="setFilter($event)"
+      (saveView)="saveView($event)"
+      (deleteView)="deleteView($event)"
+    />
   </header>
 
-  <div class="split">
-    <section class="list" aria-label="Conversation list (layout preview)">
-      <div class="list-head" aria-hidden="true">
-        @for (view of views; track view; let first = $first) {
-          <span class="view" [class.current]="first">{{ view }}</span>
-        }
-      </div>
-      <div class="rows" aria-hidden="true">
-        @for (row of rows; track $index; let first = $first) {
-          <div class="row" [class.selected]="first">
-            <span class="bp-dot"></span>
-            <span class="lines">
-              <span class="line-top">
-                <span class="bp-bar bp-bar--strong" [style.width.%]="row[0]"></span>
-                <span class="bp-bar time"></span>
-              </span>
-              <span class="bp-bar" [style.width.%]="row[1]"></span>
-              <span class="pills"
-                ><span class="bp-pill"></span><span class="bp-pill short"></span
-              ></span>
-            </span>
-          </div>
-        }
-      </div>
-      <p class="list-foot"><rs-icon name="layers" [size]="14" /> Layout preview, no data</p>
-    </section>
+  @if (!online()) {
+    <rs-callout tone="warning" icon="wifi-off" [live]="true" data-testid="inbox-offline">
+      You are offline. The list may be out of date and changes cannot be saved until you reconnect.
+    </rs-callout>
+  }
 
-    <section class="detail" aria-labelledby="inbox-setup">
-      <div class="detail-inner">
-        <div class="glyph" aria-hidden="true"><rs-icon name="inbox" [size]="22" /></div>
-        <h2 id="inbox-setup">Conversations will stream in here</h2>
-        <p class="detail-text">
-          Each ticket arrives triaged with a category, priority, sentiment and summary, next to an
-          AI-drafted reply you approve before anything is sent.
-        </p>
-        <ol class="steps">
-          @for (step of steps(); track step.title; let i = $index) {
-            <li class="step" [class.done]="step.done">
-              <span class="step-num" aria-hidden="true">
-                @if (step.done) {
-                  <rs-icon name="check" [size]="12" />
-                } @else {
-                  {{ i + 1 }}
+  @if (selected().size && canUpdate()) {
+    <div class="bulk" role="region" aria-label="Bulk actions" data-testid="bulk-bar">
+      <strong role="status">{{ selected().size }} selected</strong>
+      <rs-menu
+        label="Apply to selected"
+        [items]="bulkItems()"
+        [caret]="true"
+        size="sm"
+        variant="primary"
+        [disabled]="bulkBusy()"
+        triggerTestId="bulk-menu"
+        (selected)="onBulk($event)"
+      />
+      @if (bulkTag(); as tagMode) {
+        <form class="bulk-tag" (submit)="submitBulkTag($event)">
+          <label class="rs-visually-hidden" for="bulk-tag">{{
+            tagMode === 'add' ? 'Tag to add' : 'Tag to remove'
+          }}</label>
+          <input
+            id="bulk-tag"
+            class="rs-input rs-input--sm"
+            maxlength="40"
+            [placeholder]="tagMode === 'add' ? 'Tag to add' : 'Tag to remove'"
+            [value]="bulkTagValue()"
+            (input)="bulkTagValue.set($any($event.target).value)"
+            (keydown.escape)="bulkTag.set(null)"
+          />
+          <button type="submit" rsButton size="sm">
+            {{ tagMode === 'add' ? 'Add' : 'Remove' }}
+          </button>
+        </form>
+      }
+      <button type="button" rsButton size="sm" variant="ghost" (click)="clearSelection()">
+        Clear selection
+      </button>
+    </div>
+  }
+
+  <section class="content" aria-labelledby="inbox-heading" [attr.aria-busy]="!page()">
+    <h2 id="inbox-heading" class="rs-visually-hidden">Tickets</h2>
+    @let current = page();
+    @if (loadError(); as error) {
+      <rs-error-state [error]="error" heading="Could not load tickets" (retry)="reload()" />
+    } @else if (!current) {
+      <ul class="rows" role="list" aria-label="Loading tickets">
+        @for (n of [1, 2, 3, 4, 5, 6]; track n) {
+          <li class="row skeleton"><rs-skeleton [lines]="2" /></li>
+        }
+      </ul>
+    } @else if (tickets().length === 0) {
+      @if (isEmptyWorkspace()) {
+        <rs-empty-state
+          icon="inbox"
+          heading="No open tickets"
+          description="New conversations appear here the moment a customer emails a connected address or a ticket is created through the API."
+          data-testid="inbox-empty"
+        >
+          @if (auth.can('channels.manage')) {
+            <a rsButton variant="secondary" routerLink="/settings/channels">Connect email</a>
+          }
+          @if (canUpdate()) {
+            <a rsButton variant="primary" routerLink="/tickets/new">New ticket</a>
+          }
+        </rs-empty-state>
+      } @else {
+        <rs-empty-state
+          icon="search-x"
+          heading="No tickets match"
+          description="Try another view or remove a filter."
+          data-testid="inbox-no-match"
+        >
+          <button type="button" rsButton variant="secondary" (click)="clearFilters()">
+            Back to open tickets
+          </button>
+        </rs-empty-state>
+      }
+    } @else if (mode() === 'board') {
+      <div class="board" data-testid="ticket-board">
+        @for (col of columns(); track col.status) {
+          <section class="column" [attr.aria-label]="col.label + ', ' + col.tickets.length">
+            <h3 class="col-head">
+              <rs-status-badge [value]="col.status" />
+              <span class="col-count">{{ col.tickets.length }}</span>
+            </h3>
+            <ul class="cards" role="list">
+              @for (t of col.tickets; track t.id) {
+                <li class="card" [class.fresh]="fresh().has(t.id)">
+                  <a class="card-link" [routerLink]="['/tickets', t.id]">
+                    <span class="num">#{{ t.number }}</span> {{ t.subject }}
+                  </a>
+                  <span class="sub">{{ customerName(t) }}</span>
+                  <span class="badges">
+                    <rs-priority-badge [value]="t.priority" />
+                    @if (sla(t); as s) {
+                      <rs-sla-badge [value]="s.state" [due]="s.text" />
+                    }
+                  </span>
+                </li>
+              } @empty {
+                <li class="col-empty">Nothing here</li>
+              }
+            </ul>
+          </section>
+        }
+      </div>
+    } @else {
+      @if (canUpdate()) {
+        <label class="rs-check select-all">
+          <input
+            type="checkbox"
+            [checked]="allSelected()"
+            [indeterminate]="selected().size > 0 && !allSelected()"
+            (change)="toggleAll($any($event.target).checked)"
+            data-testid="select-all"
+          />
+          Select all {{ tickets().length }} loaded
+        </label>
+      }
+      <ul class="rows" role="list" aria-label="Tickets" data-testid="ticket-list">
+        @for (t of tickets(); track t.id; let i = $index) {
+          @let assignee = assigneeName(t);
+          <li
+            class="row"
+            [class.focused]="i === focusIndex()"
+            [class.selected]="selected().has(t.id)"
+            [class.fresh]="fresh().has(t.id)"
+            [attr.data-row-index]="i"
+            [attr.data-number]="t.number"
+            [attr.aria-busy]="pending(t)"
+            data-testid="ticket-row"
+          >
+            @if (canUpdate()) {
+              <input
+                type="checkbox"
+                class="select"
+                [checked]="selected().has(t.id)"
+                (change)="toggle(t.id, $any($event.target).checked)"
+                [attr.aria-label]="'Select ticket #' + t.number"
+              />
+            }
+            <div class="main">
+              <a
+                class="subject-link"
+                [routerLink]="['/tickets', t.id]"
+                [attr.tabindex]="i === focusIndex() ? 0 : -1"
+                (focus)="onRowFocus(i)"
+              >
+                <span class="num">#{{ t.number }}</span>
+                <span class="subject">{{ t.subject }}</span>
+              </a>
+              <span class="sub">
+                {{ customerName(t) }}
+                <span aria-hidden="true">·</span> {{ channelLabels[t.channel] }}
+                @for (tag of t.tags; track tag) {
+                  <span class="tag">{{ tag }}</span>
                 }
               </span>
-              <span class="step-text">
-                <span class="step-title">{{ step.title }}</span>
-                <span class="step-desc">{{ step.text }}</span>
-              </span>
-              @if (step.link && step.action) {
-                <a rsButton size="sm" variant="secondary" [routerLink]="step.link">{{
-                  step.action
-                }}</a>
-              } @else if (!step.done) {
-                <span class="soon">Soon</span>
+            </div>
+            <div class="meta">
+              @if (unverified(t)) {
+                <rs-badge tone="warning" size="sm" icon="triangle-alert"
+                  >Unverified sender</rs-badge
+                >
               }
-              <span class="rs-visually-hidden">{{ step.done ? '(done)' : '' }}</span>
-            </li>
-          }
-        </ol>
-        <ul class="caps" role="list" aria-label="What the inbox will do">
-          @for (cap of capabilities; track cap.label) {
-            <li><rs-icon [name]="cap.icon" [size]="14" />{{ cap.label }}</li>
-          }
-        </ul>
+              <rs-status-badge [value]="t.status" data-testid="row-status" />
+              <rs-priority-badge [value]="t.priority" class="priority" />
+              @if (sla(t); as s) {
+                <rs-sla-badge [value]="s.state" [due]="s.text" data-testid="row-sla" />
+              }
+              <span class="assignee" data-testid="row-assignee">
+                @if (assignee) {
+                  <rs-avatar [name]="assignee" [size]="24" [attr.title]="assignee" />
+                  <span class="rs-visually-hidden">Assigned to {{ assignee }}</span>
+                } @else {
+                  <span class="unassigned">Unassigned</span>
+                }
+              </span>
+              <time
+                class="time"
+                [attr.datetime]="t.lastMessageAt"
+                [attr.title]="formatDateTime(t.lastMessageAt)"
+                >{{ formatRelative(t.lastMessageAt, clock()) }}</time
+              >
+            </div>
+          </li>
+        }
+      </ul>
+    }
+    @if (current?.nextCursor && !loadError()) {
+      <div class="more">
+        <button
+          type="button"
+          rsButton
+          variant="secondary"
+          [loading]="loadingMore()"
+          (click)="loadMore()"
+          data-testid="load-more"
+        >
+          Load more tickets
+        </button>
       </div>
-    </section>
-  </div>
+    }
+  </section>
+
+  @if (singleKey() && mode() === 'list' && tickets().length) {
+    <p class="keys" aria-label="Keyboard shortcuts">
+      <span><rs-kbd keys="J" /> <rs-kbd keys="K" /> move</span>
+      <span><rs-kbd keys="Enter" /> open</span>
+      @if (canUpdate()) {
+        <span><rs-kbd keys="X" /> select</span>
+        <span><rs-kbd keys="E" /> resolve</span>
+      }
+      @if (canAssign()) {
+        <span><rs-kbd keys="A" /> assign to me</span>
+      }
+    </p>
+  }
 </div>

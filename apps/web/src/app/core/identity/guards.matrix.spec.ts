@@ -25,7 +25,7 @@ describe('permissionGuard over ROLE_PERMISSIONS (table-driven)', () => {
 
   it('covers the protected settings routes', () => {
     expect(table.map((r) => r.path).sort()).toEqual(
-      ['api-keys', 'audit', 'invites', 'members', 'workspace'].sort(),
+      ['api-keys', 'audit', 'channels', 'invites', 'members', 'sla', 'workspace'].sort(),
     );
   });
 

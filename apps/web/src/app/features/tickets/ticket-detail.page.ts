@@ -1,148 +1,486 @@
-import { ChangeDetectionStrategy, Component, input } from '@angular/core';
+import { LiveAnnouncer } from '@angular/cdk/a11y';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  computed,
+  effect,
+  inject,
+  input,
+  signal,
+  untracked,
+  viewChild,
+} from '@angular/core';
+import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
+import { Title } from '@angular/platform-browser';
 import { RouterLink } from '@angular/router';
+import { type Message, type Ticket, type TicketPriority, type TicketStatus } from '@resolve/shared';
+import { EMPTY, firstValueFrom, switchMap } from 'rxjs';
+import { type AppError, toAppError } from '../../core/api/app-error';
+import { AuthService } from '../../core/identity/auth.service';
+import { NetworkStatusService } from '../../core/network/network-status.service';
+import {
+  StatusBadgeComponent,
+  PriorityBadgeComponent,
+} from '../../ui/badge/state-badges.component';
 import { ButtonDirective } from '../../ui/button/button.directive';
+import { CalloutComponent } from '../../ui/callout/callout.component';
+import { ConfirmService } from '../../ui/dialog/confirm.service';
+import { EmptyStateComponent } from '../../ui/empty-state/empty-state.component';
+import { ErrorStateComponent } from '../../ui/error-state/error-state.component';
 import { IconComponent } from '../../ui/icon/icon.component';
-import { PageHeaderComponent } from '../../ui/page-header/page-header.component';
-import { type Capability, FeaturePreviewComponent } from '../placeholder/feature-preview.component';
+import { SkeletonComponent } from '../../ui/skeleton/skeleton.component';
+import { ToastService } from '../../ui/toast/toast.service';
+import { PatchSet, type TicketChanges, isNewer } from './data/live-list';
+import { MembersDirectory } from './data/members-directory';
+import { SlaClock } from './data/sla';
+import { TicketApi } from './data/ticket-api';
+import { type LiveEvent, WorkspaceEvents } from './data/workspace-events';
+import { LiveIndicatorComponent } from './live-indicator.component';
+import { type ComposerDraft, ReplyComposerComponent } from './reply-composer.component';
+import { ThreadMessageComponent } from './thread-message.component';
+import { TicketPanelComponent } from './ticket-panel.component';
 
+const OBJECT_ID = /^[a-f0-9]{24}$/;
+
+/**
+ * One ticket: the thread, the composer and the properties panel, kept live by the
+ * workspace stream. Property changes are optimistic (shown at once, reverted with a toast
+ * if the API refuses) and reconciled with server versions by `updatedAt`.
+ */
 @Component({
   selector: 'rs-ticket-detail-page',
   imports: [
     RouterLink,
     ButtonDirective,
+    CalloutComponent,
+    EmptyStateComponent,
+    ErrorStateComponent,
     IconComponent,
-    PageHeaderComponent,
-    FeaturePreviewComponent,
+    LiveIndicatorComponent,
+    PriorityBadgeComponent,
+    ReplyComposerComponent,
+    SkeletonComponent,
+    StatusBadgeComponent,
+    ThreadMessageComponent,
+    TicketPanelComponent,
   ],
-  template: `
-    <div class="rs-page rs-page--wide">
-      <rs-page-header
-        eyebrow="Ticket"
-        heading="Ticket view"
-        description="The full conversation, an AI-drafted reply for review, and the customer's context side by side."
-      >
-        <p rsPageMeta class="ref">
-          Requested reference <code class="id">{{ id() }}</code>
-        </p>
-        <a rsPageActions rsButton variant="secondary" routerLink="/inbox">
-          <rs-icon name="arrow-left" />
-          Back to inbox
-        </a>
-      </rs-page-header>
-      <rs-feature-preview
-        heading="Ticket details are not connected yet"
-        description="When ticketing is connected, this reference opens the conversation it belongs to. Until then there is nothing to load, so nothing is shown."
-        [capabilities]="capabilities"
-      >
-        <div rsBlueprint class="bp ticket-bp">
-          <div class="thread">
-            @for (msg of thread; track $index) {
-              <div class="bp-panel" [class.out]="msg.out">
-                <div class="bp-row">
-                  <span class="bp-dot"></span>
-                  <span class="bp-bar bp-bar--strong" style="width: 6rem"></span>
-                </div>
-                <span class="bp-bar" [style.width.%]="msg.a"></span>
-                <span class="bp-bar" [style.width.%]="msg.b"></span>
-              </div>
-            }
-            <div class="bp-panel bp-panel--accent">
-              <div class="bp-row">
-                <span class="bp-label">AI draft · needs approval</span>
-              </div>
-              <span class="bp-bar bp-bar--accent" style="width: 90%"></span>
-              <span class="bp-bar bp-bar--accent" style="width: 76%"></span>
-              <div class="bp-row">
-                <span class="bp-pill"></span>
-                <span class="bp-pill"></span>
-              </div>
-            </div>
-          </div>
-          <div class="side">
-            @for (field of fields; track field) {
-              <div class="bp-row bp-row--spread">
-                <span class="bp-label">{{ field }}</span>
-                <span class="bp-pill"></span>
-              </div>
-            }
-            <div class="bp-divider"></div>
-            <span class="bp-label">Customer</span>
-            <div class="bp-row">
-              <span class="bp-dot"></span>
-              <span class="bp-bar bp-bar--strong" style="width: 50%"></span>
-            </div>
-          </div>
-        </div>
-      </rs-feature-preview>
-    </div>
-  `,
-  styles: `
-    .ref {
-      margin-top: var(--rs-space-2);
-      color: var(--rs-text-muted);
-      font: var(--rs-text-body-sm);
-    }
-    .id {
-      padding: 0.125rem 0.375rem;
-      border-radius: var(--rs-radius-xs);
-      background: var(--rs-surface-hover);
-      color: var(--rs-text);
-      word-break: break-all;
-    }
-    .ticket-bp {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) 12rem;
-      gap: var(--rs-space-4);
-      align-items: start;
-    }
-    .thread {
-      display: grid;
-      gap: var(--rs-space-2-5);
-    }
-    .out {
-      margin-inline-start: 12%;
-    }
-    .side {
-      display: grid;
-      gap: var(--rs-space-3);
-      padding: var(--rs-space-3);
-      border: 1px solid var(--rs-border);
-      border-radius: var(--rs-radius-md);
-      background: var(--rs-surface-raised);
-    }
-    @media (max-width: 47.99rem) {
-      .ticket-bp {
-        grid-template-columns: minmax(0, 1fr);
-      }
-    }
-  `,
+  templateUrl: './ticket-detail.page.html',
+  styleUrl: './ticket-detail.page.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class TicketDetailPageComponent {
-  /** Route parameter, bound by `withComponentInputBinding`. Rendered as text only. */
+  /** Route parameter, bound by `withComponentInputBinding`. */
   readonly id = input.required<string>();
 
-  protected readonly capabilities: readonly Capability[] = [
-    {
-      icon: 'messages',
-      title: 'One thread',
-      text: 'Customer messages, agent replies and internal notes in order, from email or chat.',
-    },
-    {
-      icon: 'sparkles',
-      title: 'Drafts with citations',
-      text: 'AI replies quote the knowledge passages they rely on. Approve, edit or reject.',
-    },
-    {
-      icon: 'shield-check',
-      title: 'Approved actions',
-      text: 'Order lookups, escalations and tags are proposed by AI and run only after approval.',
-    },
-  ];
+  protected readonly auth = inject(AuthService);
+  private readonly api = inject(TicketApi);
+  private readonly live = inject(WorkspaceEvents);
+  protected readonly directory = inject(MembersDirectory);
+  private readonly toast = inject(ToastService);
+  private readonly confirm = inject(ConfirmService);
+  private readonly announcer = inject(LiveAnnouncer);
+  private readonly title = inject(Title);
+  protected readonly online = inject(NetworkStatusService).online;
+  protected readonly now = inject(SlaClock).now;
 
-  protected readonly fields = ['Status', 'Priority', 'Assignee', 'SLA'];
-  protected readonly thread = [
-    { out: false, a: 92, b: 64 },
-    { out: true, a: 86, b: 52 },
-  ];
+  private readonly panel = viewChild(TicketPanelComponent);
+
+  protected readonly workspaceId = computed(() => this.auth.activeWorkspace()?.id ?? null);
+  protected readonly meId = computed(() => this.auth.user()?.id ?? null);
+  private readonly perms = computed(() => {
+    this.auth.role();
+    return {
+      update: this.auth.can('tickets.update'),
+      assign: this.auth.can('tickets.assign'),
+      reply: this.auth.can('messages.reply'),
+    };
+  });
+  protected readonly canUpdate = computed(() => this.perms().update);
+  protected readonly canAssign = computed(() => this.perms().assign);
+  /** Replies leave through the platform's address: the API requires a confirmed email (H2). */
+  protected readonly replyNeedsVerification = computed(
+    () => this.perms().reply && !this.auth.emailVerified(),
+  );
+  protected readonly canReply = computed(() => this.perms().reply && this.auth.emailVerified());
+
+  private readonly base = signal<Ticket | null>(null);
+  protected readonly messages = signal<readonly Message[]>([]);
+  protected readonly hasMore = signal(false);
+  protected readonly loadError = signal<AppError | null>(null);
+  protected readonly notFound = signal(false);
+  private readonly patches = signal(new PatchSet());
+  protected readonly retrying = signal<string | null>(null);
+  protected readonly merging = signal(false);
+  protected readonly customerTickets = signal<readonly Ticket[] | null>(null);
+
+  protected readonly ticket = computed(() => {
+    const t = this.base();
+    return t ? this.patches().apply(t) : null;
+  });
+
+  protected readonly assigneeName = computed(() => {
+    const t = this.ticket();
+    if (!t?.assigneeId) return null;
+    return t.assigneeId === this.meId() ? 'You' : this.directory.name(t.assigneeId);
+  });
+
+  /** Opened by mail that failed SPF/DKIM/DMARC (Phase 3 review). */
+  protected readonly unverifiedSender = computed(() => {
+    const t = this.ticket();
+    return t?.unverifiedSender ?? false;
+  });
+
+  /** Closed and merged tickets are read-only; replying needs them reopened. */
+  protected readonly readOnly = computed(() => {
+    const t = this.ticket();
+    return !t || t.status === 'closed' || t.mergedIntoId !== null;
+  });
+
+  private loadSeq = 0;
+  private threadRefresh: ReturnType<typeof setTimeout> | null = null;
+
+  protected readonly sendDraft = (draft: ComposerDraft): Promise<string | null> =>
+    draft.mode === 'reply' ? this.reply(draft.text, draft.status) : this.note(draft.text);
+
+  constructor() {
+    effect(() => {
+      const id = this.id();
+      const workspaceId = this.workspaceId();
+      untracked(() => {
+        if (!workspaceId) return;
+        void this.directory.load(workspaceId);
+        void this.load(workspaceId, id, false);
+      });
+    });
+
+    effect(() => {
+      const t = this.ticket();
+      if (t) this.title.setTitle(`#${t.number} ${t.subject} · Resolve`);
+    });
+
+    inject(DestroyRef).onDestroy(() => {
+      if (this.threadRefresh) clearTimeout(this.threadRefresh);
+    });
+
+    toObservable(this.workspaceId)
+      .pipe(
+        switchMap((id) => (id ? this.live.events(id) : EMPTY)),
+        takeUntilDestroyed(),
+      )
+      .subscribe((event) => {
+        this.onLiveEvent(event);
+      });
+  }
+
+  protected retryLoad(): void {
+    const ws = this.workspaceId();
+    if (ws) void this.load(ws, this.id(), false);
+  }
+
+  private async load(workspaceId: string, id: string, quiet: boolean): Promise<void> {
+    const seq = ++this.loadSeq;
+    this.loadError.set(null);
+    this.notFound.set(false);
+    if (!quiet) {
+      this.base.set(null);
+      this.messages.set([]);
+      this.customerTickets.set(null);
+      this.patches.set(new PatchSet());
+    }
+    if (!OBJECT_ID.test(id)) {
+      this.notFound.set(true);
+      return;
+    }
+    try {
+      const res = await firstValueFrom(this.api.get(workspaceId, id));
+      if (seq !== this.loadSeq) return;
+      this.base.set(res.ticket);
+      this.messages.set(res.messages);
+      this.hasMore.set(res.hasMoreMessages);
+      if (!quiet) void this.loadCustomerTickets(workspaceId, res.ticket);
+    } catch (err: unknown) {
+      if (seq !== this.loadSeq) return;
+      const error = toAppError(err);
+      if (error.status === 404) this.notFound.set(true);
+      else if (quiet && this.base()) {
+        this.toast.error('Could not refresh this ticket', { description: error.message });
+      } else this.loadError.set(error);
+    }
+  }
+
+  private async loadCustomerTickets(workspaceId: string, ticket: Ticket): Promise<void> {
+    try {
+      const res = await firstValueFrom(
+        this.api.list(workspaceId, { customerEmail: ticket.customer.email, limit: '6' }),
+      );
+      if (this.base()?.id !== ticket.id) return;
+      this.customerTickets.set(res.tickets.filter((t) => t.id !== ticket.id).slice(0, 5));
+    } catch {
+      // Optional context: leave the section hidden.
+      this.customerTickets.set(null);
+    }
+  }
+
+  // ------------------------------------------------------------------ live updates
+
+  private onLiveEvent(event: LiveEvent): void {
+    const current = this.base();
+    const ws = this.workspaceId();
+    if (event.kind === 'reset') {
+      if (ws) void this.load(ws, this.id(), true);
+      return;
+    }
+    if (!current || !ws) return;
+    switch (event.type) {
+      case 'ticket.created':
+      case 'ticket.updated':
+        if (event.data.ticket.id === current.id) this.applyServer(event.data.ticket);
+        break;
+      case 'message.created':
+        // Events carry a compact summary, never the body (review H3): fetch the thread
+        // unless this message is already shown (our own reply arrives in the response).
+        if (event.data.ticketId === current.id) this.onMessageCreated(event.data.message.id);
+        break;
+      case 'message.updated':
+        if (event.data.ticketId === current.id) {
+          this.messages.update((list) =>
+            list.map((m) =>
+              m.id === event.data.messageId ? { ...m, delivery: event.data.delivery } : m,
+            ),
+          );
+        }
+        break;
+      case 'ticket.merged':
+        // Messages moved into the target; a source is now closed and points at it.
+        if (event.data.targetId === current.id || event.data.sourceIds.includes(current.id)) {
+          void this.load(ws, current.id, true);
+        }
+        break;
+      case 'sla.breached':
+        if (event.data.ticketId === current.id) {
+          const at = new Date().toISOString();
+          this.base.set({
+            ...current,
+            sla: {
+              ...current.sla,
+              breached: true,
+              ...(event.data.kind === 'first_response'
+                ? { firstResponseBreachedAt: current.sla.firstResponseBreachedAt ?? at }
+                : { resolutionBreachedAt: current.sla.resolutionBreachedAt ?? at }),
+            },
+          });
+          void this.announcer.announce(
+            `SLA ${event.data.kind === 'first_response' ? 'first response' : 'resolution'} target breached`,
+            'polite',
+          );
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
+  private applyServer(ticket: Ticket): void {
+    const current = this.base();
+    if (current?.id === ticket.id && !isNewer(ticket, current)) return;
+    this.base.set(ticket);
+    this.patches.update((s) => s.observe(ticket));
+  }
+
+  private onMessageCreated(messageId: string): void {
+    if (this.messages().some((m) => m.id === messageId) || this.threadRefresh) return;
+    // Coalesce bursts (a merge or several replies) into one fetch.
+    this.threadRefresh = setTimeout(() => {
+      this.threadRefresh = null;
+      const ws = this.workspaceId();
+      const current = this.base();
+      if (ws && current && !this.messages().some((m) => m.id === messageId)) {
+        void this.load(ws, current.id, true);
+      }
+    }, 300);
+  }
+
+  private addMessage(message: Message): void {
+    this.messages.update((list) => {
+      if (list.some((m) => m.id === message.id)) {
+        return list.map((m) => (m.id === message.id ? message : m));
+      }
+      return [...list, message].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    });
+  }
+
+  // ------------------------------------------------------------------ actions
+
+  private async change(
+    changes: TicketChanges,
+    request: (ws: string, id: string) => Promise<Ticket>,
+    failTitle: string,
+  ): Promise<void> {
+    const ws = this.workspaceId();
+    const current = this.base();
+    if (!ws || !current) return;
+    const { set, id } = this.patches().add(current, changes);
+    this.patches.set(set);
+    try {
+      const updated = await request(ws, current.id);
+      this.patches.update((s) => s.drop(id));
+      this.applyServer(updated);
+    } catch (err: unknown) {
+      this.patches.update((s) => s.drop(id));
+      this.toast.error(failTitle, { description: toAppError(err).message });
+    }
+  }
+
+  protected setStatus(status: TicketStatus): void {
+    void this.change(
+      { status },
+      (ws, id) => firstValueFrom(this.api.update(ws, id, { status })),
+      'Status not changed',
+    );
+  }
+
+  protected setPriority(priority: TicketPriority): void {
+    void this.change(
+      { priority },
+      (ws, id) => firstValueFrom(this.api.update(ws, id, { priority })),
+      'Priority not changed',
+    );
+  }
+
+  protected setAssignee(assigneeId: string | null): void {
+    void this.change(
+      { assigneeId },
+      (ws, id) => firstValueFrom(this.api.assign(ws, id, assigneeId)),
+      'Assignee not changed',
+    );
+  }
+
+  protected setTags(tags: readonly string[]): void {
+    void this.change(
+      { tags: [...tags] },
+      (ws, id) => firstValueFrom(this.api.update(ws, id, { tags: [...tags] })),
+      'Tags not saved',
+    );
+  }
+
+  private async reply(
+    text: string,
+    status: 'open' | 'pending' | 'resolved',
+  ): Promise<string | null> {
+    const ws = this.workspaceId();
+    const current = this.base();
+    if (!ws || !current) return 'This ticket is not loaded.';
+    try {
+      const res = await firstValueFrom(this.api.reply(ws, current.id, { text, status }));
+      this.addMessage(res.message);
+      this.applyServer(res.ticket);
+      void this.announcer.announce('Reply queued for sending', 'polite');
+      return null;
+    } catch (err: unknown) {
+      return `Your reply was not sent. ${toAppError(err).message}`;
+    }
+  }
+
+  private async note(text: string): Promise<string | null> {
+    const ws = this.workspaceId();
+    const current = this.base();
+    if (!ws || !current) return 'This ticket is not loaded.';
+    try {
+      const res = await firstValueFrom(this.api.note(ws, current.id, text));
+      this.addMessage(res.message);
+      this.applyServer(res.ticket);
+      void this.announcer.announce('Note added', 'polite');
+      return null;
+    } catch (err: unknown) {
+      return `Your note was not saved. ${toAppError(err).message}`;
+    }
+  }
+
+  protected async retryDelivery(message: Message): Promise<void> {
+    const ws = this.workspaceId();
+    const current = this.base();
+    if (!ws || !current) return;
+    this.retrying.set(message.id);
+    try {
+      const res = await firstValueFrom(this.api.retryDelivery(ws, current.id, message.id));
+      this.addMessage(res.message);
+      this.applyServer(res.ticket);
+      this.toast.info('Sending again');
+    } catch (err: unknown) {
+      this.toast.error('Could not retry sending', { description: toAppError(err).message });
+    } finally {
+      this.retrying.set(null);
+    }
+  }
+
+  protected reopen(): void {
+    this.setStatus('open');
+  }
+
+  protected async merge(numbers: readonly number[]): Promise<void> {
+    const ws = this.workspaceId();
+    const current = this.base();
+    if (!ws || !current) return;
+    this.merging.set(true);
+    try {
+      const sources: Ticket[] = [];
+      for (const n of numbers) {
+        const res = await firstValueFrom(this.api.list(ws, { q: `#${n}`, limit: '5' }));
+        const found = res.tickets.find((t) => t.number === n);
+        if (!found) {
+          this.panel()?.mergeDone(`Ticket #${n} was not found.`);
+          return;
+        }
+        if (found.mergedIntoId) {
+          this.panel()?.mergeDone(`Ticket #${n} was already merged into another ticket.`);
+          return;
+        }
+        sources.push(found);
+      }
+      const list = sources.map((t) => `#${t.number}`).join(', ');
+      const ok = await this.confirm.ask({
+        title: `Merge ${list} into #${current.number}?`,
+        message: `Their messages move into #${current.number} and they are closed. This cannot be undone.`,
+        confirmLabel: 'Merge tickets',
+        tone: 'danger',
+      });
+      if (!ok) {
+        this.panel()?.mergeDone(null);
+        return;
+      }
+      const merged = await firstValueFrom(
+        this.api.merge(
+          ws,
+          current.id,
+          sources.map((t) => t.id),
+        ),
+      );
+      this.applyServer(merged);
+      this.panel()?.mergeDone(null);
+      this.toast.success(`Merged ${list} into #${current.number}`);
+      await this.load(ws, current.id, true);
+    } catch (err: unknown) {
+      this.panel()?.mergeDone(`Nothing was merged. ${toAppError(err).message}`);
+    } finally {
+      this.merging.set(false);
+    }
+  }
+
+  // ------------------------------------------------------------------ view helpers
+
+  protected author(message: Message): string {
+    const t = this.ticket();
+    switch (message.authorType) {
+      case 'customer':
+        return t?.customer.name ?? t?.customer.email ?? 'Customer';
+      case 'agent':
+        if (message.authorId && message.authorId === this.meId()) return 'You';
+        return this.directory.find(message.authorId) ?? 'API integration';
+      case 'ai':
+        return 'Resolve AI';
+      case 'system':
+        return 'System';
+    }
+  }
 }

@@ -35,6 +35,12 @@ export interface SseConnection {
   /** Hot and shared: subscribers share one connection; the last unsubscribe closes it. */
   readonly events: Observable<SseMessage>;
   readonly state: () => SseState;
+  /**
+   * Drops the current connection and reconnects now, resuming from the last event id (for
+   * example when the browser reports a network change: a dead TCP connection would otherwise
+   * only be noticed by the idle watchdog). No-op when no one is subscribed or it has stopped.
+   */
+  readonly reconnect: () => void;
 }
 
 export class SseHttpError extends Error {
@@ -60,6 +66,7 @@ export class SseClient {
     const random = options.random ?? Math.random;
     const maxDelay = options.maxDelayMs ?? 30_000;
     const idleTimeout = options.idleTimeoutMs ?? HEARTBEAT_INTERVAL_MS * 2.5;
+    let kick: (() => void) | null = null;
 
     const events = new Observable<SseMessage>((subscriber) => {
       const parser = new SseParser();
@@ -103,6 +110,8 @@ export class SseClient {
         parser.resetForReconnect();
         const current = new AbortController();
         controller = current;
+        // Read through a function, like isStopped: reconnect() swaps `controller` meanwhile.
+        const superseded = (): boolean => controller !== current;
         const watch = { idled: false };
         const armWatchdog = (): void => {
           clearWatchdog();
@@ -171,19 +180,33 @@ export class SseClient {
             if (done) break;
             for (const msg of parser.feed(value)) subscriber.next(msg);
           }
+          if (superseded()) return;
           failures++;
           schedule();
         } catch (err: unknown) {
           const aborted = err instanceof DOMException && err.name === 'AbortError';
-          if (isStopped() || (aborted && !watch.idled)) return;
+          // Superseded by reconnect(): the newer connection owns the retry schedule.
+          if (isStopped() || superseded() || (aborted && !watch.idled)) return;
           failures++;
           schedule();
         }
       };
 
+      kick = (): void => {
+        if (stopped) return;
+        if (timer) clearTimeout(timer);
+        timer = null;
+        clearWatchdog();
+        // The aborted read ends quietly (an intentional abort is not a failure).
+        controller?.abort();
+        failures = 0;
+        void open();
+      };
+
       void open();
 
       return () => {
+        kick = null;
         stopped = true;
         if (timer) clearTimeout(timer);
         clearWatchdog();
@@ -192,6 +215,12 @@ export class SseClient {
       };
     }).pipe(share());
 
-    return { events, state: state.asReadonly() };
+    return {
+      events,
+      state: state.asReadonly(),
+      reconnect: () => {
+        kick?.();
+      },
+    };
   }
 }

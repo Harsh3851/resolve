@@ -82,6 +82,14 @@ export const routes: Routes = [
           import('./features/inbox/inbox.page').then((m) => m.InboxPageComponent),
       },
       {
+        path: 'tickets/new',
+        title: 'New ticket',
+        data: { permission: 'tickets.update' },
+        canActivate: [permission],
+        loadComponent: () =>
+          import('./features/tickets/new-ticket.page').then((m) => m.NewTicketPageComponent),
+      },
+      {
         path: 'tickets/:id',
         title: 'Ticket',
         loadComponent: () =>
@@ -153,6 +161,24 @@ export const routes: Routes = [
             canActivate: [permission, verified],
             loadComponent: () =>
               import('./features/settings/invites.page').then((m) => m.InvitesPageComponent),
+          },
+          {
+            path: 'channels',
+            title: 'Email channels',
+            data: { permission: 'channels.manage' },
+            canActivate: [permission],
+            loadComponent: () =>
+              import('./features/settings/channels.page').then((m) => m.ChannelsPageComponent),
+          },
+          {
+            path: 'sla',
+            title: 'SLA policies',
+            data: { permission: 'workspace.read' },
+            canActivate: [permission],
+            loadComponent: () =>
+              import('./features/settings/sla-policies.page').then(
+                (m) => m.SlaPoliciesPageComponent,
+              ),
           },
           {
             path: 'api-keys',

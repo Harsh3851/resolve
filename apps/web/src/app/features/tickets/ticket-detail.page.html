@@ -1,0 +1,165 @@
+<div class="page">
+  <nav class="crumbs" aria-label="Breadcrumb">
+    <a rsButton variant="ghost" size="sm" routerLink="/inbox">
+      <rs-icon name="arrow-left" /> Inbox
+    </a>
+    <span class="spacer"></span>
+    <rs-live-indicator />
+  </nav>
+
+  @let error = loadError();
+  @if (notFound()) {
+    <rs-empty-state
+      icon="search-x"
+      [headingLevel]="1"
+      heading="Ticket not found"
+      description="It may have been deleted, or the link belongs to another workspace."
+      data-testid="ticket-not-found"
+    >
+      <a rsButton variant="secondary" routerLink="/inbox">Back to the inbox</a>
+    </rs-empty-state>
+  } @else if (error) {
+    <rs-error-state [error]="error" heading="Could not load this ticket" (retry)="retryLoad()" />
+  } @else {
+    @let t = ticket();
+    @if (!t) {
+      <div class="loading" aria-busy="true" aria-label="Loading ticket">
+        <rs-skeleton width="60%" height="1.5rem" />
+        <div class="layout">
+          <div class="thread"><rs-skeleton [lines]="6" /></div>
+          <div><rs-skeleton [lines]="5" /></div>
+        </div>
+      </div>
+    } @else {
+      <header class="head">
+        <h1 class="subject" data-testid="ticket-subject">
+          <span class="num">#{{ t.number }}</span> {{ t.subject }}
+        </h1>
+        <div class="badges">
+          <rs-status-badge [value]="t.status" data-testid="ticket-status" />
+          <rs-priority-badge [value]="t.priority" />
+          <span class="muted">{{ t.customer.name ?? t.customer.email }}</span>
+        </div>
+      </header>
+
+      @if (!online()) {
+        <rs-callout tone="warning" icon="wifi-off" [live]="true">
+          You are offline. Replies and changes cannot be sent until you reconnect.
+        </rs-callout>
+      }
+      @if (unverifiedSender()) {
+        <rs-callout
+          tone="warning"
+          icon="shield-check"
+          heading="Unverified sender"
+          data-testid="unverified-sender"
+        >
+          The email that opened this ticket failed sender checks (SPF, DKIM or DMARC). It may not
+          come from {{ t.customer.email }}; be careful with links, attachments and account changes.
+        </rs-callout>
+      }
+      @if (t.mergedIntoId; as target) {
+        <rs-callout tone="info" icon="layers" heading="Merged" data-testid="merged-callout">
+          This ticket was merged; its conversation continues in another ticket.
+          <a
+            rsCalloutActions
+            rsButton
+            size="sm"
+            variant="secondary"
+            [routerLink]="['/tickets', target]"
+          >
+            Open the merged ticket
+          </a>
+        </rs-callout>
+      }
+
+      <div class="layout">
+        <div class="thread-col">
+          <section class="thread" aria-label="Conversation" data-testid="thread">
+            @if (hasMore()) {
+              <p class="muted">Showing the latest 500 messages.</p>
+            }
+            @for (m of messages(); track m.id) {
+              <rs-thread-message
+                [message]="m"
+                [author]="author(m)"
+                [now]="now()"
+                [canRetry]="canReply()"
+                [retrying]="retrying() === m.id"
+                (retry)="retryDelivery($event)"
+              />
+            } @empty {
+              <p class="muted">No messages yet.</p>
+            }
+          </section>
+
+          @if (readOnly()) {
+            @if (t.status === 'closed' && !t.mergedIntoId) {
+              <rs-callout tone="neutral" icon="archive" heading="This ticket is closed">
+                Reopen it to reply or add notes.
+                @if (canUpdate()) {
+                  <button
+                    rsCalloutActions
+                    type="button"
+                    rsButton
+                    size="sm"
+                    variant="secondary"
+                    (click)="reopen()"
+                  >
+                    Reopen
+                  </button>
+                }
+              </rs-callout>
+            }
+          } @else if (canReply() || canUpdate()) {
+            @if (replyNeedsVerification()) {
+              <rs-callout
+                tone="warning"
+                heading="Confirm your email to reply to customers"
+                data-testid="reply-unverified"
+              >
+                Replies are emailed from the shared support address, so they need a confirmed
+                account. You can still add internal notes.
+                <a
+                  rsCalloutActions
+                  rsButton
+                  size="sm"
+                  variant="secondary"
+                  routerLink="/settings/account"
+                  >Confirm email</a
+                >
+              </rs-callout>
+            }
+            <rs-reply-composer
+              [canReply]="canReply()"
+              [canNote]="canUpdate()"
+              [recipient]="t.customer.email"
+              [send]="sendDraft"
+            />
+          } @else {
+            <rs-callout tone="neutral" icon="eye" data-testid="read-only-role">
+              Your role can read this ticket but not reply or change it.
+            </rs-callout>
+          }
+        </div>
+
+        <rs-ticket-panel
+          [ticket]="t"
+          [now]="now()"
+          [canUpdate]="canUpdate()"
+          [canAssign]="canAssign()"
+          [members]="directory.assignable()"
+          [meId]="meId()"
+          [assigneeName]="assigneeName()"
+          [customerTickets]="customerTickets()"
+          [merging]="merging()"
+          (statusChange)="setStatus($event)"
+          (priorityChange)="setPriority($event)"
+          (assigneeChange)="setAssignee($event)"
+          (tagsChange)="setTags($event)"
+          (merge)="merge($event)"
+        />
+      </div>
+    }
+  }
+</div>

@@ -1,0 +1,213 @@
+@let t = ticket();
+<section class="block" aria-labelledby="props-title">
+  <h2 id="props-title" class="block-title">Details</h2>
+  <dl class="props">
+    <div class="prop">
+      <dt><label for="prop-status">Status</label></dt>
+      <dd>
+        @if (canUpdate() && !locked()) {
+          <select
+            id="prop-status"
+            class="rs-input rs-input--sm"
+            [value]="t.status"
+            (change)="statusChange.emit($any($event.target).value)"
+            data-testid="prop-status"
+          >
+            @for (s of statuses; track s) {
+              <option [value]="s" [selected]="t.status === s">{{ statusStyles[s].label }}</option>
+            }
+          </select>
+        } @else {
+          <rs-status-badge [value]="t.status" />
+        }
+      </dd>
+    </div>
+    <div class="prop">
+      <dt><label for="prop-priority">Priority</label></dt>
+      <dd>
+        @if (canUpdate() && !locked()) {
+          <select
+            id="prop-priority"
+            class="rs-input rs-input--sm"
+            [value]="t.priority"
+            (change)="priorityChange.emit($any($event.target).value)"
+            data-testid="prop-priority"
+          >
+            @for (p of priorities; track p) {
+              <option [value]="p" [selected]="t.priority === p">
+                {{ priorityStyles[p].label }}
+              </option>
+            }
+          </select>
+        } @else {
+          <rs-priority-badge [value]="t.priority" />
+        }
+      </dd>
+    </div>
+    <div class="prop">
+      <dt><label for="prop-assignee">Assignee</label></dt>
+      <dd>
+        @if (canAssign() && !locked()) {
+          <select
+            id="prop-assignee"
+            class="rs-input rs-input--sm"
+            [value]="t.assigneeId ?? ''"
+            (change)="assigneeChange.emit($any($event.target).value || null)"
+            data-testid="prop-assignee"
+          >
+            <option value="" [selected]="!t.assigneeId">Unassigned</option>
+            @for (m of members(); track m.userId) {
+              <option [value]="m.userId" [selected]="t.assigneeId === m.userId">
+                {{ m.displayName }}{{ m.userId === meId() ? ' (you)' : '' }}
+              </option>
+            }
+            @if (assigneeMissing()) {
+              <option [value]="t.assigneeId" selected>{{ assigneeName() }}</option>
+            }
+          </select>
+          @if (meId() && t.assigneeId !== meId()) {
+            <button
+              type="button"
+              rsButton
+              size="sm"
+              variant="link"
+              (click)="assigneeChange.emit(meId())"
+              data-testid="assign-me"
+            >
+              Assign to me
+            </button>
+          }
+        } @else if (assigneeName()) {
+          <span class="person"
+            ><rs-avatar [name]="assigneeName() ?? ''" [size]="20" /> {{ assigneeName() }}</span
+          >
+        } @else {
+          <span class="muted">Unassigned</span>
+        }
+      </dd>
+    </div>
+    <div class="prop">
+      <dt>Channel</dt>
+      <dd>{{ channelLabels[t.channel] }}</dd>
+    </div>
+    <div class="prop">
+      <dt>Created</dt>
+      <dd>
+        <time [attr.datetime]="t.createdAt">{{ formatDateTime(t.createdAt) }}</time>
+      </dd>
+    </div>
+  </dl>
+</section>
+
+<section class="block" aria-labelledby="sla-title" data-testid="sla-panel">
+  <h2 id="sla-title" class="block-title">SLA</h2>
+  @if (timers().length) {
+    <ul class="timers" role="list">
+      @for (timer of timers(); track timer.kind) {
+        <li class="timer" [attr.data-state]="timer.state" [attr.data-kind]="timer.kind">
+          <span class="timer-label">{{ timer.label }}</span>
+          <rs-sla-badge [value]="timer.state" [due]="timer.text" />
+          @if (timer.dueAt) {
+            <span class="muted">Due {{ formatDateTime(timer.dueAt) }}</span>
+          }
+        </li>
+      }
+    </ul>
+  } @else {
+    <p class="muted">No SLA target for {{ priorityStyles[t.priority].label }} priority.</p>
+  }
+</section>
+
+<section class="block" aria-labelledby="tags-title">
+  <h2 id="tags-title" class="block-title">Tags</h2>
+  @if (t.tags.length) {
+    <ul class="tags" role="list" data-testid="ticket-tags">
+      @for (tag of t.tags; track tag) {
+        <li class="tag">
+          {{ tag }}
+          @if (canUpdate() && !locked()) {
+            <button type="button" [attr.aria-label]="'Remove tag ' + tag" (click)="removeTag(tag)">
+              <rs-icon name="x" [size]="12" />
+            </button>
+          }
+        </li>
+      }
+    </ul>
+  } @else {
+    <p class="muted">No tags</p>
+  }
+  @if (canUpdate() && !locked()) {
+    <form class="inline-form" (submit)="addTag($event)">
+      <label class="rs-visually-hidden" for="tag-input">Add a tag</label>
+      <input
+        id="tag-input"
+        class="rs-input rs-input--sm"
+        maxlength="40"
+        placeholder="Add a tag"
+        [value]="tagDraft()"
+        [attr.aria-invalid]="!!tagError()"
+        [attr.aria-describedby]="tagError() ? 'tag-input-error' : null"
+        (input)="tagDraft.set($any($event.target).value)"
+        data-testid="tag-input"
+      />
+      <button type="submit" rsButton size="sm">Add</button>
+    </form>
+    @if (tagError(); as e) {
+      <p class="error" id="tag-input-error" role="alert">{{ e }}</p>
+    }
+  }
+</section>
+
+<section class="block" aria-labelledby="customer-title" data-testid="customer-panel">
+  <h2 id="customer-title" class="block-title">Customer</h2>
+  <p class="person">
+    <rs-avatar [name]="t.customer.name ?? t.customer.email" [size]="28" />
+    <span class="who">
+      @if (t.customer.name) {
+        <span class="strong">{{ t.customer.name }}</span>
+      }
+      <span class="email">{{ t.customer.email }}</span>
+    </span>
+  </p>
+  @let others = customerTickets();
+  @if (others && others.length) {
+    <h3 class="sub-title">Other tickets</h3>
+    <ul class="others" role="list">
+      @for (o of others; track o.id) {
+        <li>
+          <a [routerLink]="['/tickets', o.id]">#{{ o.number }} {{ o.subject }}</a>
+          <rs-status-badge [value]="o.status" variant="outline" />
+        </li>
+      }
+    </ul>
+  } @else if (others) {
+    <p class="muted">No other tickets from this customer.</p>
+  }
+</section>
+
+@if (canUpdate() && !locked() && t.status !== 'closed') {
+  <section class="block" aria-labelledby="merge-title">
+    <h2 id="merge-title" class="block-title">Merge duplicates</h2>
+    <p class="muted">
+      Their messages move into #{{ t.number }}, tags are combined, and they are closed.
+    </p>
+    <form class="inline-form" (submit)="submitMerge($event)">
+      <label class="rs-visually-hidden" for="merge-input">Ticket numbers to merge</label>
+      <input
+        id="merge-input"
+        class="rs-input rs-input--sm"
+        placeholder="e.g. 12, 15"
+        inputmode="numeric"
+        [value]="mergeDraft()"
+        [attr.aria-invalid]="!!mergeError()"
+        [attr.aria-describedby]="mergeError() ? 'merge-error' : null"
+        (input)="mergeDraft.set($any($event.target).value)"
+        data-testid="merge-input"
+      />
+      <button type="submit" rsButton size="sm" [loading]="merging()">Merge</button>
+    </form>
+    @if (mergeError(); as e) {
+      <p class="error" id="merge-error" role="alert" data-testid="merge-error">{{ e }}</p>
+    }
+  </section>
+}

@@ -1,0 +1,127 @@
+:host {
+  display: block;
+}
+
+.msg {
+  display: grid;
+  gap: var(--rs-space-2);
+  max-width: min(46rem, 92%);
+  padding: var(--rs-space-3) var(--rs-space-4);
+  border: 1px solid var(--rs-border);
+  border-radius: var(--rs-radius-lg);
+  background: var(--rs-surface-raised);
+
+  &[data-direction='out'] {
+    margin-inline-start: auto;
+    border-color: var(--rs-accent-border);
+    background: var(--rs-accent-soft);
+  }
+
+  &[data-direction='internal'] {
+    max-width: 100%;
+    border: 1px dashed var(--rs-warning-border);
+    background: var(--rs-warning-bg);
+  }
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: var(--rs-space-2);
+}
+
+.who {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.name {
+  overflow: hidden;
+  font: var(--rs-text-body-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kind,
+.time,
+.muted {
+  color: var(--rs-text-muted);
+  font: var(--rs-text-caption);
+}
+
+[data-direction='internal'] .kind {
+  color: var(--rs-warning-fg);
+  font-weight: 600;
+}
+
+.body {
+  overflow-wrap: anywhere;
+  font: var(--rs-text-body);
+}
+
+.text {
+  white-space: pre-wrap;
+}
+
+/* Mail HTML (rendered via innerHTML, so the rules reach in with ::ng-deep, scoped under
+   .mail-html): our colours win over presentational attributes; long content scrolls. */
+.mail-html {
+  max-height: 32rem;
+  overflow: auto;
+
+  ::ng-deep {
+    * {
+      max-width: 100%;
+      background-color: transparent;
+      color: inherit;
+      font-family: inherit;
+    }
+
+    a {
+      color: var(--rs-accent-text);
+    }
+
+    blockquote {
+      margin: var(--rs-space-2) 0;
+      padding-inline-start: var(--rs-space-3);
+      border-inline-start: 3px solid var(--rs-border-strong);
+      color: var(--rs-text-muted);
+    }
+
+    table {
+      border-collapse: collapse;
+    }
+
+    :is(p, ul, ol) {
+      margin: 0 0 var(--rs-space-2);
+    }
+
+    .mail-img-blocked {
+      color: var(--rs-text-subtle);
+      font: var(--rs-text-caption);
+    }
+  }
+}
+
+.files {
+  display: grid;
+  gap: var(--rs-space-1);
+  margin: 0;
+  padding: 0;
+  font: var(--rs-text-body-sm);
+  list-style: none;
+
+  li {
+    display: flex;
+    align-items: center;
+    gap: var(--rs-space-1);
+  }
+}
+
+.delivery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--rs-space-2);
+}

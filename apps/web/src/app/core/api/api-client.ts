@@ -46,6 +46,15 @@ export class ApiClient {
     return this.handle(this.http.patch<unknown>(url, body, options), schema);
   }
 
+  put<S extends z.ZodType>(
+    url: string,
+    body: unknown,
+    schema: S,
+    options?: RequestOptions,
+  ): Observable<z.output<S>> {
+    return this.handle(this.http.put<unknown>(url, body, options), schema);
+  }
+
   delete<S extends z.ZodType>(
     url: string,
     schema: S,

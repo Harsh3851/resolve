@@ -1,0 +1,163 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  ElementRef,
+  SecurityContext,
+  afterRenderEffect,
+  computed,
+  inject,
+  input,
+  output,
+  viewChild,
+} from '@angular/core';
+import { DomSanitizer } from '@angular/platform-browser';
+import { type Message } from '@resolve/shared';
+import { formatDateTime, formatRelative } from '../../core/format/date';
+import { AvatarComponent } from '../../ui/avatar/avatar.component';
+import { BadgeComponent } from '../../ui/badge/badge.component';
+import { ButtonDirective } from '../../ui/button/button.directive';
+import { IconComponent } from '../../ui/icon/icon.component';
+import { blockRemoteImages, hardenLinks } from './data/message-html';
+
+function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/**
+ * One thread entry. Inbound mail, replies and internal notes look different (side, colour,
+ * label) and say so in text for screen readers. Mail HTML goes through Angular's sanitizer
+ * plus image blocking; plain text keeps its line breaks.
+ */
+@Component({
+  selector: 'rs-thread-message',
+  imports: [AvatarComponent, BadgeComponent, ButtonDirective, IconComponent],
+  template: `
+    @let m = message();
+    <article
+      class="msg"
+      [attr.data-direction]="m.direction"
+      [attr.aria-label]="label()"
+      data-testid="thread-message"
+    >
+      <header class="head">
+        <rs-avatar [name]="author()" [size]="28" />
+        <span class="who">
+          <span class="name">{{ author() }}</span>
+          <span class="kind">{{ kindLabel() }}</span>
+        </span>
+        @if (unverified()) {
+          <rs-badge tone="warning" icon="triangle-alert" size="sm">Unverified sender</rs-badge>
+        }
+        <time class="time" [attr.datetime]="m.createdAt" [attr.title]="formatDateTime(m.createdAt)">
+          {{ formatRelative(m.createdAt, now()) }}
+        </time>
+      </header>
+      @if (safeHtml(); as html) {
+        <div #body class="body mail-html" tabindex="0" [innerHTML]="html"></div>
+      } @else {
+        <div class="body text">{{ m.text }}</div>
+      }
+      @if (m.attachments.length || m.attachmentsOmitted) {
+        <ul class="files" role="list" aria-label="Attachments">
+          @for (a of m.attachments; track $index) {
+            <li><rs-icon name="paperclip" [size]="14" /> {{ a.name }} ({{ size(a.size) }})</li>
+          }
+          @if (m.attachmentsOmitted) {
+            <li class="muted">
+              {{ m.attachmentsOmitted }} more not kept (the message was over the size limit)
+            </li>
+          }
+        </ul>
+      }
+      @if (m.delivery; as d) {
+        <footer class="delivery" data-testid="delivery">
+          @switch (d.status) {
+            @case ('queued') {
+              <rs-badge tone="neutral" icon="clock" size="sm">Queued</rs-badge>
+              <span class="muted">Sending{{ d.attempts > 0 ? ' (retrying)' : '' }}…</span>
+            }
+            @case ('sent') {
+              <rs-badge tone="success" icon="check" size="sm">Sent</rs-badge>
+              @if (d.sentAt) {
+                <span class="muted">{{ formatDateTime(d.sentAt) }}</span>
+              }
+            }
+            @case ('failed') {
+              <rs-badge tone="danger" icon="circle-alert" size="sm">Not delivered</rs-badge>
+              <span class="muted">
+                {{ d.attempts }} {{ d.attempts === 1 ? 'attempt' : 'attempts' }}
+                @if (d.lastError) {
+                  · {{ d.lastError }}
+                }
+              </span>
+              @if (canRetry()) {
+                <button
+                  type="button"
+                  rsButton
+                  size="sm"
+                  variant="secondary"
+                  [loading]="retrying()"
+                  (click)="retry.emit(m)"
+                >
+                  <rs-icon name="refresh-cw" /> Retry sending
+                </button>
+              }
+            }
+          }
+        </footer>
+      }
+    </article>
+  `,
+  styleUrl: './thread-message.component.scss',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+})
+export class ThreadMessageComponent {
+  private readonly sanitizer = inject(DomSanitizer);
+
+  readonly message = input.required<Message>();
+  readonly author = input.required<string>();
+  readonly now = input(Date.now());
+  readonly canRetry = input(false);
+  readonly retrying = input(false);
+  readonly retry = output<Message>();
+
+  private readonly body = viewChild<ElementRef<HTMLElement>>('body');
+
+  protected readonly formatDateTime = formatDateTime;
+  protected readonly formatRelative = formatRelative;
+  protected readonly size = formatBytes;
+
+  protected readonly kindLabel = computed(() => {
+    const m = this.message();
+    if (m.direction === 'internal') return 'Internal note';
+    if (m.direction === 'in') return m.authorType === 'customer' ? 'Customer' : 'Inbound';
+    return m.authorType === 'ai' ? 'AI reply' : 'Reply';
+  });
+
+  /** Inbound mail whose sender failed SPF/DKIM/DMARC. */
+  protected readonly unverified = computed(() => {
+    const email = this.message().email;
+    return email?.senderVerified === false;
+  });
+
+  protected readonly label = computed(
+    () => `${this.kindLabel()} from ${this.author()}, ${formatDateTime(this.message().createdAt)}`,
+  );
+
+  protected readonly safeHtml = computed(() => {
+    const html = this.message().html;
+    if (!html) return null;
+    const clean = this.sanitizer.sanitize(SecurityContext.HTML, html) ?? '';
+    return clean.trim() ? blockRemoteImages(clean) : null;
+  });
+
+  constructor() {
+    afterRenderEffect(() => {
+      const el = this.body()?.nativeElement;
+      this.safeHtml();
+      if (el) hardenLinks(el);
+    });
+  }
+}

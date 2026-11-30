@@ -77,6 +77,8 @@ export class SettingsLayoutComponent {
     { path: 'workspace', label: 'General', icon: 'settings', permission: 'workspace.read' },
     { path: 'members', label: 'Members', icon: 'users', permission: 'members.read' },
     { path: 'invites', label: 'Invitations', icon: 'mail', permission: 'members.invite' },
+    { path: 'channels', label: 'Email channels', icon: 'inbox', permission: 'channels.manage' },
+    { path: 'sla', label: 'SLA policies', icon: 'timer', permission: 'workspace.read' },
     { path: 'api-keys', label: 'API keys', icon: 'key-round', permission: 'apiKeys.manage' },
     { path: 'audit', label: 'Audit log', icon: 'list-checks', permission: 'audit.read' },
     { path: 'danger', label: 'Leave or delete', icon: 'triangle-alert' },

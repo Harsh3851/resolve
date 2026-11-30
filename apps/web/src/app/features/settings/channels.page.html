@@ -1,0 +1,293 @@
+<rs-page-header
+  heading="Email channels"
+  description="Each channel is a support address. Mail to it becomes a ticket, and replies thread back to the same conversation."
+/>
+
+@if (issued(); as i) {
+  <section class="section secret-panel" aria-labelledby="issued-title" data-testid="channel-issued">
+    <div class="section-head">
+      <div>
+        <h2 id="issued-title" tabindex="-1">
+          {{ i.rotated ? 'New secrets for' : 'Set up' }} "{{ i.channel.name }}"
+        </h2>
+        @if (i.secrets.webhookUrl) {
+          <p>Copy the webhook details now. They are shown only once; Resolve keeps only a hash.</p>
+        } @else {
+          <p>Point your support mail at the address below.</p>
+        }
+      </div>
+    </div>
+    <div class="section-body setup">
+      @if (i.channel.address; as address) {
+        <div class="secret-row">
+          <span class="secret-label">Inbound address</span>
+          <code class="secret" data-testid="channel-address">{{ address }}</code>
+          <button type="button" rsButton size="sm" (click)="copy('address', address)">
+            <rs-icon [name]="copied() === 'address' ? 'check' : 'copy'" /> Copy
+          </button>
+        </div>
+      }
+      @if (i.secrets.webhookUrl; as url) {
+        <div class="secret-row">
+          <span class="secret-label">Webhook URL</span>
+          <code class="secret" data-testid="channel-webhook-url">{{ url }}</code>
+          <button type="button" rsButton size="sm" (click)="copy('url', url)">
+            <rs-icon [name]="copied() === 'url' ? 'check' : 'copy'" /> Copy
+          </button>
+        </div>
+      }
+      @if (i.secrets.basicAuth; as auth) {
+        <div class="secret-row">
+          <span class="secret-label">Username</span>
+          <code class="secret">{{ auth.username }}</code>
+          <button type="button" rsButton size="sm" (click)="copy('user', auth.username)">
+            <rs-icon [name]="copied() === 'user' ? 'check' : 'copy'" /> Copy
+          </button>
+        </div>
+        <div class="secret-row">
+          <span class="secret-label">Password</span>
+          <code class="secret" data-testid="channel-password">{{ auth.password }}</code>
+          <button type="button" rsButton size="sm" (click)="copy('password', auth.password)">
+            <rs-icon [name]="copied() === 'password' ? 'check' : 'copy'" /> Copy
+          </button>
+        </div>
+      }
+      <span class="rs-visually-hidden" role="status">{{
+        copied() ? 'Copied to the clipboard' : ''
+      }}</span>
+      <ol class="steps">
+        @switch (i.channel.webhookProvider) {
+          @case ('postmark') {
+            <li>In Postmark, open your server's inbound stream settings.</li>
+            <li>
+              Paste the webhook URL as the inbound webhook and enter the username and password as
+              HTTP basic auth.
+            </li>
+            <li>
+              Send a test email to your Postmark inbound address; it appears in the inbox within
+              seconds.
+            </li>
+          }
+          @case ('sendgrid') {
+            <li>In SendGrid, open Inbound Parse and add your receiving domain or subdomain.</li>
+            <li>
+              Paste the webhook URL as the destination{{
+                i.secrets.basicAuth ? ', with the username and password as basic auth' : ''
+              }}.
+            </li>
+            <li>Send a test email to the parsed domain; it appears in the inbox within seconds.</li>
+          }
+          @case ('mailgun') {
+            <li>
+              In Mailgun, create a receiving route that forwards matching mail to the webhook URL.
+            </li>
+            <li>
+              Requests are verified with the signing key you entered; rotate it here if it changes.
+            </li>
+            <li>
+              Send a test email to the route's address; it appears in the inbox within seconds.
+            </li>
+          }
+          @default {
+            @if (i.channel.address; as address) {
+              <li>
+                In your support mailbox (for example Gmail or Outlook), forward incoming mail to
+                {{ address }}.
+              </li>
+              <li>
+                Customers can also write to that address directly. The part after "+" routes mail to
+                this channel.
+              </li>
+              <li>
+                Replies are sent from the shared address with Reply-To set, so answers come back to
+                the same ticket.
+              </li>
+            } @else {
+              <li>
+                The shared inbox is not configured for this deployment yet, so this channel has no
+                address. Use a webhook provider instead, or ask the platform operator.
+              </li>
+            }
+          }
+        }
+      </ol>
+      <div class="form-actions">
+        <button type="button" rsButton variant="ghost" (click)="dismissIssued()">Done</button>
+      </div>
+    </div>
+  </section>
+}
+
+<section class="section" aria-labelledby="create-channel-title">
+  <div class="section-head">
+    <div>
+      <h2 id="create-channel-title">Connect an address</h2>
+      <p>Pick how mail reaches Resolve. You can add several channels, for example one per team.</p>
+    </div>
+  </div>
+  @if (!verified()) {
+    <div class="section-body">
+      <rs-callout
+        tone="warning"
+        heading="Confirm your email to connect channels"
+        data-testid="channels-unverified"
+      >
+        Channels receive customer mail for the whole workspace, so they need a confirmed account.
+        <a rsCalloutActions rsButton size="sm" variant="secondary" routerLink="/settings/account"
+          >Confirm email</a
+        >
+      </rs-callout>
+    </div>
+  }
+  <form
+    class="section-body"
+    [formGroup]="form"
+    (ngSubmit)="create()"
+    novalidate
+    data-testid="channel-form"
+  >
+    <fieldset class="methods">
+      <legend>How mail arrives</legend>
+      @for (m of methods; track m.id) {
+        <label class="method" [class.current]="method() === m.id">
+          <input
+            type="radio"
+            name="method"
+            [value]="m.id"
+            [checked]="method() === m.id"
+            (change)="setMethod(m.id)"
+          />
+          <span>
+            <span class="method-label">{{ m.label }}</span>
+            <span class="method-text">{{ m.text }}</span>
+          </span>
+        </label>
+      }
+    </fieldset>
+    <div class="form-grid">
+      <rs-text-field formControlName="name" label="Channel name" placeholder="Support" />
+      <rs-text-field
+        formControlName="addressKey"
+        label="Address key"
+        [optional]="true"
+        [hint]="keyHint()"
+        [errorMessages]="{ pattern: 'Use 3-48 lower-case letters, digits and hyphens' }"
+      />
+      @if (isWebhook()) {
+        <rs-text-field
+          formControlName="providerAddress"
+          type="email"
+          label="Address at the provider"
+          [optional]="true"
+          hint="The address customers write to; used as Reply-To."
+        />
+      }
+      @if (method() === 'mailgun') {
+        <rs-text-field
+          formControlName="mailgunSigningKey"
+          type="password"
+          label="Mailgun HTTP webhook signing key"
+          autocomplete="off"
+          hint="Stored encrypted; used to verify every request."
+        />
+      }
+    </div>
+    @if (method() === 'sendgrid') {
+      <label class="rs-check">
+        <input type="checkbox" formControlName="basicAuth" /> Also require HTTP basic auth
+      </label>
+    }
+    @if (formError(); as message) {
+      <rs-callout class="spaced" tone="danger" [live]="true">{{ message }}</rs-callout>
+    }
+    <div class="form-actions">
+      <button
+        type="submit"
+        rsButton
+        variant="primary"
+        [loading]="creating()"
+        [disabled]="!verified()"
+      >
+        Connect channel
+      </button>
+    </div>
+  </form>
+</section>
+
+<section class="section" aria-labelledby="channels-title" data-testid="channels">
+  <div class="section-head">
+    <div>
+      <h2 id="channels-title">Channels</h2>
+      <p>Disconnecting stops new mail; existing tickets stay.</p>
+    </div>
+  </div>
+  @let list = channels();
+  @if (loadError(); as error) {
+    <rs-error-state [error]="error" heading="Could not load channels" (retry)="load()" />
+  } @else if (list) {
+    @if (list.length === 0) {
+      <rs-empty-state
+        size="sm"
+        icon="mail"
+        heading="No channels yet"
+        description="Connect an address above and customer email starts arriving as tickets."
+      />
+    } @else {
+      <ul class="rows" role="list">
+        @for (c of list; track c.id) {
+          <li class="row" data-testid="channel-row" [attr.data-name]="c.name">
+            <rs-icon class="device" [name]="c.webhookProvider ? 'webhook' : 'mail'" [size]="18" />
+            <div class="row-main">
+              <span class="row-title">
+                {{ c.name }}
+                <rs-badge size="sm">{{
+                  c.webhookProvider ? providerLabels[c.webhookProvider] : 'Shared inbox'
+                }}</rs-badge>
+                @if (!c.enabled) {
+                  <rs-badge size="sm" tone="warning">Disabled</rs-badge>
+                }
+              </span>
+              <span class="row-sub">
+                @if (c.address) {
+                  <code>{{ c.address }}</code> ·
+                }
+                @if (c.providerAddress) {
+                  {{ c.providerAddress }} ·
+                }
+                key <code>{{ c.addressKey }}</code> · added {{ formatDate(c.createdAt) }}
+              </span>
+            </div>
+            <div class="row-actions">
+              @if (c.webhookProvider) {
+                <button
+                  type="button"
+                  rsButton
+                  size="sm"
+                  variant="secondary"
+                  [loading]="busy() === c.id"
+                  [attr.aria-label]="'Rotate secrets of ' + c.name"
+                  (click)="rotate(c)"
+                >
+                  Rotate secrets
+                </button>
+              }
+              <button
+                type="button"
+                rsButton
+                size="sm"
+                variant="ghost"
+                [disabled]="busy() === c.id"
+                [attr.aria-label]="'Disconnect ' + c.name"
+                (click)="remove(c)"
+              >
+                Disconnect
+              </button>
+            </div>
+          </li>
+        }
+      </ul>
+    }
+  } @else {
+    <div class="state" aria-busy="true"><rs-skeleton [lines]="3" /></div>
+  }
+</section>
