@@ -5,6 +5,7 @@ import {
   request as playwrightRequest,
 } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
+import { markVerifiedInTestDatabase } from './test-database.js';
 import { fileURLToPath } from 'node:url';
 
 /** Where the e2e API writes mail (playwright.config.ts sets MAIL_OUTBOX_PATH to the same file). */
@@ -88,7 +89,8 @@ export async function createAccount(
     const since = Date.now() - 1000;
     const res = await api.post('/api/v1/auth/signup', { data: account });
     expect(res.status(), await res.text()).toBe(202);
-    if (overrides.verified !== false) {
+    if (overrides.verified !== false && !(await markVerifiedInTestDatabase(account.email))) {
+      // External stacks (CI compose) have no database access: use the emailed link.
       const token = await mailToken(account.email, 'verify_email', since);
       const verified = await api.post('/api/v1/auth/email/verify', { data: { token } });
       expect(verified.status(), await verified.text()).toBe(204);

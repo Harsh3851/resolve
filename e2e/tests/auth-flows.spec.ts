@@ -1,5 +1,6 @@
 import { type Page } from '@playwright/test';
 import { anonymousTest as test, expect } from './support/fixtures.js';
+import { resetVerificationMailBudget } from './support/test-database.js';
 import {
   PASSWORD,
   createAccount,
@@ -16,6 +17,8 @@ const passwordBox = (page: Page, name = 'Password') =>
   page.getByRole('textbox', { name, exact: true });
 
 test('sign up, confirm the email, sign in, survive a reload, sign out', async ({ page }) => {
+  // This test is about the real emailed link: start with a fresh platform verification budget.
+  await resetVerificationMailBudget();
   const email = uniqueEmail('signup');
   const since = Date.now() - 1000;
 
@@ -79,6 +82,8 @@ test('sign up, confirm the email, sign in, survive a reload, sign out', async ({
 });
 
 test('unconfirmed accounts see the banner, can resend, and cannot invite', async ({ page }) => {
+  // This test is about the real emailed link: start with a fresh platform verification budget.
+  await resetVerificationMailBudget();
   const account = await createAccount({ verified: false, displayName: 'Una Unverified' });
   await signIn(page, account);
   await page.goto('/inbox');

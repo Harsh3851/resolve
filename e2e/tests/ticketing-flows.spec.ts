@@ -153,7 +153,13 @@ test('email channel: a Postmark webhook turns inbound mail into a live ticket', 
       ToFull: [{ Email: address }],
       Subject: subject,
       TextBody: 'The box was crushed.',
-      HtmlBody: '<p>The box was <b>crushed</b>.</p><img src="https://tracker.example/p.gif">',
+      HtmlBody:
+        '<p style="position:fixed;inset:0" onclick="alert(1)">The box was <b>crushed</b>.</p>' +
+        '<img src="https://tracker.example/p.gif" onerror="alert(2)">' +
+        '<script>alert(3)</script><style>body{display:none}</style>' +
+        '<a href="javascript:alert(4)">click me</a> ' +
+        '<a href="https://evil.example/login">https://www.mybank.com</a> ' +
+        '<a href="https://docs.example.com/guide">the guide</a>',
       Headers: [{ Name: 'Message-ID', Value: `<pm-${Date.now()}@example.com>` }],
     },
   });
@@ -162,11 +168,35 @@ test('email channel: a Postmark webhook turns inbound mail into a live ticket', 
   await expect(live).toBeVisible({ timeout: 15_000 });
   await expect(live).toContainText('Dana');
 
-  await test.step('mail HTML renders sanitised, without remote images', async () => {
+  await test.step('hostile mail HTML renders inert, and links show where they go', async () => {
+    const dialogs: string[] = [];
+    page.on('dialog', (d) => {
+      dialogs.push(d.message());
+      void d.dismiss();
+    });
     await live.getByRole('link').click();
     const message = page.getByTestId('thread-message').first();
     await expect(message.locator('b')).toHaveText('crushed');
-    await expect(message.locator('img')).toHaveCount(0);
+    const body = message.locator('.mail-html');
+    for (const selector of ['img', 'script', 'style', '[style]', '[onclick]', '[onerror]']) {
+      await expect(body.locator(selector), selector).toHaveCount(0);
+    }
+    await expect(body.locator('a[href^="javascript"]')).toHaveCount(0);
+    await expect(message).toContainText('(warning: goes to evil.example)');
+    await expect(message).toContainText('the guide (docs.example.com)');
+    await expect(page.locator('body')).toBeVisible();
+    // Postmark mail without an SPF pass for the sender's domain is unverified.
+    await expect(page.getByTestId('unverified-sender')).toBeVisible();
+    await expect(page.getByTestId('ticket-sender')).toContainText('Dana ‹dana@example.com›');
+    expect(dialogs).toEqual([]);
+  });
+
+  await test.step('a look-alike of the workspace domain is flagged', async () => {
+    // Members use example.com addresses; examp1e.com imitates it.
+    const spoof = await createTicket(desk, { email: 'ceo@examp1e.com', name: 'The CEO' });
+    await page.goto(`/tickets/${spoof.id}`);
+    await expect(page.getByTestId('sender-risk')).toContainText('Look-alike of example.com');
+    await expect(page.getByTestId('ticket-sender')).toContainText('The CEO ‹ceo@examp1e.com›');
   });
 
   await test.step('rotating secrets issues a new password', async () => {
@@ -180,15 +210,25 @@ test('email channel: a Postmark webhook turns inbound mail into a live ticket', 
   await desk.api.dispose();
 });
 
-test('SLA: targets are set in settings and a breach shows live on the ticket and in the inbox', async ({
+async function urgentOneMinutePolicy(page: Page): Promise<void> {
+  await page.goto('/settings/sla');
+  const urgent = page.locator('[data-testid="sla-row"][data-priority="urgent"]');
+  await urgent.getByTestId('first-value').fill('1');
+  await urgent.getByTestId('first-unit').selectOption('minutes');
+  await urgent.getByTestId('resolution-value').fill('1');
+  await urgent.getByTestId('resolution-unit').selectOption('days');
+  await urgent.getByRole('button', { name: 'Set targets' }).click();
+  await expect(urgent).toContainText('Updated');
+}
+
+test('SLA: targets are validated in settings; the countdown turns overdue (controlled clock)', async ({
   page,
 }) => {
-  test.setTimeout(180_000);
   const owner = await createAccount({ workspaceName: 'SLA Desk' });
   const desk = await openDesk(owner);
   await signIn(page, owner);
 
-  await test.step('validation, then a one-minute urgent first-response target', async () => {
+  await test.step('a resolution target shorter than the first response is refused', async () => {
     await page.goto('/settings/sla');
     const urgent = page.locator('[data-testid="sla-row"][data-priority="urgent"]');
     await urgent.getByTestId('first-value').fill('2');
@@ -197,29 +237,34 @@ test('SLA: targets are set in settings and a breach shows live on the ticket and
     await urgent.getByTestId('resolution-unit').selectOption('minutes');
     await urgent.getByRole('button', { name: 'Set targets' }).click();
     await expect(urgent.getByTestId('sla-error')).toContainText('cannot be shorter');
-
-    await urgent.getByTestId('first-value').fill('1');
-    await urgent.getByTestId('first-unit').selectOption('minutes');
-    await urgent.getByTestId('resolution-value').fill('1');
-    await urgent.getByTestId('resolution-unit').selectOption('days');
-    await urgent.getByRole('button', { name: 'Set targets' }).click();
-    await expect(urgent).toContainText('Updated');
   });
+  await urgentOneMinutePolicy(page);
 
   const ticket = await createTicket(desk, { priority: 'urgent', subject: 'Checkout is down' });
+  // The browser clock is under test control; the server keeps real time.
+  await page.clock.install();
   await page.goto(`/tickets/${ticket.id}`);
   const first = page.locator('[data-testid="sla-panel"] [data-kind="first_response"]');
   await expect(first).toContainText(/left/);
-  await expect(first).toHaveAttribute('data-state', /on_track|at_risk/);
+  await expect(first).toHaveAttribute('data-state', 'at_risk');
+  await page.clock.fastForward('01:30');
+  await expect(first).toHaveAttribute('data-state', 'breached');
+  await expect(first).toContainText(/overdue/);
+  await desk.api.dispose();
+});
 
-  await test.step('the breach arrives over the stream (no reload)', async () => {
-    await expect(first).toHaveAttribute('data-state', 'breached', { timeout: 120_000 });
-    await expect
-      .poll(async () => (await getTicket(desk, ticket.id))['sla'], { timeout: 60_000 })
-      .toEqual(expect.objectContaining({ breached: true }));
-  });
-
-  await page.getByRole('link', { name: 'Inbox' }).first().click();
+test('SLA: the server-recorded breach arrives live (real time, E2E_SLOW=1)', async ({ page }) => {
+  test.skip(process.env['E2E_SLOW'] !== '1', 'waits for a real one-minute SLA timer');
+  test.setTimeout(180_000);
+  const owner = await createAccount({ workspaceName: 'SLA Live Desk' });
+  const desk = await openDesk(owner);
+  await signIn(page, owner);
+  await urgentOneMinutePolicy(page);
+  const ticket = await createTicket(desk, { priority: 'urgent', subject: 'Checkout is down' });
+  await openInbox(page);
+  await expect
+    .poll(async () => (await getTicket(desk, ticket.id))['sla'], { timeout: 120_000 })
+    .toEqual(expect.objectContaining({ breached: true }));
   await expect(row(page, ticket.number).getByTestId('row-sla')).toContainText('Breached');
   await page.locator('[data-view="breached"]').click();
   await expect(row(page, ticket.number)).toBeVisible();
@@ -309,6 +354,8 @@ test('reconnect: events missed while offline are replayed with Last-Event-ID', a
 });
 
 test('inbox: keyboard and bulk actions, saved views, and the failure paths', async ({ page }) => {
+  // One long story (keyboard, undo, bulk, views, drafts, merge): more steps than the default 30 s.
+  test.setTimeout(90_000);
   const owner = await createAccount({ workspaceName: 'Bulk Desk' });
   const desk = await openDesk(owner);
   const a = await createTicket(desk, { subject: 'Bulk A', tags: ['vip'] });
@@ -317,13 +364,28 @@ test('inbox: keyboard and bulk actions, saved views, and the failure paths', asy
   await signIn(page, owner);
   await openInbox(page);
   await expect(page.getByTestId('ticket-row')).toHaveCount(3);
+  await test.step('shortcuts never act on an implicit target (review H2)', async () => {
+    const bulk: string[] = [];
+    page.on('request', (r) => {
+      if (r.url().endsWith('/tickets/bulk')) bulk.push(r.method());
+    });
+    await page.keyboard.press('e');
+    await page.keyboard.press('a');
+    await page.keyboard.press('x');
+    await page.waitForTimeout(800);
+    expect(bulk).toEqual([]);
+    await expect(page.getByTestId('bulk-bar')).toHaveCount(0);
+  });
 
-  await test.step('j/k move, x selects, a assigns to me, e resolves', async () => {
-    // Newest first: C, B, A.
+  await test.step('j/k move real focus, x selects, a assigns the selection, e resolves the focused row', async () => {
+    // Newest first: C, B, A. The first j focuses the first row.
+    await page.keyboard.press('j');
+    await expect(row(page, c.number).locator('.subject-link')).toBeFocused();
     await page.keyboard.press('j');
     await expect(row(page, b.number).locator('.subject-link')).toBeFocused();
     await page.keyboard.press('x');
     await page.keyboard.press('k');
+    await expect(row(page, c.number).locator('.subject-link')).toBeFocused();
     await page.keyboard.press('x');
     await expect(page.getByTestId('bulk-bar')).toContainText('2 selected');
     await page.keyboard.press('a');
@@ -331,24 +393,55 @@ test('inbox: keyboard and bulk actions, saved views, and the failure paths', asy
     await expect(row(page, b.number).getByTestId('row-assignee')).toContainText('You');
     await page.keyboard.press('j');
     await page.keyboard.press('j');
+    await expect(row(page, a.number).locator('.subject-link')).toBeFocused();
     await page.keyboard.press('e');
     await expect(row(page, a.number)).toHaveCount(0);
     await expect(page.getByTestId('ticket-row')).toHaveCount(2);
   });
 
-  await test.step('bulk menu: set priority on the selection', async () => {
+  await test.step('Undo puts the resolved ticket back', async () => {
+    await page.getByRole('button', { name: 'Undo' }).last().click();
+    await expect(row(page, a.number)).toBeVisible();
+    await expect.poll(async () => (await getTicket(desk, a.id))['status']).toBe('open');
+  });
+
+  await test.step('closing in bulk asks first; cancelling changes nothing', async () => {
+    const bulk: string[] = [];
+    page.on('request', (r) => {
+      if (r.url().endsWith('/tickets/bulk')) bulk.push(r.method());
+    });
     await page.getByTestId('select-all').check();
+    await page.getByTestId('bulk-menu').click();
+    await page.getByRole('menuitem', { name: 'Close' }).click();
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog).toContainText('Close 3 tickets?');
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    expect(bulk).toEqual([]);
+    await expect(page.getByTestId('ticket-row')).toHaveCount(3);
+  });
+
+  await test.step('bulk menu: set priority on the selection', async () => {
+    await expect(page.getByTestId('select-all')).toBeChecked();
     await page.getByTestId('bulk-menu').click();
     await page.getByRole('menuitem', { name: 'Priority: Urgent' }).click();
     await expect(row(page, b.number)).toContainText('Urgent');
     await expect(row(page, c.number)).toContainText('Urgent');
+    await expect(row(page, a.number)).toContainText('Urgent');
+  });
+
+  await test.step('Enter opens with focus on the heading; Back returns to the same row (M5)', async () => {
+    await row(page, b.number).locator('.subject-link').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('ticket-subject')).toBeFocused();
+    await page.goBack();
+    await expect(row(page, b.number).locator('.subject-link')).toBeFocused();
   });
 
   await test.step('filters live in the URL and save as a view', async () => {
     await page.getByTestId('filter-panel').locator('summary').click();
     await page.getByTestId('filter-panel').getByLabel('Urgent').check();
     await expect(page).toHaveURL(/priority=urgent/);
-    await expect(page.getByTestId('ticket-row')).toHaveCount(2);
+    await expect(page.getByTestId('ticket-row')).toHaveCount(3);
     await page.getByRole('button', { name: 'Save view' }).click();
     await page.getByLabel('View name').fill('My urgent');
     await page.getByLabel('View name').press('Enter');
@@ -364,11 +457,28 @@ test('inbox: keyboard and bulk actions, saved views, and the failure paths', asy
     await page.getByTestId('ticket-search').fill('zzz-no-such-ticket');
     await expect(page.getByTestId('inbox-no-match')).toBeVisible();
     await page.getByRole('button', { name: 'Back to open tickets' }).click();
-    await expect(page.getByTestId('ticket-row')).toHaveCount(2);
+    await expect(page.getByTestId('ticket-row')).toHaveCount(3);
+  });
+
+  await test.step('drafts survive leaving the ticket and never cross Reply/Note (review M4)', async () => {
+    await page.goto(`/tickets/${b.id}`);
+    const box = page.getByTestId('composer-text');
+    await box.fill('Reply draft kept');
+    await page.getByTestId('mode-note').click();
+    await expect(box).toHaveValue('');
+    await expect(page.getByTestId('composer-label')).toContainText('never emailed');
+    await box.fill('Note draft kept');
+    await page.goto('/inbox');
+    await page.goto(`/tickets/${b.id}`);
+    await expect(box).toHaveValue('Reply draft kept');
+    await page.getByTestId('mode-note').click();
+    await expect(box).toHaveValue('Note draft kept');
+    await box.fill('');
+    await page.getByTestId('mode-reply').click();
+    await box.fill('');
   });
 
   await test.step('a reply that fails keeps the draft and can be sent again', async () => {
-    await page.goto(`/tickets/${b.id}`);
     await page.route('**/replies', (route) => route.abort());
     await page.getByTestId('composer-text').fill('Draft that must survive');
     await page.getByTestId('composer-send').click();
@@ -401,6 +511,125 @@ test('inbox: keyboard and bulk actions, saved views, and the failure paths', asy
     await expect(page.getByTestId('ticket-not-found')).toBeVisible();
     await page.goto('/tickets/not-a-ticket');
     await expect(page.getByTestId('ticket-not-found')).toBeVisible();
+  });
+  await desk.api.dispose();
+});
+
+test('ticket properties apply only on confirmation, never on arrow keys (review H1)', async ({
+  page,
+}) => {
+  const owner = await createAccount({ workspaceName: 'Select Desk' });
+  const desk = await openDesk(owner);
+  const ticket = await createTicket(desk, { subject: 'Arrow keys must not save' });
+  await signIn(page, owner);
+  const writes: string[] = [];
+  page.on('request', (r) => {
+    if (r.method() === 'PATCH' || r.url().endsWith('/assign')) writes.push(r.url());
+  });
+  await page.goto(`/tickets/${ticket.id}`);
+
+  await test.step('three ArrowDowns on Status send nothing; Enter applies once', async () => {
+    const status = page.getByTestId('prop-status');
+    await status.focus();
+    for (let i = 0; i < 3; i++) await status.press('ArrowDown');
+    await page.waitForTimeout(500);
+    expect(writes).toEqual([]);
+    await expect(status).toHaveAttribute('data-staged', '');
+    // Open -> Pending -> Resolved -> Closed was only browsed; step back to Resolved and apply.
+    await status.press('ArrowUp');
+    await status.press('Enter');
+    await expect.poll(() => writes.length).toBe(1);
+    await expect.poll(async () => (await getTicket(desk, ticket.id))['status']).toBe('resolved');
+  });
+
+  await test.step('Priority and Assignee: arrows stage, Escape reverts, nothing is sent', async () => {
+    const before = writes.length;
+    for (const id of ['prop-priority', 'prop-assignee']) {
+      const select = page.getByTestId(id);
+      await select.focus();
+      await select.press('ArrowDown');
+      await expect(page.getByTestId(`${id}-apply`)).toBeVisible();
+      await select.press('Escape');
+      await expect(page.getByTestId(`${id}-apply`)).toHaveCount(0);
+    }
+    await page.waitForTimeout(500);
+    expect(writes.length).toBe(before);
+  });
+
+  await test.step('choosing Closed asks first; cancelling keeps the ticket open', async () => {
+    const before = writes.length;
+    await page.getByTestId('prop-status').selectOption('closed');
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog).toContainText('Close #');
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    expect(writes.length).toBe(before);
+    await expect(page.getByTestId('ticket-status')).not.toContainText('Closed');
+  });
+
+  await test.step('inbox filters: arrows do not navigate until applied', async () => {
+    await openInbox(page);
+    await page.getByTestId('filter-panel').locator('summary').click();
+    const assignee = page.getByTestId('filter-assignee');
+    await assignee.focus();
+    await assignee.press('ArrowDown');
+    await assignee.press('ArrowDown');
+    await expect(page).not.toHaveURL(/assignee=/);
+    await assignee.press('Enter');
+    await expect(page).toHaveURL(/assignee=none/);
+  });
+  await desk.api.dispose();
+});
+
+test('realtime races: event before the bulk response, and a reset frame (review M2/M6)', async ({
+  page,
+}) => {
+  const owner = await createAccount({ workspaceName: 'Race Desk' });
+  const desk = await openDesk(owner);
+  const t1 = await createTicket(desk, { subject: 'Race one' });
+  await createTicket(desk, { subject: 'Race two' });
+  await signIn(page, owner);
+
+  await test.step('a reset frame makes the inbox refetch', async () => {
+    let served = false;
+    await page.route('**/events', async (route) => {
+      if (served) return route.continue();
+      served = true;
+      await route.fulfill({
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+        body: 'retry: 200\nevent: reset\ndata: {"reason":"retention","headSeq":1}\n\n',
+      });
+    });
+    const lists: string[] = [];
+    page.on('request', (r) => {
+      if (r.method() === 'GET' && r.url().includes('/tickets?')) lists.push(r.url());
+    });
+    await page.goto('/inbox');
+    await expect(page.getByTestId('ticket-row')).toHaveCount(2);
+    await expect.poll(() => lists.length).toBeGreaterThanOrEqual(2);
+    await page.unroute('**/events');
+    await expect(page.getByTestId('live-indicator')).toHaveAttribute('data-state', 'live');
+  });
+
+  await test.step('the live event beats the HTTP response: no fallback refetch', async () => {
+    await page.route('**/tickets/bulk', async (route) => {
+      const response = await route.fetch();
+      await new Promise((r) => setTimeout(r, 1500));
+      await route.fulfill({ response });
+    });
+    const lists: string[] = [];
+    page.on('request', (r) => {
+      if (r.method() === 'GET' && r.url().includes('/tickets?')) lists.push(r.url());
+    });
+    await row(page, t1.number).locator('input[type="checkbox"]').check();
+    await page.getByTestId('bulk-menu').click();
+    await page.getByRole('menuitem', { name: 'Priority: High' }).click();
+    await expect(row(page, t1.number)).toContainText('High');
+    // Past the 8 s fallback window: still High, and no list refetch happened.
+    await page.waitForTimeout(9_500);
+    await expect(row(page, t1.number)).toContainText('High');
+    expect(lists).toEqual([]);
+    await page.unroute('**/tickets/bulk');
   });
   await desk.api.dispose();
 });
