@@ -24,6 +24,7 @@ import { chunkDocument, DocumentTooLargeError, type ChunkingOptions } from './ch
  */
 export const KB_INGEST_JOB = 'kb.ingest';
 export const KB_INGEST_MAX_ATTEMPTS = 5;
+export const DEFAULT_DAILY_EMBEDDING_QUOTA = 20_000;
 export const KB_INGEST_RETRY: RetryPolicy = { baseMs: 5_000, capMs: 5 * 60_000 };
 const EMBED_BATCH = 32;
 
@@ -51,6 +52,8 @@ export interface IngestDeps {
   events: KbEventSink;
   logger: Logger;
   maxChunksPerWorkspace: number;
+  /** Chunks a workspace may embed per UTC day (default 20 000). */
+  dailyEmbeddingQuota?: number;
   chunking?: ChunkingOptions;
 }
 
@@ -118,6 +121,14 @@ export function createIngestHandler(deps: IngestDeps) {
         ...new Map(chunks.filter((c) => !vectors.has(c.hash)).map((c) => [c.hash, c])).values(),
       ];
       let embedded = chunks.length - pending.length;
+      // Per-workspace daily embedding quota (review M7): one tenant cannot burn the shared
+      // provider budget. Reused vectors are free.
+      const quota = deps.dailyEmbeddingQuota ?? DEFAULT_DAILY_EMBEDDING_QUOTA;
+      if (pending.length > 0 && !(await repo.reserveEmbeddings(ws, pending.length, quota))) {
+        throw new PermanentJobError(
+          `Daily embedding quota reached (${String(quota)} chunks per workspace per day); re-index this document tomorrow`,
+        );
+      }
       for (let i = 0; i < pending.length; i += EMBED_BATCH) {
         job.signal.throwIfAborted();
         const batch = pending.slice(i, i + EMBED_BATCH);
@@ -168,9 +179,10 @@ export function createIngestHandler(deps: IngestDeps) {
         throw new Error(`stored ${String(stored)} of ${String(rows.length)} chunks; retrying`);
       }
 
-      // Fencing: only the lease holder may make its result live.
-      await job.assertLease();
+      // Fencing: only the lease holder may make its result live, checked inside the flip
+      // transaction (a reclaim of the job conflicts with it).
       const flipped = await repo.transaction(async (session) => {
+        await job.assertLease(session);
         const updated = await repo.setIndexIfVersion(
           ws,
           documentId,
@@ -185,6 +197,7 @@ export function createIngestHandler(deps: IngestDeps) {
             attempts: job.attempt,
           },
           session,
+          { bumpIndexSeq: true },
         );
         if (!updated) return false;
         await repo.bumpGeneration(ws, session);
@@ -202,8 +215,15 @@ export function createIngestHandler(deps: IngestDeps) {
         return true;
       });
       if (!flipped) {
-        // Edited or deleted meanwhile: this version will never be live.
-        await repo.deleteVersionChunks(ws, documentId, version);
+        // Edited or deleted meanwhile. This version's chunks are removed only when they are not
+        // the live ones: a forced re-index of the live version that loses the race to an edit
+        // must not delete what search is serving (review M1).
+        await repo.transaction(async (session) => {
+          const current = await repo.findDocument(ws, documentId, session);
+          if (current?.index.indexedVersion !== version) {
+            await repo.deleteVersionChunks(ws, documentId, version, session);
+          }
+        });
         return;
       }
       await repo.deleteChunksExceptVersion(ws, documentId, version);

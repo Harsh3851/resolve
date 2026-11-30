@@ -3,6 +3,7 @@ import type { Logger } from 'pino';
 import { DEFAULT_KB_CONFIG, type KbConfig } from '../../config/kb-config.js';
 import type { Bind } from '../../http/contract-route.js';
 import { JobQueue } from '../../infra/jobs/queue.js';
+import type { SystemEventBus } from '../../infra/mongo/system-events.js';
 import { JobRunner, type RunnerOptions } from '../../infra/jobs/runner.js';
 import type { AuditService } from '../audit/service.js';
 import { createEmbeddingProvider } from './embeddings/factory.js';
@@ -47,6 +48,8 @@ export function composeKb(deps: {
   mongo: Connection;
   logger: Logger;
   audit: AuditService;
+  /** Cluster-wide signals: a deleted workspace's vector matrix is dropped at once (L5). */
+  systemEvents?: SystemEventBus;
   options?: KbComposeOptions;
 }): KbModule {
   const opts = deps.options ?? {};
@@ -74,6 +77,9 @@ export function composeKb(deps: {
     maxBytes: config.vectorCacheBytes,
     dims: EMBEDDING_DIMENSIONS,
   });
+  deps.systemEvents?.subscribe((e) => {
+    if (e.type === 'workspace.deleted') index.evict(e.workspaceId);
+  });
   const search = new KbSearchService(repo, embeddings, index, opts.minScore);
   const service = new KbService({
     repo,
@@ -82,6 +88,7 @@ export function composeKb(deps: {
     events,
     embeddings,
     maxChunksPerWorkspace: config.maxChunksPerWorkspace,
+    dailyEmbeddingQuota: config.dailyEmbeddingQuota,
   });
   runner.register(
     KB_INGEST_JOB,
@@ -91,6 +98,7 @@ export function composeKb(deps: {
       events,
       logger,
       maxChunksPerWorkspace: config.maxChunksPerWorkspace,
+      dailyEmbeddingQuota: config.dailyEmbeddingQuota,
     }),
   );
 

@@ -5,12 +5,14 @@
  */
 export const RRF_K = 60;
 /**
- * Weight of the lexical list relative to the vector list (weighted RRF). Measured on the
- * retrieval eval: plain RRF (1.0) lets weaker `$text` ranks pull good vector hits down
- * (MRR 0.961, R@1 0.883); 0.3 keeps the lexical rescue for exact terms (R@3 1.0 vs 0.989 for
- * vector only) without that cost (MRR 0.989, R@1 0.926).
+ * Weight of the lexical list relative to the vector list (weighted RRF), PROVISIONAL until the
+ * Phase 8 eval. Chosen on the tune split (grid 0.1/0.3/0.5/1.0). On the held-out test split
+ * hybrid and vector-only have the same MRR (0.961); hybrid is kept because it is never worse,
+ * lifts R@3 (0.969 vs 0.953) and passage hits @3 (0.719 vs 0.688), and still lets exact terms
+ * (error codes, product names) through when the embedding misses them, and because the lexical
+ * half is what search falls back to when the embedding provider is down.
  */
-export const TEXT_WEIGHT = 0.3;
+export const TEXT_WEIGHT = 0.1;
 
 export interface Candidate {
   chunkId: string;

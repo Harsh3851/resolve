@@ -13,6 +13,7 @@ import { performance } from 'node:perf_hooks';
 import type { IndexedDocMeta } from '../../src/modules/kb/repository.js';
 import {
   BruteForceVectorIndex,
+  rowsLoader,
   type VectorLoader,
 } from '../../src/modules/kb/retrieval/vector-index.js';
 
@@ -48,6 +49,8 @@ async function main(): Promise<void> {
   const docs: IndexedDocMeta[] = Array.from({ length: 1_000 }, (_, i) => ({
     id: `d${String(i)}`,
     indexedVersion: 1,
+    indexSeq: 1,
+    embeddingModel: 'm',
     title: `Doc ${String(i)}`,
     status: 'published',
     visibility: 'internal',
@@ -55,9 +58,10 @@ async function main(): Promise<void> {
     sourceType: 'markdown',
   }));
   const loader: VectorLoader = {
+    model: 'm',
     generation: () => Promise.resolve(1),
     documents: () => Promise.resolve(docs),
-    vectors: () =>
+    ...rowsLoader(() =>
       Promise.resolve(
         Array.from({ length: ROWS }, (_, i) => ({
           id: `c${String(i)}`,
@@ -65,6 +69,7 @@ async function main(): Promise<void> {
           embedding: new Uint8Array(unit(r).buffer),
         })),
       ),
+    ),
   };
   const idx = new BruteForceVectorIndex({ maxBytes: 64 * 1024 * 1024, dims: DIMS });
   const before = process.memoryUsage();

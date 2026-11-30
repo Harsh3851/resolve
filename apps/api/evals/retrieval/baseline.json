@@ -1,129 +1,189 @@
 {
-  "generatedAt": "2026-11-29T07:14:48.802Z",
+  "generatedAt": "2026-11-30T11:17:12.829Z",
   "model": "baai/bge-small-en-v1.5:cls",
-  "documents": 24,
-  "chunks": 120,
+  "documents": 36,
+  "chunks": 168,
   "queries": {
-    "answerable": 47,
-    "unanswerable": 6
+    "tune": {
+      "answerable": 33,
+      "unanswerable": 16
+    },
+    "test": {
+      "answerable": 32,
+      "unanswerable": 16
+    },
+    "hardNegatives": 20
   },
-  "chunking": {
-    "targetTokens": 350,
-    "overlap": 0.15
+  "ingestMs": 16935,
+  "chosenOnTune": {
+    "textWeight": 0.1,
+    "queryInstruction": false,
+    "minScore": 0.7
   },
-  "ingestMs": 5526,
-  "defaultMinScore": 0.6,
-  "textWeight": 0.3,
-  "modes": {
+  "codeDefaults": {
+    "textWeight": 0.1,
+    "minScore": 0.7,
+    "queryInstruction": false
+  },
+  "tuneGrid": [
+    {
+      "weight": 0.1,
+      "instructed": false,
+      "tuneMrr": 0.973
+    },
+    {
+      "weight": 0.1,
+      "instructed": true,
+      "tuneMrr": 0.973
+    },
+    {
+      "weight": 0.3,
+      "instructed": false,
+      "tuneMrr": 0.96
+    },
+    {
+      "weight": 0.3,
+      "instructed": true,
+      "tuneMrr": 0.959
+    },
+    {
+      "weight": 0.5,
+      "instructed": false,
+      "tuneMrr": 0.956
+    },
+    {
+      "weight": 0.5,
+      "instructed": true,
+      "tuneMrr": 0.955
+    },
+    {
+      "weight": 1,
+      "instructed": false,
+      "tuneMrr": 0.937
+    },
+    {
+      "weight": 1,
+      "instructed": true,
+      "tuneMrr": 0.935
+    }
+  ],
+  "test": {
     "hybrid": {
+      "n": 32,
       "recall": {
-        "@1": 0.926,
-        "@3": 1,
+        "@1": 0.891,
+        "@3": 0.969,
         "@5": 1,
         "@8": 1
       },
-      "mrr": 0.989,
-      "latencyMs": {
-        "p50": 11.92,
-        "p95": 26.19
+      "chunkHit": {
+        "@1": 0.656,
+        "@3": 0.719,
+        "@5": 0.75,
+        "@8": 0.75
       },
+      "mrr": 0.961,
+      "mrrCi95": [0.906, 1],
+      "recallAt3Ci95": [0.906, 1],
       "misses": []
     },
-    "vector": {
+    "vectorOnly": {
+      "n": 32,
       "recall": {
-        "@1": 0.926,
-        "@3": 0.989,
+        "@1": 0.891,
+        "@3": 0.953,
         "@5": 1,
         "@8": 1
       },
-      "mrr": 0.989,
-      "latencyMs": {
-        "p50": 10.26,
-        "p95": 15.07
+      "chunkHit": {
+        "@1": 0.656,
+        "@3": 0.688,
+        "@5": 0.719,
+        "@8": 0.719
       },
+      "mrr": 0.961,
+      "mrrCi95": [0.906, 1],
+      "recallAt3Ci95": [0.875, 1],
       "misses": []
     },
-    "text": {
+    "textOnly": {
+      "n": 32,
       "recall": {
-        "@1": 0.777,
-        "@3": 0.968,
-        "@5": 0.979,
-        "@8": 0.979
-      },
-      "mrr": 0.894,
-      "latencyMs": {
-        "p50": 4.99,
-        "p95": 6.03
-      },
-      "misses": ["q35"]
-    },
-    "hybridWithQueryInstruction": {
-      "recall": {
-        "@1": 0.883,
-        "@3": 0.989,
-        "@5": 1,
+        "@1": 0.734,
+        "@3": 0.906,
+        "@5": 0.969,
         "@8": 1
       },
-      "mrr": 0.968
-    },
-    "vectorWithQueryInstruction": {
-      "recall": {
-        "@1": 0.904,
-        "@3": 0.989,
-        "@5": 0.989,
-        "@8": 1
+      "chunkHit": {
+        "@1": 0.438,
+        "@3": 0.625,
+        "@5": 0.688,
+        "@8": 0.688
       },
-      "mrr": 0.979
+      "mrr": 0.851,
+      "mrrCi95": [0.75, 0.943],
+      "recallAt3Ci95": [0.813, 1],
+      "misses": []
     },
-    "hybridEqualWeights": {
-      "recall": {
-        "@1": 0.883,
-        "@3": 1,
-        "@5": 1,
-        "@8": 1
-      },
-      "mrr": 0.961
+    "lexicalSubset": {
+      "n": 1,
+      "hybridMrr": 1,
+      "vectorMrr": 1
     },
-    "hybridTextWeight05": {
-      "recall": {
-        "@1": 0.883,
-        "@3": 1,
-        "@5": 1,
-        "@8": 1
-      },
-      "mrr": 0.968
+    "floor": {
+      "floor": 0.7,
+      "answerableRecallAt8": 0.938,
+      "unanswerableRejected": "12/16",
+      "hardNegativesRejected": "5/8",
+      "balanced": 0.844
     }
   },
-  "floorSweep": [
+  "tuneFloorSweep": [
     {
       "floor": 0.5,
       "answerableRecallAt8": 1,
-      "unanswerableRejected": "1/6"
+      "unanswerableRejected": "1/16",
+      "hardNegativesRejected": "0/12",
+      "balanced": 0.531
     },
     {
       "floor": 0.55,
       "answerableRecallAt8": 1,
-      "unanswerableRejected": "1/6"
+      "unanswerableRejected": "1/16",
+      "hardNegativesRejected": "0/12",
+      "balanced": 0.531
     },
     {
       "floor": 0.6,
       "answerableRecallAt8": 1,
-      "unanswerableRejected": "4/6"
+      "unanswerableRejected": "3/16",
+      "hardNegativesRejected": "0/12",
+      "balanced": 0.594
     },
     {
       "floor": 0.65,
-      "answerableRecallAt8": 0.979,
-      "unanswerableRejected": "5/6"
+      "answerableRecallAt8": 0.939,
+      "unanswerableRejected": "6/16",
+      "hardNegativesRejected": "2/12",
+      "balanced": 0.657
     },
     {
       "floor": 0.7,
-      "answerableRecallAt8": 0.851,
-      "unanswerableRejected": "5/6"
+      "answerableRecallAt8": 0.833,
+      "unanswerableRejected": "11/16",
+      "hardNegativesRejected": "7/12",
+      "balanced": 0.76
     },
     {
       "floor": 0.75,
-      "answerableRecallAt8": 0.628,
-      "unanswerableRejected": "6/6"
+      "answerableRecallAt8": 0.606,
+      "unanswerableRejected": "12/16",
+      "hardNegativesRejected": "8/12",
+      "balanced": 0.678
     }
-  ]
+  ],
+  "latencyMs": {
+    "p50": 17.11,
+    "p95": 39.12
+  }
 }

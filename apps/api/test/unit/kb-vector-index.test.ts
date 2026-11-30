@@ -3,6 +3,7 @@ import type { IndexedDocMeta } from '../../src/modules/kb/repository.js';
 import { fuse, snippet } from '../../src/modules/kb/retrieval/fusion.js';
 import {
   BruteForceVectorIndex,
+  rowsLoader,
   type VectorLoader,
 } from '../../src/modules/kb/retrieval/vector-index.js';
 
@@ -42,9 +43,10 @@ function fakeLoader(
   state: { generation: number; requested: string[][] },
 ): VectorLoader {
   return {
+    model: 'm',
     generation: () => Promise.resolve(state.generation),
     documents: () => Promise.resolve(docs.map((d) => d.meta)),
-    vectors: (wanted) => {
+    ...rowsLoader((wanted) => {
       state.requested.push(wanted.map((w) => w.id));
       return Promise.resolve(
         docs
@@ -55,7 +57,7 @@ function fakeLoader(
             d.chunks.map((c) => ({ id: c.id, documentId: d.meta.id, embedding: bytes(c.v) })),
           ),
       );
-    },
+    }),
   };
 }
 
@@ -65,6 +67,8 @@ function makeDocs(count: number, chunksPerDoc: number, seed: number, prefix = 'd
     meta: {
       id: `${prefix}${String(i)}`,
       indexedVersion: 1,
+      indexSeq: 1,
+      embeddingModel: 'm',
       title: `Doc ${String(i)}`,
       status: i % 2 === 0 ? 'published' : 'draft',
       visibility: 'internal',
@@ -130,7 +134,7 @@ describe('BruteForceVectorIndex', () => {
     // One document re-indexed (v2) and one deleted.
     const changed = docs[3];
     if (!changed) throw new Error('fixture');
-    changed.meta = { ...changed.meta, indexedVersion: 2 };
+    changed.meta = { ...changed.meta, indexedVersion: 2, indexSeq: 2 };
     changed.chunks = [{ id: 'd3-new', v: unit(rng(7)) }];
     docs.splice(5, 1);
     state.generation = 2;
@@ -150,15 +154,38 @@ describe('BruteForceVectorIndex', () => {
     expect(m3.docs.get('d0')?.status).toBe('draft');
   });
 
+  it('a same-version re-index (backfill) reloads the document; another model rebuilds the matrix (H2)', async () => {
+    const docs = makeDocs(3, 2, 9);
+    const state = { generation: 1, requested: [] as string[][] };
+    const idx = newIndex();
+    const loader = fakeLoader(docs, state);
+    await idx.matrix('ws', loader);
+    // Re-embedded at the same version: indexSeq moves, the vectors must be re-read.
+    const d1 = docs[1];
+    if (!d1) throw new Error('fixture');
+    d1.meta = { ...d1.meta, indexSeq: 2, embeddingModel: 'm' };
+    d1.chunks = [{ id: 'd1-reembedded', v: unit(rng(3)) }];
+    state.generation = 2;
+    const m = await idx.matrix('ws', loader);
+    expect(state.requested.at(-1)).toEqual(['d1']);
+    expect(m.chunkIds).toContain('d1-reembedded');
+    expect(m.chunkIds).not.toContain('d1-c0');
+    // The provider's model changed: nothing of the old matrix is reused.
+    const m2 = await idx.matrix('ws', { ...loader, model: 'other' });
+    expect(m2.model).toBe('other');
+    expect(state.requested.at(-1)).toHaveLength(3);
+  });
+
   it('skips vectors whose byte length is not 384 float32 (never mixes models)', async () => {
     const docs = makeDocs(2, 1, 3);
     const loader: VectorLoader = {
       ...fakeLoader(docs, { generation: 1, requested: [] }),
-      vectors: () =>
+      ...rowsLoader(() =>
         Promise.resolve([
           { id: 'ok', documentId: 'd0', embedding: bytes(unit(rng(1))) },
           { id: 'bad', documentId: 'd1', embedding: new Uint8Array(768 * 4) },
         ]),
+      ),
     };
     const m = await newIndex().matrix('ws', loader);
     expect(m.chunkIds).toEqual(['ok']);
@@ -180,6 +207,38 @@ describe('BruteForceVectorIndex', () => {
     expect(idx.has('C')).toBe(true);
     expect(idx.bytes).toBeLessThanOrEqual(perWs * 2.5);
     expect(ma.chunkIds.every((id) => id.startsWith('a'))).toBe(true);
+  });
+
+  it('recycles evicted matrix buffers under churn instead of allocating new ones (M4)', async () => {
+    const perWs = 300 * DIMS * 4;
+    const idx = newIndex(Math.floor(perWs * 1.2)); // room for one workspace
+    const loaders = ['a', 'b', 'c'].map((p, i) =>
+      fakeLoader(makeDocs(60, 5, 30 + i, p), { generation: 1, requested: [] }),
+    );
+    const buffers = new Set<ArrayBufferLike>();
+    for (let round = 0; round < 6; round++) {
+      const i = round % 3;
+      const loader = loaders[i];
+      if (!loader) throw new Error('fixture');
+      const m = await idx.matrix(['A', 'B', 'C'][i] ?? 'A', loader);
+      buffers.add(m.matrix.buffer);
+      expect(m.chunkIds.every((id) => id.startsWith(['a', 'b', 'c'][i] ?? 'a'))).toBe(true);
+    }
+    expect(buffers.size).toBeLessThanOrEqual(2);
+    expect(idx.size).toBe(1);
+  });
+
+  it('never recycles a buffer that a search still holds', async () => {
+    const perWs = 300 * DIMS * 4;
+    const idx = newIndex(Math.floor(perWs * 1.2));
+    const la = fakeLoader(makeDocs(60, 5, 41, 'a'), { generation: 1, requested: [] });
+    const lb = fakeLoader(makeDocs(60, 5, 42, 'b'), { generation: 1, requested: [] });
+    const ma = await idx.matrix('A', la);
+    idx.pin(ma);
+    const mb = await idx.matrix('B', lb); // evicts A while it is pinned
+    expect(mb.matrix.buffer).not.toBe(ma.matrix.buffer);
+    expect(ma.chunkIds[0]?.startsWith('a')).toBe(true);
+    idx.unpin(ma);
   });
 
   it('sizes a 20 000-chunk workspace matrix within the ADR-0011 budget (deterministic)', async () => {

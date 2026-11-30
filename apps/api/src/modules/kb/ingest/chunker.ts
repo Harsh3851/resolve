@@ -62,7 +62,10 @@ export function estimateTokens(text: string): number {
     } else if (/^\p{N}+$/u.test(w)) {
       n += Math.ceil(w.length / 3);
     } else {
-      n += Math.ceil(Array.from(w).length / 6);
+      // Common words are one token; long unbroken strings (ids, base64, gibberish) split into
+      // many short WordPiece pieces, so they are estimated pessimistically.
+      const len = Array.from(w).length;
+      n += len <= 12 ? Math.ceil(len / 6) : Math.ceil(len / 2);
     }
   }
   return n;
@@ -124,7 +127,8 @@ function parseSections(body: string): Section[] {
       current.lines.push(line);
       continue;
     }
-    const atx = ATX.exec(line);
+    // Headings are short; long lines are never tested against the heading patterns (linear).
+    const atx = line.length <= 1_000 ? ATX.exec(line) : null;
     if (atx?.[1] && atx[2]) {
       open(atx[1].length, atx[2]);
       continue;
@@ -133,6 +137,7 @@ function parseSections(body: string): Section[] {
     const prevBlank = i === 0 || (lines[i - 1] ?? '').trim() === '';
     if (
       next !== undefined &&
+      line.length <= 1_000 &&
       line.trim() !== '' &&
       prevBlank &&
       SETEXT.exec(next) &&
@@ -203,16 +208,11 @@ function splitToFit(text: string, budget: number): string[] {
         if (piece.length) out.push(piece.join(' '));
         piece = [];
         tokens = 0;
+        // Linear hard split (review H3): every code point estimates to at most one token, so
+        // slices of `budget` code points always fit; no re-scan of a growing buffer.
         const chars = Array.from(word);
-        let cur = '';
-        for (const ch of chars) {
-          if (estimateTokens(cur + ch) > budget) {
-            out.push(cur);
-            cur = '';
-          }
-          cur += ch;
-        }
-        if (cur) out.push(cur);
+        for (let i = 0; i < chars.length; i += budget)
+          out.push(chars.slice(i, i + budget).join(''));
         continue;
       }
       if (tokens + t > budget && piece.length) {

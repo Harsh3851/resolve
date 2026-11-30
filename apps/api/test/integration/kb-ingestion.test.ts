@@ -1,7 +1,12 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-call -- supertest response bodies are untyped JSON; each value is asserted with expect() */
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { JobQueue, LeaseLostError, type JobDoc } from '../../src/infra/jobs/queue.js';
+import {
+  JobQueue,
+  LeaseLostError,
+  PermanentJobError,
+  type JobDoc,
+} from '../../src/infra/jobs/queue.js';
 import { JobRunner, type JobContext } from '../../src/infra/jobs/runner.js';
 import {
   runAsSystem,
@@ -115,6 +120,8 @@ beforeAll(async () => {
     ticketing: { runJobs: false },
     kb: {
       embeddings: emb,
+      // This file drives ingestion; the realtime outbox sink is covered by the Phase 3 suites.
+      events: { publish: () => Promise.resolve() },
       queue,
       runnerOptions: { pollMs: 25 },
       config: {
@@ -130,6 +137,7 @@ beforeAll(async () => {
         },
         vectorCacheBytes: 8 * 1024 * 1024,
         maxChunksPerWorkspace: MAX_CHUNKS,
+        dailyEmbeddingQuota: 20_000,
         jobsConcurrency: 4,
       },
     },
@@ -151,13 +159,18 @@ describe('provider failures, retries and the dead letter', () => {
     expect(failed.index.error).toBe('provider down (test)');
     expect(failed.index.attempts).toBe(5);
     expect(failed.index.indexedVersion).toBeNull();
-    const dead = await runAsSystem('test', () =>
-      queue.model
-        .findOne({ workspaceId: owner.workspaceId, type: KB_INGEST_JOB, status: 'dead' })
-        .lean<JobDoc>(),
-    );
-    expect(dead?.attempts).toBe(5);
-    expect(dead?.lastError).toContain('provider down');
+    // The document is marked failed just before the runner records the job as dead.
+    const found: { dead: JobDoc | null } = { dead: null };
+    await eventually(async () => {
+      found.dead = await runAsSystem('test', () =>
+        queue.model
+          .findOne({ workspaceId: owner.workspaceId, type: KB_INGEST_JOB, status: 'dead' })
+          .lean<JobDoc>(),
+      );
+      return found.dead !== null;
+    }, 10_000);
+    expect(found.dead?.attempts).toBe(5);
+    expect(found.dead?.lastError).toContain('provider down');
 
     // Search degrades to text-only instead of failing.
     const s = await request(inst.app)
@@ -166,6 +179,10 @@ describe('provider failures, retries and the dead letter', () => {
       .set(bearer(owner.accessToken));
     expect(s.status).toBe(200);
     expect(s.body.degraded).toBe(true);
+    // The Phase 5 entry point never treats degraded (unfloored) hits as confident (M6).
+    const r = await inst.api.kb.search.retrieveForTicket(ws, { text: 'provider down' });
+    expect(r.degraded).toBe(true);
+    expect(r.noConfidentMatch).toBe(true);
 
     // Recovery: the provider is back and a re-index (backfill of failed documents) succeeds.
     emb.failWith = null;
@@ -335,49 +352,142 @@ describe('fencing, concurrency and superseded runs', () => {
   });
 });
 
-describe('model mismatch and re-embedding', () => {
-  it('chunks of another model are excluded from vector search, reported stale and re-embedded on backfill', async () => {
+describe('a run that loses the flip never deletes live chunks (review M1) and the daily quota (M7)', () => {
+  it('a forced re-index of the live version that loses to an edit keeps the live chunks', async () => {
+    const id = await create(owner, 'Live keeper', '# Live\n\nThese chunks are live.');
+    await waitState(owner, id, ['ready']);
     await inst.api.kb.runner.idle();
-    const docs = (
-      await request(inst.app)
-        .get(`${kb(owner.workspaceId)}/documents`)
-        .set(bearer(owner.accessToken))
-    ).body.documents;
-    const target = docs.find((d: any) => d.index.state === 'ready');
-    // Simulate vectors left over from an older model.
-    await inWs(() =>
-      inst.api.kb.repo.m.chunks.updateMany(
-        { workspaceId: ws, documentId: target.id },
-        { $set: { embeddingModel: 'old/model:v0' } },
-      ),
+    const handler = createIngestHandler({
+      repo: inst.api.kb.repo,
+      embeddings: emb,
+      // The edit lands while the forced re-index of v1 runs (after it started, before its flip).
+      events: {
+        publish: async (_ws, event) => {
+          if (event.action === 'index_started')
+            await bumpWithoutJob(id, '# Live\n\nAn edit arrives.');
+        },
+      },
+      logger: silentLogger,
+      maxChunksPerWorkspace: 100,
+    });
+    await inWs(() => handler(jobContext({ documentId: id, version: 1, force: true })));
+    const doc = await docOf(owner, id);
+    expect(doc.version).toBe(2);
+    expect(doc.index.indexedVersion).toBe(1);
+    const live = await inWs(() =>
+      inst.api.kb.repo.m.chunks.countDocuments({ workspaceId: ws, documentId: id, docVersion: 1 }),
     );
-    await inWs(() => inst.api.kb.repo.bumpGeneration(ws));
+    expect(live).toBe(doc.index.chunkCount);
+    expect(live).toBeGreaterThan(0);
+  });
+
+  it('refuses to embed beyond the per-workspace daily quota with a clear, permanent error', async () => {
+    const t = await createUser(inst);
+    const tws = toWorkspaceId(t.workspaceId);
+    const body = Array.from(
+      { length: 4 },
+      (_, i) => `## Part ${String(i)}\n\nQuota text ${String(i)}.`,
+    ).join('\n\n');
+    const id = await create(t, 'Quota', `# Quota\n\n${body}`);
+    await waitState(t, id, ['ready', 'failed']);
+    const version = await runInTenant({ workspaceId: tws }, () =>
+      inst.api.kb.repo.transaction(async (session) => {
+        const d = await inst.api.kb.repo.updateDocumentIfVersion(
+          tws,
+          id,
+          1,
+          { body: `# Quota\n\n${body} changed`, title: 'Quota 2' },
+          true,
+          session,
+        );
+        return d?.version ?? 0;
+      }),
+    );
+    const handler = createIngestHandler({
+      repo: inst.api.kb.repo,
+      embeddings: emb,
+      events: { publish: () => Promise.resolve() },
+      logger: silentLogger,
+      maxChunksPerWorkspace: 100,
+      dailyEmbeddingQuota: 1,
+    });
+    const err = await runInTenant({ workspaceId: tws }, () =>
+      handler({ ...jobContext({ documentId: id, version }), workspaceId: tws, finalAttempt: true }),
+    ).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PermanentJobError);
+    expect((err as Error).message).toMatch(/Daily embedding quota reached \(1 chunks/);
     const status = await request(inst.app)
-      .get(`${kb(owner.workspaceId)}/status`)
-      .set(bearer(owner.accessToken));
-    expect(status.body.chunks.stale).toBeGreaterThan(0);
-    const m = await inWs(() => inst.api.kb.search.matrix(ws));
-    expect(m.rowDoc).not.toContain(target.id);
-    // Backfill treats the document as stale (model id differs) only once its index says so.
-    await inWs(() =>
-      inst.api.kb.repo.setDocumentFields(ws, target.id, { 'index.embeddingModel': 'old/model:v0' }),
+      .get(`${kb(t.workspaceId)}/status`)
+      .set(bearer(t.accessToken));
+    expect(status.body.embeddings.dailyQuota.limit).toBe(20_000);
+  });
+});
+
+describe('model mismatch and re-embedding (review H2)', () => {
+  it('old-model vectors leave the matrix at once, and the backfilled document is searchable again (warm and cold cache)', async () => {
+    await inst.api.kb.runner.idle();
+    // A fresh workspace: the owner's is at the small chunk budget used by this file.
+    const m2 = await createUser(inst);
+    const ws2 = toWorkspaceId(m2.workspaceId);
+    const target = await create(
+      m2,
+      'Migration target',
+      '# Migration\n\nZebra crossing quantum marmalade.',
     );
+    await waitState(m2, target, ['ready']);
+    const warm = await runInTenant({ workspaceId: ws2 }, () => inst.api.kb.search.matrix(ws2));
+    expect(warm.rowDoc).toContain(target);
+    // Simulate vectors (and the index record) left over from an older model.
+    await runInTenant({ workspaceId: ws2 }, async () => {
+      await inst.api.kb.repo.m.chunks.updateMany(
+        { workspaceId: ws2, documentId: target },
+        { $set: { embeddingModel: 'old/model:v0' } },
+      );
+      await inst.api.kb.repo.setDocumentFields(ws2, target, {
+        'index.embeddingModel': 'old/model:v0',
+      });
+      await inst.api.kb.repo.bumpGeneration(ws2);
+    });
+    const stale = await request(inst.app)
+      .get(`${kb(m2.workspaceId)}/status`)
+      .set(bearer(m2.accessToken));
+    expect(stale.body.chunks.stale).toBeGreaterThan(0);
+    // The warm matrix no longer serves the old model's rows (never mix models).
+    expect(
+      (await runInTenant({ workspaceId: ws2 }, () => inst.api.kb.search.matrix(ws2))).rowDoc,
+    ).not.toContain(target);
+
     const before = emb.texts;
     const re = await request(inst.app)
-      .post(`${kb(owner.workspaceId)}/reindex`)
-      .set(bearer(owner.accessToken))
+      .post(`${kb(m2.workspaceId)}/reindex`)
+      .set(bearer(m2.accessToken))
       .send({ scope: 'stale' });
     expect(re.body.queued).toBeGreaterThanOrEqual(1);
     await eventually(
-      async () => (await docOf(owner, target.id)).index.embeddingModel === emb.model,
+      async () => (await docOf(m2, target)).index.embeddingModel === emb.model,
       20_000,
     );
     await inst.api.kb.runner.idle();
     expect(emb.texts).toBeGreaterThan(before); // vectors of the old model are never reused
     const after = await request(inst.app)
-      .get(`${kb(owner.workspaceId)}/status`)
-      .set(bearer(owner.accessToken));
+      .get(`${kb(m2.workspaceId)}/status`)
+      .set(bearer(m2.accessToken));
     expect(after.body.chunks.stale).toBe(0);
+
+    // Searchable again, with a warm cache (same version, new indexSeq) ...
+    const search = () =>
+      request(inst.app)
+        .get(`${kb(m2.workspaceId)}/search`)
+        .query({ q: 'zebra quantum marmalade', mode: 'vector', minScore: 0 })
+        .set(bearer(m2.accessToken));
+    expect(
+      (await search()).body.results.map((r: { documentId: string }) => r.documentId),
+    ).toContain(target);
+    // ... and after a restart (cold cache).
+    inst.api.kb.index.evict(m2.workspaceId);
+    expect(
+      (await search()).body.results.map((r: { documentId: string }) => r.documentId),
+    ).toContain(target);
   });
 });
 

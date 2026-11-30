@@ -38,6 +38,11 @@ export interface KbIndexDoc {
   progress: { embedded: number; total: number } | null;
   /** Bumped by every explicit re-index request (part of the job idempotency key). */
   requestSeq: number;
+  /**
+   * Bumped by every successful flip, including a same-version re-index (model backfill): the
+   * vector cache reloads a document whenever this changes (review H2).
+   */
+  indexSeq: number;
   updatedAt: Date;
 }
 
@@ -47,6 +52,8 @@ export interface KbDocumentDoc {
   kind: 'article' | 'file';
   title: string;
   body: string;
+  /** Sanitised HTML render of `body` (review H1). */
+  bodyHtml: string;
   sourceType: KbSourceType;
   status: KbDocumentStatus;
   visibility: KbVisibility;
@@ -100,6 +107,10 @@ export interface KbStateDoc {
   workspaceId: string;
   /** Bumped (in the same transaction) by every change that affects retrieval. */
   generation: number;
+  /** UTC day (YYYY-MM-DD) of `embedCount`. */
+  embedDay: string | null;
+  /** Chunks embedded on `embedDay` (per-workspace daily quota). */
+  embedCount: number;
   updatedAt: Date;
 }
 
@@ -125,6 +136,7 @@ const indexSubSchema = new Schema<KbIndexDoc>(
     attempts: { type: Number, default: 0 },
     progress: { type: Schema.Types.Mixed, default: null },
     requestSeq: { type: Number, default: 0 },
+    indexSeq: { type: Number, default: 0 },
     updatedAt: { type: Date, required: true },
   },
   { _id: false },
@@ -136,6 +148,7 @@ const documentSchema = new Schema<KbDocumentDoc>(
     kind: { type: String, enum: ['article', 'file'], required: true },
     title: { type: String, required: true },
     body: { type: String, default: '' },
+    bodyHtml: { type: String, default: '' },
     sourceType: { type: String, enum: ['markdown', 'html', 'text', 'pdf'], required: true },
     status: { type: String, enum: ['draft', 'published'], required: true },
     visibility: { type: String, enum: ['internal', 'public'], required: true },
@@ -204,6 +217,8 @@ const stateSchema = new Schema<KbStateDoc>(
   {
     workspaceId: { type: String, required: true, immutable: true },
     generation: { type: Number, required: true },
+    embedDay: { type: String, default: null },
+    embedCount: { type: Number, default: 0 },
     updatedAt: { type: Date, required: true },
   },
   { collection: 'kb_state', versionKey: false },
@@ -261,6 +276,9 @@ export interface DocumentFilter {
 export interface IndexedDocMeta {
   id: string;
   indexedVersion: number;
+  /** Flip counter: changes on every re-index of the document (same version included). */
+  indexSeq: number;
+  embeddingModel: string | null;
   title: string;
   status: KbDocumentStatus;
   visibility: KbVisibility;
@@ -314,6 +332,39 @@ export class KbRepository {
     );
   }
 
+  /**
+   * Reserves `n` chunk embeddings against today's per-workspace quota; false when it would be
+   * exceeded. Atomic: the day roll-over and the conditional increment are single updates.
+   */
+  async reserveEmbeddings(ws: WorkspaceId, n: number, quota: number): Promise<boolean> {
+    const day = new Date().toISOString().slice(0, 10);
+    try {
+      await this.m.state.updateOne(
+        { workspaceId: ws, embedDay: op({ $ne: day }) },
+        {
+          $set: { embedDay: day, embedCount: 0 },
+          $setOnInsert: { generation: 0, updatedAt: new Date() },
+        },
+        { upsert: true },
+      );
+    } catch (err) {
+      if ((err as { code?: unknown }).code !== 11000) throw err; // today's document already exists
+    }
+    const r = await this.m.state.updateOne(
+      { workspaceId: ws, embedDay: day, embedCount: op({ $lte: quota - n }) },
+      { $inc: { embedCount: n } },
+    );
+    return r.modifiedCount === 1;
+  }
+
+  async embeddingUsage(ws: WorkspaceId): Promise<number> {
+    const day = new Date().toISOString().slice(0, 10);
+    const doc = await this.m.state
+      .findOne({ workspaceId: ws }, { embedDay: 1, embedCount: 1 })
+      .lean();
+    return doc?.embedDay === day ? doc.embedCount : 0;
+  }
+
   async generation(ws: WorkspaceId): Promise<number> {
     const doc = await this.m.state.findOne({ workspaceId: ws }, { generation: 1 }).lean();
     return doc?.generation ?? 0;
@@ -329,9 +380,10 @@ export class KbRepository {
       .exec();
   }
 
-  findCollection(ws: WorkspaceId, id: string): Promise<KbCollectionDoc | null> {
+  findCollection(ws: WorkspaceId, id: string, session?: Session): Promise<KbCollectionDoc | null> {
     return this.m.collections
       .findOne({ workspaceId: ws, _id: toObjectId(id) })
+      .session(session ?? null)
       .lean<KbCollectionDoc>()
       .exec();
   }
@@ -407,7 +459,7 @@ export class KbRepository {
     if (f.tag) filter['tags'] = f.tag;
     if (f.before) filter['_id'] = op({ $lt: toObjectId(f.before) });
     return this.m.documents
-      .find(filter, { body: 0 })
+      .find(filter, { body: 0, bodyHtml: 0 })
       .sort({ _id: -1 })
       .limit(limit)
       .lean<KbDocumentDoc[]>()
@@ -485,6 +537,7 @@ export class KbRepository {
     version: number,
     index: Partial<KbIndexDoc>,
     session?: Session,
+    opts: { bumpIndexSeq?: boolean } = {},
   ): Promise<KbDocumentDoc | null> {
     const set: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(index)) set[`index.${k}`] = v;
@@ -492,7 +545,7 @@ export class KbRepository {
     return this.m.documents
       .findOneAndUpdate(
         { workspaceId: ws, _id: toObjectId(id), version },
-        { $set: set },
+        { $set: set, ...(opts.bumpIndexSeq ? { $inc: { 'index.indexSeq': 1 } } : {}) },
         {
           new: true,
           ...withSession(session),
@@ -541,6 +594,8 @@ export class KbRepository {
           collectionId: 1,
           sourceType: 1,
           'index.indexedVersion': 1,
+          'index.indexSeq': 1,
+          'index.embeddingModel': 1,
         },
       )
       .lean<
@@ -553,6 +608,8 @@ export class KbRepository {
     return rows.map((r) => ({
       id: String(r._id),
       indexedVersion: r.index.indexedVersion ?? 0,
+      indexSeq: r.index.indexSeq,
+      embeddingModel: r.index.embeddingModel,
       title: r.title,
       status: r.status,
       visibility: r.visibility,
@@ -689,12 +746,16 @@ export class KbRepository {
     });
   }
 
-  async deleteVersionChunks(ws: WorkspaceId, documentId: string, version: number): Promise<void> {
-    await this.m.chunks.deleteMany({
-      workspaceId: ws,
-      documentId: toObjectId(documentId),
-      docVersion: version,
-    });
+  async deleteVersionChunks(
+    ws: WorkspaceId,
+    documentId: string,
+    version: number,
+    session?: Session,
+  ): Promise<void> {
+    await this.m.chunks.deleteMany(
+      { workspaceId: ws, documentId: toObjectId(documentId), docVersion: version },
+      withSession(session),
+    );
   }
 
   listChunks(
@@ -720,51 +781,76 @@ export class KbRepository {
       .exec();
   }
 
-  /** Vectors of the given (document, version) pairs embedded with `model`. */
-  async chunkVectors(
+  private vectorFilter(ws: WorkspaceId, docs: { id: string; version: number }[], model: string) {
+    // Exact (document, version) pairs in the query (review M4): other versions are never read.
+    return {
+      workspaceId: ws,
+      embeddingModel: model,
+      $or: docs.map((d) => ({ documentId: toObjectId(d.id), docVersion: d.version })),
+    };
+  }
+
+  async countChunkVectors(
     ws: WorkspaceId,
     docs: { id: string; version: number }[],
     model: string,
-  ): Promise<ChunkVectorRow[]> {
-    if (docs.length === 0) return [];
-    const wanted = new Map(docs.map((d) => [d.id, d.version]));
-    const out: ChunkVectorRow[] = [];
-    // Batched $in by document; rows of other versions are filtered here.
-    for (let i = 0; i < docs.length; i += 500) {
-      const ids = docs.slice(i, i + 500).map((d) => toObjectId(d.id));
-      const rows = await this.m.chunks
-        .find(
-          { workspaceId: ws, documentId: op({ $in: ids }), embeddingModel: model },
-          { documentId: 1, docVersion: 1, embedding: 1, ord: 1 },
-        )
+  ): Promise<number> {
+    let n = 0;
+    for (let i = 0; i < docs.length; i += 200) {
+      n += await this.m.chunks.countDocuments(this.vectorFilter(ws, docs.slice(i, i + 200), model));
+    }
+    return n;
+  }
+
+  /** Streams the vectors of the given (document, version) pairs embedded with `model`. */
+  async eachChunkVector(
+    ws: WorkspaceId,
+    docs: { id: string; version: number }[],
+    model: string,
+    fn: (row: ChunkVectorRow) => void,
+  ): Promise<void> {
+    for (let i = 0; i < docs.length; i += 200) {
+      const cursor = this.m.chunks
+        .find(this.vectorFilter(ws, docs.slice(i, i + 200), model), {
+          documentId: 1,
+          docVersion: 1,
+          embedding: 1,
+        })
         .sort({ documentId: 1, ord: 1 })
-        .lean<Pick<KbChunkDoc, '_id' | 'documentId' | 'docVersion' | 'embedding'>[]>()
-        .exec();
-      for (const r of rows) {
-        const docId = String(r.documentId);
-        if (wanted.get(docId) !== r.docVersion) continue;
-        out.push({
+        .lean<Pick<KbChunkDoc, '_id' | 'documentId' | 'docVersion' | 'embedding'>>()
+        .batchSize(500)
+        .cursor();
+      for await (const r of cursor) {
+        fn({
           id: String(r._id),
-          documentId: docId,
+          documentId: String(r.documentId),
           docVersion: r.docVersion,
           embedding: binaryBytes(r.embedding),
         });
       }
     }
-    return out;
   }
 
   /** Mongo `$text` search over this workspace's chunks (the lexical half of hybrid search). */
-  textSearch(
+  async textSearch(
     ws: WorkspaceId,
     query: string,
     limit: number,
+    maxTimeMS = 500,
   ): Promise<{ _id: ObjectId; documentId: ObjectId; docVersion: number; score: number }[]> {
-    return this.m.chunks.aggregate([
-      { $match: { workspaceId: ws, $text: { $search: query } } },
-      { $project: { documentId: 1, docVersion: 1, score: { $meta: 'textScore' } } },
-      { $sort: { score: -1 } },
-      { $limit: limit },
-    ]);
+    try {
+      return await this.m.chunks
+        .aggregate<{ _id: ObjectId; documentId: ObjectId; docVersion: number; score: number }>([
+          { $match: { workspaceId: ws, $text: { $search: query } } },
+          { $project: { documentId: 1, docVersion: 1, score: { $meta: 'textScore' } } },
+          { $sort: { score: -1 } },
+          { $limit: limit },
+        ])
+        .option({ maxTimeMS });
+    } catch (err) {
+      // 50 MaxTimeMSExpired: the lexical half is skipped rather than stalling the search.
+      if ((err as { code?: unknown }).code === 50) return [];
+      throw err;
+    }
   }
 }

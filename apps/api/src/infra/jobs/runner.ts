@@ -1,4 +1,6 @@
+import { AsyncResource } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
+import type { ClientSession } from 'mongoose';
 import type { Logger } from 'pino';
 import { runAsSystem, runInTenant, toWorkspaceId } from '../tenancy/context.js';
 import {
@@ -26,8 +28,12 @@ export interface JobContext {
   readonly finalAttempt: boolean;
   /** Aborted when the lease is lost or the runner stops. */
   readonly signal: AbortSignal;
-  /** Throws LeaseLostError unless this worker still owns the job (call before committing). */
-  assertLease(): Promise<void>;
+  /**
+   * Throws LeaseLostError unless this worker still owns the job. With `session`, the check is a
+   * fenced write to the job document inside the caller's transaction: a concurrent reclaim
+   * conflicts with it, so the caller's commit and the lease are atomic (review M2).
+   */
+  assertLease(session?: ClientSession): Promise<void>;
 }
 
 export type JobHandler = (job: JobContext) => Promise<void>;
@@ -64,6 +70,7 @@ export class JobRunner {
   private pumpAgain = false;
   private readonly controller = new AbortController();
   private unsubscribe: (() => void) | undefined;
+  private readonly detachedPump: () => void;
 
   constructor(
     private readonly queue: JobQueue,
@@ -74,6 +81,12 @@ export class JobRunner {
     this.reserve = Math.min(this.concurrency - 1, Math.max(0, opts.interactiveReserve ?? 1));
     this.pollMs = opts.pollMs ?? 500;
     this.reclaimMs = opts.reclaimMs ?? 15_000;
+    // Enqueues wake the runner from inside a request's tenant scope; the pump must not inherit
+    // that scope (AsyncLocalStorage follows the call), or a job of another workspace would be
+    // started inside it and refused. Bound once here, at composition time, outside any scope.
+    this.detachedPump = AsyncResource.bind(() => {
+      void this.pump();
+    });
   }
 
   register(type: string, handler: JobHandler): void {
@@ -117,7 +130,7 @@ export class JobRunner {
       clearTimeout(this.timer);
       this.timer = undefined;
     }
-    void this.pump();
+    this.detachedPump();
   }
 
   private schedule(): void {
@@ -209,10 +222,20 @@ export class JobRunner {
       maxAttempts: job.maxAttempts,
       finalAttempt: job.attempts >= job.maxAttempts,
       signal: lease.signal,
-      assertLease: async () => {
-        if (lease.signal.aborted || !(await asSystem(() => this.queue.holdsLease(job)))) {
-          throw new LeaseLostError(id);
+      assertLease: async (session?: ClientSession) => {
+        if (lease.signal.aborted) throw new LeaseLostError(id);
+        if (!session) {
+          if (!(await asSystem(() => this.queue.holdsLease(job)))) throw new LeaseLostError(id);
+          return;
         }
+        const res = await asSystem(() =>
+          this.queue.model.updateOne(
+            { _id: job._id, lockedBy: job.lockedBy, leaseToken: job.leaseToken, status: 'running' },
+            { $set: { updatedAt: new Date() } },
+            { session },
+          ),
+        );
+        if (res.matchedCount !== 1) throw new LeaseLostError(id);
       },
     };
     try {

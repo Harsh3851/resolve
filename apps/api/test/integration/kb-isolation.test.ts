@@ -40,8 +40,12 @@ async function indexed(t: TestUser, id: string): Promise<any> {
       .get(`${kb(t.workspaceId)}/documents/${id}`)
       .set(bearer(t.accessToken));
     doc = r.body;
-    return doc.index?.state === 'ready' || doc.index?.state === 'failed';
-  }, 30_000);
+    if (doc.index?.state === 'ready' || doc.index?.state === 'failed') return true;
+    // Deterministic under load (review L1): wait for the runner to drain instead of relying on a
+    // short wall-clock window.
+    await inst.api.kb.runner.idle();
+    return false;
+  }, 180_000);
   return doc;
 }
 
@@ -324,11 +328,17 @@ describe('uploads: validation and sanitisation', () => {
     });
     expect(res.status).toBe(201);
     const body: string = res.body.document.body;
-    expect(body).toContain('Hello  world.');
+    const html: string = res.body.document.bodyHtml;
+    // Raw HTML tags are dropped (text between inline tags is kept as inert text).
+    expect(body).toContain('Hello fetch("//evil") world.');
+    expect(body).not.toMatch(
+      /<script>fetch|<img|onerror|\]\(\s*(javascript|vbscript|data):|<javascript:|\]:\s*vbscript/i,
+    );
     expect(body).toContain('[a](#) [b](#) [c](https://example.com) [d](#)');
-    expect(body).not.toMatch(/javascript:|vbscript:|onerror|fetch\(/i);
-    expect(body).toContain('<script>kept in code</script>');
+    expect(body).toContain('<script>kept in code</script>'); // fenced code is text
     expect(body).toContain('`<b>code</b>`');
+    expect(html).not.toMatch(/<script|<img|(href|src)="\s*(javascript|vbscript|data):/i);
+    expect(html).toContain('&lt;script&gt;kept in code&lt;/script&gt;');
   });
 
   it('rejects unsupported types (415) and content that does not match (400)', async () => {

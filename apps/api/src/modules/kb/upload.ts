@@ -12,6 +12,10 @@ import type { UploadedFile } from './ingest/extract.js';
  * base file name. The parsed file is left in `res.locals.kbUpload`; text fields go to
  * `req.body` for the contract's zod validation.
  */
+/** Uploads buffered and processed at once per process (2 MiB each, review M8). */
+export const MAX_UPLOADS_IN_FLIGHT = 4;
+let inFlight = 0;
+
 export function kbUpload(field: string, maxBytes: number): RequestHandler {
   return (req: Request, res: Response, next: NextFunction) => {
     const encoding = (req.headers['content-encoding'] ?? 'identity').toLowerCase();
@@ -50,6 +54,15 @@ export function kbUpload(field: string, maxBytes: number): RequestHandler {
       return;
     }
 
+    if (inFlight >= MAX_UPLOADS_IN_FLIGHT) {
+      res.set('Retry-After', '5');
+      next(new AppError(503, 'SERVICE_UNAVAILABLE', 'Too many uploads in progress; retry shortly'));
+      return;
+    }
+    inFlight++;
+    res.once('close', () => {
+      inFlight--;
+    });
     const fields: Record<string, string> = {};
     let file: UploadedFile | undefined;
     let tooLarge = false;

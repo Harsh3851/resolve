@@ -1,11 +1,9 @@
 import { Parser } from 'htmlparser2';
 
 /**
- * Text normalisation and sanitisation for KB content. Everything the KB stores and indexes is
- * plain markdown text: raw HTML never survives (articles drop it, HTML uploads are converted
- * to text with headings), so stored content cannot carry scripts or event handlers, and link
- * URLs with unsafe schemes are neutralised. The web app still renders markdown with its own
- * sanitiser (defence in depth).
+ * Text normalisation for KB content (linear-time only: no backtracking patterns). HTML uploads
+ * are converted to markdown-flavoured text here; all markdown is then sanitised on a CommonMark
+ * AST by `safe-markdown.ts` (raw HTML dropped, URL schemes allowlisted).
  */
 
 // Zero-width characters, bidi overrides/isolates and the BOM confuse search and can hide text.
@@ -23,27 +21,10 @@ export function normaliseText(input: string): string {
     .replace(CONTROL, '')
     .replace(/\t/g, '    ')
     .split('\n')
-    .map((line) => line.replace(/\s+$/u, ''))
+    .map((line) => line.trimEnd())
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
-}
-
-const SAFE_SCHEMES = new Set(['http', 'https', 'mailto', 'tel']);
-
-/** True for relative URLs and http(s)/mailto/tel; false for javascript:, data:, vbscript:, ... */
-export function isSafeUrl(raw: string): boolean {
-  // Browsers ignore whitespace/control characters inside the scheme ("java\tscript:") and
-  // decode entities; do the same before checking.
-  const decoded = raw
-    .replace(/&#x([0-9a-f]+);?/gi, (_m, h: string) => String.fromCodePoint(parseInt(h, 16)))
-    .replace(/&#(\d+);?/g, (_m, d: string) => String.fromCodePoint(Number(d)))
-    .replace(/&colon;/gi, ':')
-    // eslint-disable-next-line no-control-regex -- see above
-    .replace(/[\s\u0000-\u001F]+/g, '');
-  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(decoded);
-  if (!scheme?.[1]) return true;
-  return SAFE_SCHEMES.has(scheme[1].toLowerCase());
 }
 
 const DROP_WITH_CONTENT = new Set([
@@ -93,11 +74,6 @@ const BLOCK = new Set([
   'address',
   'hr',
 ]);
-
-/** Strips HTML tags from a fragment, dropping dangerous elements with their content. */
-function stripHtml(fragment: string): string {
-  return htmlToMarkdown(fragment, { inline: true }).text;
-}
 
 /**
  * Converts HTML to markdown-flavoured plain text: headings become `#` lines (so chunking stays
@@ -251,73 +227,4 @@ export function htmlToMarkdown(
     text: opts.inline ? text.replace(/\s+/g, ' ').trim() : normaliseText(text),
     title,
   };
-}
-
-const FENCE = /^ {0,3}(```|~~~)/;
-
-/**
- * Sanitises author-written markdown: raw HTML is removed (dangerous elements with their
- * content, other tags keep their text), HTML comments are dropped and link/image/autolink/
- * reference URLs with unsafe schemes become `#`. Fenced and inline code are left untouched
- * (they render as text).
- */
-export function sanitiseMarkdown(input: string): string {
-  const lines = normaliseText(input).split('\n');
-  const out: string[] = [];
-  let fence: string | null = null;
-  let buffer: string[] = [];
-
-  const flush = () => {
-    if (buffer.length === 0) return;
-    out.push(sanitiseProse(buffer.join('\n')));
-    buffer = [];
-  };
-
-  for (const line of lines) {
-    const m = FENCE.exec(line);
-    if (fence) {
-      out.push(line);
-      if (m?.[1] === fence) fence = null;
-      continue;
-    }
-    if (m?.[1]) {
-      flush();
-      fence = m[1];
-      out.push(line);
-      continue;
-    }
-    buffer.push(line);
-  }
-  flush();
-  return normaliseText(out.join('\n'));
-}
-
-function sanitiseProse(text: string): string {
-  // Protect inline code spans.
-  const spans: string[] = [];
-  let s = text.replace(/(`+)([\s\S]*?[^`])\1(?!`)/g, (m) => {
-    spans.push(m);
-    return `\u0000${String(spans.length - 1)}\u0000`;
-  });
-  s = s.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
-  // Raw HTML (blocks or inline tags): convert to text, dropping active content entirely.
-  s = s.replace(
-    /<(script|style|iframe|object|embed|noscript|template|svg|math|textarea)\b[\s\S]*?(?:<\/\1\s*>|$)/gi,
-    '',
-  );
-  // Autolinks first (<scheme:...> is not a tag): unsafe schemes become `#`.
-  s = s.replace(/<([a-z][a-z0-9+.-]*:[^>\s]*)>/gi, (m, url: string) => (isSafeUrl(url) ? m : '#'));
-  s = s.replace(/<\/?[a-z][a-z0-9-]*(?:\s[^>]*)?\/?>/gi, (tag) => stripHtml(tag));
-  // Inline links and images: [text](url "title") / ![alt](url); URLs may hold balanced ().
-  s = s.replace(
-    /(!?\[[^\]]*\]\()\s*(<[^>]*>|(?:[^()\s]|\([^()\s]*\))*)([^)]*\))/g,
-    (_m, pre: string, url: string, post: string) =>
-      isSafeUrl(url.replace(/^<|>$/g, '')) ? `${pre}${url}${post}` : `${pre}#${post}`,
-  );
-  // Reference definitions: [id]: url
-  s = s.replace(/^( {0,3}\[[^\]]+\]:\s*)(\S+)/gm, (m, pre: string, url: string) =>
-    isSafeUrl(url.replace(/^<|>$/g, '')) ? m : `${pre}#`,
-  );
-  // eslint-disable-next-line no-control-regex -- placeholder delimiter inserted above
-  return s.replace(/\u0000(\d+)\u0000/g, (_m, i: string) => spans[Number(i)] ?? '');
 }

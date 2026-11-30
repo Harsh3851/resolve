@@ -31,7 +31,13 @@ import { actorUserId, type TenantContext } from '../context.js';
 import type { EmbeddingProvider } from './embeddings/provider.js';
 import type { KbDocumentAction, KbEventSink } from './events.js';
 import { extractDocument, FileRejectedError, type UploadedFile } from './ingest/extract.js';
-import { sanitiseMarkdown } from './ingest/normalise.js';
+import { normaliseText } from './ingest/normalise.js';
+import {
+  MarkdownBusyError,
+  markdownSanitiser,
+  MarkdownTooComplexError,
+  type SanitisedMarkdown,
+} from './ingest/safe-markdown.js';
 import { ingestJobKey, KB_INGEST_JOB, KB_INGEST_MAX_ATTEMPTS } from './ingest/pipeline.js';
 import {
   toObjectId,
@@ -51,6 +57,7 @@ export interface KbServiceDeps {
   events: KbEventSink;
   embeddings: EmbeddingProvider;
   maxChunksPerWorkspace: number;
+  dailyEmbeddingQuota: number;
 }
 
 const iso = (d: Date) => d.toISOString();
@@ -102,7 +109,7 @@ export function toSummary(d: Omit<KbDocumentDoc, 'body'>): KbDocumentSummary {
 }
 
 export function toDocument(d: KbDocumentDoc): KbDocument {
-  return { ...toSummary(d), body: d.body };
+  return { ...toSummary(d), body: d.body, bodyHtml: d.bodyHtml };
 }
 
 function versionConflict(): AppError {
@@ -119,6 +126,28 @@ export class KbService {
 
   constructor(private readonly deps: KbServiceDeps) {
     this.repo = deps.repo;
+  }
+
+  /** Article markdown -> safe source + sanitised render (CommonMark AST, off the event loop). */
+  private async sanitise(
+    markdown: string,
+    workspaceId: string,
+  ): Promise<{ body: string; bodyHtml: string }> {
+    let safe: SanitisedMarkdown;
+    try {
+      safe = await markdownSanitiser.sanitise(normaliseText(markdown), workspaceId);
+    } catch (err) {
+      if (err instanceof MarkdownBusyError) {
+        throw new AppError(503, 'SERVICE_UNAVAILABLE', err.message);
+      }
+      if (err instanceof MarkdownTooComplexError) {
+        throw new AppError(400, 'VALIDATION_FAILED', 'Request validation failed', [
+          { path: 'body.body', message: err.message },
+        ]);
+      }
+      throw err;
+    }
+    return { body: safe.markdown, bodyHtml: safe.html };
   }
 
   /** Owners/admins (and API keys with kb.write) manage the KB and see drafts. */
@@ -339,6 +368,7 @@ export class KbService {
       kind: 'article' | 'file';
       title: string;
       body: string;
+      bodyHtml: string;
       sourceType: KbSourceType;
       collectionId: string | null;
       status: 'draft' | 'published';
@@ -358,12 +388,23 @@ export class KbService {
     const now = new Date();
     const author = actorUserId(ctx);
     const doc = await this.repo.transaction(async (session) => {
+      // Re-checked inside the transaction: a concurrent collection delete cannot leave this
+      // document pointing at a missing collection (review L4).
+      if (
+        input.collectionId &&
+        !(await this.repo.findCollection(ws, input.collectionId, session))
+      ) {
+        throw new AppError(400, 'VALIDATION_FAILED', 'Request validation failed', [
+          { path: 'body.collectionId', message: 'collection not found' },
+        ]);
+      }
       const created = await this.repo.insertDocument(
         {
           workspaceId: ws,
           kind: input.kind,
           title: input.title,
           body: input.body,
+          bodyHtml: input.bodyHtml,
           sourceType: input.sourceType,
           status: input.status,
           visibility: input.visibility,
@@ -383,6 +424,7 @@ export class KbService {
             attempts: 0,
             progress: null,
             requestSeq: 0,
+            indexSeq: 0,
             updatedAt: now,
           },
           publishedAt: input.status === 'published' ? now : null,
@@ -420,7 +462,7 @@ export class KbService {
     const { doc, deduplicated } = await this.createDocument(ctx, {
       kind: 'article',
       title: input.title,
-      body: sanitiseMarkdown(input.body),
+      ...(await this.sanitise(input.body, ctx.workspaceId)),
       sourceType: 'markdown',
       collectionId: input.collectionId,
       status: input.status,
@@ -449,7 +491,7 @@ export class KbService {
   ): Promise<KbDocumentResponse> {
     let extracted;
     try {
-      extracted = await extractDocument(file);
+      extracted = await extractDocument(file, {}, ctx.workspaceId);
     } catch (err) {
       if (err instanceof FileRejectedError) {
         const status = err.reason === 'UNSUPPORTED_FILE_TYPE' ? 415 : 400;
@@ -471,6 +513,7 @@ export class KbService {
       kind: 'file',
       title,
       body: extracted.body,
+      bodyHtml: extracted.html,
       sourceType: extracted.sourceType,
       collectionId: fields.collectionId ?? null,
       status: fields.status,
@@ -508,7 +551,8 @@ export class KbService {
     if (current.version !== input.version) throw versionConflict();
     if (input.collectionId) await this.assertCollection(ws, input.collectionId);
 
-    const body = input.body !== undefined ? sanitiseMarkdown(input.body) : current.body;
+    const safe = input.body !== undefined ? await this.sanitise(input.body, ws) : null;
+    const body = safe ? safe.body : current.body;
     const title = input.title ?? current.title;
     const contentChanged = title !== current.title || body !== current.body;
     const set: Record<string, unknown> = {};
@@ -537,6 +581,7 @@ export class KbService {
     if (contentChanged) {
       set['title'] = title;
       set['body'] = body;
+      if (safe) set['bodyHtml'] = safe.bodyHtml;
       set['contentHash'] = contentHash(body);
       set['index.state'] = 'queued';
       set['index.error'] = null;
@@ -777,10 +822,11 @@ export class KbService {
   async status(ctx: TenantContext): Promise<KbStatusResponse> {
     const ws = ctx.workspaceId;
     const e = this.deps.embeddings;
-    const [byIndexState, chunks, stale] = await Promise.all([
+    const [byIndexState, chunks, stale, used] = await Promise.all([
       this.repo.indexStateCounts(ws),
       this.repo.countChunks(ws),
       this.repo.countStaleChunks(ws, e.model),
+      this.repo.embeddingUsage(ws),
     ]);
     const total = Object.values(byIndexState).reduce((a, b) => a + b, 0);
     return {
@@ -791,6 +837,7 @@ export class KbService {
         model: e.model,
         dimensions: e.dimensions,
         circuit: e.circuitState(),
+        dailyQuota: { used, limit: this.deps.dailyEmbeddingQuota },
       },
     };
   }

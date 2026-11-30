@@ -1,53 +1,97 @@
-{"id":"q01","query":"Can I get my money back if I cancel the yearly plan after a week?","expected":["refunds-and-returns"]}
-{"id":"q02","query":"how long until a refund shows up on my credit card","expected":["refunds-and-returns"]}
-{"id":"q03","query":"What happens to my data when I cancel the subscription?","expected":["refunds-and-returns","workspace-deletion"]}
-{"id":"q04","query":"Which plan includes SAML single sign-on and audit logs?","expected":["plans-and-pricing"]}
-{"id":"q05","query":"Is VAT included in your prices?","expected":["plans-and-pricing"]}
-{"id":"q06","query":"we want to switch billing from dollars to euros","expected":["plans-and-pricing"]}
-{"id":"q07","query":"I need our VAT number on last month's invoice","expected":["invoices-and-payment-methods"]}
-{"id":"q08","query":"Can we pay by wire transfer instead of card?","expected":["invoices-and-payment-methods"]}
-{"id":"q09","query":"our card was declined and now the workspace is read only","expected":["invoices-and-payment-methods"]}
-{"id":"q10","query":"I forgot my password and the reset email never came","expected":["password-reset"]}
-{"id":"q11","query":"password reset link says it is invalid, we use Okta","expected":["password-reset","sso-saml-setup"]}
-{"id":"q12","query":"my account is locked after too many login attempts","expected":["password-reset"]}
-{"id":"q13","query":"I got a new phone and lost my authenticator app","expected":["two-factor-authentication"]}
-{"id":"q14","query":"how do I force all employees to use 2FA","expected":["two-factor-authentication"]}
-{"id":"q15","query":"the 6 digit codes from my authenticator are always wrong","expected":["two-factor-authentication"]}
-{"id":"q16","query":"How do I connect Azure AD to Nimbus?","expected":["sso-saml-setup"]}
-{"id":"q17","query":"SAML login fails with invalid signature after we rotated the certificate","expected":["sso-saml-setup"]}
-{"id":"q18","query":"What is the difference between an admin and an owner?","expected":["user-roles-and-permissions"]}
-{"id":"q19","query":"do external clients count as paid seats?","expected":["user-roles-and-permissions"]}
-{"id":"q20","query":"what happens to tasks of someone we remove from the team","expected":["user-roles-and-permissions"]}
-{"id":"q21","query":"my colleague never received the invite email","expected":["inviting-teammates"]}
-{"id":"q22","query":"let everyone with our company email domain join automatically","expected":["inviting-teammates"]}
-{"id":"q23","query":"API returns 429 Too Many Requests","expected":["api-rate-limits"]}
-{"id":"q24","query":"how many API calls per minute on the Business plan","expected":["api-rate-limits"]}
-{"id":"q25","query":"How do I verify that a webhook request really came from you?","expected":["webhooks"]}
-{"id":"q26","query":"our webhook endpoint got disabled","expected":["webhooks"]}
-{"id":"q27","query":"Slack notifications stopped showing up in our channel","expected":["slack-integration"]}
-{"id":"q28","query":"turn a slack message into a task","expected":["slack-integration"]}
-{"id":"q29","query":"How can I download a backup of everything in our workspace?","expected":["data-export"]}
-{"id":"q30","query":"I want a copy of all personal data you have about me","expected":["data-export","data-retention-and-gdpr"]}
-{"id":"q31","query":"move our tasks over from a spreadsheet","expected":["import-from-csv"]}
-{"id":"q32","query":"accents are broken after importing my csv","expected":["import-from-csv"]}
-{"id":"q33","query":"I get way too many emails from Nimbus","expected":["notifications"]}
-{"id":"q34","query":"mobile app shows E-SYNC-104","expected":["mobile-app"]}
-{"id":"q35","query":"can I work on tasks without internet on my phone","expected":["mobile-app"]}
-{"id":"q36","query":"what is the maximum size of an attachment","expected":["attachments-and-storage"]}
-{"id":"q37","query":"uploads are blocked because storage is full","expected":["attachments-and-storage"]}
-{"id":"q38","query":"can a deleted workspace be restored?","expected":["workspace-deletion"]}
-{"id":"q39","query":"Where is our data hosted and do you sign a DPA?","expected":["data-retention-and-gdpr"]}
-{"id":"q40","query":"how long do you keep audit logs","expected":["audit-logs","data-retention-and-gdpr"]}
-{"id":"q41","query":"send our security events to Splunk","expected":["audit-logs"]}
-{"id":"q42","query":"restrict access to our office network only","expected":["ip-allowlisting"]}
-{"id":"q43","query":"Does Nimbus work in Internet Explorer?","expected":["browser-and-system-requirements"]}
-{"id":"q44","query":"is there an outage right now? nothing loads","expected":["status-and-uptime","browser-and-system-requirements"]}
-{"id":"q45","query":"what uptime do you guarantee for enterprise","expected":["status-and-uptime"]}
-{"id":"q46","query":"change the email address I log in with","expected":["changing-account-email"]}
-{"id":"q47","query":"shortcut to create a new task","expected":["keyboard-shortcuts"]}
-{"id":"u01","query":"Do you offer a discount for non-profit organisations?","expected":[]}
-{"id":"u02","query":"How do I integrate with Microsoft Teams?","expected":[]}
-{"id":"u03","query":"what is the recipe for banana bread","expected":[]}
-{"id":"u04","query":"Can I host Nimbus on my own servers on premises?","expected":[]}
-{"id":"u05","query":"who won the football match yesterday","expected":[]}
-{"id":"u06","query":"Is there a Gantt chart view?","expected":[]}
+{"id": "q01", "query": "Can I get my money back if I cancel the yearly plan after a week?", "expected": [{"doc": "refunds-and-returns", "anchor": "refund-window"}], "split": "tune"}
+{"id": "q02", "query": "how long until a refund shows up on my credit card", "expected": [{"doc": "refunds-and-returns", "anchor": "how-to-request-a-refund"}], "split": "test"}
+{"id": "q03", "query": "What happens to my data when I cancel the subscription?", "expected": [{"doc": "refunds-and-returns", "anchor": "cancelling-your-subscription"}], "split": "tune"}
+{"id": "q04", "query": "Which plan includes SAML single sign-on and audit logs?", "expected": [{"doc": "plans-and-pricing", "anchor": "business"}], "split": "test"}
+{"id": "q05", "query": "Is VAT included in your prices?", "expected": [{"doc": "plans-and-pricing", "anchor": "taxes-and-currency"}], "split": "tune"}
+{"id": "q06", "query": "we want to switch billing from dollars to euros", "expected": [{"doc": "plans-and-pricing", "anchor": "taxes-and-currency"}], "split": "test"}
+{"id": "q07", "query": "I need our VAT number on last month's invoice", "expected": [{"doc": "invoices-and-payment-methods", "anchor": "adding-company-details"}], "split": "tune"}
+{"id": "q08", "query": "Can we pay by wire transfer instead of card?", "expected": [{"doc": "invoices-and-payment-methods", "anchor": "accepted-payment-methods"}], "split": "test"}
+{"id": "q09", "query": "our card was declined and now the workspace is read only", "expected": [{"doc": "invoices-and-payment-methods", "anchor": "failed-payments"}], "split": "tune"}
+{"id": "q10", "query": "I forgot my password and the reset email never came", "expected": [{"doc": "password-reset", "anchor": "forgot-your-password"}], "split": "test"}
+{"id": "q11", "query": "password reset link says it is invalid, we use Okta", "expected": [{"doc": "password-reset", "anchor": "accounts-that-use-single-sign-on"}], "split": "tune"}
+{"id": "q12", "query": "my account is locked after too many login attempts", "expected": [{"doc": "password-reset", "anchor": "locked-accounts"}], "split": "test"}
+{"id": "q13", "query": "I got a new phone and lost my authenticator app", "expected": [{"doc": "two-factor-authentication", "anchor": "lost-phone-or-authenticator-app"}], "split": "tune"}
+{"id": "q14", "query": "how do I force all employees to use 2FA", "expected": [{"doc": "two-factor-authentication", "anchor": "requiring-2fa-for-everyone"}], "split": "test"}
+{"id": "q15", "query": "the 6 digit codes from my authenticator are always wrong", "expected": [{"doc": "two-factor-authentication", "anchor": "codes-are-rejected"}], "split": "tune"}
+{"id": "q16", "query": "How do I connect Azure AD to Nimbus for single sign-on?", "expected": [{"doc": "sso-saml-setup", "anchor": "configure-your-identity-provider"}], "split": "test"}
+{"id": "q17", "query": "SAML login fails with invalid signature after we rotated the certificate", "expected": [{"doc": "sso-saml-setup", "anchor": "common-errors"}], "lexical": true, "split": "tune"}
+{"id": "q18", "query": "What is the difference between an admin and an owner?", "expected": [{"doc": "user-roles-and-permissions", "anchor": "admin"}], "split": "test"}
+{"id": "q19", "query": "do external clients count as paid seats?", "expected": [{"doc": "guest-access", "anchor": "guest-limits"}, {"doc": "user-roles-and-permissions", "anchor": "guest"}], "split": "tune"}
+{"id": "q20", "query": "what happens to tasks of someone we remove from the team", "expected": [{"doc": "user-roles-and-permissions", "anchor": "removing-a-member"}], "split": "test"}
+{"id": "q21", "query": "my colleague never received the invite email", "expected": [{"doc": "inviting-teammates", "anchor": "invitation-did-not-arrive"}], "split": "tune"}
+{"id": "q22", "query": "let everyone with our company email domain join automatically", "expected": [{"doc": "inviting-teammates", "anchor": "domain-based-joining"}], "split": "test"}
+{"id": "q23", "query": "API returns 429 Too Many Requests", "expected": [{"doc": "api-rate-limits", "anchor": "when-you-hit-the-limit"}], "lexical": true, "split": "tune"}
+{"id": "q24", "query": "how many API calls per minute on the Business plan", "expected": [{"doc": "api-rate-limits", "anchor": "limits-per-plan"}], "split": "test"}
+{"id": "q25", "query": "How do I verify that a webhook request really came from you?", "expected": [{"doc": "webhooks", "anchor": "verifying-signatures"}], "split": "tune"}
+{"id": "q26", "query": "our webhook endpoint got disabled", "expected": [{"doc": "webhooks", "anchor": "retries"}], "split": "test"}
+{"id": "q27", "query": "Slack notifications stopped showing up in our channel", "expected": [{"doc": "slack-integration", "anchor": "notifications-stopped"}], "split": "tune"}
+{"id": "q28", "query": "turn a slack message into a task", "expected": [{"doc": "slack-integration", "anchor": "creating-tasks-from-slack"}], "split": "test"}
+{"id": "q29", "query": "How can I download a backup of everything in our workspace?", "expected": [{"doc": "data-export", "anchor": "full-workspace-export"}], "split": "tune"}
+{"id": "q30", "query": "I want a copy of all personal data you have about me", "expected": [{"doc": "data-export", "anchor": "exports-and-privacy-requests"}, {"doc": "data-retention-and-gdpr", "anchor": "personal-data-requests"}], "split": "test"}
+{"id": "q31", "query": "move our tasks over from a spreadsheet", "expected": [{"doc": "import-from-csv", "anchor": "running-the-import"}], "split": "tune"}
+{"id": "q32", "query": "accents are broken after importing my csv", "expected": [{"doc": "import-from-csv", "anchor": "preparing-the-file"}], "split": "test"}
+{"id": "q33", "query": "I get way too many emails from Nimbus", "expected": [{"doc": "notifications", "anchor": "too-many-emails"}], "split": "tune"}
+{"id": "q34", "query": "mobile app shows E-SYNC-104", "expected": [{"doc": "mobile-app", "anchor": "sync-problems"}], "lexical": true, "split": "test"}
+{"id": "q35", "query": "can I work on tasks without internet on my phone", "expected": [{"doc": "mobile-app", "anchor": "offline-mode"}], "split": "tune"}
+{"id": "q36", "query": "what is the maximum size of an attachment in the browser", "expected": [{"doc": "attachments-and-storage", "anchor": "file-size-limits"}], "split": "test"}
+{"id": "q37", "query": "uploads are blocked because storage is full", "expected": [{"doc": "attachments-and-storage", "anchor": "running-out-of-space"}, {"doc": "storage-add-ons", "anchor": "buying-extra-storage"}], "split": "tune"}
+{"id": "q38", "query": "can a deleted workspace be restored?", "expected": [{"doc": "workspace-deletion", "anchor": "what-happens-to-the-data"}], "split": "test"}
+{"id": "q39", "query": "Where is our data hosted and do you sign a DPA?", "expected": [{"doc": "data-retention-and-gdpr", "anchor": "where-data-is-stored"}, {"doc": "data-retention-and-gdpr", "anchor": "data-processing-agreement"}], "split": "tune"}
+{"id": "q40", "query": "how long do you keep audit logs", "expected": [{"doc": "audit-logs", "anchor": "retention"}, {"doc": "data-retention-and-gdpr", "anchor": "retention"}], "split": "test"}
+{"id": "q41", "query": "send our security events to Splunk", "expected": [{"doc": "audit-logs", "anchor": "exporting-audit-logs"}], "lexical": true, "split": "tune"}
+{"id": "q42", "query": "restrict access to our office network only", "expected": [{"doc": "ip-allowlisting", "anchor": "setting-up-the-allowlist"}], "split": "test"}
+{"id": "q43", "query": "Does Nimbus work in Internet Explorer?", "expected": [{"doc": "browser-and-system-requirements", "anchor": "supported-browsers"}], "lexical": true, "split": "tune"}
+{"id": "q44", "query": "is there an outage right now? nothing loads", "expected": [{"doc": "status-and-uptime", "anchor": "checking-the-status"}, {"doc": "browser-and-system-requirements", "anchor": "the-page-looks-broken-or-does-not-load"}], "split": "test"}
+{"id": "q45", "query": "what uptime do you guarantee for enterprise", "expected": [{"doc": "status-and-uptime", "anchor": "uptime-commitment"}], "split": "tune"}
+{"id": "q46", "query": "change the email address I log in with", "expected": [{"doc": "changing-account-email", "anchor": "updating-your-email-address"}], "split": "test"}
+{"id": "q47", "query": "shortcut to create a new task", "expected": [{"doc": "keyboard-shortcuts", "anchor": "tasks"}], "split": "tune"}
+{"id": "q48", "query": "how do I revoke an API token that leaked", "expected": [{"doc": "api-tokens", "anchor": "revoking-a-token"}], "split": "test"}
+{"id": "q49", "query": "automatically deactivate accounts when people leave via Okta", "expected": [{"doc": "scim-provisioning", "anchor": "what-gets-synchronised"}], "split": "tune"}
+{"id": "q50", "query": "what can clients I invite as guests not do", "expected": [{"doc": "guest-access", "anchor": "what-guests-cannot-do"}], "split": "test"}
+{"id": "q51", "query": "bring our Jira project over including comments", "expected": [{"doc": "import-from-jira-trello", "anchor": "running-an-importer"}, {"doc": "import-from-csv", "anchor": "importing-from-other-tools"}], "lexical": true, "split": "tune"}
+{"id": "q52", "query": "stop billing for two months without losing our data", "expected": [{"doc": "pause-subscription", "anchor": "how-pausing-works"}], "split": "test"}
+{"id": "q53", "query": "can annual plans be paused", "expected": [{"doc": "pause-subscription", "anchor": "who-cannot-pause"}], "split": "tune"}
+{"id": "q54", "query": "buy 100 GB more storage without upgrading", "expected": [{"doc": "storage-add-ons", "anchor": "buying-extra-storage"}], "split": "test"}
+{"id": "q55", "query": "upload a 1.5 GB video file", "expected": [{"doc": "desktop-app", "anchor": "uploading-large-files"}, {"doc": "attachments-and-storage", "anchor": "file-size-limits"}], "split": "tune"}
+{"id": "q56", "query": "log out of all my devices at once", "expected": [{"doc": "desktop-app", "anchor": "signing-out-of-every-device"}], "split": "test"}
+{"id": "q57", "query": "forward an email to create a task", "expected": [{"doc": "email-to-task", "anchor": "finding-the-project-address"}], "split": "tune"}
+{"id": "q58", "query": "why did my emailed task not get created", "expected": [{"doc": "email-to-task", "anchor": "emails-that-do-not-create-tasks"}], "split": "test"}
+{"id": "q59", "query": "make a task repeat every second Tuesday", "expected": [{"doc": "recurring-tasks", "anchor": "making-a-task-repeat"}], "split": "tune"}
+{"id": "q60", "query": "export billable hours for invoicing", "expected": [{"doc": "time-tracking", "anchor": "timesheet-reports"}], "split": "test"}
+{"id": "q61", "query": "show due dates in Google Calendar", "expected": [{"doc": "calendar-sync", "anchor": "subscribing-to-your-calendar-feed"}], "split": "tune"}
+{"id": "q62", "query": "my calendar does not show the latest due dates", "expected": [{"doc": "calendar-sync", "anchor": "how-often-it-updates"}], "split": "test"}
+{"id": "q63", "query": "switch between my company and client workspaces", "expected": [{"doc": "switching-workspaces", "anchor": "switching"}], "split": "tune"}
+{"id": "q64", "query": "desktop app opens a blank window", "expected": [{"doc": "desktop-app", "anchor": "troubleshooting"}], "split": "test"}
+{"id": "q65", "query": "map identity provider groups to teams", "expected": [{"doc": "scim-provisioning", "anchor": "groups"}], "split": "tune"}
+{"id": "u01", "query": "Do you offer a discount for non-profit organisations?", "expected": [], "split": "tune"}
+{"id": "u02", "query": "How do I integrate with Microsoft Teams?", "expected": [], "split": "test"}
+{"id": "u03", "query": "what is the recipe for banana bread", "expected": [], "split": "tune"}
+{"id": "u04", "query": "Can I host Nimbus on my own servers on premises?", "expected": [], "split": "test"}
+{"id": "u05", "query": "who won the football match yesterday", "expected": [], "split": "tune"}
+{"id": "u06", "query": "Is there a Gantt chart view?", "expected": [], "split": "test"}
+{"id": "u07", "query": "Can I get two-factor codes by SMS?", "expected": [], "hard": true, "split": "tune"}
+{"id": "u08", "query": "Do you support hardware security keys like YubiKey?", "expected": [], "hard": true, "split": "test"}
+{"id": "u09", "query": "Is there a student discount?", "expected": [], "hard": true, "split": "tune"}
+{"id": "u10", "query": "Can I pay with PayPal?", "expected": [], "hard": true, "split": "test"}
+{"id": "u11", "query": "Can I pay in Indian rupees?", "expected": [], "hard": true, "split": "tune"}
+{"id": "u12", "query": "How do I enable dark mode?", "expected": [], "split": "test"}
+{"id": "u13", "query": "Can tasks have subtasks nested three levels deep?", "expected": [], "hard": true, "split": "tune"}
+{"id": "u14", "query": "Is there a phone number for support?", "expected": [], "split": "test"}
+{"id": "u15", "query": "Can I white-label Nimbus with my own logo?", "expected": [], "hard": true, "split": "tune"}
+{"id": "u16", "query": "Do you have a Zapier integration?", "expected": [], "hard": true, "split": "test"}
+{"id": "u17", "query": "How do I export a project to PDF?", "expected": [], "hard": true, "split": "tune"}
+{"id": "u18", "query": "What is the maximum number of webhooks per workspace?", "expected": [], "hard": true, "split": "test"}
+{"id": "u19", "query": "Can I set a custom domain for my workspace?", "expected": [], "hard": true, "split": "tune"}
+{"id": "u20", "query": "Is there a desktop app for ChromeOS?", "expected": [], "hard": true, "split": "test"}
+{"id": "u21", "query": "How do I translate the interface into German?", "expected": [], "split": "tune"}
+{"id": "u22", "query": "Can guests use the mobile app?", "expected": [], "hard": true, "split": "test"}
+{"id": "u23", "query": "Is there an API for time tracking entries?", "expected": [], "hard": true, "split": "tune"}
+{"id": "u24", "query": "how to bake sourdough", "expected": [], "split": "test"}
+{"id": "u25", "query": "What is the refund policy for storage add-ons?", "expected": [], "hard": true, "split": "tune"}
+{"id": "u26", "query": "Can I restore a single deleted comment?", "expected": [], "hard": true, "split": "test"}
+{"id": "u27", "query": "Does Nimbus support Okta Workflows triggers?", "expected": [], "hard": true, "split": "tune"}
+{"id": "u28", "query": "What are your office hours in London?", "expected": [], "split": "test"}
+{"id": "u29", "query": "Can I schedule an email digest for Fridays only?", "expected": [], "hard": true, "split": "tune"}
+{"id": "u30", "query": "What is the maximum number of custom fields per project?", "expected": [], "hard": true, "split": "test"}
+{"id": "u31", "query": "Is Nimbus HIPAA compliant?", "expected": [], "hard": true, "split": "tune"}
+{"id": "u32", "query": "weather forecast for tomorrow", "expected": [], "split": "test"}

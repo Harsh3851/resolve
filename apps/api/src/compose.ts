@@ -224,6 +224,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     mongo: opts.mongo,
     logger,
     audit,
+    systemEvents: events,
     options: {
       ...opts.kb,
       queue: opts.kb?.queue ?? ticketing.queue,

@@ -67,7 +67,9 @@ function ibanValid(raw: string): boolean {
   return rem === 1;
 }
 
-const EMAIL = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
+// Bounded quantifiers (RFC limits: local part 64, labels 63) keep every pattern linear in the
+// input length (review H4: the unbounded form was quadratic on long letter runs).
+const EMAIL = /[\p{L}\p{N}._%+-]{1,64}@[\p{L}\p{N}-]{1,63}(?:\.[\p{L}\p{N}-]{1,63}){1,8}/gu;
 const IBAN = /\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,4})?\b/g;
 const CARD = /\b\d(?:[ -]?\d){12,18}\b/g;
 const PHONE = /(?<![\w[])\+?\d[\d ().-]{6,18}\d(?![\w\]])/g;
@@ -76,8 +78,15 @@ const UK_POSTCODE = /\b[A-Z]{1,2}\d[A-Z\d]? ?\d[A-Z]{2}\b/g;
 const US_ZIP4 = /\b\d{5}-\d{4}\b/g;
 const LABELLED_CODE = /\b(zip|post(?:al)?\s?code|pin\s?code|pin)(\s*[:#-]?\s*)(\d{5,6})\b/gi;
 
-/** Strips quotes/signatures and masks PII with typed, numbered placeholders. */
-export function minimisePii(input: string): MinimisedText {
+/** Default input bound: callers slice to their own budget first (retrieval uses 4 800 chars). */
+export const PII_MAX_INPUT_CHARS = 100_000;
+
+/**
+ * Strips quotes/signatures and masks PII with typed, numbered placeholders. Input beyond
+ * `maxChars` is dropped before any pattern runs (every pattern is linear, the bound keeps the
+ * constant small).
+ */
+export function minimisePii(input: string, maxChars = PII_MAX_INPUT_CHARS): MinimisedText {
   const entities: PiiEntity[] = [];
   const byValue = new Map<string, string>();
   const counters: Record<PiiType, number> = { EMAIL: 0, CARD: 0, IBAN: 0, PHONE: 0, POSTCODE: 0 };
@@ -91,7 +100,7 @@ export function minimisePii(input: string): MinimisedText {
     return p;
   };
 
-  let text = stripQuotesAndSignature(input);
+  let text = stripQuotesAndSignature(input.slice(0, maxChars));
   text = text.replace(EMAIL, (m) => placeholder('EMAIL', m));
   text = text.replace(IBAN, (m) => (ibanValid(m) ? placeholder('IBAN', m) : m));
   text = text.replace(CARD, (m) => {

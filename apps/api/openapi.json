@@ -5046,6 +5046,9 @@
                         },
                         "body": {
                           "type": "string"
+                        },
+                        "bodyHtml": {
+                          "type": "string"
                         }
                       },
                       "required": [
@@ -5066,7 +5069,8 @@
                         "createdAt",
                         "updatedAt",
                         "publishedAt",
-                        "body"
+                        "body",
+                        "bodyHtml"
                       ],
                       "additionalProperties": false
                     },
@@ -5290,6 +5294,9 @@
                         },
                         "body": {
                           "type": "string"
+                        },
+                        "bodyHtml": {
+                          "type": "string"
                         }
                       },
                       "required": [
@@ -5310,7 +5317,8 @@
                         "createdAt",
                         "updatedAt",
                         "publishedAt",
-                        "body"
+                        "body",
+                        "bodyHtml"
                       ],
                       "additionalProperties": false
                     },
@@ -5676,6 +5684,9 @@
                         },
                         "body": {
                           "type": "string"
+                        },
+                        "bodyHtml": {
+                          "type": "string"
                         }
                       },
                       "required": [
@@ -5696,7 +5707,8 @@
                         "createdAt",
                         "updatedAt",
                         "publishedAt",
-                        "body"
+                        "body",
+                        "bodyHtml"
                       ],
                       "additionalProperties": false
                     },
@@ -5920,6 +5932,9 @@
                         },
                         "body": {
                           "type": "string"
+                        },
+                        "bodyHtml": {
+                          "type": "string"
                         }
                       },
                       "required": [
@@ -5940,7 +5955,8 @@
                         "createdAt",
                         "updatedAt",
                         "publishedAt",
-                        "body"
+                        "body",
+                        "bodyHtml"
                       ],
                       "additionalProperties": false
                     },
@@ -6322,6 +6338,9 @@
                     },
                     "body": {
                       "type": "string"
+                    },
+                    "bodyHtml": {
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -6342,7 +6361,8 @@
                     "createdAt",
                     "updatedAt",
                     "publishedAt",
-                    "body"
+                    "body",
+                    "bodyHtml"
                   ],
                   "additionalProperties": false
                 }
@@ -6644,6 +6664,9 @@
                     },
                     "body": {
                       "type": "string"
+                    },
+                    "bodyHtml": {
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -6664,7 +6687,8 @@
                     "createdAt",
                     "updatedAt",
                     "publishedAt",
-                    "body"
+                    "body",
+                    "bodyHtml"
                   ],
                   "additionalProperties": false
                 }
@@ -7119,6 +7143,9 @@
                     },
                     "body": {
                       "type": "string"
+                    },
+                    "bodyHtml": {
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -7139,7 +7166,8 @@
                     "createdAt",
                     "updatedAt",
                     "publishedAt",
-                    "body"
+                    "body",
+                    "bodyHtml"
                   ],
                   "additionalProperties": false
                 }
@@ -7443,6 +7471,9 @@
                     },
                     "body": {
                       "type": "string"
+                    },
+                    "bodyHtml": {
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -7463,7 +7494,8 @@
                     "createdAt",
                     "updatedAt",
                     "publishedAt",
-                    "body"
+                    "body",
+                    "bodyHtml"
                   ],
                   "additionalProperties": false
                 }
@@ -8559,9 +8591,26 @@
                         "circuit": {
                           "type": "string",
                           "enum": ["closed", "open", "half-open"]
+                        },
+                        "dailyQuota": {
+                          "type": "object",
+                          "properties": {
+                            "used": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "limit": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": ["used", "limit"],
+                          "additionalProperties": false
                         }
                       },
-                      "required": ["provider", "model", "dimensions", "circuit"],
+                      "required": ["provider", "model", "dimensions", "circuit", "dailyQuota"],
                       "additionalProperties": false
                     }
                   },

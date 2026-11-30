@@ -139,8 +139,10 @@ export const kbDocumentSummarySchema = z.object({
 export type KbDocumentSummary = z.infer<typeof kbDocumentSummarySchema>;
 
 export const kbDocumentSchema = kbDocumentSummarySchema.extend({
-  /** Normalised markdown (articles as written, files as extracted text with headings). */
+  /** Safe markdown source: parsed as CommonMark, raw HTML removed, URL schemes allowlisted. */
   body: z.string(),
+  /** Sanitised HTML render of `body` (allowlisted tags, attributes and URL schemes). */
+  bodyHtml: z.string(),
 });
 export type KbDocument = z.infer<typeof kbDocumentSchema>;
 
@@ -309,6 +311,8 @@ export const kbStatusResponseSchema = z.object({
     model: z.string(),
     dimensions: z.number().int(),
     circuit: z.enum(['closed', 'open', 'half-open']),
+    /** Chunks embedded today by this workspace against its daily quota. */
+    dailyQuota: z.object({ used: z.number().int(), limit: z.number().int() }),
   }),
 });
 export type KbStatusResponse = z.infer<typeof kbStatusResponseSchema>;

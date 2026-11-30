@@ -101,6 +101,19 @@ describe('chunkDocument', () => {
     }
   });
 
+  it('splits a 1 000 000-character document without spaces at the size cap (linear hard split, H3)', () => {
+    // Timing is measured by `npm run perf:kb` (evals/perf/redos.ts); this checks correctness.
+    for (const body of ['x'.repeat(1_000_000), '!'.repeat(1_000_000)]) {
+      const chunks = chunkDocument({ title: 'Blob', body });
+      expect(chunks.length).toBeGreaterThan(500);
+      for (const c of chunks)
+        expect(c.tokenCount).toBeLessThanOrEqual(CHUNKING_DEFAULTS.targetTokens);
+      for (const c of chunks.slice(0, 5))
+        expect(tokenize(`${c.context}\n\n${c.text}`)).toBeLessThanOrEqual(512);
+      expect(chunks.reduce((n, c) => n + c.text.length, 0)).toBeGreaterThanOrEqual(1_000_000);
+    }
+  });
+
   it('keeps unicode (NFC text, emoji, RTL) intact', () => {
     const body = '# Café ☕\n\nNaïve résumé, emoji 👩‍💻 and Arabic مرحبا بالعالم.';
     const [c] = chunkDocument({ title: 'Unicode', body });

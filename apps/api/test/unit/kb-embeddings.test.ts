@@ -169,9 +169,11 @@ describe('WorkersAiEmbeddings (Cloudflare REST, stubbed)', () => {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ success: false, errors: [{ message: 'model overloaded' }] }));
     };
-    await expect(provider().embed(['x'], { purpose: 'passage' })).rejects.toThrow(
-      /model overloaded/,
-    );
+    const noData = await provider()
+      .embed(['x'], { purpose: 'passage' })
+      .catch((e: unknown) => e);
+    expect((noData as Error).message).toBe('Workers AI returned no embeddings');
+    expect((noData as Error).message).not.toContain('overloaded'); // provider text never leaks
 
     behaviour = () => undefined; // never answers
     const started = Date.now();

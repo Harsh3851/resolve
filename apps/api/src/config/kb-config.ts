@@ -37,6 +37,8 @@ const kbEnvSchema = z
     /** Vector cache (LRU) byte cap in MB (ADR-0011: 64 in production). */
     KB_VECTOR_CACHE_MB: positiveInt.max(1_024).default(64),
     KB_MAX_CHUNKS_PER_WORKSPACE: positiveInt.max(1_000_000).default(20_000),
+    /** Chunks one workspace may embed per UTC day (shared provider budget, review M7). */
+    KB_EMBED_DAILY_CHUNKS: positiveInt.max(10_000_000).default(20_000),
     /** Concurrent jobs per process (512 MB instance: 2). */
     JOBS_CONCURRENCY: positiveInt.max(32).default(2),
   })
@@ -79,6 +81,7 @@ export interface KbConfig {
   };
   vectorCacheBytes: number;
   maxChunksPerWorkspace: number;
+  dailyEmbeddingQuota: number;
   jobsConcurrency: number;
 }
 
@@ -115,6 +118,7 @@ export function parseKbConfig(
       },
       vectorCacheBytes: e.KB_VECTOR_CACHE_MB * 1024 * 1024,
       maxChunksPerWorkspace: e.KB_MAX_CHUNKS_PER_WORKSPACE,
+      dailyEmbeddingQuota: e.KB_EMBED_DAILY_CHUNKS,
       jobsConcurrency: e.JOBS_CONCURRENCY,
     },
   };
@@ -134,5 +138,6 @@ export const DEFAULT_KB_CONFIG: KbConfig = {
   },
   vectorCacheBytes: 64 * 1024 * 1024,
   maxChunksPerWorkspace: 20_000,
+  dailyEmbeddingQuota: 20_000,
   jobsConcurrency: 2,
 };

@@ -173,8 +173,8 @@ export class WorkersAiEmbeddings implements EmbeddingProvider {
       throw new EmbeddingResponseError('Workers AI returned invalid JSON');
     }
     if (body.success === false || !Array.isArray(body.result?.data)) {
-      const first = body.errors?.[0]?.message ?? 'no data';
-      throw new EmbeddingResponseError(`Workers AI returned no embeddings: ${first.slice(0, 200)}`);
+      // Provider text is never copied into tenant-visible errors (review L7).
+      throw new EmbeddingResponseError('Workers AI returned no embeddings');
     }
     return guardVectors(body.result.data, batch.length, this.dimensions);
   }

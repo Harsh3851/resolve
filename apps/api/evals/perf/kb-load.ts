@@ -148,6 +148,7 @@ async function main(): Promise<void> {
               kind: 'article',
               title: `Document ${String(i)}`,
               body,
+              bodyHtml: '',
               sourceType: 'markdown',
               status: 'published',
               visibility: 'internal',
@@ -167,6 +168,7 @@ async function main(): Promise<void> {
                 attempts: 0,
                 progress: null,
                 requestSeq: 0,
+                indexSeq: 0,
                 updatedAt: now,
               },
               publishedAt: now,
@@ -237,6 +239,105 @@ async function main(): Promise<void> {
     const searchWall = performance.now() - t2;
     global.gc?.();
     const afterSearch = process.memoryUsage();
+
+    // Churn (review M4): three full-size workspaces behind a cache that holds only one, so
+    // every search alternates cold loads. Vectors are inserted directly (random unit vectors).
+    const churnIds = ['01JEVA00000000000000CHRN1A', '01JEVA00000000000000CHRN2B'].map((w) =>
+      toWorkspaceId(w),
+    );
+    for (const cws of churnIds) {
+      await runInTenant({ workspaceId: cws }, async () => {
+        const now = new Date();
+        for (let d = 0; d < DOCS; d++) {
+          const doc = await repo.transaction((session) =>
+            repo.insertDocument(
+              {
+                workspaceId: cws,
+                kind: 'article',
+                title: `C${String(d)}`,
+                body: 'churn',
+                bodyHtml: '',
+                sourceType: 'markdown',
+                status: 'published',
+                visibility: 'internal',
+                collectionId: null,
+                tags: [],
+                version: 1,
+                contentHash: `${cws}-${String(d)}`,
+                authorId: null,
+                updatedBy: null,
+                file: null,
+                index: {
+                  state: 'ready',
+                  indexedVersion: 1,
+                  chunkCount: SECTIONS,
+                  embeddingModel: EMBEDDING_MODEL,
+                  error: null,
+                  attempts: 1,
+                  progress: null,
+                  requestSeq: 0,
+                  indexSeq: 1,
+                  updatedAt: now,
+                },
+                publishedAt: now,
+                createdAt: now,
+                updatedAt: now,
+              },
+              session,
+            ),
+          );
+          await repo.replaceVersionChunks(
+            cws,
+            String(doc._id),
+            1,
+            Array.from({ length: SECTIONS }, (_, ord) => {
+              const v = new Float32Array(EMBEDDING_DIMENSIONS).map(() => rand() - 0.5);
+              return {
+                ord,
+                headingPath: [],
+                anchor: null,
+                context: 'c',
+                text: `${zipfWord()} churn`,
+                tokenCount: 3,
+                hash: `${String(d)}-${String(ord)}`,
+                embedding: Buffer.from(v.buffer),
+                embeddingModel: EMBEDDING_MODEL,
+                dims: EMBEDDING_DIMENSIONS,
+                createdAt: now,
+              };
+            }),
+          );
+        }
+        await repo.bumpGeneration(cws);
+      });
+    }
+    global.gc?.();
+    const churnStartRss = process.memoryUsage().rss;
+    const peakBeforeChurn = peakRss;
+    peakRss = churnStartRss;
+    const churnIndex = new BruteForceVectorIndex({
+      maxBytes: 40 * 1024 * 1024,
+      dims: EMBEDDING_DIMENSIONS,
+    });
+    const churnSearch = new KbSearchService(repo, standIn, churnIndex);
+    const all = [WS, ...churnIds];
+    const churnLat: number[] = [];
+    for (let i = 0; i < 12; i++) {
+      const w = all[i % all.length] ?? WS;
+      const s = performance.now();
+      await runInTenant({ workspaceId: w }, () =>
+        churnSearch.run(w, {
+          query: zipfWord(),
+          k: 8,
+          mode: 'vector',
+          filters: { includeDrafts: false },
+        }),
+      );
+      churnLat.push(performance.now() - s);
+    }
+    await churnIndex.close();
+    global.gc?.();
+    const afterChurn = process.memoryUsage();
     clearInterval(sample);
 
     const report = {
@@ -280,11 +381,32 @@ async function main(): Promise<void> {
           heapUsed: mb(afterSearch.heapUsed),
           arrayBuffers: mb(afterSearch.arrayBuffers),
         },
-        peakRss: mb(peakRss),
+        afterChurn: { rss: mb(afterChurn.rss), arrayBuffers: mb(afterChurn.arrayBuffers) },
+        peakRssBeforeChurn: mb(peakBeforeChurn),
+        churnStartRss: mb(churnStartRss),
+        peakRssDuringChurnSearches: mb(peakRss),
       },
+      churn: {
+        workspaces: all.length,
+        chunksEach: chunks,
+        cacheCapMiB: 40,
+        searches: churnLat.length,
+        p50Ms: Math.round(percentile(churnLat, 50)),
+        p95Ms: Math.round(percentile(churnLat, 95)),
+      },
+      bottleneck:
+        percentile(parts.textMs, 95) > percentile(parts.vectorMs, 95)
+          ? 'mongo $text'
+          : 'vector scan',
     };
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     await index.close();
+    // The 512 MB Render budget: RSS must stay under 480 MiB through load and churn.
+    const worst = Math.max(peakRss, peakBeforeChurn);
+    if (worst > 480 * 1024 * 1024) {
+      process.stderr.write(`peak RSS ${String(mb(worst))} MiB exceeds the 480 MiB budget\n`);
+      process.exitCode = 1;
+    }
   } finally {
     clearInterval(sample);
     await mongo.close();

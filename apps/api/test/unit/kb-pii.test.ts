@@ -51,4 +51,12 @@ describe('minimisePii', () => {
     expect(minimisePii(input).text).toContain('error 429');
     expect(minimisePii(input).text).toContain('version 1.2.3');
   });
+
+  it('handles long runs without "@" and very long inputs (bounded patterns, H4)', () => {
+    const text = `${'a'.repeat(200_000)} contact jane@example.com`;
+    // Beyond the default bound the tail is dropped before any pattern runs.
+    expect(minimisePii(text).text.length).toBeLessThanOrEqual(100_000);
+    expect(minimisePii(`${'b'.repeat(50_000)} mail jane@example.com`).text).toContain('[EMAIL_1]');
+    expect(minimisePii(`x@y.co ${'c'.repeat(10)}`, 4).text).toBe('x@y.');
+  });
 });

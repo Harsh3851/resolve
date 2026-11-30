@@ -26,15 +26,19 @@ import type { BruteForceVectorIndex, WorkspaceMatrix } from './vector-index.js';
  */
 
 /**
- * Cosine floor tuned on the retrieval eval (apps/api/evals/retrieval): the lowest value that
- * keeps every expected source of the answerable queries while dropping most passages
- * retrieved for the unanswerable ones (see docs/LEARNING.md, Phase 4).
+ * Cosine floor, PROVISIONAL until the Phase 8 eval: chosen on the tune split of
+ * apps/api/evals/retrieval (best balance of answerable recall@8 and unanswerable rejection).
+ * Held-out test: answerable recall@8 0.938, 12/16 unanswerable rejected (5/8 hard negatives).
  */
-export const DEFAULT_MIN_SCORE = 0.6;
+export const DEFAULT_MIN_SCORE = 0.7;
 /** Candidates taken from each list before fusion. */
 export const CANDIDATE_POOL = 50;
 /** Ticket text beyond this is not embedded (bge's 512-token window). */
 const TICKET_QUERY_MAX_CHARS = 1_200;
+/** Interactive query embedding budget before search degrades to text-only. */
+export const QUERY_EMBED_BUDGET_MS = 1_500;
+/** Mongo `$text` time budget (maxTimeMS); over it the lexical half is skipped. */
+export const TEXT_TIME_BUDGET_MS = 500;
 
 export interface SearchFilters {
   includeDrafts: boolean;
@@ -100,9 +104,11 @@ export class KbSearchService {
   matrix(ws: WorkspaceId): Promise<WorkspaceMatrix> {
     assertScope(ws);
     return this.index.matrix(ws, {
+      model: this.embeddings.model,
       generation: () => this.repo.generation(ws),
       documents: () => this.repo.indexedDocuments(ws),
-      vectors: (docs) => this.repo.chunkVectors(ws, docs, this.embeddings.model),
+      countVectors: (docs) => this.repo.countChunkVectors(ws, docs, this.embeddings.model),
+      eachVector: (docs, fn) => this.repo.eachChunkVector(ws, docs, this.embeddings.model, fn),
     });
   }
 
@@ -112,7 +118,24 @@ export class KbSearchService {
     const minScore = req.minScore ?? this.defaultMinScore;
     const pool = Math.max(CANDIDATE_POOL, req.k * 5);
     const m = await this.matrix(ws);
+    // The matrix buffer is recycled after eviction; hold it for the whole run (vector scan and
+    // the similarity of lexical-only hits both read it).
+    this.index.pin(m);
+    try {
+      return await this.runOn(ws, m, req, started, minScore, pool);
+    } finally {
+      this.index.unpin(m);
+    }
+  }
 
+  private async runOn(
+    ws: WorkspaceId,
+    m: WorkspaceMatrix,
+    req: SearchRequest,
+    started: number,
+    minScore: number,
+    pool: number,
+  ): Promise<SearchOutcome> {
     const allowedDoc = (docId: string): boolean => {
       const d = m.docs.get(docId);
       if (!d) return false;
@@ -136,7 +159,15 @@ export class KbSearchService {
 
     const runText = async (): Promise<VectorOrTextHit[]> => {
       const t2 = performance.now();
-      const rows = await this.repo.textSearch(ws, req.query, pool);
+      // Filters drop lexical hits after the query, so over-fetch when any filter is active
+      // (review L6); the query has a time budget so it cannot hold the search hostage (M3).
+      const filtered = mask !== undefined;
+      const rows = await this.repo.textSearch(
+        ws,
+        req.query,
+        filtered ? pool * 3 : pool,
+        TEXT_TIME_BUDGET_MS,
+      );
       textMs = performance.now() - t2;
       return rows
         .filter((r) => {
@@ -148,10 +179,20 @@ export class KbSearchService {
     const runVector = async (): Promise<VectorOrTextHit[]> => {
       const t0 = performance.now();
       try {
-        const [v] = await this.embeddings.embed([req.query], { purpose: 'query' });
+        // Interactive budget (review L5): a slow provider degrades the search, it never stalls it.
+        const [v] = await this.embeddings.embed([req.query], {
+          purpose: 'query',
+          signal: AbortSignal.timeout(QUERY_EMBED_BUDGET_MS),
+        });
         queryVector = v;
       } catch (err) {
-        if (!(err instanceof EmbeddingUnavailableError || err instanceof CircuitOpenError))
+        const aborted =
+          err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+        if (!(
+          err instanceof EmbeddingUnavailableError ||
+          err instanceof CircuitOpenError ||
+          aborted
+        ))
           throw err;
         flags.degraded = true;
       }
@@ -186,7 +227,9 @@ export class KbSearchService {
     const kept: Candidate[] = [];
     const decisions = new Map<string, DebugCandidate['dropReason']>();
     for (const c of fused) {
-      if (queryVector && c.similarity !== null && c.similarity < minScore) {
+      // With a query vector, a candidate without a similarity (a lexical hit on chunks that have
+      // no matrix row, e.g. a stale model) never passes the floor (review M6).
+      if (queryVector && (c.similarity === null || c.similarity < minScore)) {
         decisions.set(c.chunkId, 'below_min_score');
         continue;
       }
@@ -276,7 +319,9 @@ export class KbSearchService {
       minScore?: number;
     } = {},
   ): Promise<TicketRetrieval> {
-    const masked = minimisePii([ticket.subject ?? '', ticket.text].filter(Boolean).join('\n\n'))
+    // Bound the input BEFORE minimising (review H4), then cut to the query budget.
+    const raw = [ticket.subject ?? '', ticket.text].filter(Boolean).join('\n\n');
+    const masked = minimisePii(raw, TICKET_QUERY_MAX_CHARS * 4)
       .text.slice(0, TICKET_QUERY_MAX_CHARS)
       .trim();
     if (!masked) return { query: '', citations: [], noConfidentMatch: true, degraded: false };
@@ -296,7 +341,9 @@ export class KbSearchService {
     return {
       query: masked,
       citations: outcome.results,
-      noConfidentMatch: outcome.results.length === 0,
+      // Without similarities (provider down) nothing is a confident match: lexical hits are
+      // returned for display, but a drafted answer must go to a human (review M6).
+      noConfidentMatch: outcome.results.length === 0 || outcome.degraded,
       degraded: outcome.degraded,
     };
   }

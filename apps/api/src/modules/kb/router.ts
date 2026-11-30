@@ -1,6 +1,7 @@
 import { CONTRACTS } from '@resolve/shared';
 import type { Bind } from '../../http/contract-route.js';
 import { tenantContext } from '../../http/middleware/auth.js';
+import { minimisePii } from '../../infra/privacy/pii.js';
 import type { UploadedFile } from './ingest/extract.js';
 import type { KbSearchService } from './retrieval/search.js';
 import type { KbService } from './service.js';
@@ -92,7 +93,8 @@ export function registerKbRoutes(bind: Bind, kb: KbService, search: KbSearchServ
   bind(CONTRACTS.searchKb, [], async ({ query }, _req, res) => {
     const ctx = tenantContext(res);
     const out = await search.run(ctx.workspaceId, {
-      query: query.q,
+      // Agents paste customer text into the search box: minimise it like ticket text (L3).
+      query: minimisePii(query.q, 2_000).text,
       k: query.k,
       mode: query.mode,
       ...(query.minScore !== undefined ? { minScore: query.minScore } : {}),
@@ -115,7 +117,7 @@ export function registerKbRoutes(bind: Bind, kb: KbService, search: KbSearchServ
     const ctx = tenantContext(res);
     const [out, status] = await Promise.all([
       search.run(ctx.workspaceId, {
-        query: body.q,
+        query: minimisePii(body.q, 2_000).text,
         k: body.k,
         mode: body.mode,
         ...(body.minScore !== undefined ? { minScore: body.minScore } : {}),

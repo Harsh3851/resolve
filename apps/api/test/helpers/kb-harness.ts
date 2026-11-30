@@ -191,3 +191,50 @@ export function makePdf(
   parts.push(Buffer.from(xref, 'latin1'));
   return Buffer.concat(parts);
 }
+
+/** A one-page PDF whose content stream is `payload` with the given raw `/Filter` value. */
+export function pdfWithContent(payload: Buffer, filter: string): Buffer {
+  const objs: Buffer[] = [
+    Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1'),
+    Buffer.from('<< /Type /Pages /Kids [4 0 R] /Count 1 >>', 'latin1'),
+    Buffer.concat([
+      Buffer.from(`<< /Length ${String(payload.length)} /Filter ${filter} >>\nstream\n`, 'latin1'),
+      payload,
+      Buffer.from('\nendstream', 'latin1'),
+    ]),
+    Buffer.from(
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 3 0 R >>',
+      'latin1',
+    ),
+    Buffer.from('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>', 'latin1'),
+  ];
+  const parts: Buffer[] = [Buffer.from('%PDF-1.4\n', 'latin1')];
+  const offsets: number[] = [];
+  let pos = parts[0]?.length ?? 0;
+  objs.forEach((b, i) => {
+    offsets.push(pos);
+    const o = Buffer.concat([
+      Buffer.from(`${String(i + 1)} 0 obj\n`),
+      b,
+      Buffer.from('\nendobj\n'),
+    ]);
+    parts.push(o);
+    pos += o.length;
+  });
+  parts.push(
+    Buffer.from(
+      [
+        'xref',
+        `0 ${String(objs.length + 1)}`,
+        '0000000000 65535 f ',
+        ...offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n `),
+        'trailer',
+        `<< /Size ${String(objs.length + 1)} /Root 1 0 R >>`,
+        'startxref',
+        String(pos),
+        '%%EOF',
+      ].join('\n'),
+    ),
+  );
+  return Buffer.concat(parts);
+}
