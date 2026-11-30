@@ -1,6 +1,6 @@
 # Full local stack: docker compose up --build --wait
 # Requires a .env with MYSQL_PASSWORD, MYSQL_ROOT_PASSWORD, MONGO_ROOT_PASSWORD,
-# PROXY_SHARED_SECRET, ACCESS_TOKEN_SECRET and CSRF_SECRET
+# PROXY_SHARED_SECRET, ACCESS_TOKEN_SECRET, CSRF_SECRET and ENCRYPTION_KEYS (kid:<base64 32 bytes>)
 # (URL-safe characters). Web on http://localhost:8080, API proxied under /api.
 # Local/CI only: the explicit transport opt-outs below are acceptable on the private compose
 # network and are rejected by default in production config (ADR-0012/ARCHITECTURE 14).
@@ -34,6 +34,14 @@ x-api-env: &api-env
   SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
   SMTP_USER: ${SMTP_USER:-unset@resolve.invalid}
   SMTP_PASSWORD: ${SMTP_PASSWORD:-unset}
+  # Phase 3. Production config requires ENCRYPTION_KEYS; the Gmail IMAP inbox stays off unless
+  # IMAP_ENABLED=true with IMAP_USER/IMAP_PASSWORD (an app password) in .env.
+  ENCRYPTION_KEYS: ${ENCRYPTION_KEYS:?set ENCRYPTION_KEYS (kid:<base64 32-byte key>) in .env}
+  IMAP_ENABLED: ${IMAP_ENABLED:-false}
+  IMAP_USER: ${IMAP_USER:-}
+  IMAP_PASSWORD: ${IMAP_PASSWORD:-}
+  MAIL_REPLY_RESERVE: ${MAIL_REPLY_RESERVE:-150}
+  MAIL_REPLY_PER_WORKSPACE_DAY: ${MAIL_REPLY_PER_WORKSPACE_DAY:-100}
 
 services:
   mysql:

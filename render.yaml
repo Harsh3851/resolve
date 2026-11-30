@@ -58,3 +58,27 @@ services:
         sync: false
       - key: SMTP_PASSWORD
         sync: false
+      # Phase 3: Gmail IMAP inbox (same Google app password as SMTP), secret storage, reply caps.
+      # Production refuses to boot without ENCRYPTION_KEYS, or with IMAP enabled but no credentials.
+      - key: ENCRYPTION_KEYS
+        sync: false
+      - key: IMAP_ENABLED
+        value: 'true'
+      - key: IMAP_USER
+        sync: false
+      - key: IMAP_PASSWORD
+        sync: false
+      - key: MAIL_SEND_MAX_ATTEMPTS
+        value: '8'
+      - key: MAIL_REPLY_PER_RECIPIENT_HOUR
+        value: '20'
+      - key: MAIL_REPLY_PER_RECIPIENT_DAY
+        value: '60'
+      - key: MAIL_REPLY_RESERVE
+        value: '150'
+      - key: MAIL_REPLY_PER_WORKSPACE_DAY
+        value: '100'
+      - key: ROLE
+        value: all
+      # Optional Brevo fallback relay: add SMTP_FALLBACK_HOST/PORT/SECURE/USER/PASSWORD in the
+      # dashboard (USER/PASSWORD as secrets) to enable it.

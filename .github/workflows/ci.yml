@@ -166,6 +166,8 @@ jobs:
       PROXY_SHARED_SECRET: ci-compose-proxy-secret-0123456789abcdef
       ACCESS_TOKEN_SECRET: ci-compose-access-token-secret-0123456789
       CSRF_SECRET: ci-compose-csrf-secret-0123456789abcdefgh
+      # Test-only AES-256 key (32 ASCII bytes, base64), required by the production config (Phase 3).
+      ENCRYPTION_KEYS: ci1:Y2ktY29tcG9zZS1lbmNyeXB0aW9uLWtleS0wMDAwMDA=
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3

@@ -99,6 +99,7 @@ describe('loadConfig', () => {
     SMTP_USER: 'support@example.com',
     SMTP_PASSWORD: 'app-password',
     MAIL_FROM: 'Resolve <support@example.com>',
+    ENCRYPTION_KEYS: `k1:${Buffer.alloc(32, 1).toString('base64')}`,
   };
 
   it('accepts a hardened production configuration', () => {
@@ -291,5 +292,37 @@ describe('loadConfig', () => {
       return;
     }
     throw new Error('expected ConfigError');
+  });
+
+  it('validates the Phase 3 mail, IMAP and encryption settings (fail fast in production)', () => {
+    expect(issuesOf({ ...prod, ENCRYPTION_KEYS: undefined })).toEqual([
+      'ENCRYPTION_KEYS: required in production (kid:<base64 32-byte key>)',
+    ]);
+    expect(issuesOf({ ...base, ENCRYPTION_KEYS: 'k1:short' })[0]).toMatch(/^ENCRYPTION_KEYS: /);
+    expect(issuesOf({ ...prod, IMAP_ENABLED: 'true' })).toEqual([
+      'IMAP_PASSWORD: IMAP_USER and IMAP_PASSWORD are required when IMAP_ENABLED=true',
+      'INBOUND_ADDRESS: required in production when IMAP_USER is not an email address',
+    ]);
+    const imap = {
+      ...prod,
+      IMAP_ENABLED: 'true',
+      IMAP_USER: 'inbox@gmail.com',
+      IMAP_PASSWORD: 'app',
+    };
+    expect(issuesOf({ ...imap, IMAP_SECURE: 'false' })).toEqual([
+      'IMAP_SECURE: IMAP must use verified TLS in production',
+    ]);
+    const cfg = loadConfig(imap);
+    expect(cfg.ticketing.inboundAddress).toBe('inbox@gmail.com');
+    expect(cfg.ticketing.imap).toMatchObject({ host: 'imap.gmail.com', port: 993, secure: true });
+    expect(cfg.ticketing.messageIdDomain).toBe('app.example.com');
+    expect(issuesOf({ ...prod, MAIL_REPLY_RESERVE: '300' })).toEqual([
+      'MAIL_REPLY_RESERVE: MAIL_PRIORITY_RESERVE + MAIL_REPLY_RESERVE must be smaller than MAIL_DAILY_BUDGET',
+    ]);
+    expect(
+      issuesOf({ ...base, SMTP_FALLBACK_HOST: 'smtp-relay.brevo.com', SMTP_FALLBACK_USER: 'u' }),
+    ).toEqual([
+      'SMTP_FALLBACK_PASSWORD: SMTP_FALLBACK_USER and SMTP_FALLBACK_PASSWORD must be set together',
+    ]);
   });
 });

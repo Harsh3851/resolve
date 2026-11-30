@@ -292,6 +292,12 @@ const envSchema = z
     if (env.IMAP_ENABLED && (!env.IMAP_SECURE || !env.IMAP_TLS_REJECT_UNAUTHORIZED)) {
       issue('IMAP_SECURE', 'IMAP must use verified TLS in production');
     }
+    if (env.IMAP_ENABLED && !env.INBOUND_ADDRESS && !env.IMAP_USER?.includes('@')) {
+      issue('INBOUND_ADDRESS', 'required in production when IMAP_USER is not an email address');
+    }
+    if (!env.ENCRYPTION_KEYS) {
+      issue('ENCRYPTION_KEYS', 'required in production (kid:<base64 32-byte key>)');
+    }
     if (env.MYSQL_PASSWORD.length === 0) issue('MYSQL_PASSWORD', 'required in production');
     if (!env.PROXY_SHARED_SECRET) {
       issue('PROXY_SHARED_SECRET', 'required in production (the API only accepts proxied traffic)');
