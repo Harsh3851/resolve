@@ -343,3 +343,73 @@ through the Phase 2 system-event bus and closes streams on every instance.
 5. **How do SLA timers work without a cron?** Each deadline is a job with `runAt` = deadline and a
    key including the deadline; when it fires it checks the ticket still has that deadline unmet, so
    a priority change or a reply simply makes old jobs no-ops (`tickets/sla-timers.ts`).
+
+## Phase 3 web: What & why (inbox, ticket view, realtime, channels, SLA)
+
+### What was built
+
+- **Inbox** (`features/inbox`): a list and a board view of tickets.
+  - Filters: status, priority, assignee, tag, channel and SLA state.
+  - Search (subject, customer or `#number`), sorting, and cursor pagination ("Load more").
+  - Built-in views plus your own saved views.
+  - Multi-select bulk actions.
+  - Single-key shortcuts: `j`/`k` move, `x` selects, `e` resolves, `a` assigns to me.
+- **Ticket view** (`features/tickets`):
+  - The thread, where inbound mail, replies and internal notes look different.
+  - A composer for replies and notes. A reply also sets the next status.
+  - Delivery state on each reply (Queued, Sent, or Not delivered with a retry).
+  - A properties panel: status, priority, assignee and tags.
+  - SLA countdowns, the customer with their other tickets, and merge.
+- **New ticket** page, for requests that arrive by phone or another chat tool.
+- **Settings**:
+  - Email channels: shared inbox or Postmark/SendGrid/Mailgun webhooks, with setup steps. Secrets are shown once and can be rotated.
+  - SLA policies: create, change and remove targets per priority. Everyone can read them; only admins and owners can change them.
+- **Resend verification**: the 503 reason `EMAIL_DELIVERY_FAILED` now shows a plain "could not send right now" message and pauses the button. It never retries automatically.
+
+### How the live inbox works, end to end
+
+1. **URL to list.** The URL query is the filter. `filterFromParams` validates it, because links are user input, and `filterToQuery` maps it onto `listTickets`. Back and forward, shared links and saved views all go through this one path.
+2. **One stream per workspace.** `WorkspaceEvents` opens one fetch-based SSE stream per workspace, authenticated with a bearer header (`core/realtime/sse-client.ts`). The inbox and ticket pages share it.
+   - The stream stays open for 15 s after the last page leaves, so moving between the inbox and a ticket does not reconnect.
+   - Every frame is checked with the shared zod schemas (`sseEventEnvelopeSchema`, `SSE_EVENT_DATA`); malformed frames are dropped.
+3. **Merging events into the list.** `upsertTicket` (`data/live-list.ts`) applies each server version of a ticket:
+   - The newer `updatedAt` wins, so replays and late responses lose.
+   - A ticket that no longer matches the filter is removed (resolving one drops it from "Open").
+   - A new ticket is inserted only where it sorts within the loaded rows; anything later arrives with the next page.
+4. **Optimistic updates.** Changes are layered over server truth with `PatchSet`:
+   - A change shows at once.
+   - When its request succeeds it stays until a newer server version arrives, so the row never flickers back to the old value.
+   - A failed request drops it and shows a toast.
+   - If no event arrives within 8 s (stream down), the page refetches.
+5. **Reconnect.** The SSE client sends `Last-Event-ID` and the server replays what was missed. `event: reset` (also sent when one reconnect would replay too much), or a manual "Reconnect" after the stream stopped, makes pages refetch instead.
+   - When the browser reports offline or online, the stream reconnects at once (`SseConnection.reconnect()`).
+   - Without this, a dead TCP connection would only be noticed by the idle watchdog, about a minute later. The e2e test proved it: Chromium's offline mode left the old stream "live".
+6. **Compact message events** (Phase 3 review H3). `message.created` carries only ids and a preview, never the body. The ticket page refetches the thread when an unknown message id arrives, coalescing bursts into one fetch. Its own replies come back in the POST response, so they cost nothing extra.
+
+### Key decisions
+
+- **Filters live in the URL; saved views live in the browser** (`rs.inbox.views.<workspace>`). There is no saved-views API yet, so views do not follow you to another device. A backend need is noted in PROGRESS.
+- **Mail HTML has three layers of defence:**
+  - the API's allowlist sanitiser;
+  - Angular's `DomSanitizer` (the only HTML path that works under the Trusted Types CSP; `DOMParser` is a blocked sink);
+  - `blockRemoteImages` and `hardenLinks` (`data/message-html.ts`).
+
+  Angular's sanitizer lives in the single `@angular/core` bundle, so using it adds about 12 kB to the initial chunk. The initial chunk went from 375 to 387 kB raw, still under the 400 kB warning. This is the one Phase 3 cost outside lazy chunks, and it was accepted on purpose.
+
+- **Board without drag and drop.** Status changes keep one accessible path each: the status select, the bulk menu, or `e`. A board you can only use with a mouse would be a second, worse path.
+- **Shortcuts respect the single-key toggle** (WCAG 2.1.4). They are ignored while typing, in menus and in dialogs. Rows use a roving tabindex, so `j`/`k` move real focus and Enter opens the ticket.
+- **The composer keeps the draft on any failure** and says why. Delivery problems after the API accepted a reply show on the message itself, with a retry button.
+- **Sender trust is visible.** Tickets opened by mail that failed SPF/DKIM/DMARC get a warning callout and an "Unverified sender" badge on the row and on the message.
+- **Replies need a confirmed email** (review H2: they leave through the platform's address). An unconfirmed agent sees why and can still add internal notes.
+- **Role-based UI follows the RBAC matrix.**
+  - Viewers get read-only text instead of controls.
+  - Agents work tickets but cannot see channel setup.
+  - SLA targets are readable by every role and editable only by roles with `sla.manage`.
+
+### Interview questions
+
+1. **How do you stop an old event from overwriting newer data?** Every ticket carries `updatedAt`. `isNewer` accepts a server version only if it is not older than what is on screen, and both events and responses go through the same `upsertTicket`.
+2. **How do optimistic updates avoid flicker?** A successful change is "settled" but stays layered until a server version newer than the one it was made against arrives (`PatchSet.observe`). Dropping it at once would briefly show the old value until the event lands.
+3. **Why not render inbound HTML with `DOMParser` and your own sanitiser?** The CSP requires Trusted Types, and only Angular's policy may create HTML. Angular's sanitizer re-serialises its output with encoded attributes, which makes the image-blocking regex exact. Remote images are blocked for privacy (tracking pixels) and because of `img-src`.
+4. **What happens to a ticket that changes while it is outside your loaded page?** It is not inserted if it sorts after the last loaded row while more pages exist. Pagination brings it in, and `appendPage` deduplicates by id.
+5. **How is the stream shared and closed?** `share({ resetOnRefCountZero: () => timer(15_000) })` keeps one connection for every subscriber and closes it 15 s after the last one leaves. A workspace switch opens a new stream for the new workspace.

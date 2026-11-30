@@ -499,3 +499,56 @@ failing (M3). New setting: `INBOUND_TRUSTED_AUTHSERV_IDS` (default `mx.google.co
 
 Open: fair per-address ordering inside one IMAP poll (M2 note; caps bound the impact); an admin
 view and re-import for quarantined mail (records are kept 30 days); KB PDF test speed (Phase 4).
+## Phase 3 web (30-11-2026, Frontend)
+
+### What was built
+
+- **Inbox:**
+  - List and board views.
+  - Filters: status, priority, assignee, tag, channel, SLA.
+  - Search, sort and cursor pagination.
+  - Built-in and saved views (filters live in the URL).
+  - Multi-select bulk actions.
+  - Shortcuts j/k/x/e/a/Enter/Esc, respecting the single-key toggle.
+- **Ticket view:**
+  - The thread, with inbound, reply and internal notes distinct; mail HTML is sanitised.
+  - A reply and note composer: it keeps the draft on failure, and each reply shows Queued, Sent, or Not delivered with a retry.
+  - Status, priority, assignee and tags.
+  - SLA countdowns and breach badges.
+  - The customer panel, with their other tickets.
+  - Merge.
+  - Unverified-sender warnings.
+- **New ticket** page.
+- **Settings:** Email channels (shared inbox or Postmark/SendGrid/Mailgun, setup steps, secrets shown once, rotate, disconnect) and SLA policies (create, change and remove; read-only for agents and viewers).
+- **Live updates:** one SSE stream per workspace (`WorkspaceEvents`).
+  - Replay on reconnect with `Last-Event-ID`; a `reset` makes pages refetch.
+  - The stream reconnects at once when the browser goes offline or online (new `SseConnection.reconnect()`).
+  - Optimistic changes are reconciled by `updatedAt`.
+- **Phase 3 review contracts (7ece031):**
+  - Compact `message.created` events: the thread is refetched for unknown message ids.
+  - `unverifiedSender` and `senderVerified` badges.
+  - Slug-based vanity address keys.
+  - Replies need a confirmed email; notes still work without one.
+- **Phase 2 follow-up:** resending verification after a 503 with reason `EMAIL_DELIVERY_FAILED` shows "could not send right now" and pauses the button (at least 60 s, or Retry-After). It never retries automatically.
+
+### Checks
+
+| Check                               | Result                                                                                                                                  |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Lint / typecheck / prettier         | clean (web, e2e)                                                                                                                        |
+| Unit (Karma)                        | 156/156                                                                                                                                 |
+| Build                               | initial 387 kB raw / 107 kB transfer (warn 400 kB)                                                                                      |
+| E2E full suite (`resolve_test_web`) | 104 passed, 38 skipped by design; `a11y` overlays and the shell route sweep timed out at 30 s under load average 16 and passed on rerun |
+| E2E `ticketing-flows`               | 6/6                                                                                                                                     |
+| Visual baselines                    | inbox baselines updated (new UI)                                                                                                        |
+
+- **Bundle:** the initial bundle grew 12.5 kB, all of it Angular's HTML sanitizer in the core chunk. It is the only HTML path that works under Trusted Types, so it was kept on purpose.
+- **E2E database:** `resolve_test_web` was recreated once after the backend renamed migrations; it is test data only.
+
+### Backend needs (not built here)
+
+1. A saved-views API, so views follow a person across browsers. Views are per browser for now.
+2. A single-message endpoint, or the body on a message fetch. Today every inbound `message.created` makes the open ticket refetch its whole thread (up to 500 messages).
+3. The bulk endpoint could return the updated tickets. When the stream is down, the client refetches after 8 s.
+4. Attachment download (metadata only today).
+5. A ticket count for the sidebar Inbox badge (`NavCounts` is ready).
