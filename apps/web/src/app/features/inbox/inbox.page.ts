@@ -14,6 +14,7 @@ import { takeUntilDestroyed, toObservable, toSignal } from '@angular/core/rxjs-i
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import {
   type BulkAction,
+  type SavedView,
   type Ticket,
   type TicketPriority,
   type TicketStatus,
@@ -57,12 +58,15 @@ import { MembersDirectory } from '../tickets/data/members-directory';
 import { senderLabel } from '../tickets/data/sender-risk';
 import { SlaClock, slaSummary } from '../tickets/data/sla';
 import { TicketApi } from '../tickets/data/ticket-api';
+import { TicketCounts } from '../tickets/data/ticket-counts';
 import {
   BUILT_IN_VIEWS,
   DEFAULT_FILTER,
   type TicketFilter,
   type TicketView,
+  builtInViewCount,
   filterFromParams,
+  filterFromQuery,
   filterToParams,
   filterToQuery,
   sameFilter,
@@ -90,8 +94,8 @@ type BulkId =
   | 'tag:add'
   | 'tag:remove';
 
-interface StoredView {
-  readonly id: string;
+/** Views saved in this browser before they moved to the server (imported once, then removed). */
+interface LegacyView {
   readonly name: string;
   readonly params: Record<string, string | null>;
 }
@@ -195,7 +199,14 @@ export class InboxPageComponent {
   protected readonly mode = signal<'list' | 'board'>(
     this.store.get(VIEW_MODE_KEY) === 'board' ? 'board' : 'list',
   );
-  private readonly customViews = signal<readonly StoredView[]>([]);
+  private readonly serverViews = signal<readonly SavedView[]>([]);
+  private readonly ticketCounts = inject(TicketCounts);
+  private readonly counts = this.ticketCounts.counts;
+  /** Shared views are managed by admins (`workspace.update`), like the API. */
+  protected readonly canShareViews = computed(() => {
+    this.auth.role();
+    return this.auth.can('workspace.update');
+  });
 
   /** The one row link in the tab order: the focused row, else the first (roving tabindex). */
   protected readonly rovingId = computed(() => this.focusedId() ?? this.page()?.tickets[0]?.id);
@@ -205,15 +216,29 @@ export class InboxPageComponent {
     return (this.page()?.tickets ?? []).map((t) => set.apply(t));
   });
 
-  protected readonly views = computed<readonly TicketView[]>(() => [
-    ...BUILT_IN_VIEWS,
-    ...this.customViews().map((v) => ({
-      id: v.id,
-      name: v.name,
-      filter: filterFromParams(v.params),
-      builtIn: false,
-    })),
-  ]);
+  protected readonly views = computed<readonly TicketView[]>(() => {
+    const counts = this.counts();
+    const withCount = (view: TicketView, count: number | undefined): TicketView =>
+      count === undefined ? view : { ...view, count };
+    return [
+      ...BUILT_IN_VIEWS.map((v) =>
+        withCount(v, counts ? builtInViewCount(v.id, counts) : undefined),
+      ),
+      ...this.serverViews().map((v) =>
+        withCount(
+          {
+            id: v.id,
+            name: v.name,
+            filter: filterFromQuery(v.filters),
+            builtIn: false,
+            shared: v.scope === 'shared',
+            deletable: v.scope === 'shared' ? this.canShareViews() : v.ownerId === this.meId(),
+          },
+          counts?.views[v.id],
+        ),
+      ),
+    ];
+  });
 
   protected readonly activeView = computed(
     () => this.views().find((v) => sameFilter(v.filter, this.filter())) ?? null,
@@ -281,6 +306,14 @@ export class InboxPageComponent {
   private readonly confirm = inject(ConfirmService);
 
   constructor() {
+    effect(() => {
+      const id = this.workspaceId();
+      untracked(() => {
+        this.serverViews.set([]);
+        if (id) void this.loadViews(id);
+      });
+    });
+
     // Load (and reload) for every filter or workspace change.
     effect(() => {
       const id = this.workspaceId();
@@ -290,7 +323,6 @@ export class InboxPageComponent {
         this.selected.set(new Set());
         this.focusedId.set(null);
         void this.directory.load(id);
-        this.loadCustomViews(id);
         void this.load(id, filter, false);
       });
     });
@@ -493,52 +525,93 @@ export class InboxPageComponent {
     this.setFilter(DEFAULT_FILTER);
   }
 
-  private viewsKey(workspaceId: string): string {
+  private legacyViewsKey(workspaceId: string): string {
     return `rs.inbox.views.${workspaceId}`;
   }
 
-  private loadCustomViews(workspaceId: string): void {
+  /** Personal and shared views from the server (ordered by position). */
+  private async loadViews(workspaceId: string): Promise<void> {
     try {
-      const raw = JSON.parse(this.store.get(this.viewsKey(workspaceId)) ?? '[]') as unknown;
-      const list: unknown[] = Array.isArray(raw) ? raw : [];
-      this.customViews.set(
-        list
-          .filter(
-            (v): v is StoredView =>
-              typeof v === 'object' &&
-              v !== null &&
-              typeof (v as StoredView).id === 'string' &&
-              typeof (v as StoredView).name === 'string' &&
-              typeof (v as StoredView).params === 'object',
-          )
-          .slice(0, 20),
-      );
+      await this.importLegacyViews(workspaceId);
+      const res = await firstValueFrom(this.api.views(workspaceId));
+      if (workspaceId !== this.workspaceId()) return;
+      this.serverViews.set(res.views);
+      // Counts fetched before a view existed (or still cached) lack it: refetch once.
+      const counted = this.counts()?.views ?? {};
+      if (res.views.some((v) => !(v.id in counted))) this.ticketCounts.schedule();
     } catch {
-      this.customViews.set([]);
+      // Built-in views still work; saved ones come back on the next visit.
     }
   }
 
-  protected saveView(name: string): void {
-    const id = this.workspaceId();
-    if (!id) return;
-    const view: StoredView = {
-      id: `v${Date.now().toString(36)}`,
-      name,
-      params: filterToParams(this.filter()),
-    };
-    const next = [...this.customViews(), view].slice(-20);
-    this.customViews.set(next);
-    this.store.set(this.viewsKey(id), JSON.stringify(next));
-    this.toast.success(`View "${name}" saved`, { description: 'Saved in this browser.' });
+  /** Views saved in this browser by the earlier inbox become personal server views, once. */
+  private async importLegacyViews(workspaceId: string): Promise<void> {
+    const key = this.legacyViewsKey(workspaceId);
+    const raw = this.store.get(key);
+    if (raw === null) return;
+    let list: LegacyView[] = [];
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      list = (Array.isArray(parsed) ? (parsed as unknown[]) : []).filter((v): v is LegacyView => {
+        if (typeof v !== 'object' || v === null) return false;
+        const { name, params } = v as Record<string, unknown>;
+        return typeof name === 'string' && typeof params === 'object' && params !== null;
+      });
+    } catch {
+      // Unreadable: nothing to import.
+    }
+    for (const v of list.slice(0, 20)) {
+      await firstValueFrom(
+        this.api.createView(workspaceId, {
+          name: v.name.slice(0, 80) || 'Saved view',
+          scope: 'personal',
+          filters: filterToQuery(filterFromParams(v.params)),
+        }),
+      );
+    }
+    this.store.remove(key);
   }
 
-  protected deleteView(view: TicketView): void {
+  protected async saveView(request: { name: string; shared: boolean }): Promise<void> {
     const id = this.workspaceId();
     if (!id) return;
-    const next = this.customViews().filter((v) => v.id !== view.id);
-    this.customViews.set(next);
-    this.store.set(this.viewsKey(id), JSON.stringify(next));
-    this.toast.info(`View "${view.name}" deleted`);
+    try {
+      const res = await firstValueFrom(
+        this.api.createView(id, {
+          name: request.name,
+          scope: request.shared && this.canShareViews() ? 'shared' : 'personal',
+          filters: filterToQuery(this.filter()),
+        }),
+      );
+      this.serverViews.update((list) => [...list, res.view]);
+      this.ticketCounts.schedule();
+      this.toast.success(`View "${request.name}" saved`, {
+        description: res.view.scope === 'shared' ? 'Every member can use it.' : 'Only you see it.',
+      });
+    } catch (err: unknown) {
+      this.toast.error('Could not save the view', { description: toAppError(err).message });
+    }
+  }
+
+  protected async deleteView(view: TicketView): Promise<void> {
+    const id = this.workspaceId();
+    if (!id || !view.deletable) return;
+    if (view.shared) {
+      const ok = await this.confirm.ask({
+        title: `Delete the shared view "${view.name}"?`,
+        message: 'It disappears for every member of this workspace.',
+        confirmLabel: 'Delete view',
+        tone: 'danger',
+      });
+      if (!ok) return;
+    }
+    try {
+      await firstValueFrom(this.api.deleteView(id, view.id));
+      this.serverViews.update((list) => list.filter((v) => v.id !== view.id));
+      this.toast.info(`View "${view.name}" deleted`);
+    } catch (err: unknown) {
+      this.toast.error('Could not delete the view', { description: toAppError(err).message });
+    }
   }
 
   protected setMode(mode: 'list' | 'board'): void {

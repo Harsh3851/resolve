@@ -41,6 +41,7 @@
       [activeViewId]="activeView()?.id ?? null"
       [members]="directory.assignable()"
       [meId]="meId()"
+      [canShare]="canShareViews()"
       (filterChange)="setFilter($event)"
       (saveView)="saveView($event)"
       (deleteView)="deleteView($event)"

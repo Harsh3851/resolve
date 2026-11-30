@@ -58,6 +58,19 @@ export const routes: Routes = [
     ],
   },
   {
+    // CSAT survey from the resolution email (public, no login; the token is in the fragment).
+    path: 'csat',
+    loadComponent: () =>
+      import('./features/auth/auth-layout.component').then((m) => m.AuthLayoutComponent),
+    children: [
+      {
+        path: '',
+        title: 'Rate your support',
+        loadComponent: () => import('./features/csat/csat.page').then((m) => m.CsatPageComponent),
+      },
+    ],
+  },
+  {
     path: 'invite',
     loadComponent: () =>
       import('./features/auth/auth-layout.component').then((m) => m.AuthLayoutComponent),
@@ -200,6 +213,14 @@ export const routes: Routes = [
             canActivate: [permission],
             loadComponent: () =>
               import('./features/settings/widget.page').then((m) => m.WidgetPageComponent),
+          },
+          {
+            path: 'quarantine',
+            title: 'Held inbound mail',
+            data: { permission: 'channels.manage' },
+            canActivate: [permission],
+            loadComponent: () =>
+              import('./features/settings/quarantine.page').then((m) => m.QuarantinePageComponent),
           },
           {
             path: 'sla',

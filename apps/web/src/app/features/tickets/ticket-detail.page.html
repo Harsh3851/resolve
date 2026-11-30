@@ -77,6 +77,39 @@
           come from {{ t.customer.email }}; be careful with links, attachments and account changes.
         </rs-callout>
       }
+      @if (duplicateOf(); as dup) {
+        @if (!t.mergedIntoId) {
+          <rs-callout
+            tone="info"
+            icon="layers"
+            [heading]="'Possible continuation of #' + dup.number"
+            data-testid="merge-cue"
+          >
+            The first email of this ticket referred to an earlier conversation,
+            <a [routerLink]="['/tickets', dup.id]">#{{ dup.number }} {{ dup.subject }}</a
+            >, but was not added to it because
+            {{
+              t.unverifiedSender
+                ? 'the sender failed email checks.'
+                : 'it came from a different address.'
+            }}
+            @if (canUpdate()) {
+              <button
+                rsCalloutActions
+                rsButton
+                type="button"
+                size="sm"
+                variant="secondary"
+                [disabled]="merging()"
+                (click)="mergeIntoDuplicate()"
+                data-testid="merge-cue-action"
+              >
+                Merge into #{{ dup.number }}
+              </button>
+            }
+          </rs-callout>
+        }
+      }
       @if (t.mergedIntoId; as target) {
         <rs-callout tone="info" icon="layers" heading="Merged" data-testid="merged-callout">
           This ticket was merged; its conversation continues in another ticket.

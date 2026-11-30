@@ -72,9 +72,11 @@ export class InboxFiltersComponent {
   readonly activeViewId = input<string | null>(null);
   readonly members = input<readonly Member[]>([]);
   readonly meId = input<string | null>(null);
+  /** Admins can save a view for the whole workspace. */
+  readonly canShare = input(false);
 
   readonly filterChange = output<TicketFilter>();
-  readonly saveView = output<string>();
+  readonly saveView = output<{ name: string; shared: boolean }>();
   readonly deleteView = output<TicketView>();
 
   protected readonly statuses = TICKET_STATUSES;
@@ -111,6 +113,7 @@ export class InboxFiltersComponent {
   protected readonly tagError = signal(false);
   protected readonly naming = signal(false);
   protected readonly viewName = signal('');
+  protected readonly viewShared = signal(false);
   private readonly nameInput = viewChild<ElementRef<HTMLInputElement>>('nameInput');
   private debounce: ReturnType<typeof setTimeout> | null = null;
 
@@ -258,6 +261,7 @@ export class InboxFiltersComponent {
   protected startNaming(): void {
     this.naming.set(true);
     this.viewName.set('');
+    this.viewShared.set(false);
     setTimeout(() => this.nameInput()?.nativeElement.focus());
   }
 
@@ -265,7 +269,7 @@ export class InboxFiltersComponent {
     event.preventDefault();
     const name = this.viewName().trim().slice(0, 40);
     if (!name) return;
-    this.saveView.emit(name);
+    this.saveView.emit({ name, shared: this.canShare() && this.viewShared() });
     this.naming.set(false);
   }
 

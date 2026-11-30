@@ -1,6 +1,12 @@
 import { Injectable, inject } from '@angular/core';
 import {
   type BulkAction,
+  type CreateSavedViewRequest,
+  quarantineListResponseSchema,
+  releaseQuarantineResponseSchema,
+  savedViewListResponseSchema,
+  savedViewResponseSchema,
+  ticketCountsResponseSchema,
   type CreateChannelRequest,
   type CreateTicketRequest,
   type ReplyRequest,
@@ -51,6 +57,45 @@ export class TicketApi {
   /** Tells a widget visitor that an agent is typing (the API throttles and ignores other channels). */
   typing(workspaceId: string, ticketId: string): Observable<void> {
     return this.api.send('post', endpoint('sendTicketTyping', { workspaceId, ticketId }));
+  }
+
+  /** Badge counts (cached ~5 s by the API). */
+  counts(workspaceId: string) {
+    return this.api.get(endpoint('countTickets', { workspaceId }), ticketCountsResponseSchema);
+  }
+
+  views(workspaceId: string) {
+    return this.api.get(endpoint('listSavedViews', { workspaceId }), savedViewListResponseSchema);
+  }
+
+  createView(workspaceId: string, body: CreateSavedViewRequest) {
+    return this.api.post(
+      endpoint('createSavedView', { workspaceId }),
+      body,
+      savedViewResponseSchema,
+    );
+  }
+
+  deleteView(workspaceId: string, viewId: string): Observable<void> {
+    return this.api.send('delete', endpoint('deleteSavedView', { workspaceId, viewId }));
+  }
+
+  quarantine(workspaceId: string, before?: string) {
+    return this.api.get(
+      endpoint('listInboundQuarantine', { workspaceId }),
+      quarantineListResponseSchema,
+      {
+        params: { limit: '50', ...(before ? { before } : {}) },
+      },
+    );
+  }
+
+  releaseQuarantine(workspaceId: string, quarantineId: string) {
+    return this.api.post(
+      endpoint('releaseInboundQuarantine', { workspaceId, quarantineId }),
+      {},
+      releaseQuarantineResponseSchema,
+    );
   }
 
   create(workspaceId: string, body: CreateTicketRequest) {

@@ -52,6 +52,12 @@ export interface TicketView {
   readonly filter: TicketFilter;
   /** Built-in views cannot be renamed or deleted. */
   readonly builtIn: boolean;
+  /** Server views: `shared` ones are visible to every member. */
+  readonly shared?: boolean;
+  /** The caller may delete it (own personal views; shared ones for admins). */
+  readonly deletable?: boolean;
+  /** Matching tickets from `/ticket-counts`, when the server counts this view. */
+  readonly count?: number;
 }
 
 export const BUILT_IN_VIEWS: readonly TicketView[] = [
@@ -65,7 +71,8 @@ export const BUILT_IN_VIEWS: readonly TicketView[] = [
   {
     id: 'unassigned',
     name: 'Unassigned',
-    filter: { ...DEFAULT_FILTER, statuses: ['open'], assignee: 'none' },
+    // Open + pending, like the server's `unassigned` badge count.
+    filter: { ...DEFAULT_FILTER, assignee: 'none' },
     builtIn: true,
   },
   {
@@ -148,6 +155,36 @@ export function filterToParams(filter: TicketFilter): Record<string, string | nu
     sort: filter.sort === 'lastMessageAt' ? null : filter.sort,
     order: filter.order === 'desc' ? null : filter.order,
   };
+}
+
+/**
+ * Saved view filters (stored as `listTickets` query values) -> filter. No `status` there means
+ * any status; `breached` maps back onto the SLA filter.
+ */
+export function filterFromQuery(query: Readonly<Record<string, string>>): TicketFilter {
+  const { status, breached, ...rest } = query;
+  return filterFromParams({
+    ...rest,
+    status: status ?? 'all',
+    sla: breached === 'true' ? 'breached' : breached === 'false' ? 'ok' : null,
+  });
+}
+
+/** Badge counts for the built-in views the server counts exactly. */
+export function builtInViewCount(
+  id: string,
+  counts: { status: { open: number; pending: number }; mine: number; unassigned: number },
+): number | undefined {
+  switch (id) {
+    case 'open':
+      return counts.status.open + counts.status.pending;
+    case 'mine':
+      return counts.mine;
+    case 'unassigned':
+      return counts.unassigned;
+    default:
+      return undefined;
+  }
 }
 
 /** Filter -> `listTickets` query (the cursor and limit are added by the caller). */

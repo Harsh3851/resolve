@@ -36,9 +36,31 @@
 }
 
 .view-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rs-space-1-5);
   padding: var(--rs-space-1) var(--rs-space-3);
   border-radius: inherit;
   font-weight: 500;
+}
+
+.view-count {
+  min-width: 1.25rem;
+  padding: 0 var(--rs-space-1);
+  border-radius: var(--rs-radius-full);
+  background: var(--rs-surface-active);
+  color: var(--rs-text);
+  font: var(--rs-text-caption);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.share {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rs-space-1-5);
+  font: var(--rs-text-body-sm);
+  white-space: nowrap;
 }
 
 .view-del {

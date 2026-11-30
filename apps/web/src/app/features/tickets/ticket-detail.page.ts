@@ -18,7 +18,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { Title } from '@angular/platform-browser';
-import { RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import {
   type Message,
   type MessageResult,
@@ -139,6 +139,9 @@ export class TicketDetailPageComponent {
   protected readonly retrying = signal<string | null>(null);
   protected readonly merging = signal(false);
   protected readonly customerTickets = signal<readonly Ticket[] | null>(null);
+  /** Merge cue (RL2): the earlier ticket this one may continue, for its number and subject. */
+  protected readonly duplicateOf = signal<Ticket | null>(null);
+  private readonly router = inject(Router);
 
   protected readonly ticket = computed(() => {
     const t = this.base();
@@ -295,6 +298,7 @@ export class TicketDetailPageComponent {
       this.base.set(null);
       this.messages.set([]);
       this.customerTickets.set(null);
+      this.duplicateOf.set(null);
       this.patches.set(new PatchSet());
     }
     if (!OBJECT_ID.test(id)) {
@@ -313,6 +317,7 @@ export class TicketDetailPageComponent {
         this.base.set(res.ticket);
         this.messages.set(res.messages);
         void this.loadCustomerTickets(workspaceId, res.ticket);
+        void this.loadDuplicateOf(workspaceId, res.ticket);
         this.focusHeading();
       }
       this.hasMore.set(res.hasMoreMessages);
@@ -662,6 +667,48 @@ export class TicketDetailPageComponent {
       await this.load(ws, current.id, true);
     } catch (err: unknown) {
       this.panel()?.mergeDone(`Nothing was merged. ${toAppError(err).message}`);
+    } finally {
+      this.merging.set(false);
+    }
+  }
+
+  private async loadDuplicateOf(workspaceId: string, ticket: Ticket): Promise<void> {
+    const id = ticket.possibleDuplicateOfId;
+    if (!id || ticket.mergedIntoId) return;
+    try {
+      const res = await firstValueFrom(this.api.get(workspaceId, id));
+      if (this.base()?.id !== ticket.id) return;
+      this.duplicateOf.set(res.ticket.mergedIntoId ? null : res.ticket);
+    } catch {
+      // The cue is a hint: without the earlier ticket there is nothing to offer.
+    }
+  }
+
+  /** One-click merge of this ticket into the conversation it seems to continue. */
+  protected async mergeIntoDuplicate(): Promise<void> {
+    const ws = this.workspaceId();
+    const current = this.base();
+    const target = this.duplicateOf();
+    if (!ws || !current || !target || this.merging()) return;
+    const ok = await this.confirm.ask({
+      title: `Merge #${current.number} into #${target.number}?`,
+      message:
+        `This ticket's messages move into #${target.number} and this ticket is closed. ` +
+        (current.unverifiedSender
+          ? 'The sender failed email checks: merge only if you are sure it is the same customer. '
+          : '') +
+        'This cannot be undone.',
+      confirmLabel: 'Merge tickets',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    this.merging.set(true);
+    try {
+      await firstValueFrom(this.api.merge(ws, target.id, [current.id]));
+      this.toast.success(`Merged #${current.number} into #${target.number}`);
+      void this.router.navigate(['/tickets', target.id]);
+    } catch (err: unknown) {
+      this.toast.error('Nothing was merged', { description: toAppError(err).message });
     } finally {
       this.merging.set(false);
     }

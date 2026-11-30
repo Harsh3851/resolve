@@ -79,6 +79,7 @@ export class SettingsLayoutComponent {
     { path: 'invites', label: 'Invitations', icon: 'mail', permission: 'members.invite' },
     { path: 'channels', label: 'Email channels', icon: 'inbox', permission: 'channels.manage' },
     { path: 'widget', label: 'Chat widget', icon: 'messages', permission: 'channels.manage' },
+    { path: 'quarantine', label: 'Held mail', icon: 'archive', permission: 'channels.manage' },
     { path: 'sla', label: 'SLA policies', icon: 'timer', permission: 'workspace.read' },
     { path: 'ai', label: 'AI', icon: 'sparkles', permission: 'ai.configure' },
     { path: 'api-keys', label: 'API keys', icon: 'key-round', permission: 'apiKeys.manage' },

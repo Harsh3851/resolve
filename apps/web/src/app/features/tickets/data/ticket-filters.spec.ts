@@ -1,5 +1,8 @@
 import { makeTicket } from './fixtures.spec';
 import {
+  BUILT_IN_VIEWS,
+  builtInViewCount,
+  filterFromQuery,
   BASE_FILTER,
   DEFAULT_FILTER,
   activeFilterCount,
@@ -105,5 +108,31 @@ describe('ticket filters', () => {
     const c = makeTicket({ lastMessageAt: '2026-11-30T11:00:00.000Z' });
     const sorted = [a, c, b].sort(ticketComparator('lastMessageAt', 'desc'));
     expect(sorted.map((t) => t.id)).toEqual([c.id, b.id, a.id]);
+  });
+
+  it('reads saved view filters stored as listTickets query values', () => {
+    const filter = {
+      ...DEFAULT_FILTER,
+      statuses: ['open'],
+      assignee: 'me',
+      sla: 'breached',
+      sort: 'slaDueAt',
+      order: 'asc',
+    } as const;
+    expect(sameFilter(filterFromQuery(filterToQuery(filter)), filter)).toBeTrue();
+    // No status in a stored view means any status (unlike the URL, where it means the default).
+    expect(filterFromQuery({ sort: 'lastMessageAt', order: 'desc' }).statuses).toEqual([]);
+    expect(filterFromQuery({ breached: 'false' }).sla).toBe('ok');
+  });
+
+  it('badges only the built-in views the server counts exactly', () => {
+    const counts = { status: { open: 3, pending: 2 }, mine: 1, unassigned: 4 };
+    const byId = Object.fromEntries(
+      BUILT_IN_VIEWS.map((v) => [v.id, builtInViewCount(v.id, counts)]),
+    );
+    expect(byId).toEqual({ open: 5, mine: 1, unassigned: 4, breached: undefined, all: undefined });
+    // The Unassigned view matches the server's open + pending count.
+    const unassigned = BUILT_IN_VIEWS.find((v) => v.id === 'unassigned');
+    expect(unassigned?.filter.statuses).toEqual(['open', 'pending']);
   });
 });

@@ -8,9 +8,19 @@
         [attr.data-view]="view.id"
         (click)="selectView(view)"
       >
+        @if (view.shared) {
+          <rs-icon name="users" [size]="12" />
+          <span class="rs-visually-hidden">Shared:</span>
+        }
         {{ view.name }}
+        @if (view.count) {
+          <span class="view-count" data-testid="view-count"
+            ><span class="rs-visually-hidden">, </span>{{ view.count > 999 ? '999+' : view.count
+            }}<span class="rs-visually-hidden"> tickets</span></span
+          >
+        }
       </button>
-      @if (!view.builtIn) {
+      @if (view.deletable) {
         <button
           type="button"
           class="view-del"
@@ -36,6 +46,17 @@
           (input)="viewName.set($any($event.target).value)"
           (keydown.escape)="cancelNaming()"
         />
+        @if (canShare()) {
+          <label class="share">
+            <input
+              type="checkbox"
+              [checked]="viewShared()"
+              (change)="viewShared.set($any($event.target).checked)"
+              data-testid="view-shared"
+            />
+            Share with workspace
+          </label>
+        }
         <button type="submit" rsButton size="sm" variant="primary">Save</button>
         <button type="button" rsButton size="sm" variant="ghost" (click)="cancelNaming()">
           Cancel

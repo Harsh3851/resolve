@@ -39,6 +39,7 @@ import { VerificationResend } from '../core/identity/verification-resend';
 import { AuthService } from '../core/identity/auth.service';
 import { ROLE_LABELS } from '../core/identity/roles';
 import { ConfirmService } from '../ui/dialog/confirm.service';
+import type { TicketCounts } from '../features/tickets/data/ticket-counts';
 import { ToastService } from '../ui/toast/toast.service';
 
 const SEQUENCE_TIMEOUT_MS = 1200;
@@ -118,8 +119,13 @@ export class ShellComponent {
     return u ? { name: u.displayName, email: u.email } : null;
   });
   protected readonly resender = new VerificationResend();
-  /** Nav badge counts, fed by the realtime layer in Phase 3. */
-  protected readonly counts = signal<NavCounts>({});
+  /** Loaded on demand so the ticket layer stays out of the initial bundle. */
+  private readonly ticketCounts = signal<TicketCounts | null>(null);
+  /** Nav badges: the inbox shows open + pending tickets, kept fresh by the event stream. */
+  protected readonly counts = computed<NavCounts>(() => {
+    const c = this.ticketCounts()?.counts();
+    return c ? { inbox: c.status.open + c.status.pending } : {};
+  });
 
   protected readonly pageTitle = toSignal(
     this.router.events.pipe(
@@ -211,9 +217,29 @@ export class ShellComponent {
       });
     });
 
+    effect(() => {
+      const ws = this.auth.activeWorkspace()?.id ?? null;
+      this.auth.role();
+      const workspaceId = ws && this.auth.can('tickets.read') ? ws : null;
+      untracked(() => void this.startCounts(workspaceId));
+    });
+
     inject(DestroyRef).onDestroy(() => {
       this.palette.close();
+      this.ticketCounts()?.stop();
     });
+  }
+
+  private async startCounts(workspaceId: string | null): Promise<void> {
+    if (!workspaceId && !this.ticketCounts()) return;
+    try {
+      const { TicketCounts } = await import('../features/tickets/data/ticket-counts');
+      const counts = this.injector.get(TicketCounts);
+      this.ticketCounts.set(counts);
+      counts.start(workspaceId);
+    } catch {
+      // A failed chunk load only costs the badge.
+    }
   }
 
   private focusPageHeading(): void {

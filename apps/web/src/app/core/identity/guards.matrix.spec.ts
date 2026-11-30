@@ -33,6 +33,7 @@ describe('permissionGuard over ROLE_PERMISSIONS (table-driven)', () => {
         'channels',
         'invites',
         'members',
+        'quarantine',
         'sla',
         'widget',
         'workspace',
