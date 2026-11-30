@@ -1,0 +1,33 @@
+/* Hostile host styles: none of these may reach the widget inside its shadow root. */
+* {
+  all: revert;
+  font-family: Georgia, serif !important;
+  letter-spacing: 0.08em !important;
+}
+body {
+  margin: 2rem;
+  background: #fffbe6;
+  color: #222;
+}
+button,
+textarea,
+input {
+  background: red !important;
+  color: yellow !important;
+  border: 4px dashed blue !important;
+  font-size: 22px !important;
+}
+div,
+p,
+ul,
+li {
+  transform: rotate(0.5deg);
+  box-sizing: content-box !important;
+}
+[hidden] {
+  display: block !important;
+}
+resolve-chat-widget {
+  filter: grayscale(1);
+  opacity: 0.2;
+}

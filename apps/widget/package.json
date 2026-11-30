@@ -1,0 +1,20 @@
+{
+  "name": "@resolve/widget",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Embeddable Resolve chat widget (one script tag, Shadow DOM, no framework)",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:unit": "vitest run",
+    "serve:demo": "node scripts/serve-demo.mjs"
+  },
+  "devDependencies": {
+    "@resolve/shared": "0.1.0",
+    "esbuild": "^0.28.0",
+    "typescript": "~5.8.3",
+    "vitest": "^5.1.2"
+  }
+}

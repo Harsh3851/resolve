@@ -1,0 +1,38 @@
+/*
+ * Every user-visible string lives here, keyed by locale. `en` is complete; other locales may
+ * override any subset and fall back to `en` for the rest (i18n-ready, no runtime dependency).
+ */
+const en = {
+  openChat: 'Open support chat',
+  closeChat: 'Close support chat',
+  helpLabel: 'How can we help?',
+  helpPlaceholder: 'Describe your question',
+  messageLabel: 'Message',
+  messagePlaceholder: 'Write a reply',
+  send: 'Send',
+  sending: 'Sending...',
+  back: 'Back',
+  suggestions: 'Suggested articles',
+  typing: 'Support is typing...',
+  you: 'You',
+  support: 'Support',
+  newMessage: 'New message from support',
+  loading: 'Loading...',
+  offline: 'Connection lost. Reconnecting...',
+  rateLimited: 'You are sending messages too quickly. Please wait a moment.',
+  unavailable: 'Chat is not available right now.',
+  identityRejected: 'We could not verify your account. Please sign in again.',
+  conversationEnded: 'This conversation has ended. Send a message to start a new one.',
+  failed: 'Something went wrong. Please try again.',
+  emptyMessage: 'Write a message first.',
+};
+
+export type Strings = typeof en;
+
+const LOCALES: Readonly<Record<string, Partial<Strings>>> = { en };
+
+/** Strings for `locale` (exact tag, then its language, then `en`). */
+export function strings(locale: string): Strings {
+  const lang = locale.split('-')[0] ?? 'en';
+  return { ...en, ...LOCALES[lang], ...LOCALES[locale] };
+}

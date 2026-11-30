@@ -1,0 +1,108 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ApiError, WidgetApi } from '../src/api.js';
+
+const KEY = 'rs_pk_01JDZ8Q6V3C2M4X7Y9B0N1P2R3_q3ZbV9k2T1nX0aPpLmR4sQ';
+
+function memoryStorage() {
+  const m = new Map<string, string>();
+  return {
+    getItem: (k: string) => m.get(k) ?? null,
+    setItem: (k: string, v: string) => void m.set(k, v),
+    removeItem: (k: string) => void m.delete(k),
+    map: m,
+  };
+}
+
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+const session = (token: string, minutes: number) => ({
+  token,
+  expiresAt: new Date(Date.now() + minutes * 60_000).toISOString(),
+  visitorId: 'v',
+  identity: { email: null, verified: false },
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('widget transport', () => {
+  it('creates the session lazily, sends no cookies and stores the token per key', async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      if (url.endsWith('/widget/sessions')) return Promise.resolve(json(201, session('t1', 60)));
+      return Promise.resolve(json(200, { conversation: null, messages: [] }));
+    });
+    const storage = memoryStorage();
+    const api = new WidgetApi('https://api.example', KEY, storage);
+    await api.conversation();
+    expect(calls.map((c) => c.url)).toEqual([
+      'https://api.example/api/v1/widget/sessions',
+      'https://api.example/api/v1/widget/conversation',
+    ]);
+    for (const c of calls) {
+      expect(c.init.credentials).toBe('omit');
+      expect(c.init.mode).toBe('cors');
+    }
+    expect((calls[1]?.init.headers as Record<string, string>)['Authorization']).toBe('Bearer t1');
+    expect(JSON.parse(storage.map.get(`resolve-widget:${KEY}`) ?? '{}')).toMatchObject({
+      token: 't1',
+    });
+  });
+
+  it('rotates a token close to expiry and retries once after a 401', async () => {
+    const seen: string[] = [];
+    let refreshes = 0;
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+      const auth = (init.headers as Record<string, string>)['Authorization'] ?? '';
+      seen.push(`${url.split('/v1')[1] ?? ''} ${auth}`);
+      if (url.endsWith('/sessions/refresh')) {
+        refreshes++;
+        return Promise.resolve(json(200, session(`r${String(refreshes)}`, 60)));
+      }
+      if (auth === 'Bearer r1')
+        return Promise.resolve(json(401, { error: { code: 'UNAUTHENTICATED', message: 'x' } }));
+      return Promise.resolve(json(200, { messages: [] }));
+    });
+    const storage = memoryStorage();
+    storage.setItem(`resolve-widget:${KEY}`, JSON.stringify(session('old', 5)));
+    const api = new WidgetApi('https://api.example', KEY, storage);
+    await api.messagesAfter(null);
+    expect(seen).toEqual([
+      '/widget/sessions/refresh Bearer old',
+      '/widget/messages Bearer r1',
+      '/widget/sessions/refresh Bearer r1',
+      '/widget/messages Bearer r2',
+    ]);
+  });
+
+  it('starts a new session when the refresh is refused, and reports the reset', async () => {
+    vi.stubGlobal('fetch', (url: string) => {
+      if (url.endsWith('/sessions/refresh'))
+        return Promise.resolve(json(401, { error: { code: 'UNAUTHENTICATED', message: 'x' } }));
+      if (url.endsWith('/widget/sessions')) return Promise.resolve(json(201, session('new', 60)));
+      return Promise.resolve(json(200, { messages: [] }));
+    });
+    const storage = memoryStorage();
+    storage.setItem(`resolve-widget:${KEY}`, JSON.stringify(session('old', 1)));
+    const api = new WidgetApi('https://api.example', KEY, storage);
+    let resets = 0;
+    api.onSessionReset = () => {
+      resets++;
+    };
+    expect(await api.token()).toBe('new');
+    expect(resets).toBe(1);
+  });
+
+  it('maps the error envelope', async () => {
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve(
+        json(403, { error: { code: 'FORBIDDEN', reason: 'WIDGET_DISABLED', message: 'off' } }),
+      ),
+    );
+    const api = new WidgetApi('https://api.example', KEY, null);
+    await expect(api.config()).rejects.toMatchObject({ status: 403, reason: 'WIDGET_DISABLED' });
+    await expect(api.config()).rejects.toBeInstanceOf(ApiError);
+  });
+});

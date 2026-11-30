@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Strict host CSP: no inline scripts or styles, no HTML sinks (Trusted Types 'none'). -->
+    <meta http-equiv="Content-Security-Policy" content="%%CSP%%" />
+    <title>Acme Supplies (Resolve widget demo)</title>
+    <link rel="stylesheet" href="/demo.css" />
+  </head>
+  <body>
+    <header>
+      <h1>Acme Supplies</h1>
+      <nav><a href="#">Shop</a> <a href="#">Orders</a> <a href="#">Contact</a></nav>
+    </header>
+    <main>
+      <h2>Spring catalogue</h2>
+      <p>
+        A fake third-party shop page. Its stylesheet is deliberately hostile (global resets,
+        coloured buttons, transforms) to show that the chat widget's Shadow DOM keeps its own look.
+      </p>
+      <ul>
+        <li>Steel water bottle, 750 ml</li>
+        <li>Canvas tote bag</li>
+        <li>Desk lamp with dimmer</li>
+      </ul>
+      <button type="button">Add to cart</button>
+    </main>
+    %%WIDGET%%
+  </body>
+</html>
