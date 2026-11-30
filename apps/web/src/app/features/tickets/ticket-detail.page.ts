@@ -2,7 +2,9 @@ import { LiveAnnouncer } from '@angular/cdk/a11y';
 import {
   ChangeDetectionStrategy,
   Component,
+  type ComponentRef,
   DestroyRef,
+  ViewContainerRef,
   ElementRef,
   Injector,
   afterNextRender,
@@ -17,7 +19,13 @@ import {
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { Title } from '@angular/platform-browser';
 import { RouterLink } from '@angular/router';
-import { type Message, type Ticket, type TicketPriority, type TicketStatus } from '@resolve/shared';
+import {
+  type Message,
+  type MessageResult,
+  type Ticket,
+  type TicketPriority,
+  type TicketStatus,
+} from '@resolve/shared';
 import { EMPTY, firstValueFrom, switchMap } from 'rxjs';
 import { type AppError, toAppError } from '../../core/api/app-error';
 import { AuthService } from '../../core/identity/auth.service';
@@ -45,6 +53,7 @@ import { LiveIndicatorComponent } from './live-indicator.component';
 import { type ComposerDraft, ReplyComposerComponent } from './reply-composer.component';
 import { ThreadMessageComponent } from './thread-message.component';
 import { TicketPanelComponent } from './ticket-panel.component';
+import { type AiPanelComponent } from '../ai/ai-panel.component';
 
 const OBJECT_ID = /^[a-f0-9]{24}$/;
 
@@ -91,6 +100,16 @@ export class TicketDetailPageComponent {
   protected readonly now = inject(SlaClock).now;
 
   private readonly panel = viewChild(TicketPanelComponent);
+  private readonly composer = viewChild(ReplyComposerComponent);
+  private readonly aiHost = viewChild('aiHost', { read: ViewContainerRef });
+  private aiRef: ComponentRef<AiPanelComponent> | null = null;
+  private aiLoading = false;
+  private aiHostSeen: ViewContainerRef | undefined;
+  /** The AI panel needs drafts.read (every role); its code loads lazily on demand. */
+  protected readonly canSeeAi = computed(() => {
+    this.auth.role();
+    return this.auth.can('drafts.read');
+  });
 
   protected readonly workspaceId = computed(() => this.auth.activeWorkspace()?.id ?? null);
   protected readonly meId = computed(() => this.auth.user()?.id ?? null);
@@ -192,6 +211,54 @@ export class TicketDetailPageComponent {
     effect(() => {
       const t = this.ticket();
       if (t) this.title.setTitle(`#${t.number} ${t.subject} · Resolve`);
+    });
+
+    // AI panel: loaded with a dynamic import once the ticket is on screen (its own chunk, and
+    // no @defer runtime in the initial bundle), then kept in sync through setInput.
+    effect(() => {
+      const host = this.aiHost();
+      const t = this.ticket();
+      const ws = this.workspaceId();
+      const allowed = this.canSeeAi();
+      untracked(() => {
+        // A reload re-creates the host container (and destroys the panel inside it).
+        if (host !== this.aiHostSeen) {
+          this.aiHostSeen = host;
+          this.aiRef = null;
+        }
+        if (!host || !t || !ws || !allowed) return;
+        if (this.aiRef) {
+          this.aiRef.setInput('ticket', t);
+          this.aiRef.setInput('workspaceId', ws);
+          return;
+        }
+        if (this.aiLoading) return;
+        this.aiLoading = true;
+        void import('../ai/ai-panel.component')
+          .then(({ AiPanelComponent: Panel }) => {
+            const current = this.ticket();
+            const workspace = this.workspaceId();
+            const target = this.aiHost();
+            if (!current || !workspace || !target || this.aiRef) return;
+            this.aiHostSeen = target;
+            const ref = target.createComponent(Panel);
+            ref.setInput('ticket', current);
+            ref.setInput('workspaceId', workspace);
+            ref.instance.insert.subscribe((text) => {
+              this.insertIntoComposer(text);
+            });
+            ref.instance.sent.subscribe((result) => {
+              this.onAiSent(result);
+            });
+            this.aiRef = ref;
+          })
+          .catch(() => {
+            // The AI chunk failed to load (offline): the ticket works without it.
+          })
+          .finally(() => {
+            this.aiLoading = false;
+          });
+      });
     });
 
     inject(DestroyRef).onDestroy(() => {
@@ -480,6 +547,19 @@ export class TicketDetailPageComponent {
     } catch (err: unknown) {
       return `Your note was not saved. ${toAppError(err).message}`;
     }
+  }
+
+  /** An AI suggestion goes into the composer; the agent edits and sends it the normal way. */
+  protected insertIntoComposer(text: string): void {
+    const composer = this.composer();
+    if (composer) composer.insert(text);
+    else this.toast.info('Replying is not available on this ticket');
+  }
+
+  /** An approved AI draft was sent through the reply path: show it like any reply. */
+  protected onAiSent(result: MessageResult): void {
+    this.addMessage(result.message);
+    this.applyServer(result.ticket);
   }
 
   protected async retryDelivery(message: Message): Promise<void> {

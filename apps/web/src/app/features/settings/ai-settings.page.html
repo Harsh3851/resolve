@@ -1,0 +1,340 @@
+<rs-page-header
+  heading="AI"
+  description="Triage, cited reply drafts and tool proposals. Nothing the AI writes is sent and no action runs without a person approving it."
+/>
+
+@let s = settings();
+@if (loadError(); as error) {
+  <rs-error-state [error]="error" heading="Could not load AI settings" (retry)="load()" />
+} @else if (!s) {
+  <div class="state" aria-busy="true"><rs-skeleton [lines]="5" /></div>
+} @else {
+  <section class="section" aria-labelledby="ai-status-title" data-testid="ai-status">
+    <div class="section-head">
+      <div>
+        <h2 id="ai-status-title">
+          Status
+          @if (s.enabled) {
+            <rs-badge tone="success" [dot]="true">On</rs-badge>
+          } @else {
+            <rs-badge [dot]="true">Off</rs-badge>
+          }
+        </h2>
+        <p>Today: {{ s.usage.used }} of {{ s.usage.dailyQuota }} AI operations used (UTC day).</p>
+      </div>
+    </div>
+    <div class="section-body">
+      <div
+        class="meter"
+        role="meter"
+        aria-label="AI operations used today"
+        [attr.aria-valuenow]="s.usage.used"
+        aria-valuemin="0"
+        [attr.aria-valuemax]="s.usage.dailyQuota"
+        data-testid="ai-usage"
+      >
+        <span class="meter-fill" [style.width.%]="usagePct()"></span>
+      </div>
+      <p class="muted">
+        {{ s.usage.tokensIn.toLocaleString('en-IN') }} tokens in,
+        {{ s.usage.tokensOut.toLocaleString('en-IN') }} out today.
+      </p>
+      @if (s.enabled) {
+        @if (s.consent) {
+          <p class="muted">
+            Enabled {{ formatDateTime(s.consent.at) }} under consent text version
+            {{ s.consent.version }}.
+          </p>
+        }
+        <div class="form-actions">
+          <button
+            type="button"
+            rsButton
+            variant="secondary"
+            [loading]="saving() === 'enable'"
+            (click)="disable()"
+          >
+            Turn AI off
+          </button>
+        </div>
+      } @else {
+        <rs-callout tone="info" heading="Before you turn AI on" data-testid="ai-consent">
+          When AI is on, the subject and messages of tickets are sent to the AI providers you allow
+          below to classify tickets and draft replies. Personal data is masked first while redaction
+          is on. Each call is logged without its content and kept for the retention period you
+          choose. Drafts and actions always wait for a person.
+        </rs-callout>
+        <label class="rs-check consent">
+          <input
+            type="checkbox"
+            [checked]="consentChecked()"
+            (change)="consentChecked.set($any($event.target).checked)"
+            data-testid="ai-consent-check"
+          />
+          I accept the AI data processing described above for this workspace (version
+          {{ s.currentConsentVersion }}).
+        </label>
+        <div class="form-actions">
+          <button
+            type="button"
+            rsButton
+            variant="primary"
+            [disabled]="!consentChecked()"
+            [loading]="saving() === 'enable'"
+            (click)="enable()"
+            data-testid="ai-enable"
+          >
+            Turn AI on
+          </button>
+        </div>
+      }
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="ai-providers-title">
+    <div class="section-head">
+      <div>
+        <h2 id="ai-providers-title">Providers</h2>
+        <p>Tried in this order. Providers that may reuse data are off until you opt in.</p>
+      </div>
+    </div>
+    <ul class="rows" role="list">
+      @for (p of providers; track p) {
+        <li class="row provider" [attr.data-provider]="p">
+          <label class="rs-check">
+            <input
+              type="checkbox"
+              [checked]="s.providers.includes(p)"
+              [disabled]="saving() === 'provider-' + p"
+              (change)="setProvider(p, $any($event.target).checked)"
+              [attr.data-testid]="'ai-provider-' + p"
+            />
+            <span class="row-title">{{ providerInfo[p].label }}</span>
+          </label>
+          @if (!s.configuredProviders.includes(p)) {
+            <rs-badge size="sm">Not configured on this server</rs-badge>
+          }
+          <p class="row-sub provider-text" [class.warn]="p === 'gemini'">
+            {{ providerInfo[p].text }}
+          </p>
+        </li>
+      }
+    </ul>
+  </section>
+
+  <section class="section" aria-labelledby="ai-features-title">
+    <div class="section-head">
+      <div>
+        <h2 id="ai-features-title">Automation</h2>
+        <p>Manual triage and drafting work regardless of these switches.</p>
+      </div>
+    </div>
+    <div class="section-body toggles">
+      <label class="rs-check">
+        <input
+          type="checkbox"
+          [checked]="s.autoTriage"
+          (change)="toggle('autoTriage', $any($event.target).checked)"
+        />
+        Triage new tickets and customer replies automatically
+      </label>
+      <label class="rs-check">
+        <input
+          type="checkbox"
+          [checked]="s.draftsEnabled"
+          (change)="toggle('draftsEnabled', $any($event.target).checked)"
+        />
+        Draft a cited reply after triage
+      </label>
+      <label class="rs-check">
+        <input
+          type="checkbox"
+          [checked]="s.toolsEnabled"
+          (change)="toggle('toolsEnabled', $any($event.target).checked)"
+        />
+        Let drafts propose tool actions (each needs approval)
+      </label>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="ai-privacy-title">
+    <div class="section-head">
+      <div>
+        <h2 id="ai-privacy-title">Privacy</h2>
+        <p>What leaves Resolve, and how long the call log keeps metadata.</p>
+      </div>
+    </div>
+    <div class="section-body toggles">
+      <label class="rs-check">
+        <input
+          type="checkbox"
+          [checked]="s.piiRedaction"
+          (change)="setRedaction($any($event.target).checked)"
+          data-testid="ai-redaction"
+        />
+        Mask personal data (names, emails, phone numbers, addresses) before any provider call
+      </label>
+      <form class="inline" (submit)="saveRetention($event)">
+        <label for="ai-retention">Keep the AI call log for</label>
+        <input
+          id="ai-retention"
+          class="rs-input short"
+          inputmode="numeric"
+          [value]="retention()"
+          (input)="retention.set($any($event.target).value)"
+        />
+        <span>days (1-90)</span>
+        <button type="submit" rsButton size="sm" [loading]="saving() === 'retention'">Save</button>
+      </form>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="ai-taxonomy-title">
+    <div class="section-head">
+      <div>
+        <h2 id="ai-taxonomy-title">Triage taxonomy</h2>
+        <p>The categories the AI may choose from, and guidance for priorities.</p>
+      </div>
+    </div>
+    <div class="section-body">
+      <ul class="chips" role="list" data-testid="ai-categories">
+        @for (c of s.categories; track c) {
+          <li class="chip">
+            {{ c }}
+            <button
+              type="button"
+              [attr.aria-label]="'Remove category ' + c"
+              (click)="removeCategory(c)"
+            >
+              <rs-icon name="x" [size]="12" />
+            </button>
+          </li>
+        }
+      </ul>
+      <form class="inline" (submit)="addCategory($event)">
+        <label class="rs-visually-hidden" for="ai-category-new">New category</label>
+        <input
+          id="ai-category-new"
+          class="rs-input"
+          maxlength="40"
+          placeholder="e.g. warranty"
+          [value]="categoryDraft()"
+          [attr.aria-invalid]="!!categoryError()"
+          (input)="categoryDraft.set($any($event.target).value)"
+        />
+        <button type="submit" rsButton size="sm" [loading]="saving() === 'categories'">Add</button>
+      </form>
+      @if (categoryError(); as e) {
+        <p class="error" role="alert">{{ e }}</p>
+      }
+      @if (hasRubric()) {
+        <form class="rubric" (submit)="saveRubric($event)">
+          <label for="ai-rubric">Priority guidance</label>
+          <textarea
+            id="ai-rubric"
+            class="rs-input"
+            rows="3"
+            maxlength="1000"
+            placeholder="e.g. Outages and payment failures are urgent; VIP customers are at least high."
+            [value]="rubric()"
+            (input)="rubric.set($any($event.target).value)"
+          ></textarea>
+          <div class="form-actions">
+            <button type="submit" rsButton size="sm" [loading]="saving() === 'rubric'">
+              Save guidance
+            </button>
+          </div>
+        </form>
+      }
+    </div>
+  </section>
+
+  @if (canTools()) {
+    <section class="section" aria-labelledby="ai-tools-title" data-testid="ai-tools">
+      <div class="section-head">
+        <div>
+          <h2 id="ai-tools-title">Tools: order lookup</h2>
+          <p>
+            Lets drafts propose looking up an order on your system. Only the host of this address
+            may be called; each request is signed with the secret below.
+          </p>
+        </div>
+      </div>
+      @if (secret(); as value) {
+        <div class="section-body secret-panel" data-testid="ai-tool-secret">
+          <p><strong>Copy the signing secret now.</strong> It is shown only once.</p>
+          <code class="secret">{{ value }}</code>
+          <div class="form-actions">
+            <button type="button" rsButton size="sm" variant="primary" (click)="copySecret()">
+              <rs-icon [name]="copied() ? 'check' : 'copy'" />
+              {{ copied() ? 'Copied' : 'Copy secret' }}
+            </button>
+            <button type="button" rsButton size="sm" variant="ghost" (click)="secret.set(null)">
+              I have stored it
+            </button>
+          </div>
+        </div>
+      }
+      <form class="section-body tool" (submit)="saveTool($event)">
+        <label for="ai-tool-url">Endpoint (https)</label>
+        <input
+          id="ai-tool-url"
+          class="rs-input"
+          type="url"
+          placeholder="https://shop.example.com/api/orders/status"
+          [value]="toolUrl()"
+          (input)="toolUrl.set($any($event.target).value)"
+          data-testid="ai-tool-url"
+        />
+        @if (tool()?.allowedHost; as host) {
+          <p class="muted">
+            Allowed host: <code>{{ host }}</code>
+          </p>
+        }
+        <label class="rs-check">
+          <input
+            type="checkbox"
+            [checked]="toolEnabled()"
+            (change)="toolEnabled.set($any($event.target).checked)"
+          />
+          Enabled
+        </label>
+        <span class="inline">
+          <label for="ai-tool-timeout">Timeout</label>
+          <input
+            id="ai-tool-timeout"
+            class="rs-input short"
+            inputmode="numeric"
+            [value]="toolTimeout()"
+            (input)="toolTimeout.set($any($event.target).value)"
+          />
+          <span>ms</span>
+        </span>
+        @if (tool()?.hasSigningSecret) {
+          <label class="rs-check">
+            <input
+              type="checkbox"
+              [checked]="toolRotate()"
+              (change)="toolRotate.set($any($event.target).checked)"
+            />
+            Issue a new signing secret (the old one stops working)
+          </label>
+        }
+        @if (toolError(); as e) {
+          <p class="error" role="alert">{{ e }}</p>
+        }
+        <div class="form-actions">
+          <button
+            type="submit"
+            rsButton
+            variant="primary"
+            [loading]="saving() === 'tool'"
+            data-testid="ai-tool-save"
+          >
+            Save order lookup
+          </button>
+        </div>
+      </form>
+    </section>
+  }
+}

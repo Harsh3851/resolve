@@ -1,0 +1,285 @@
+@let d = data();
+@let t = triage();
+<section class="panel" aria-labelledby="ai-title" data-testid="ai-panel">
+  <header class="head">
+    <h2 id="ai-title" class="title"><rs-icon name="sparkles" [size]="16" /> AI assistant</h2>
+    @if (quotaLeft() !== null && settings(); as s) {
+      <span class="muted" data-testid="ai-quota"
+        >{{ quotaLeft() }} of {{ s.usage.dailyQuota }} AI operations left today</span
+      >
+    }
+  </header>
+
+  @if (loadError()) {
+    <p class="note" data-testid="ai-unavailable">
+      <rs-icon name="cloud-off" [size]="14" /> The AI assistant could not be loaded. The ticket
+      works as normal.
+      <button type="button" rsButton size="sm" variant="link" (click)="retry()">Try again</button>
+    </p>
+  } @else if (!d) {
+    <rs-skeleton [lines]="3" />
+  } @else if (!d.aiEnabled) {
+    <p class="note" data-testid="ai-off">
+      AI is off for this workspace.
+      @if (canConfigure()) {
+        <a routerLink="/settings/ai">Turn it on in Settings</a>
+      }
+    </p>
+  } @else {
+    @if (quotaError(); as message) {
+      <rs-callout tone="warning" icon="timer" [live]="true" data-testid="ai-quota-error">{{
+        message
+      }}</rs-callout>
+    }
+    @switch (status()) {
+      @case ('pending') {
+        <p class="note" role="status" data-testid="ai-pending">
+          <span class="dot" aria-hidden="true"></span> Analysing this ticket…
+        </p>
+      }
+      @case ('unavailable') {
+        <rs-callout
+          tone="neutral"
+          icon="cloud-off"
+          heading="AI is unavailable right now"
+          data-testid="ai-degraded"
+        >
+          Triage and drafts will retry automatically. Replying, notes and every other change work as
+          normal.
+          @if (canUpdate()) {
+            <button
+              rsCalloutActions
+              type="button"
+              rsButton
+              size="sm"
+              variant="secondary"
+              [loading]="busy() === 'triage'"
+              (click)="runTriage()"
+            >
+              Try again
+            </button>
+          }
+        </rs-callout>
+      }
+      @case ('quota_exceeded') {
+        <rs-callout
+          tone="warning"
+          icon="timer"
+          heading="Daily AI quota reached"
+          data-testid="ai-quota-exceeded"
+        >
+          New tickets are not analysed until the quota resets (midnight UTC). Work continues as
+          normal.
+        </rs-callout>
+      }
+    }
+
+    <div class="block" data-testid="ai-triage">
+      <div class="block-head">
+        <h3 class="sub">Triage</h3>
+        @if (t) {
+          <button
+            type="button"
+            class="why"
+            [attr.aria-expanded]="why()"
+            aria-controls="ai-why"
+            (click)="why.set(!why())"
+            data-testid="ai-why-toggle"
+          >
+            <rs-icon name="info" [size]="14" /> Why?
+          </button>
+        }
+        <span class="spacer"></span>
+        @if (canUpdate()) {
+          <button
+            type="button"
+            rsButton
+            size="sm"
+            variant="ghost"
+            [loading]="busy() === 'triage'"
+            (click)="runTriage()"
+            data-testid="ai-retriage"
+          >
+            <rs-icon name="refresh-cw" /> {{ t ? 'Re-run' : 'Run triage' }}
+          </button>
+        }
+      </div>
+      @if (t) {
+        @if (t.injectionSuspected) {
+          <rs-callout
+            tone="danger"
+            icon="shield-check"
+            heading="Possible prompt injection"
+            data-testid="ai-triage-injection"
+          >
+            The message seems to instruct the AI. Its priority suggestion was ignored; review the
+            message yourself.
+          </rs-callout>
+        }
+        <p class="summary" data-testid="ai-summary">{{ t.summary }}</p>
+        <dl class="fields">
+          <div class="field">
+            <dt><label for="ai-category">Category</label></dt>
+            <dd>
+              @if (canUpdate()) {
+                <rs-commit-select
+                  inputId="ai-category"
+                  testId="ai-category"
+                  [options]="categoryOptions()"
+                  [value]="t.category ?? ''"
+                  (commit)="override('category', $event)"
+                />
+              } @else {
+                {{ t.category ?? 'None' }}
+              }
+              <span class="conf" [attr.title]="'Confidence ' + pct(t.confidence.category)">{{
+                pct(t.confidence.category)
+              }}</span>
+            </dd>
+          </div>
+          <div class="field">
+            <dt><label for="ai-priority">Priority</label></dt>
+            <dd>
+              @if (canUpdate()) {
+                <rs-commit-select
+                  inputId="ai-priority"
+                  testId="ai-priority"
+                  [options]="priorityOptions"
+                  [value]="t.priority"
+                  (commit)="override('priority', $event)"
+                />
+              } @else {
+                {{ priorityStyles[t.priority].label }}
+              }
+              <span class="conf">{{ pct(t.confidence.priority) }}</span>
+            </dd>
+          </div>
+          <div class="field">
+            <dt><label for="ai-sentiment">Sentiment</label></dt>
+            <dd>
+              @if (canUpdate()) {
+                <rs-commit-select
+                  inputId="ai-sentiment"
+                  testId="ai-sentiment"
+                  [options]="sentimentOptions"
+                  [value]="t.sentiment"
+                  (commit)="override('sentiment', $event)"
+                />
+              } @else {
+                {{ sentimentLabels[t.sentiment] }}
+              }
+              <span class="conf">{{ pct(t.confidence.sentiment) }}</span>
+            </dd>
+          </div>
+          <div class="field">
+            <dt>Language</dt>
+            <dd>
+              {{ languageName(t.language) }}
+              <span class="conf">{{ pct(t.confidence.language) }}</span>
+            </dd>
+          </div>
+        </dl>
+        @if (why()) {
+          <div id="ai-why" class="why-box" data-testid="ai-why">
+            <p>
+              The model read the subject and messages ({{ t.provider }} · {{ t.model }}, prompt
+              {{ t.promptVersion }}). Percentages are its own confidence; values below the threshold
+              are not written to the ticket.
+            </p>
+            <ul>
+              <li>
+                Applied to the ticket: {{ t.applied.category ? 'category ' : ''
+                }}{{ t.applied.priority ? 'priority ' : ''
+                }}{{ t.applied.sentiment ? 'sentiment' : ''
+                }}{{
+                  !t.applied.category && !t.applied.priority && !t.applied.sentiment
+                    ? 'nothing'
+                    : ''
+                }}
+              </li>
+              @if (abstained().length) {
+                <li>Left for a person (low confidence): {{ abstained().join(', ') }}</li>
+              }
+              @if (t.overrides.length) {
+                <li>
+                  Corrected by people:
+                  @for (o of t.overrides; track $index) {
+                    {{ o.field }} {{ o.aiValue ?? 'none' }} → {{ o.value ?? 'none'
+                    }}{{ $last ? '' : '; ' }}
+                  }
+                </li>
+              }
+              <li>
+                Analysed {{ t.runs }} {{ t.runs === 1 ? 'time' : 'times' }}, last
+                {{ formatDateTime(t.updatedAt) }}
+              </li>
+            </ul>
+          </div>
+        }
+      } @else if (status() !== 'pending') {
+        <p class="note">Not analysed yet.</p>
+      }
+    </div>
+
+    <div class="block" data-testid="ai-drafts">
+      <div class="block-head">
+        <h3 class="sub">Suggested reply</h3>
+        <span class="spacer"></span>
+        @if (canDraft()) {
+          <button
+            type="button"
+            rsButton
+            size="sm"
+            variant="ghost"
+            [loading]="busy() === 'draft'"
+            (click)="generateDraft()"
+            data-testid="ai-generate"
+          >
+            <rs-icon name="sparkles" /> {{ latestDraft() ? 'Regenerate' : 'Draft a reply' }}
+          </button>
+        }
+      </div>
+      @if (latestDraft(); as draft) {
+        <rs-ai-draft
+          [draft]="draft"
+          [canApprove]="canDraft()"
+          [unverifiedSender]="ticket().unverifiedSender"
+          [busy]="busy() === 'approve' || busy() === 'reject'"
+          (approve)="approveDraft(draft, $event)"
+          (reject)="rejectDraft(draft, $event)"
+          (insert)="insert.emit($event)"
+        />
+      } @else {
+        <p class="note">No suggestion yet.</p>
+      }
+      @if (olderDrafts().length) {
+        <details class="history">
+          <summary>Earlier drafts ({{ olderDrafts().length }})</summary>
+          <ul role="list">
+            @for (o of olderDrafts(); track o.id) {
+              <li>
+                <rs-badge size="sm">{{ o.outcome ?? o.status }}</rs-badge>
+                {{ formatDateTime(o.createdAt) }}
+                @if (o.rejectReason) {
+                  · {{ o.rejectReason }}
+                }
+              </li>
+            }
+          </ul>
+        </details>
+      }
+    </div>
+
+    @if (actions().length) {
+      <div class="block">
+        <h3 class="sub">Proposed actions</h3>
+        <rs-ai-actions
+          [actions]="actions()"
+          [canApprove]="canAct()"
+          [busyId]="busy()"
+          (decide)="decide($event)"
+        />
+      </div>
+    }
+  }
+</section>

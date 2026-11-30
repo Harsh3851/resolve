@@ -1,0 +1,232 @@
+@let d = draft();
+<article class="draft" [attr.data-status]="d.status" data-testid="ai-draft">
+  <header class="head">
+    <rs-badge tone="accent" icon="sparkles" size="sm">AI draft</rs-badge>
+    @if (!proposed() && d.outcome) {
+      <rs-badge size="sm" data-testid="ai-draft-outcome">{{ outcomeLabels[d.outcome] }}</rs-badge>
+      @if (d.outcome === 'edited' && d.editRatio !== null) {
+        <span class="muted">{{ (d.editRatio * 100).toFixed(0) }}% changed</span>
+      }
+    }
+    <span class="spacer"></span>
+    @if (d.confidence !== null) {
+      <span class="muted" [attr.title]="'Model confidence'"
+        >{{ (d.confidence * 100).toFixed(0) }}% confident</span
+      >
+    }
+    @if (d.model) {
+      <span class="muted model">{{ d.provider }} · {{ d.model }}</span>
+    }
+  </header>
+
+  @if (flags().has('injection_suspected')) {
+    <rs-callout
+      tone="danger"
+      icon="shield-check"
+      heading="Possible prompt injection"
+      data-testid="ai-injection"
+    >
+      The customer's message looks like an attempt to instruct the AI. Tool proposals were dropped;
+      read the message yourself before acting on anything it asks.
+    </rs-callout>
+  }
+
+  @if (d.noConfidentAnswer) {
+    <rs-callout
+      tone="neutral"
+      icon="search-x"
+      heading="No confident answer"
+      data-testid="ai-no-answer"
+    >
+      The knowledge base had nothing reliable for this question, so the AI did not write a reply. A
+      person should answer it.
+    </rs-callout>
+  } @else if (editing()) {
+    <label class="label" for="ai-draft-editor"
+      >Edit the reply (sources are removed when sent)</label
+    >
+    <textarea
+      #editor
+      id="ai-draft-editor"
+      class="rs-input"
+      rows="8"
+      [value]="editText()"
+      (input)="editText.set($any($event.target).value)"
+      data-testid="ai-draft-editor"
+    ></textarea>
+  } @else {
+    <div class="body" data-testid="ai-draft-body">
+      @for (p of paragraphs(); track $index) {
+        <p>
+          @for (s of p.sentences; track $index) {
+            <span class="sentence" [class.uncited]="!s.cited && !s.trivial">
+              @for (part of s.parts; track $index) {
+                @if (part.kind === 'text') {
+                  {{ part.text }}
+                } @else {
+                  <button
+                    type="button"
+                    class="cite"
+                    [class.invalid]="!part.citation"
+                    [class.open]="openSource() === part.n"
+                    [attr.aria-label]="citeLabel(part.n, part.citation)"
+                    [attr.aria-expanded]="openSource() === part.n"
+                    [disabled]="!part.citation"
+                    (click)="toggleSource(part.n)"
+                    data-testid="ai-cite"
+                  >
+                    {{ part.n }}
+                  </button>
+                }
+              }
+              @if (!s.cited && !s.trivial) {
+                <span class="rs-visually-hidden">(no source)</span>
+              }
+            </span>
+            {{ ' ' }}
+          }
+        </p>
+      }
+    </div>
+    @if (source(); as c) {
+      <aside class="source" aria-live="polite" data-testid="ai-source">
+        <p class="source-title">
+          <span class="cite static" aria-hidden="true">{{ c.n }}</span> {{ c.title }}
+          @if (c.similarity !== null) {
+            <span class="muted">{{ (c.similarity * 100).toFixed(0) }}% match</span>
+          }
+        </p>
+        <blockquote class="snippet">{{ c.snippet }}</blockquote>
+        <a
+          class="article-link"
+          routerLink="/knowledge"
+          [queryParams]="{ document: c.documentId, chunk: c.chunkId }"
+          [fragment]="c.anchor ?? undefined"
+          >Open the article <rs-icon name="external-link" [size]="12"
+        /></a>
+      </aside>
+    }
+  }
+
+  @if (!d.noConfidentAnswer) {
+    <ul class="notes" role="list">
+      @if (uncited()) {
+        <li data-testid="ai-uncited">
+          <rs-icon name="circle-alert" [size]="14" />
+          {{ uncited() }} {{ uncited() === 1 ? 'sentence has' : 'sentences have' }} no source
+          (dotted underline): check before sending.
+        </li>
+      }
+      @if (d.grounding.removedSentences) {
+        <li>
+          <rs-icon name="info" [size]="14" />
+          {{ d.grounding.removedSentences }} unsupported
+          {{ d.grounding.removedSentences === 1 ? 'sentence was' : 'sentences were' }} removed.
+        </li>
+      }
+      @if (flags().has('invalid_citations')) {
+        <li>
+          <rs-icon name="info" [size]="14" /> Citations to sources that were not retrieved were
+          removed.
+        </li>
+      }
+      @if (flags().has('unexpected_link')) {
+        <li class="warn" data-testid="ai-unexpected-link">
+          <rs-icon name="triangle-alert" [size]="14" /> Contains a link that is not in the sources
+          or the ticket: check where it goes.
+        </li>
+      }
+    </ul>
+  }
+
+  @if (d.status === 'discarded' && d.rejectReason) {
+    <p class="muted">Reason: {{ d.rejectReason }}</p>
+  }
+
+  @if (proposed() && canApprove()) {
+    @if (needsConfirm() && !d.noConfidentAnswer) {
+      <label class="rs-check confirm" data-testid="ai-confirm-unverified">
+        <input
+          type="checkbox"
+          [checked]="confirmed()"
+          (change)="confirmed.set($any($event.target).checked)"
+        />
+        The sender is unverified. I checked that this reply is safe to send to this address.
+      </label>
+    }
+    @if (rejecting()) {
+      <form class="reject" (submit)="submitReject($event)">
+        <label for="ai-reject-reason">Why discard it? (helps improve drafts)</label>
+        <span class="row">
+          <input
+            id="ai-reject-reason"
+            class="rs-input"
+            maxlength="500"
+            placeholder="e.g. wrong product, outdated policy"
+            [value]="rejectReason()"
+            (input)="rejectReason.set($any($event.target).value)"
+            data-testid="ai-reject-reason"
+          />
+          <button
+            type="submit"
+            rsButton
+            size="sm"
+            variant="danger"
+            [disabled]="!rejectReason().trim()"
+          >
+            Discard
+          </button>
+          <button type="button" rsButton size="sm" variant="ghost" (click)="rejecting.set(false)">
+            Cancel
+          </button>
+        </span>
+      </form>
+    } @else {
+      <div class="actions">
+        @if (!d.noConfidentAnswer) {
+          <button
+            type="button"
+            rsButton
+            size="sm"
+            variant="primary"
+            [loading]="busy()"
+            [disabled]="!busy() && !canSend()"
+            (click)="send()"
+            data-testid="ai-approve"
+          >
+            <rs-icon name="check" /> {{ edited() ? 'Send edited reply' : 'Approve and send' }}
+          </button>
+          @if (editing()) {
+            <button type="button" rsButton size="sm" variant="ghost" (click)="editing.set(false)">
+              Cancel edit
+            </button>
+          } @else {
+            <button type="button" rsButton size="sm" (click)="startEdit()" data-testid="ai-edit">
+              <rs-icon name="pencil" /> Edit
+            </button>
+          }
+          <button
+            type="button"
+            rsButton
+            size="sm"
+            variant="ghost"
+            (click)="insert.emit(editing() ? editText() : plain())"
+            data-testid="ai-insert"
+          >
+            <rs-icon name="corner-down-left" /> Insert into composer
+          </button>
+        }
+        <button
+          type="button"
+          rsButton
+          size="sm"
+          variant="ghost"
+          (click)="rejecting.set(true)"
+          data-testid="ai-discard"
+        >
+          <rs-icon name="x" /> Discard
+        </button>
+      </div>
+    }
+  }
+</article>

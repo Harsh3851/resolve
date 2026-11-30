@@ -210,6 +210,15 @@ export class ReplyComposerComponent {
     this.box()?.nativeElement.focus();
   }
 
+  /** Puts text into the reply draft (e.g. an AI suggestion), replacing what is there. */
+  insert(text: string): void {
+    if (!this.canReply()) return;
+    this.mode.set('reply');
+    this.setDraft('reply', text);
+    this.error.set(null);
+    setTimeout(() => this.box()?.nativeElement.focus());
+  }
+
   protected onInput(value: string): void {
     this.setDraft(this.mode(), value);
   }

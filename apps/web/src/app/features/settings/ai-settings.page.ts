@@ -1,0 +1,335 @@
+import { LiveAnnouncer } from '@angular/cdk/a11y';
+import { Clipboard } from '@angular/cdk/clipboard';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  type OnInit,
+  computed,
+  inject,
+  signal,
+} from '@angular/core';
+import {
+  AI_PROVIDERS,
+  type AiProvider,
+  type AiSettings,
+  type OrderStatusTool,
+  type UpdateAiSettingsRequest,
+} from '@resolve/shared';
+import { firstValueFrom } from 'rxjs';
+import { type AppError, toAppError } from '../../core/api/app-error';
+import { formatDateTime } from '../../core/format/date';
+import { AuthService } from '../../core/identity/auth.service';
+import { BadgeComponent } from '../../ui/badge/badge.component';
+import { ButtonDirective } from '../../ui/button/button.directive';
+import { CalloutComponent } from '../../ui/callout/callout.component';
+import { ConfirmService } from '../../ui/dialog/confirm.service';
+import { ErrorStateComponent } from '../../ui/error-state/error-state.component';
+import { IconComponent } from '../../ui/icon/icon.component';
+import { PageHeaderComponent } from '../../ui/page-header/page-header.component';
+import { SkeletonComponent } from '../../ui/skeleton/skeleton.component';
+import { ToastService } from '../../ui/toast/toast.service';
+import { AiApi } from '../ai/data/ai-api';
+
+const PROVIDER_INFO: Record<AiProvider, { label: string; text: string }> = {
+  groq: {
+    label: 'Groq',
+    text: 'Default provider. Ticket text (with personal data masked, if redaction is on) is sent for each AI operation.',
+  },
+  gemini: {
+    label: 'Google Gemini',
+    text: 'Fallback when Groq is unavailable. On Google’s free tier, prompts and responses may be used to improve Google’s products. Only turn this on if that is acceptable for your customers’ data.',
+  },
+  'workers-ai': {
+    label: 'Cloudflare Workers AI',
+    text: 'Fallback model run by Cloudflare. Ticket text is processed by Cloudflare for each request.',
+  },
+};
+
+const CATEGORY = /^[a-z][a-z0-9_]{1,39}$/;
+
+/**
+ * Settings > AI (owners and admins): consent and enablement, providers (opt-in for those
+ * that may reuse data), automation switches, privacy, the triage taxonomy and rubric, the
+ * order-status tool (secret shown once) and today's quota usage.
+ */
+@Component({
+  selector: 'rs-ai-settings-page',
+  imports: [
+    BadgeComponent,
+    ButtonDirective,
+    CalloutComponent,
+    ErrorStateComponent,
+    IconComponent,
+    PageHeaderComponent,
+    SkeletonComponent,
+  ],
+  templateUrl: './ai-settings.page.html',
+  styleUrls: ['./settings.shared.scss', './ai-settings.page.scss'],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+})
+export class AiSettingsPageComponent implements OnInit {
+  private readonly auth = inject(AuthService);
+  private readonly api = inject(AiApi);
+  private readonly toast = inject(ToastService);
+  private readonly confirm = inject(ConfirmService);
+  private readonly clipboard = inject(Clipboard);
+  private readonly announcer = inject(LiveAnnouncer);
+
+  protected readonly providers = AI_PROVIDERS;
+  protected readonly providerInfo = PROVIDER_INFO;
+  protected readonly formatDateTime = formatDateTime;
+
+  protected readonly settings = signal<AiSettings | null>(null);
+  protected readonly loadError = signal<AppError | null>(null);
+  protected readonly saving = signal<string | null>(null);
+  protected readonly consentChecked = signal(false);
+  protected readonly categoryDraft = signal('');
+  protected readonly categoryError = signal<string | null>(null);
+  protected readonly rubric = signal('');
+  protected readonly retention = signal('');
+  protected readonly tool = signal<OrderStatusTool | null>(null);
+  protected readonly toolUrl = signal('');
+  protected readonly toolEnabled = signal(true);
+  protected readonly toolTimeout = signal('5000');
+  protected readonly toolRotate = signal(false);
+  protected readonly toolError = signal<string | null>(null);
+  protected readonly secret = signal<string | null>(null);
+  protected readonly copied = signal(false);
+
+  protected readonly canTools = computed(() => {
+    this.auth.role();
+    return this.auth.can('tools.configure');
+  });
+  protected readonly hasRubric = computed(() => {
+    const s = this.settings();
+    return !!s && 'priorityRubric' in s;
+  });
+  protected readonly usagePct = computed(() => {
+    const u = this.settings()?.usage;
+    return u && u.dailyQuota > 0 ? Math.min(100, Math.round((u.used / u.dailyQuota) * 100)) : 0;
+  });
+
+  ngOnInit(): void {
+    void this.load();
+  }
+
+  private ws(): string | null {
+    return this.auth.activeWorkspace()?.id ?? null;
+  }
+
+  protected async load(): Promise<void> {
+    const ws = this.ws();
+    if (!ws) return;
+    this.loadError.set(null);
+    try {
+      this.apply(await firstValueFrom(this.api.settings(ws)));
+      if (this.canTools()) {
+        const { tools } = await firstValueFrom(this.api.tools(ws));
+        const t = tools[0] ?? null;
+        this.tool.set(t);
+        this.toolUrl.set(t?.endpointUrl ?? '');
+        this.toolEnabled.set(t?.enabled ?? true);
+        this.toolTimeout.set(String(t?.timeoutMs ?? 5000));
+      }
+    } catch (err: unknown) {
+      this.loadError.set(toAppError(err));
+    }
+  }
+
+  private apply(s: AiSettings): void {
+    this.settings.set(s);
+    this.rubric.set((s as { priorityRubric?: string | null }).priorityRubric ?? '');
+    this.retention.set(String(s.logRetentionDays));
+  }
+
+  private async save(key: string, body: UpdateAiSettingsRequest, done: string): Promise<boolean> {
+    const ws = this.ws();
+    if (!ws) return false;
+    this.saving.set(key);
+    try {
+      this.apply(await firstValueFrom(this.api.updateSettings(ws, body)));
+      this.toast.success(done);
+      return true;
+    } catch (err: unknown) {
+      this.toast.error('Not saved', { description: toAppError(err).message });
+      return false;
+    } finally {
+      this.saving.set(null);
+    }
+  }
+
+  protected async enable(): Promise<void> {
+    const s = this.settings();
+    if (!s || !this.consentChecked()) return;
+    await this.save(
+      'enable',
+      { enabled: true, consentVersion: s.currentConsentVersion },
+      'AI is on for this workspace',
+    );
+  }
+
+  protected async disable(): Promise<void> {
+    const ok = await this.confirm.ask({
+      title: 'Turn AI off?',
+      message: 'Triage, drafts and tool proposals stop. Existing tickets and history are kept.',
+      confirmLabel: 'Turn off',
+      tone: 'danger',
+    });
+    if (ok) await this.save('enable', { enabled: false }, 'AI is off');
+  }
+
+  protected toggle(field: 'autoTriage' | 'draftsEnabled' | 'toolsEnabled', value: boolean): void {
+    void this.save(field, { [field]: value }, 'Saved');
+  }
+
+  protected async setRedaction(value: boolean): Promise<void> {
+    if (!value) {
+      const ok = await this.confirm.ask({
+        title: 'Send personal data to AI providers?',
+        message:
+          'Names, emails, phone numbers and similar details will no longer be masked before ticket text is sent to the AI provider.',
+        confirmLabel: 'Turn redaction off',
+        tone: 'danger',
+      });
+      if (!ok) {
+        this.settings.update((s) => (s ? { ...s } : s));
+        return;
+      }
+    }
+    await this.save('pii', { piiRedaction: value }, value ? 'Redaction on' : 'Redaction off');
+  }
+
+  protected setProvider(provider: AiProvider, on: boolean): void {
+    const s = this.settings();
+    if (!s) return;
+    const allowed = new Set(s.providers);
+    if (on) allowed.add(provider);
+    else allowed.delete(provider);
+    const providers = AI_PROVIDERS.filter((p) => allowed.has(p));
+    if (!providers.length) {
+      this.toast.error('Keep at least one provider');
+      this.settings.update((x) => (x ? { ...x } : x));
+      return;
+    }
+    const body: UpdateAiSettingsRequest = { providers };
+    if (provider === 'gemini') body.geminiOptIn = on;
+    if (provider === 'workers-ai') body.workersAiOptIn = on;
+    void this.save(`provider-${provider}`, body, 'Providers saved');
+  }
+
+  protected saveRetention(event: Event): void {
+    event.preventDefault();
+    const days = Number(this.retention());
+    if (!Number.isInteger(days) || days < 1 || days > 90) {
+      this.toast.error('Use a whole number of days from 1 to 90');
+      return;
+    }
+    void this.save('retention', { logRetentionDays: days }, 'Retention saved');
+  }
+
+  protected addCategory(event: Event): void {
+    event.preventDefault();
+    const s = this.settings();
+    const value = this.categoryDraft()
+      .trim()
+      .toLowerCase()
+      .replace(/[\s-]+/g, '_');
+    if (!s) return;
+    if (!CATEGORY.test(value)) {
+      this.categoryError.set(
+        'Use 2-40 lower-case letters, digits and underscores, starting with a letter.',
+      );
+      return;
+    }
+    if (s.categories.includes(value)) {
+      this.categoryError.set('That category already exists.');
+      return;
+    }
+    if (s.categories.length >= 30) {
+      this.categoryError.set('At most 30 categories.');
+      return;
+    }
+    this.categoryError.set(null);
+    this.categoryDraft.set('');
+    void this.save('categories', { categories: [...s.categories, value] }, 'Categories saved');
+  }
+
+  protected removeCategory(category: string): void {
+    const s = this.settings();
+    if (!s) return;
+    if (s.categories.length <= 2) {
+      this.categoryError.set('Keep at least two categories.');
+      return;
+    }
+    void this.save(
+      'categories',
+      { categories: s.categories.filter((c) => c !== category) },
+      `"${category}" removed`,
+    );
+  }
+
+  protected saveRubric(event: Event): void {
+    event.preventDefault();
+    const text = this.rubric().trim();
+    void this.save(
+      'rubric',
+      { priorityRubric: text ? text.slice(0, 1000) : null },
+      'Priority guidance saved',
+    );
+  }
+
+  protected async saveTool(event: Event): Promise<void> {
+    event.preventDefault();
+    const ws = this.ws();
+    if (!ws) return;
+    const url = this.toolUrl().trim();
+    const timeout = Number(this.toolTimeout());
+    let valid = false;
+    try {
+      const u = new URL(url);
+      valid = (u.protocol === 'https:' || u.protocol === 'http:') && !u.username && !u.password;
+    } catch {
+      valid = false;
+    }
+    if (!valid) {
+      this.toolError.set('Enter an https:// address without a user name or password.');
+      return;
+    }
+    if (!Number.isInteger(timeout) || timeout < 500 || timeout > 10_000) {
+      this.toolError.set('Timeout: 500 to 10000 ms.');
+      return;
+    }
+    this.toolError.set(null);
+    this.saving.set('tool');
+    try {
+      const res = await firstValueFrom(
+        this.api.upsertOrderStatusTool(ws, {
+          endpointUrl: url,
+          enabled: this.toolEnabled(),
+          timeoutMs: timeout,
+          rotateSecret: this.toolRotate(),
+        }),
+      );
+      this.tool.set(res.tool);
+      this.toolRotate.set(false);
+      this.secret.set(res.signingSecret);
+      this.copied.set(false);
+      if (res.signingSecret) {
+        void this.announcer.announce(
+          'Signing secret created. Copy it now; it is shown only once.',
+          'assertive',
+        );
+      }
+      this.toast.success('Order lookup saved');
+    } catch (err: unknown) {
+      this.toolError.set(toAppError(err).message);
+    } finally {
+      this.saving.set(null);
+    }
+  }
+
+  protected copySecret(): void {
+    const s = this.secret();
+    if (s) this.copied.set(this.clipboard.copy(s));
+  }
+}

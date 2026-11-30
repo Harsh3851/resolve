@@ -1,0 +1,371 @@
+import { LiveAnnouncer } from '@angular/cdk/a11y';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+  untracked,
+} from '@angular/core';
+import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
+import { RouterLink } from '@angular/router';
+import {
+  AI_SENTIMENTS,
+  type AiDraft,
+  type AiSettings,
+  type MessageResult,
+  type OverrideTriageRequest,
+  type Ticket,
+  type TicketAiResponse,
+} from '@resolve/shared';
+import { filter, firstValueFrom, switchMap } from 'rxjs';
+import { type AppError, toAppError } from '../../core/api/app-error';
+import { formatDateTime } from '../../core/format/date';
+import { AuthService } from '../../core/identity/auth.service';
+import { BadgeComponent } from '../../ui/badge/badge.component';
+import { PRIORITY_STYLES, TICKET_PRIORITIES } from '../../ui/badge/ticket-states';
+import { ButtonDirective } from '../../ui/button/button.directive';
+import { CalloutComponent } from '../../ui/callout/callout.component';
+import { CommitSelectComponent } from '../../ui/forms/commit-select.component';
+import { type SelectOption } from '../../ui/forms/select.component';
+import { IconComponent } from '../../ui/icon/icon.component';
+import { SkeletonComponent } from '../../ui/skeleton/skeleton.component';
+import { ToastService } from '../../ui/toast/toast.service';
+import { WorkspaceEvents } from '../tickets/data/workspace-events';
+import { type ActionDecision, AiActionsComponent } from './ai-actions.component';
+import { AiDraftComponent, type DraftApproval } from './ai-draft.component';
+import { AiApi } from './data/ai-api';
+
+const SENTIMENT_LABELS: Record<(typeof AI_SENTIMENTS)[number], string> = {
+  negative: 'Negative',
+  neutral: 'Neutral',
+  positive: 'Positive',
+};
+
+/** Shown by `Intl.DisplayNames` where available ("de" -> "German"). */
+function languageName(code: string): string {
+  if (code === 'und') return 'Undetermined';
+  try {
+    return new Intl.DisplayNames(['en'], { type: 'language' }).of(code) ?? code;
+  } catch {
+    return code;
+  }
+}
+
+const pct = (n: number): string => `${Math.round(n * 100)}%`;
+
+/**
+ * The AI assistant for one ticket: triage (with confidence, the reasons and overrides), the
+ * cited draft and the proposed tool actions. It is optional by design: a failure here shows
+ * a note and never blocks reading, replying or changing the ticket.
+ */
+@Component({
+  selector: 'rs-ai-panel',
+  imports: [
+    RouterLink,
+    AiActionsComponent,
+    AiDraftComponent,
+    BadgeComponent,
+    ButtonDirective,
+    CalloutComponent,
+    CommitSelectComponent,
+    IconComponent,
+    SkeletonComponent,
+  ],
+  templateUrl: './ai-panel.component.html',
+  styleUrl: './ai-panel.component.scss',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+})
+export class AiPanelComponent {
+  readonly ticket = input.required<Ticket>();
+  readonly workspaceId = input.required<string>();
+  /** Puts text into the reply composer (the agent then sends it the normal way). */
+  readonly insert = output<string>();
+  /** A draft was approved and sent: the reply and the updated ticket. */
+  readonly sent = output<MessageResult>();
+
+  private readonly api = inject(AiApi);
+  private readonly auth = inject(AuthService);
+  private readonly toast = inject(ToastService);
+  private readonly announcer = inject(LiveAnnouncer);
+  private readonly live = inject(WorkspaceEvents);
+
+  protected readonly formatDateTime = formatDateTime;
+  protected readonly pct = pct;
+  protected readonly languageName = languageName;
+  protected readonly priorityStyles = PRIORITY_STYLES;
+  protected readonly sentimentLabels = SENTIMENT_LABELS;
+
+  protected readonly data = signal<TicketAiResponse | null>(null);
+  protected readonly loadError = signal<AppError | null>(null);
+  protected readonly settings = signal<AiSettings | null>(null);
+  protected readonly why = signal(false);
+  protected readonly busy = signal<string | null>(null);
+  protected readonly quotaError = signal<string | null>(null);
+
+  private readonly perms = computed(() => {
+    this.auth.role();
+    return {
+      update: this.auth.can('tickets.update'),
+      drafts: this.auth.can('drafts.approve'),
+      actions: this.auth.can('agentActions.approve'),
+      configure: this.auth.can('ai.configure'),
+    };
+  });
+  protected readonly canUpdate = computed(() => this.perms().update);
+  protected readonly canDraft = computed(() => this.perms().drafts);
+  protected readonly canAct = computed(() => this.perms().actions);
+  protected readonly canConfigure = computed(() => this.perms().configure);
+
+  protected readonly status = computed(() => this.data()?.aiStatus ?? this.ticket().aiStatus);
+  protected readonly triage = computed(() => this.data()?.triage ?? null);
+  protected readonly latestDraft = computed<AiDraft | null>(() => this.data()?.drafts[0] ?? null);
+  protected readonly olderDrafts = computed(() => this.data()?.drafts.slice(1, 6) ?? []);
+  protected readonly actions = computed(() => {
+    const list = this.data()?.actions ?? [];
+    return [
+      ...list.filter((a) => a.status === 'proposed'),
+      ...list.filter((a) => a.status !== 'proposed'),
+    ];
+  });
+  protected readonly quotaLeft = computed(() => {
+    const u = this.settings()?.usage;
+    return u ? Math.max(0, u.dailyQuota - u.used) : null;
+  });
+  /** Fields a low-confidence triage left for a person (newer API versions only). */
+  protected readonly abstained = computed<readonly string[]>(
+    () => (this.triage() as { abstained?: string[] } | null)?.abstained ?? [],
+  );
+
+  protected readonly categoryOptions = computed<readonly SelectOption[]>(() => {
+    const cats = this.settings()?.categories ?? [];
+    const current = this.triage()?.category;
+    const all = current && !cats.includes(current) ? [...cats, current] : cats;
+    return [
+      { value: '', label: 'None' },
+      ...all.map((c) => ({ value: c, label: c.replace(/_/g, ' ') })),
+    ];
+  });
+  protected readonly priorityOptions: readonly SelectOption[] = TICKET_PRIORITIES.map((p) => ({
+    value: p,
+    label: PRIORITY_STYLES[p].label,
+  }));
+  protected readonly sentimentOptions: readonly SelectOption[] = AI_SENTIMENTS.map((s) => ({
+    value: s,
+    label: SENTIMENT_LABELS[s],
+  }));
+
+  private refetchTimer: ReturnType<typeof setTimeout> | null = null;
+  private loadSeq = 0;
+
+  constructor() {
+    effect(() => {
+      const ws = this.workspaceId();
+      const id = this.ticket().id;
+      untracked(() => {
+        this.data.set(null);
+        this.why.set(false);
+        void this.load(ws, id);
+        void this.loadSettings(ws);
+      });
+    });
+
+    toObservable(this.workspaceId)
+      .pipe(
+        switchMap((ws) => this.live.events(ws)),
+        filter((e) => e.kind === 'reset' || this.concernsTicket(e)),
+        takeUntilDestroyed(),
+      )
+      .subscribe((e) => {
+        if (e.kind === 'event' && e.type === 'ai.draft.changed' && e.data.status === 'proposed') {
+          void this.announcer.announce('AI draft ready', 'polite');
+        }
+        if (e.kind === 'event' && e.type === 'ai.action.changed' && e.data.status === 'proposed') {
+          void this.announcer.announce('The AI proposes an action that needs approval', 'polite');
+        }
+        this.scheduleRefetch();
+      });
+
+    inject(DestroyRef).onDestroy(() => {
+      if (this.refetchTimer) clearTimeout(this.refetchTimer);
+    });
+  }
+
+  private concernsTicket(e: { kind: string; type?: string; data?: unknown }): boolean {
+    const id = this.ticket().id;
+    const data = e.data as { ticketId?: string; ticket?: { id: string }; changes?: string[] };
+    if (e.type?.startsWith('ai.')) return data.ticketId === id;
+    // The ticket's aiStatus moves (pending -> triaged / unavailable / quota_exceeded).
+    return (
+      e.type === 'ticket.updated' &&
+      data.ticket?.id === id &&
+      (data.changes ?? []).includes('aiStatus')
+    );
+  }
+
+  private scheduleRefetch(): void {
+    if (this.refetchTimer) return;
+    this.refetchTimer = setTimeout(() => {
+      this.refetchTimer = null;
+      void this.load(this.workspaceId(), this.ticket().id);
+    }, 250);
+  }
+
+  protected async load(ws: string, ticketId: string): Promise<void> {
+    const seq = ++this.loadSeq;
+    try {
+      const res = await firstValueFrom(this.api.ticket(ws, ticketId));
+      if (seq !== this.loadSeq) return;
+      this.data.set(res);
+      this.loadError.set(null);
+    } catch (err: unknown) {
+      if (seq === this.loadSeq) this.loadError.set(toAppError(err));
+    }
+  }
+
+  private async loadSettings(ws: string): Promise<void> {
+    try {
+      this.settings.set(await firstValueFrom(this.api.settings(ws)));
+    } catch {
+      // Quota and categories are extras; the panel works without them.
+    }
+  }
+
+  protected retry(): void {
+    void this.load(this.workspaceId(), this.ticket().id);
+  }
+
+  private quotaMessage(error: AppError): string {
+    const wait = error.retryAfterSeconds
+      ? ` Try again in about ${Math.ceil(error.retryAfterSeconds / 60)} min.`
+      : '';
+    return `Today's AI quota for this workspace is used up.${wait} Everything else keeps working.`;
+  }
+
+  private async run(key: string, task: () => Promise<void>, failTitle: string): Promise<void> {
+    if (this.busy()) return;
+    this.busy.set(key);
+    this.quotaError.set(null);
+    try {
+      await task();
+    } catch (err: unknown) {
+      const error = toAppError(err);
+      if (error.status === 429) this.quotaError.set(this.quotaMessage(error));
+      else this.toast.error(failTitle, { description: error.message });
+    } finally {
+      this.busy.set(null);
+    }
+  }
+
+  protected runTriage(): void {
+    void this.run(
+      'triage',
+      async () => {
+        await firstValueFrom(this.api.triage(this.workspaceId(), this.ticket().id));
+        this.data.update((d) => (d ? { ...d, aiStatus: 'pending' } : d));
+        void this.loadSettings(this.workspaceId());
+      },
+      'Triage was not started',
+    );
+  }
+
+  protected generateDraft(): void {
+    void this.run(
+      'draft',
+      async () => {
+        await firstValueFrom(this.api.draft(this.workspaceId(), this.ticket().id));
+        this.toast.info('Drafting a reply…', { description: 'It appears here when it is ready.' });
+        void this.loadSettings(this.workspaceId());
+      },
+      'No draft was started',
+    );
+  }
+
+  protected override(field: keyof OverrideTriageRequest, value: string): void {
+    const body = {
+      [field]: field === 'category' && value === '' ? null : value,
+    } as OverrideTriageRequest;
+    void this.run(
+      `override-${field}`,
+      async () => {
+        const triage = await firstValueFrom(
+          this.api.override(this.workspaceId(), this.ticket().id, body),
+        );
+        this.data.update((d) => (d ? { ...d, triage } : d));
+        this.toast.success('Triage corrected', { description: 'Recorded as feedback for the AI.' });
+      },
+      'Correction not saved',
+    );
+  }
+
+  protected approveDraft(draft: AiDraft, approval: DraftApproval): void {
+    void this.run(
+      'approve',
+      async () => {
+        const res = await firstValueFrom(
+          this.api.approveDraft(this.workspaceId(), this.ticket().id, draft.id, {
+            ...(approval.text ? { text: approval.text } : {}),
+            confirmUnverifiedSender: approval.confirmUnverifiedSender,
+          }),
+        );
+        this.replaceDraft(res.draft);
+        this.sent.emit(res.reply);
+        void this.announcer.announce('Reply approved and queued for sending', 'polite');
+      },
+      'The draft was not sent',
+    );
+  }
+
+  protected rejectDraft(draft: AiDraft, reason: string): void {
+    void this.run(
+      'reject',
+      async () => {
+        this.replaceDraft(
+          await firstValueFrom(
+            this.api.rejectDraft(this.workspaceId(), this.ticket().id, draft.id, reason),
+          ),
+        );
+        this.toast.info('Draft discarded', { description: 'Your reason helps improve drafts.' });
+      },
+      'The draft was not discarded',
+    );
+  }
+
+  protected decide(decision: ActionDecision): void {
+    const { action } = decision;
+    void this.run(
+      action.id,
+      async () => {
+        const updated = await firstValueFrom(
+          decision.approve
+            ? this.api.approveAction(
+                this.workspaceId(),
+                this.ticket().id,
+                action.id,
+                !!decision.confirmUnverifiedSender,
+              )
+            : this.api.rejectAction(
+                this.workspaceId(),
+                this.ticket().id,
+                action.id,
+                decision.reason ?? '',
+              ),
+        );
+        this.data.update((d) =>
+          d ? { ...d, actions: d.actions.map((a) => (a.id === updated.id ? updated : a)) } : d,
+        );
+      },
+      decision.approve ? 'The action did not run' : 'The action was not rejected',
+    );
+  }
+
+  private replaceDraft(draft: AiDraft): void {
+    this.data.update((d) =>
+      d ? { ...d, drafts: d.drafts.map((x) => (x.id === draft.id ? draft : x)) } : d,
+    );
+  }
+}

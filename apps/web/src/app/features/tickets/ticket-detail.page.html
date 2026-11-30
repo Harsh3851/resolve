@@ -110,6 +110,9 @@
             }
           </section>
 
+          <!-- The AI panel is its own lazy chunk, created on idle; the ticket never waits. -->
+          <ng-container #aiHost />
+
           @if (readOnly()) {
             @if (t.status === 'closed' && !t.mergedIntoId) {
               <rs-callout tone="neutral" icon="archive" heading="This ticket is closed">

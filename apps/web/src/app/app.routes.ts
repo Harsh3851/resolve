@@ -181,6 +181,22 @@ export const routes: Routes = [
               ),
           },
           {
+            path: 'ai',
+            title: 'AI',
+            data: { permission: 'ai.configure' },
+            canActivate: [permission],
+            loadComponent: () =>
+              import('./features/settings/ai-settings.page').then((m) => m.AiSettingsPageComponent),
+          },
+          {
+            path: 'ai-calls',
+            title: 'AI call log',
+            data: { permission: 'audit.read' },
+            canActivate: [permission],
+            loadComponent: () =>
+              import('./features/settings/ai-calls.page').then((m) => m.AiCallsPageComponent),
+          },
+          {
             path: 'api-keys',
             title: 'API keys',
             data: { permission: 'apiKeys.manage' },

@@ -1,0 +1,127 @@
+h2 rs-badge {
+  margin-inline-start: var(--rs-space-2);
+  vertical-align: middle;
+}
+
+.meter {
+  height: 0.5rem;
+  border-radius: var(--rs-radius-full);
+  background: var(--rs-surface-sunken);
+  overflow: hidden;
+}
+
+.meter-fill {
+  display: block;
+  height: 100%;
+  background: var(--rs-accent);
+}
+
+.consent {
+  align-items: flex-start;
+  margin-top: var(--rs-space-3);
+}
+
+.provider {
+  flex-wrap: wrap;
+}
+
+.provider-text {
+  flex-basis: 100%;
+  margin: 0;
+  white-space: normal;
+
+  &.warn {
+    color: var(--rs-warning-fg);
+  }
+}
+
+.toggles,
+.tool,
+.rubric {
+  display: grid;
+  gap: var(--rs-space-2-5);
+}
+
+.inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--rs-space-2);
+  font: var(--rs-text-body-sm);
+
+  .rs-input:not(.short) {
+    flex: 1 1 12rem;
+    width: auto;
+  }
+}
+
+.short {
+  width: 5rem;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--rs-space-1-5);
+  margin: 0 0 var(--rs-space-3);
+  padding: 0;
+  list-style: none;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rs-space-1);
+  padding: var(--rs-space-0-5) var(--rs-space-1) var(--rs-space-0-5) var(--rs-space-2-5);
+  border-radius: var(--rs-radius-full);
+  background: var(--rs-neutral-bg);
+  font: var(--rs-text-caption);
+
+  button {
+    display: grid;
+    place-items: center;
+    width: 1.25rem;
+    height: 1.25rem;
+    border: 0;
+    border-radius: var(--rs-radius-full);
+    background: none;
+    color: var(--rs-text-muted);
+    cursor: pointer;
+
+    &:focus-visible {
+      outline: 2px solid var(--rs-focus-ring);
+    }
+  }
+}
+
+.error {
+  margin: var(--rs-space-1) 0 0;
+  color: var(--rs-danger-fg);
+  font: var(--rs-text-body-sm);
+}
+
+.rubric {
+  margin-top: var(--rs-space-4);
+
+  label {
+    font: var(--rs-text-body-strong);
+  }
+}
+
+.secret-panel {
+  display: grid;
+  gap: var(--rs-space-2);
+  background: color-mix(in srgb, var(--rs-warning-bg) 45%, var(--rs-surface-raised));
+
+  p {
+    margin: 0;
+  }
+}
+
+.secret {
+  padding: var(--rs-space-1-5) var(--rs-space-2);
+  border-radius: var(--rs-radius-sm);
+  background: var(--rs-surface-sunken);
+  font: var(--rs-text-mono);
+  overflow-wrap: anywhere;
+}
