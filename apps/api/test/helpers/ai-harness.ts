@@ -44,13 +44,31 @@ export function triageJson(o: Partial<Record<string, unknown>> = {}): string {
   });
 }
 
+/**
+ * A draft answer in the draft-v3 sentence format (each sentence with its sources). Passing
+ * `reply` switches to the free-text fallback format with inline [n] markers.
+ */
 export function draftJson(o: Partial<Record<string, unknown>> = {}): string {
+  const base =
+    o['reply'] !== undefined
+      ? {}
+      : {
+          sentences: [
+            { text: 'Hi [NAME_1], thanks for reaching out.', sources: [] },
+            {
+              text: 'Annual plans can be refunded in full within 14 days of the first payment.',
+              sources: [1],
+            },
+            {
+              text: 'Card refunds take 5 to 10 business days to appear on your statement.',
+              sources: [1],
+            },
+          ],
+        };
   return JSON.stringify({
-    reply:
-      'Hi [NAME_1], thanks for reaching out. Annual plans can be refunded in full within 14 days of the first payment [1]. Card refunds take 5 to 10 business days to appear on your statement [1].',
+    ...base,
     needsHuman: false,
     confidence: 0.82,
-    citations: [1],
     toolCalls: [],
     ...o,
   });

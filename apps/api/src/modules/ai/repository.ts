@@ -49,6 +49,8 @@ export interface AiTriageDoc {
   summary: string;
   confidence: { category: number; priority: number; sentiment: number; language: number };
   applied: { category: boolean; priority: boolean; sentiment: boolean };
+  /** Fields left unset because the confidence was below the floor. */
+  abstained?: ('category' | 'priority' | 'sentiment')[];
   /** Values the AI last wrote to the ticket: a ticket value that differs was set by a person. */
   appliedValues: { category: string | null; priority: string | null; sentiment: number | null };
   provider: AiProvider;
@@ -86,6 +88,7 @@ export interface AiDraftDoc {
   grounding: {
     factualSentences: number;
     citedSentences: number;
+    removedSentences: number;
     citationMarkers: number;
     validMarkers: number;
   };
@@ -196,6 +199,7 @@ const triageSchema = new Schema<AiTriageDoc>(
       priority: { type: Boolean, default: false },
       sentiment: { type: Boolean, default: false },
     },
+    abstained: { type: [String], default: [] },
     appliedValues: {
       category: { type: String, default: null },
       priority: { type: String, default: null },
@@ -241,6 +245,7 @@ const draftSchema = new Schema<AiDraftDoc>(
     grounding: {
       factualSentences: { type: Number, default: 0 },
       citedSentences: { type: Number, default: 0 },
+      removedSentences: { type: Number, default: 0 },
       citationMarkers: { type: Number, default: 0 },
       validMarkers: { type: Number, default: 0 },
     },

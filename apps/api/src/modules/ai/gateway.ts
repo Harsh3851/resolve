@@ -89,6 +89,8 @@ export class AiGateway {
       settings: AiSettingsRepository;
       clock: Clock;
       logger: Logger;
+      /** Models tried first per purpose and provider (drafts: gpt-oss-120b before 20b). */
+      purposeModels?: Partial<Record<AiPurpose, Partial<Record<AiProvider, readonly string[]>>>>;
     },
   ) {}
 
@@ -115,11 +117,12 @@ export class AiGateway {
     if (!req.settings.enabled) return { ok: false, reason: 'disabled', callId: null };
     const ws = req.workspaceId;
     const started = performance.now();
-    const providers = this.deps.chain.order(req.settings.providers);
+    const models = this.deps.purposeModels?.[req.purpose];
+    const ladder = this.deps.chain.ladder(req.settings.providers, models);
     const hash = promptHash(req.purpose, req.promptVersion, req.system, req.user);
 
-    if (!req.bypassCache && providers.length > 0) {
-      const keys = providers.map((p) => cacheKey(hash, p.id, p.model));
+    if (!req.bypassCache && ladder.length > 0) {
+      const keys = ladder.map((l) => cacheKey(hash, l.provider.id, l.model));
       const hits = await this.deps.repo.cacheLookup(ws, keys);
       // Prefer the earliest provider in chain order that has a cached answer.
       for (const key of keys) {
@@ -178,6 +181,7 @@ export class AiGateway {
       {
         budgetMs: budget.budgetMs,
         ...(budget.firstMs ? { firstProviderMaxMs: budget.firstMs } : {}),
+        ...(models ? { models } : {}),
       },
     );
     await this.account(ws, day, result.tokensIn, result.tokensOut);

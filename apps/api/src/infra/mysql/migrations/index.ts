@@ -12,7 +12,13 @@ import {
   createUsers,
   createWorkspaces,
 } from './identity.js';
-import { createAiSettings, createToolConfigs, createUsageCounters } from './ai.js';
+import {
+  addAiSettingsPriorityRubric,
+  createAiSettings,
+  createToolConfigs,
+  createUsageCounters,
+} from './ai.js';
+import { createWebhookEndpoints } from './integrations.js';
 import { createChannels, createSlaPolicies } from './ticketing.js';
 
 /**
@@ -38,4 +44,6 @@ export const migrations: Readonly<Record<string, Migration>> = {
   '202611302000_create_ai_settings': createAiSettings,
   '202611302001_create_tool_configs': createToolConfigs,
   '202611302002_create_usage_counters': createUsageCounters,
+  '202611302003_ai_settings_priority_rubric': addAiSettingsPriorityRubric,
+  '202612010900_create_webhook_endpoints': createWebhookEndpoints,
 };

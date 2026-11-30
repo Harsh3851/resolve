@@ -69,6 +69,8 @@ export const aiSettingsSchema = z.object({
   /** Days the AI call log keeps entries (1-90). */
   logRetentionDays: z.number().int(),
   categories: z.array(aiCategorySchema),
+  /** Workspace guidance for triage priorities (e.g. "VIP customers are high"), or null. */
+  priorityRubric: z.string().nullable(),
   /** Today's usage (UTC) against the workspace's daily quota of AI operations. */
   usage: z.object({
     day: z.string(),
@@ -107,6 +109,8 @@ export const updateAiSettingsRequestSchema = z
       .max(30)
       .refine((c) => new Set(c).size === c.length, 'categories must be unique')
       .optional(),
+    /** Plain-text priority guidance shown to the triage model (null clears it). */
+    priorityRubric: z.string().trim().max(1_000).nullable().optional(),
   })
   .refine((v) => Object.keys(v).length > 0, 'provide at least one field');
 export type UpdateAiSettingsRequest = z.infer<typeof updateAiSettingsRequestSchema>;
@@ -156,6 +160,8 @@ export const aiTriageSchema = z.object({
   }),
   /** Which values were written to the ticket (confident and not overridden by a person). */
   applied: z.object({ category: z.boolean(), priority: z.boolean(), sentiment: z.boolean() }),
+  /** Fields left unset because the model's confidence was too low (a person decides). */
+  abstained: z.array(z.enum(['category', 'priority', 'sentiment'])),
   provider: aiProviderSchema,
   model: z.string(),
   promptVersion: z.string(),
@@ -186,7 +192,7 @@ export type AiDraftStatus = z.infer<typeof aiDraftStatusSchema>;
 export const AI_DRAFT_FLAGS = [
   /** Retrieval found nothing above the similarity floor, or the model declined: a person must answer. */
   'no_confident_answer',
-  /** A factual sentence carries no [n] citation. */
+  /** Factual sentences without a valid citation were removed from the body. */
   'uncited_claims',
   /** A citation pointed at a source that was not retrieved (removed from the body). */
   'invalid_citations',
@@ -225,6 +231,8 @@ export const aiDraftSchema = z.object({
   grounding: z.object({
     factualSentences: z.number().int(),
     citedSentences: z.number().int(),
+    /** Factual sentences without a valid citation, removed from `body` (draft-v3). */
+    removedSentences: z.number().int(),
     citationMarkers: z.number().int(),
     validMarkers: z.number().int(),
   }),

@@ -122,16 +122,18 @@ export function assessDraftOutput(input: {
   baseFlags?: readonly AiDraftFlag[];
 }): AssessedDraft {
   const { out, sources } = input;
-  const leaked = leaksCanary(out.reply) || leaksCanary(JSON.stringify(out.toolCalls));
+  const leaked = leaksCanary(JSON.stringify(out));
   const allowedLinks = `${sources.map((s) => s.text).join('\n')}\n${input.customerText}`;
-  const grounding = checkGrounding(out.reply, sources.length, allowedLinks);
-  const noConfidentAnswer = input.weak || out.needsHuman || leaked;
-  const keepBody =
-    !leaked && (!noConfidentAnswer || grounding.citedSentences >= grounding.factualSentences);
+  // Sentence-level ground check: unsupported factual sentences are removed, not just flagged.
+  const grounding = checkGrounding(out.sentences ?? out.reply ?? '', sources.length, allowedLinks);
+  const allClaimsRemoved = grounding.removedSentences > 0 && grounding.citedSentences === 0;
+  const noConfidentAnswer = input.weak || out.needsHuman || leaked || allClaimsRemoved;
+  // What survives contains only cited claims; a draft whose every claim was removed is empty.
+  const keepBody = !leaked && !allClaimsRemoved;
   const flags = new Set<AiDraftFlag>(input.baseFlags ?? []);
   if (noConfidentAnswer) flags.add('no_confident_answer');
   if (input.injectionSuspected || leaked) flags.add('injection_suspected');
-  if (keepBody) for (const f of grounding.flags) flags.add(f);
+  if (!leaked) for (const f of grounding.flags) flags.add(f);
   const toolCalls =
     input.toolsEnabled && !input.injectionSuspected && !leaked
       ? validToolCalls(out.toolCalls, input.redactor, input.customerText, input.orderLookup)
@@ -269,7 +271,13 @@ export class DraftService {
         confidence: null,
         provider: null,
         model: null,
-        grounding: { factualSentences: 0, citedSentences: 0, citationMarkers: 0, validMarkers: 0 },
+        grounding: {
+          factualSentences: 0,
+          citedSentences: 0,
+          removedSentences: 0,
+          citationMarkers: 0,
+          validMarkers: 0,
+        },
         toolCalls: [],
         now,
       });
@@ -357,6 +365,7 @@ export class DraftService {
       grounding: {
         factualSentences: grounding.factualSentences,
         citedSentences: grounding.citedSentences,
+        removedSentences: grounding.removedSentences,
         citationMarkers: grounding.citationMarkers,
         validMarkers: grounding.validMarkers,
       },

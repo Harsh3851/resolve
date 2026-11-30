@@ -52,6 +52,8 @@ export interface EffectiveAiSettings {
   piiRedaction: boolean;
   logRetentionDays: number;
   categories: string[];
+  /** Admin-written priority guidance for triage (null: none). */
+  priorityRubric: string | null;
   updatedAt: Date | null;
 }
 
@@ -69,6 +71,7 @@ export const DEFAULT_SETTINGS: EffectiveAiSettings = {
   piiRedaction: true,
   logRetentionDays: 30,
   categories: [...DEFAULT_AI_CATEGORIES],
+  priorityRubric: null,
   updatedAt: null,
 };
 
@@ -110,6 +113,7 @@ function fromRow(row: AiSettingsRow | undefined): EffectiveAiSettings {
     piiRedaction: row.pii_redaction === 1,
     logRetentionDays: row.log_retention_days,
     categories: categories.length >= 2 ? categories : [...DEFAULT_AI_CATEGORIES],
+    priorityRubric: row.priority_rubric ?? null,
     updatedAt: row.updated_at,
   };
 }
@@ -167,6 +171,7 @@ export class AiSettingsService {
       piiRedaction: s.piiRedaction,
       logRetentionDays: s.logRetentionDays,
       categories: s.categories,
+      priorityRubric: s.priorityRubric,
       usage: {
         day,
         used: usage[AI_OPS_METRIC] ?? 0,
@@ -233,6 +238,12 @@ export class AiSettingsService {
       pii_redaction: flag(input.piiRedaction ?? current.piiRedaction),
       log_retention_days: input.logRetentionDays ?? current.logRetentionDays,
       categories: input.categories ?? current.categories,
+      priority_rubric:
+        input.priorityRubric === undefined
+          ? current.priorityRubric
+          : input.priorityRubric === ''
+            ? null
+            : input.priorityRubric,
       updated_by: userId,
       updated_at: now,
       ...(enabling

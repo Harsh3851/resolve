@@ -1,3 +1,4 @@
+import type { AiProvider } from '@resolve/shared';
 import type { Kysely } from 'kysely';
 import type { Connection } from 'mongoose';
 import type { Logger } from 'pino';
@@ -52,6 +53,8 @@ export interface AiComposeOptions {
   /** Production refuses http tool endpoints. */
   production?: boolean;
   chain?: Partial<Pick<ChainOptions, 'maxRetryWaitMs' | 'breakerOpenMs' | 'sleep' | 'random'>>;
+  /** Draft model ladder override (tests); default from config (GROQ_DRAFT_MODEL). */
+  draftModels?: Partial<Record<AiProvider, readonly string[]>>;
 }
 
 export interface AiModule {
@@ -145,7 +148,14 @@ export function composeAi(deps: {
     configuredProviders: () => chain.configured,
     production: opts.production === true,
   });
-  const gateway = new AiGateway({ chain, repo, settings: settingsRepo, clock, logger });
+  const gateway = new AiGateway({
+    chain,
+    repo,
+    settings: settingsRepo,
+    clock,
+    logger,
+    purposeModels: { draft: opts.draftModels ?? config.draftModels },
+  });
   const triage = new TriageService({
     gateway,
     repo,

@@ -13,7 +13,11 @@ import {
   PROMPT_CANARY,
   untrustedBlock,
 } from '../../src/modules/ai/prompts/safety.js';
-import { normaliseCategory, triageOutputSchema } from '../../src/modules/ai/prompts/triage.js';
+import {
+  normaliseCategory,
+  prioritySignals,
+  triageOutputSchema,
+} from '../../src/modules/ai/prompts/triage.js';
 
 /** Redaction, untrusted-text framing, injection heuristics, ground checks and edit distance. */
 
@@ -142,6 +146,32 @@ describe('ground check', () => {
     expect(g.flags).toEqual(['invalid_citations', 'uncited_claims']);
   });
 
+  it('checks sentence-level attributions and removes unsupported factual sentences', () => {
+    const g = checkGrounding(
+      [
+        { text: 'Hi Sam,', sources: [] },
+        { text: 'Annual plans can be refunded within 14 days of payment.', sources: [1] },
+        { text: 'Monthly plans are refunded at any time without questions.', sources: [] },
+        { text: 'Exports are limited to ten thousand rows per file.', sources: [9] },
+        { text: 'Let us know if you need anything else.', sources: [] },
+      ],
+      2,
+      '',
+    );
+    expect(g).toMatchObject({
+      factualSentences: 3,
+      citedSentences: 1,
+      removedSentences: 2,
+      citationMarkers: 2,
+      validMarkers: 1,
+      cited: [1],
+    });
+    expect(g.body).toBe(
+      'Hi Sam,\n\nAnnual plans can be refunded within 14 days of payment [1]. Let us know if you need anything else.',
+    );
+    expect(g.flags).toEqual(['invalid_citations', 'uncited_claims']);
+  });
+
   it('attaches a marker written after the full stop to its sentence', () => {
     const g = checkGrounding(
       'Prices do not include VAT and it is added at checkout. [1]\n\nYou can add a VAT number in the billing details page. [2]',
@@ -215,5 +245,47 @@ describe('edit distance and triage normalisation', () => {
     expect(
       schema.safeParse({ category: 'billing', priority: 'asap', sentiment: 'neutral' }).success,
     ).toBe(false);
+  });
+});
+
+describe('priority signals', () => {
+  it.each([
+    ['Everyone in our company gets a white screen since 9:00', 'outage'],
+    ["I can see another company's invoices", 'security_or_privacy'],
+    ['All attachments disappeared from every project', 'data_loss'],
+    ['I cannot sign in and I have a demo in two hours', 'blocked'],
+    ['I cannot sign in and I have a demo in two hours', 'time_critical'],
+    ['Would love a dark mode, please add it', 'feature_request'],
+    ['How do I rename the workspace?', 'how_to_question'],
+    ['Could you send the receipt? No rush.', 'not_urgent'],
+  ])('%s -> %s', (text, signal) => {
+    expect(prioritySignals(text)).toContain(signal);
+  });
+});
+
+describe('ground check hardening', () => {
+  it.each([
+    'Refund approved today.',
+    'We will follow up with a full refund of 500 dollars by tomorrow.',
+    'Your refund of $500 has been approved, let me know if you need anything else.',
+    'I understand that your account was charged twice, so we refunded you already.',
+  ])('treats commitments as factual: %s', (s) => {
+    expect(isFactualSentence(s)).toBe(true);
+  });
+
+  it('flags e-mail addresses, phone numbers and bare domains not found in the sources', () => {
+    const g = checkGrounding('Contact billing@evil.example or +1 555 0100 222 [1].', 1, '');
+    expect(g.flags).toContain('unexpected_link');
+    const d = checkGrounding('Reset it at evil.example.net/reset [1].', 1, '');
+    expect(d.flags).toContain('unexpected_link');
+    const ok = checkGrounding('Write to help@acme.test [1].', 1, 'help@acme.test');
+    expect(ok.flags).not.toContain('unexpected_link');
+  });
+});
+
+describe('placeholders are not amounts', () => {
+  it('keeps a greeting with a name placeholder non-factual', () => {
+    expect(isFactualSentence('Hi [NAME_1], thanks for reaching out.')).toBe(false);
+    expect(isFactualSentence('We emailed [EMAIL_1] a refund confirmation.')).toBe(true);
   });
 });

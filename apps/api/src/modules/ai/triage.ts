@@ -22,6 +22,7 @@ import { detectInjection, leaksCanary } from './prompts/safety.js';
 import {
   normaliseCategory,
   normaliseLanguage,
+  prioritySignals,
   SENTIMENT_SCORE,
   TRIAGE_PROMPT_VERSION,
   triageOutputSchema,
@@ -93,15 +94,21 @@ export class TriageService {
     });
     const subject = redactor.redact(t.subject, 500);
     const messages = customer.map((m) => redactor.redact(m.text, 4_000));
-    const verdict = detectInjection([t.subject, ...customer.map((m) => m.text)].join('\n'));
+    const raw = [t.subject, ...customer.map((m) => m.text)].join('\n');
+    const verdict = detectInjection(raw);
 
     const result = await this.deps.gateway.run({
       workspaceId: ws,
       purpose: 'triage',
       ticketId: p.ticketId,
       promptVersion: TRIAGE_PROMPT_VERSION,
-      system: triageSystemPrompt(settings.categories),
-      user: triageUserPrompt({ categories: settings.categories, subject, messages }),
+      system: triageSystemPrompt(settings.categories, settings.priorityRubric),
+      user: triageUserPrompt({
+        categories: settings.categories,
+        subject,
+        messages,
+        signals: prioritySignals(raw),
+      }),
       schema: triageOutputSchema(),
       maxTokens: 400,
       temperature: 0,
@@ -176,6 +183,10 @@ export class TriageService {
     const applySentiment =
       out.confidence.sentiment >= APPLY_CONFIDENCE.sentiment && !owned('sentiment');
     const sentimentScore = SENTIMENT_SCORE[out.sentiment];
+    // Low confidence: the field is left for a person (abstention), and the record says so.
+    const abstained = (['category', 'priority', 'sentiment'] as const).filter(
+      (f) => out.confidence[f] < APPLY_CONFIDENCE[f],
+    );
 
     const applied = {
       category: applyCategory || ((previous?.applied.category ?? false) && !owned('category')),
@@ -210,6 +221,7 @@ export class TriageService {
             summary,
             confidence: out.confidence,
             applied,
+            abstained,
             appliedValues,
             provider: result.provider,
             model: result.model,

@@ -209,6 +209,31 @@ describe('consent and settings', () => {
   });
 });
 
+describe('workspace priority rubric', () => {
+  it('stores the rubric and gives it to the triage model with the keyword signals', async () => {
+    const owner = await newWorkspace({ draftsEnabled: false });
+    const rubric = 'Tickets from customers on the Enterprise plan are at least high.';
+    const res = await request(inst.app)
+      .patch(`${ws(owner)}/ai/settings`)
+      .set(bearer(owner.accessToken))
+      .send({ priorityRubric: rubric });
+    expect(res.body.priorityRubric).toBe(rubric);
+    await createTicket(inst, owner, {
+      subject: 'Everyone is locked out',
+      text: 'Nobody can sign in since this morning, the whole company is blocked.',
+    });
+    await settleAi(inst);
+    const req = must(inst.groq.requests.find((r) => r.system.includes('triage classifier')));
+    expect(req.system).toContain(rubric);
+    expect(req.messages[0]?.content).toMatch(/Keyword signals[^\n]*outage/);
+    const cleared = await request(inst.app)
+      .patch(`${ws(owner)}/ai/settings`)
+      .set(bearer(owner.accessToken))
+      .send({ priorityRubric: null });
+    expect(cleared.body.priorityRubric).toBeNull();
+  });
+});
+
 describe('triage', () => {
   it('classifies a new ticket, applies confident values and emits events', async () => {
     const owner = await newWorkspace();
@@ -232,7 +257,7 @@ describe('triage', () => {
       sentiment: 'negative',
       language: 'en',
       provider: 'groq',
-      promptVersion: 'triage-v1',
+      promptVersion: 'triage-v2',
       applied: { category: true, priority: true, sentiment: true },
       injectionSuspected: false,
     });
@@ -266,6 +291,7 @@ describe('triage', () => {
     expect(ticket.priority).toBe('low');
     const ai = await ticketAi(owner, t.id);
     expect(ai.triage.applied).toEqual({ category: false, priority: false, sentiment: true });
+    expect(ai.triage.abstained).toEqual(['category']);
   });
 
   it('records agent overrides as feedback and never overwrites them on re-triage', async () => {
@@ -573,7 +599,12 @@ describe('cited drafts and the approval workflow', () => {
       validMarkers: 1,
       factualSentences: 3,
       citedSentences: 1,
+      removedSentences: 2,
     });
+    // Unsupported sentences never reach the agent's draft (sentence-level removal).
+    expect(draft.body).not.toContain('monthly plans');
+    expect(draft.body).not.toContain('premium customers');
+    expect(draft.body).toContain('within 14 days [1].');
   });
 
   it('flags "no confident answer" on weak retrieval without calling a provider', async () => {

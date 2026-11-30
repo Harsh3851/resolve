@@ -30,14 +30,15 @@ export class GroqProvider implements LlmProvider {
   ) {}
 
   async complete(req: LlmRequest, signal: AbortSignal): Promise<LlmResult> {
-    const reasoning = this.model.startsWith('openai/gpt-oss');
+    const model = req.model ?? this.model;
+    const reasoning = model.startsWith('openai/gpt-oss');
     const body = await postJson(
       this.id,
       this.fetchImpl,
       `${this.baseUrl}/chat/completions`,
       { authorization: `Bearer ${this.apiKey}` },
       {
-        model: this.model,
+        model,
         messages: [{ role: 'system', content: req.system }, ...req.messages],
         temperature: req.temperature,
         max_completion_tokens: req.maxTokens,
@@ -54,7 +55,7 @@ export class GroqProvider implements LlmProvider {
     const usage = isRecord(body) && isRecord(body['usage']) ? body['usage'] : {};
     return {
       text: content,
-      model: isRecord(body) && typeof body['model'] === 'string' ? body['model'] : this.model,
+      model: isRecord(body) && typeof body['model'] === 'string' ? body['model'] : model,
       tokensIn: num(usage['prompt_tokens']),
       tokensOut: num(usage['completion_tokens']),
     };
@@ -76,7 +77,7 @@ export class GeminiProvider implements LlmProvider {
     const body = await postJson(
       this.id,
       this.fetchImpl,
-      `${this.baseUrl}/models/${encodeURIComponent(this.model)}:generateContent`,
+      `${this.baseUrl}/models/${encodeURIComponent(req.model ?? this.model)}:generateContent`,
       { 'x-goog-api-key': this.apiKey },
       {
         systemInstruction: { parts: [{ text: req.system }] },
@@ -114,7 +115,7 @@ export class GeminiProvider implements LlmProvider {
       model:
         isRecord(body) && typeof body['modelVersion'] === 'string'
           ? body['modelVersion']
-          : this.model,
+          : (req.model ?? this.model),
       tokensIn: num(usage['promptTokenCount']),
       tokensOut: num(usage['candidatesTokenCount']),
     };
@@ -137,7 +138,7 @@ export class WorkersAiProvider implements LlmProvider {
     const body = await postJson(
       this.id,
       this.fetchImpl,
-      `${this.baseUrl}/accounts/${encodeURIComponent(this.accountId)}/ai/run/${this.model}`,
+      `${this.baseUrl}/accounts/${encodeURIComponent(this.accountId)}/ai/run/${req.model ?? this.model}`,
       { authorization: `Bearer ${this.apiToken}` },
       {
         messages: [{ role: 'system', content: req.system }, ...req.messages],
@@ -155,7 +156,7 @@ export class WorkersAiProvider implements LlmProvider {
     const usage = result && isRecord(result['usage']) ? result['usage'] : {};
     return {
       text,
-      model: this.model,
+      model: req.model ?? this.model,
       tokensIn: num(usage['prompt_tokens']),
       tokensOut: num(usage['completion_tokens']),
     };

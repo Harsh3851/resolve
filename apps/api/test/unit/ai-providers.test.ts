@@ -350,6 +350,40 @@ describe('provider chain', () => {
     expect(c.breakerState('groq')).toBe('closed');
   });
 
+  it('tries the preferred model first and falls back to the default model on the same provider', async () => {
+    const seen: (string | undefined)[] = [];
+    const groq: LlmProvider = {
+      id: 'groq',
+      model: 'openai/gpt-oss-20b',
+      complete: (req) => {
+        seen.push(req.model);
+        if (req.model === 'openai/gpt-oss-120b') {
+          return Promise.reject(new ProviderError('rate_limited', 'groq', '429', 429, 60_000));
+        }
+        return Promise.resolve({
+          text: '{"v":5}',
+          model: String(req.model),
+          tokensIn: 1,
+          tokensOut: 1,
+        });
+      },
+    };
+    const { chain: c } = chain([groq]);
+    const r = await c.run(['groq'], REQ, schema, {
+      budgetMs: 5_000,
+      models: { groq: ['openai/gpt-oss-120b'] },
+    });
+    expect(r).toMatchObject({ ok: true, provider: 'groq', model: 'openai/gpt-oss-20b' });
+    expect(seen).toEqual(['openai/gpt-oss-120b', 'openai/gpt-oss-20b']);
+    // Breakers are per model: the 120b breaker is open, the 20b one is not.
+    expect(c.breakerState('groq', 'openai/gpt-oss-120b')).toBe('open');
+    expect(c.breakerState('groq')).toBe('closed');
+    expect(c.ladder(['groq'], { groq: ['openai/gpt-oss-120b'] }).map((l) => l.model)).toEqual([
+      'openai/gpt-oss-120b',
+      'openai/gpt-oss-20b',
+    ]);
+  });
+
   it('extracts JSON from fences and stray prose', () => {
     expect(extractJson('```json\n{"a":1}\n```')).toEqual({ a: 1 });
     expect(extractJson('Sure! {"a":2} hope that helps')).toEqual({ a: 2 });

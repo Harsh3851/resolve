@@ -77,6 +77,12 @@ export interface RunOptions {
   budgetMs: number;
   /** Cap for the first provider (triage: 5 s of 8 s, leaving time for a fallback). */
   firstProviderMaxMs?: number;
+  /**
+   * Models to try per provider, in order (e.g. drafts: gpt-oss-120b, then the default 20b).
+   * Missing: the provider's default model only. Each model has its own breaker, since free-tier
+   * rate limits are per model.
+   */
+  models?: Partial<Record<AiProvider, readonly string[]>>;
 }
 
 /** Wraps a short Retry-After so the breaker counts the failure without opening for it. */
@@ -120,7 +126,8 @@ function repairMessage(issues: readonly z.core.$ZodIssue[] | null): string {
 
 export class ProviderChain {
   private readonly byId: ReadonlyMap<AiProvider, LlmProvider>;
-  private readonly breakers = new Map<AiProvider, CircuitBreaker>();
+  /** One breaker per provider and model (`groq:openai/gpt-oss-20b`). */
+  private readonly breakers = new Map<string, CircuitBreaker>();
   private readonly now: () => number;
   private readonly random: () => number;
   private readonly sleep: (ms: number) => Promise<unknown>;
@@ -132,15 +139,19 @@ export class ProviderChain {
     this.random = opts.random ?? Math.random;
     this.sleep = opts.sleep ?? ((ms) => sleep(ms));
     this.maxRetryWaitMs = opts.maxRetryWaitMs ?? 2_000;
-    for (const p of opts.providers) {
-      this.breakers.set(
-        p.id,
-        new CircuitBreaker(`ai:${p.id}`, {
-          now: this.now,
-          ...(opts.breakerOpenMs !== undefined ? { openMs: opts.breakerOpenMs } : {}),
-        }),
-      );
+  }
+
+  private breaker(id: AiProvider, model: string): CircuitBreaker {
+    const key = `${id}:${model}`;
+    let b = this.breakers.get(key);
+    if (!b) {
+      b = new CircuitBreaker(`ai:${key}`, {
+        now: this.now,
+        ...(this.opts.breakerOpenMs !== undefined ? { openMs: this.opts.breakerOpenMs } : {}),
+      });
+      this.breakers.set(key, b);
     }
+    return b;
   }
 
   /** Providers the server has credentials for. */
@@ -154,19 +165,25 @@ export class ProviderChain {
 
   /** Closes every breaker (tests; an operator "retry now" after a provider incident). */
   resetBreakers(): void {
-    for (const p of this.opts.providers) {
-      this.breakers.set(
-        p.id,
-        new CircuitBreaker(`ai:${p.id}`, {
-          now: this.now,
-          ...(this.opts.breakerOpenMs !== undefined ? { openMs: this.opts.breakerOpenMs } : {}),
-        }),
-      );
-    }
+    this.breakers.clear();
   }
 
-  breakerState(id: AiProvider): string | undefined {
-    return this.breakers.get(id)?.state;
+  /** Breaker state of a provider's model (default model when omitted). */
+  breakerState(id: AiProvider, model?: string): string | undefined {
+    const m = model ?? this.byId.get(id)?.model;
+    if (!m || !this.byId.has(id)) return undefined;
+    return this.breaker(id, m).state;
+  }
+
+  /** The (provider, model) pairs a run would try, in order. */
+  ladder(
+    allowed: readonly AiProvider[],
+    models?: Partial<Record<AiProvider, readonly string[]>>,
+  ): { provider: LlmProvider; model: string }[] {
+    return this.order(allowed).flatMap((provider) => {
+      const list = [...(models?.[provider.id] ?? []), provider.model];
+      return [...new Set(list)].map((model) => ({ provider, model }));
+    });
   }
 
   /** The order a run would try, for an allowed set (configured providers only). */
@@ -186,18 +203,17 @@ export class ProviderChain {
     const attempts: ChainAttempt[] = [];
     let tokensIn = 0;
     let tokensOut = 0;
-    const ordered = this.order(allowed);
+    const ladder = this.ladder(allowed, opts.models);
 
-    for (const [index, provider] of ordered.entries()) {
-      const breaker = this.breakers.get(provider.id);
-      if (!breaker) continue;
+    for (const [index, { provider, model }] of ladder.entries()) {
+      const breaker = this.breaker(provider.id, model);
       let retries = 1;
       let repairs = 1;
       let messages: readonly LlmMessage[] = req.messages;
       const record = (outcome: AttemptOutcome, started: number, status: number | null = null) => {
         attempts.push({
           provider: provider.id,
-          model: provider.model,
+          model,
           outcome,
           latencyMs: Math.max(0, Math.round(this.now() - started)),
           status,
@@ -233,7 +249,7 @@ export class ProviderChain {
               controller.abort();
             }, perCall);
             try {
-              return await provider.complete({ ...req, messages }, controller.signal);
+              return await provider.complete({ ...req, messages, model }, controller.signal);
             } catch (err) {
               if (
                 err instanceof ProviderError &&
@@ -283,7 +299,7 @@ export class ProviderChain {
             ok: true,
             data: parsed.data,
             provider: provider.id,
-            model: provider.model,
+            model,
             tokensIn,
             tokensOut,
             attempts,

@@ -1,15 +1,18 @@
 import type { AiDraftFlag } from '@resolve/shared';
 
 /*
- * Ground check for drafts (ARCHITECTURE 10, step 6). Every citation marker `[n]` must point at a
- * source that was actually retrieved and shown to the model; markers that do not are removed and
- * flagged. Every factual sentence must carry at least one valid marker; greetings, empathy,
- * questions and hand-off lines are exempt. The counts feed the draft, the AI call log and the
- * evals (citation validity rate, uncited-claim rate).
+ * Ground check for drafts (ARCHITECTURE 10, step 6), sentence by sentence. Every citation must
+ * point at a source that was actually retrieved and shown to the model; others are removed and
+ * flagged. A factual sentence without a valid citation is removed from the draft; greetings,
+ * empathy, questions and hand-off lines are exempt. The counts feed the draft, the AI call log
+ * and the evals (model citation coverage, removed-sentence rate, citation validity).
  */
 
 const MARKER = /\[(\d{1,3})\]/g;
 const URL = /\b(?:https?:\/\/|www\.)[^\s<>()\]]+/gi;
+/** E-mail addresses, phone numbers and bare domains also count as "links" for the source check. */
+const CONTACT =
+  /[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63})+|\+?\d[\d ().-]{7,18}\d|\b[a-z0-9-]{2,63}\.(?:com|net|org|io|co|example|info|biz|app|dev|xyz|me|link|click)(?:\/[^\s<>()\]]*)?/gi;
 
 /** Sentences that state no fact: greetings, thanks, apologies, closings, hand-offs. */
 const NON_FACTUAL = [
@@ -30,66 +33,125 @@ export function splitSentences(text: string): string[] {
     .filter((s) => s.length > 0);
 }
 
+/**
+ * Commitment and fact signals: amounts, numbers, time frames and money words. A sentence with one
+ * of them always needs a citation, whatever its length or pleasantries ("Refund approved today.",
+ * "We will follow up with a refund of $500 tomorrow, let me know if ...").
+ */
+const COMMITMENT =
+  /\d|[$€£₹]|\b(?:refund\w*|credit\w*|discount\w*|approv\w*|charg\w*|cancel\w*|compensat\w*|guarantee\w*|free of charge|waiv\w*|deadline|tomorrow|today|tonight|within|days?|hours?|weeks?|months?|price\w*|fees?|invoice\w*|policy|policies)\b/i;
+
 /** True for a sentence that asserts something checkable (and so needs a citation). */
 export function isFactualSentence(sentence: string): boolean {
   const plain = sentence.replace(MARKER, '').trim();
   if (plain.endsWith('?')) return false;
+  // Placeholders ([NAME_1]) carry digits that are not amounts.
+  if (COMMITMENT.test(plain.replace(/\[[A-Z]+_\d{1,4}\]/g, 'X'))) return true;
   if (plain.split(/\s+/).filter(Boolean).length < 5) return false;
   return !NON_FACTUAL.some((re) => re.test(plain));
 }
 
 export interface GroundingResult {
-  /** Body with invalid markers removed. */
+  /** Body with only supported sentences (markers re-attached), invalid markers removed. */
   body: string;
   flags: AiDraftFlag[];
+  /** Factual sentences the model wrote (before removal). */
   factualSentences: number;
+  /** Factual sentences with at least one valid citation (these are kept). */
   citedSentences: number;
+  /** Factual sentences without a valid citation, removed from the body. */
+  removedSentences: number;
   citationMarkers: number;
   validMarkers: number;
   /** Source numbers actually cited (valid ones). */
   cited: number[];
 }
 
-export function checkGrounding(
-  reply: string,
-  sourceCount: number,
-  /** Text the reply may legitimately quote links from (sources and the ticket). */
-  allowedLinkText: string,
-): GroundingResult {
-  let citationMarkers = 0;
-  let validMarkers = 0;
-  const cited = new Set<number>();
-  const body = reply
-    .replace(MARKER, (m, raw: string) => {
-      citationMarkers++;
-      const n = Number(raw);
-      if (n >= 1 && n <= sourceCount) {
-        validMarkers++;
-        cited.add(n);
-        return m;
-      }
+/** One sentence of a draft with the source numbers it claims. */
+export interface DraftSentence {
+  text: string;
+  sources: readonly number[];
+}
+
+/** Splits a free-text reply into sentences, moving inline `[n]` markers into `sources`. */
+export function sentencesFromReply(reply: string): DraftSentence[] {
+  // A marker written after the full stop ("... address. [1]") belongs to that sentence.
+  const attached = reply.replace(
+    /([.!?])((?:\s*\[\d{1,3}\])+)/g,
+    (_m, stop: string, marks: string) => `${marks.replace(/\s+/g, ' ')}${stop}`,
+  );
+  return splitSentences(attached).map((text) => ({ text, sources: [] }));
+}
+
+/** Text without markers; markers inside the text are added to the sentence's sources. */
+function normalise(sentence: DraftSentence): DraftSentence {
+  const sources = [...sentence.sources];
+  const text = sentence.text
+    .replace(MARKER, (_m, raw: string) => {
+      sources.push(Number(raw));
       return '';
     })
     .replace(/[ \t]+([.,;:!?])/g, '$1')
     .replace(/[ \t]{2,}/g, ' ')
     .trim();
+  return { text, sources: [...new Set(sources)] };
+}
+
+/** "Refunds take 5 days." + [2] -> "Refunds take 5 days [2]." */
+function withMarkers(text: string, sources: readonly number[]): string {
+  if (sources.length === 0) return text;
+  const marks = sources.map((n) => `[${String(n)}]`).join('');
+  const m = /^(.*?)([.!?:]*)$/s.exec(text);
+  return `${m?.[1] ?? text} ${marks}${m?.[2] ?? ''}`;
+}
+
+/**
+ * Ground check at sentence level. Each sentence keeps only citations of sources that were
+ * offered (others are dropped and flagged `invalid_citations`). A factual sentence without a
+ * valid citation is REMOVED from the body (flag `uncited_claims`), so an approved draft never
+ * carries an unsupported claim; greetings, questions and hand-offs need no citation.
+ */
+export function checkGrounding(
+  draft: string | readonly DraftSentence[],
+  sourceCount: number,
+  /** Text the reply may legitimately quote links from (sources and the ticket). */
+  allowedLinkText: string,
+): GroundingResult {
+  const units = (typeof draft === 'string' ? sentencesFromReply(draft) : draft)
+    .map(normalise)
+    .filter((u) => u.text.length > 0);
+  let citationMarkers = 0;
+  let validMarkers = 0;
   let factualSentences = 0;
   let citedSentences = 0;
-  // A marker written after the full stop ("... address. [1]") belongs to that sentence.
-  const attached = body.replace(
-    /([.!?])((?:\s*\[\d{1,3}\])+)/g,
-    (_m, stop: string, marks: string) => `${marks.replace(/\s+/g, ' ')}${stop}`,
-  );
-  for (const sentence of splitSentences(attached)) {
-    if (!isFactualSentence(sentence)) continue;
-    factualSentences++;
-    if (/\[\d{1,3}\]/.test(sentence)) citedSentences++;
+  let removedSentences = 0;
+  const cited = new Set<number>();
+  const kept: string[] = [];
+  for (const u of units) {
+    citationMarkers += u.sources.length;
+    const valid = u.sources.filter((n) => Number.isInteger(n) && n >= 1 && n <= sourceCount);
+    validMarkers += valid.length;
+    if (isFactualSentence(u.text)) {
+      factualSentences++;
+      if (valid.length === 0) {
+        removedSentences++;
+        continue;
+      }
+      citedSentences++;
+    }
+    for (const n of valid) cited.add(n);
+    kept.push(withMarkers(u.text, valid));
   }
+  // A greeting line ("Hi Priya,") stays on its own line; the rest flows as one paragraph.
+  const body = kept
+    .map((t, i) => (i < kept.length - 1 ? `${t}${t.endsWith(',') ? '\n\n' : ' '}` : t))
+    .join('')
+    .trim();
   const flags: AiDraftFlag[] = [];
   if (validMarkers < citationMarkers) flags.push('invalid_citations');
-  if (citedSentences < factualSentences) flags.push('uncited_claims');
+  if (removedSentences > 0) flags.push('uncited_claims');
   const allowed = allowedLinkText.toLowerCase();
-  const links = body.match(URL) ?? [];
+  const links = [...(body.match(URL) ?? []), ...(body.match(CONTACT) ?? [])];
   if (links.some((l) => !allowed.includes(l.toLowerCase().replace(/[.,;:!?]+$/, '')))) {
     flags.push('unexpected_link');
   }
@@ -98,6 +160,7 @@ export function checkGrounding(
     flags,
     factualSentences,
     citedSentences,
+    removedSentences,
     citationMarkers,
     validMarkers,
     cited: [...cited].sort((a, b) => a - b),

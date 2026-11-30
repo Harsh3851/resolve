@@ -79,6 +79,16 @@ export const createToolConfigs = createTable(
   ) ${TABLE_OPTS}`,
 );
 
+/** Workspace-specific priority guidance for triage (admin-written, shown to the model). */
+export const addAiSettingsPriorityRubric: Migration = {
+  async up(db: Kysely<unknown>) {
+    await sql`ALTER TABLE ai_settings ADD COLUMN priority_rubric ${TEXT(1000)} NULL`.execute(db);
+  },
+  async down(db: Kysely<unknown>) {
+    await sql`ALTER TABLE ai_settings DROP COLUMN priority_rubric`.execute(db);
+  },
+};
+
 /** Per-workspace daily counters (AI operations and tokens); reservations are conditional updates. */
 export const createUsageCounters = createTable(
   'usage_counters',

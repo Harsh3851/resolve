@@ -18,6 +18,8 @@ export interface LlmRequest {
   json: boolean;
   maxTokens: number;
   temperature: number;
+  /** Model override for this call (the provider's default model when absent). */
+  model?: string;
 }
 
 export interface LlmResult {

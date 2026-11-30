@@ -15,6 +15,7 @@ export function toTriage(t: AiTriageDoc): AiTriage {
     summary: t.summary,
     confidence: t.confidence,
     applied: t.applied,
+    abstained: t.abstained ?? [],
     provider: t.provider,
     model: t.model,
     promptVersion: t.promptVersion,
@@ -54,6 +55,7 @@ export function toDraft(d: AiDraftDoc): AiDraft {
     grounding: {
       factualSentences: d.grounding.factualSentences,
       citedSentences: d.grounding.citedSentences,
+      removedSentences: d.grounding.removedSentences,
       citationMarkers: d.grounding.citationMarkers,
       validMarkers: d.grounding.validMarkers,
     },
