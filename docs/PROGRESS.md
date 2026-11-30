@@ -938,3 +938,19 @@ still missing).
 | Per-workspace link-domain allowlist for drafts (today: links must appear in an offered passage or the customer's text) | Backend (AI) | 6 |
 | Wire-PII test over a repair turn and a provider fallback | Backend (AI) | 6 |
 | Legal review of the corrected subprocessor register before any real tenant enables AI | Harsh + legal | Before real tenants |
+## Phase 5 web review fixes, Phase 4 web and Phase 7 web (01-12-2026, Frontend)
+
+- **Phase 5 web review** (docs/reviews/phase-5-web.md Resolution):
+  - H1, H2, M1–M4, L1 and L2 fixed: one review gate for AI text wherever it is sent, per-issue resolution on edit, a merged checklist, a confirmed send-anyway, action warnings, estimate bands.
+  - M5 partly fixed: the e2e runs on the replay provider. Replayed drafts return "no confident answer"; the AI team is diagnosing it, and five draft tests are `fixme` until then.
+- **Phase 4 web (knowledge UI):** list, search, uploads, article page with the cited passage, versions, conflicts, search debugger. E2E 3/3: write → publish → live indexing → search → cited passage → debugger → edit conflict; upload errors and live indexing; agent read-only. The citation-link test is `fixme`, pending the same draft fix.
+- **Phase 7 web (chat widget):**
+  - Settings with origins, live preview and contrast check, snippet and key rotation, identity secret shown once with an expiring-signature sample.
+  - Agent typing; visitor typing; anonymous visitor names defanged and labelled unverified.
+  - E2E 1/1.
+- **Checks:** unit 192/192; build green (initial 389 kB); every slice committed separately so main builds.
+- **Requests:**
+  - (Backend) a Markdown render-preview endpoint, for a true live article preview.
+  - (Backend) record who opted in to a provider, and under which text (L1).
+  - (Phase 9) disabled-button contrast in dark mode (L2).
+- **Next:** ticket-count badges, server saved views, the merge cue and the quarantine screen; then remove the M5 `fixme`s once the AI team reports.

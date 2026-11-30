@@ -743,3 +743,26 @@ Interview Q: **"Your detector is a regex; isn't that easy to bypass?"** Yes, whi
 not the gate. The gates are structural: passages are filtered before the prompt, tools need
 corroboration from the customer's text, priority needs keyword evidence, and output sentences are
 checked on their own, so a bypassed detector costs a flag, not a false refund promise.
+## Phase 4 and Phase 7 web: What & why (knowledge UI, chat widget settings)
+
+### Knowledge UI
+
+- **What it is.** The list (collections, filters, live indexing state from `kb.document.changed`, KB health), content search "as the AI retrieves", uploads, and an article page. The article page shows the API's sanitised `bodyHtml`, the passage an AI citation points at (`?chunk=`), passages, versions, publish/unpublish, re-index and delete. There is also a search debugger with ranks, scores and drop reasons.
+- **No client-side HTML rendering.** The browser never turns Markdown into HTML. The article and the preview render the server's allowlist-sanitised `bodyHtml`, which then goes through Angular's sanitizer. The preview therefore shows the last saved version: a server "render preview" endpoint would allow true live preview without weakening this.
+- **Edit conflicts keep the person's work.** A PATCH sends the version the edit started from. On 409 the editor keeps the text, shows when and which version was saved meanwhile, and offers "Save mine as the newest version" (rebased on the latest version) or "Discard mine".
+- **Citations land on the passage.** AI citation chips link to `/knowledge/<document>?chunk=<chunk>#<anchor>`. The page loads the passages and pins the cited one at the top with focus, so a reviewer can check a claim in one click.
+- **Uploads fail early and explain why.** Extension and size are checked in the browser using the shared limits; 413 and 415 from the server get a plain message. A deduplicated upload says that an identical document exists.
+
+### Chat widget settings
+
+- **Validate like the server.** Allowed origins are normalised exactly as the API does (https, http only for localhost, no path, query or wildcard), so the person sees the error before saving.
+- **Live preview with an accessibility check.** The preview follows the title, greeting, colour and position as you type. A colour that gives white text less than 4.5:1 contrast gets a warning.
+- **Secrets once, signatures that expire.** The identity secret appears exactly once, next to a server-side sample that signs `email|expires`, so a leaked page stops working.
+- **Typing without flooding.** Agent typing is sent at most every 3 s on widget tickets only, and visitor typing shows for 6 s after each event.
+- **Visitor names are untrusted.** An anonymous visitor's name is self-chosen: it is shown defanged ("evil[.]com", "hxxps") and labelled "unverified visitor" wherever a sender is shown.
+
+### Interview questions
+
+1. **Why not render Markdown in the browser for a live preview?** Two renderers drift, and client HTML would need its own sanitiser and Trusted Types policy. The server's `bodyHtml` is the one safe, consistent rendering.
+2. **How does optimistic concurrency feel to the user?** They never lose their text. The conflict shows when and by which version someone saved, and the person chooses to rebase and save or to take the other version.
+3. **Why defang visitor display names?** They are attacker-controlled text shown next to real customer data. Defanging stops a name like "Support - visit evil.com" from passing as a link or an instruction.
