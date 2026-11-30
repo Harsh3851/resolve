@@ -10,8 +10,8 @@
     }
     <span class="spacer"></span>
     @if (d.confidence !== null) {
-      <span class="muted" [attr.title]="'Model confidence'"
-        >{{ (d.confidence * 100).toFixed(0) }}% confident</span
+      <span class="muted" title="The model's own estimate, not a measured accuracy"
+        >Model estimate: {{ band(d.confidence) }}</span
       >
     }
     @if (d.model) {
@@ -19,7 +19,7 @@
     }
   </header>
 
-  @if (flags().has('injection_suspected')) {
+  @if (injection()) {
     <rs-callout
       tone="danger"
       icon="shield-check"
@@ -92,9 +92,6 @@
       <aside class="source" aria-live="polite" data-testid="ai-source">
         <p class="source-title">
           <span class="cite static" aria-hidden="true">{{ c.n }}</span> {{ c.title }}
-          @if (c.similarity !== null) {
-            <span class="muted">{{ (c.similarity * 100).toFixed(0) }}% match</span>
-          }
         </p>
         <blockquote class="snippet">{{ c.snippet }}</blockquote>
         <a
@@ -108,121 +105,47 @@
     }
   }
 
-  @if (!d.noConfidentAnswer) {
-    <ul class="notes" role="list">
-      @if (uncited()) {
-        <li data-testid="ai-uncited">
-          <rs-icon name="circle-alert" [size]="14" />
-          {{ uncited() }} {{ uncited() === 1 ? 'sentence has' : 'sentences have' }} no source
-          (dotted underline): check before sending.
-        </li>
-      }
-      @if (d.grounding.removedSentences) {
-        <li>
-          <rs-icon name="info" [size]="14" />
-          {{ d.grounding.removedSentences }} unsupported
-          {{ d.grounding.removedSentences === 1 ? 'sentence was' : 'sentences were' }} removed.
-        </li>
-      }
-      @if (flags().has('invalid_citations')) {
-        <li>
-          <rs-icon name="info" [size]="14" /> Citations to sources that were not retrieved were
-          removed.
-        </li>
-      }
-      @if (flags().has('unexpected_link')) {
-        <li class="warn" data-testid="ai-unexpected-link">
-          <rs-icon name="triangle-alert" [size]="14" /> Contains a link that is not in the sources
-          or the ticket: check where it goes.
-        </li>
-      }
-    </ul>
-  }
-
-  @if (stale() && proposed()) {
-    <rs-callout
-      tone="warning"
-      icon="refresh-cw"
-      heading="This draft is out of date"
-      [live]="true"
-      data-testid="ai-stale"
-    >
-      The conversation moved on after this draft was written. Regenerate it, or send it anyway if it
-      still fits.
-      <button
-        rsCalloutActions
-        type="button"
-        rsButton
-        size="sm"
-        variant="secondary"
-        (click)="regenerate.emit()"
-        data-testid="ai-stale-regenerate"
-      >
-        Regenerate
-      </button>
-    </rs-callout>
-  }
-
-  @if (
-    proposed() &&
-    canApprove() &&
-    !d.noConfidentAnswer &&
-    !editing() &&
-    (review().length || flags().has('injection_suspected'))
-  ) {
-    <fieldset class="review" data-testid="ai-review">
-      <legend>Check before sending (or edit the reply)</legend>
-      @for (item of review(); track item.index) {
-        <label class="rs-check">
-          <input
-            type="checkbox"
-            [checked]="acks().has(item.index)"
-            (change)="setAck(item.index, $any($event.target).checked)"
-            data-testid="ai-review-item"
-          />
-          <span>
-            @if (item.heldBack) {
-              <strong>Held back:</strong>
-            }
-            {{ item.text }}
-            <span class="reasons">({{ item.reasons.map(reasonLabel).join(', ') }})</span>
-          </span>
-        </label>
-      }
-      @if (flags().has('injection_suspected')) {
-        <label class="rs-check">
-          <input
-            type="checkbox"
-            [checked]="injectionAck()"
-            (change)="injectionAck.set($any($event.target).checked)"
-            data-testid="ai-review-injection"
-          />
-          <span>I read the customer's message myself (possible prompt injection).</span>
-        </label>
-      }
-      @if (serverIssues()) {
-        <p class="reasons">
-          Held-back sentences are not in the reply; acknowledging sends it without them.
-        </p>
-      }
-    </fieldset>
+  @if (!d.noConfidentAnswer && d.grounding.removedSentences && !items().length) {
+    <p class="muted">
+      {{ d.grounding.removedSentences }} unsupported
+      {{ d.grounding.removedSentences === 1 ? 'sentence was' : 'sentences were' }} removed.
+    </p>
   }
 
   @if (d.status === 'discarded' && d.rejectReason) {
     <p class="muted">Reason: {{ d.rejectReason }}</p>
   }
 
-  @if (proposed() && canApprove()) {
-    @if (needsConfirm() && !d.noConfidentAnswer) {
-      <label class="rs-check confirm" data-testid="ai-confirm-unverified">
-        <input
-          type="checkbox"
-          [checked]="confirmed()"
-          (change)="confirmed.set($any($event.target).checked)"
-        />
-        The sender is unverified. I checked that this reply is safe to send to this address.
-      </label>
+  @if (proposed() && canApprove() && !d.noConfidentAnswer) {
+    @if (stale()) {
+      <rs-callout
+        tone="warning"
+        icon="refresh-cw"
+        heading="This draft is out of date"
+        [live]="true"
+        data-testid="ai-stale"
+      >
+        The customer wrote after this draft was made:
+        @for (m of newMessages(); track $index) {
+          <q class="new-message" data-testid="ai-stale-message">{{ m }}</q>
+        } @empty {
+          <span>(the conversation changed).</span>
+        }
+      </rs-callout>
     }
+    <rs-ai-review
+      fieldsetId="ai-draft-review"
+      [items]="items()"
+      [text]="sendText()"
+      [injection]="injection()"
+      [unverified]="needsConfirm()"
+      [(acks)]="acks"
+      [(injectionAck)]="injectionAck"
+      [(confirmed)]="confirmed"
+    />
+  }
+
+  @if (proposed() && canApprove()) {
     @if (rejecting()) {
       <form class="reject" (submit)="submitReject($event)">
         <label for="ai-reject-reason">Why discard it? (helps improve drafts)</label>
@@ -250,9 +173,62 @@
           </button>
         </span>
       </form>
+    } @else if (confirmStale()) {
+      <div
+        class="confirm-stale"
+        role="group"
+        aria-label="Send an out-of-date draft"
+        data-testid="ai-stale-confirm"
+      >
+        <p>Send this draft even though the customer wrote after it was made?</p>
+        <span class="row">
+          <button
+            type="button"
+            rsButton
+            size="sm"
+            variant="danger"
+            [disabled]="!canSend()"
+            (click)="send(true)"
+            data-testid="ai-stale-send"
+          >
+            Yes, send it anyway
+          </button>
+          <button
+            type="button"
+            rsButton
+            size="sm"
+            variant="ghost"
+            (click)="confirmStale.set(false)"
+          >
+            Cancel
+          </button>
+        </span>
+      </div>
     } @else {
       <div class="actions">
-        @if (!d.noConfidentAnswer) {
+        @if (stale()) {
+          <button
+            type="button"
+            rsButton
+            size="sm"
+            variant="primary"
+            (click)="regenerate.emit()"
+            data-testid="ai-stale-regenerate"
+          >
+            <rs-icon name="refresh-cw" /> Regenerate
+          </button>
+          <button
+            type="button"
+            rsButton
+            size="sm"
+            variant="ghost"
+            [disabled]="!canSend()"
+            (click)="confirmStale.set(true)"
+            data-testid="ai-stale-anyway"
+          >
+            Send anyway…
+          </button>
+        } @else if (!d.noConfidentAnswer) {
           <button
             type="button"
             rsButton
@@ -260,12 +236,14 @@
             variant="primary"
             [loading]="busy()"
             [disabled]="!busy() && !canSend()"
+            aria-describedby="ai-draft-review"
             (click)="send()"
             data-testid="ai-approve"
           >
-            <rs-icon name="check" />
-            {{ edited() ? 'Send edited reply' : stale() ? 'Send anyway' : 'Approve and send' }}
+            <rs-icon name="check" /> {{ edited() ? 'Send edited reply' : 'Approve and send' }}
           </button>
+        }
+        @if (!stale() && !d.noConfidentAnswer) {
           @if (editing()) {
             <button type="button" rsButton size="sm" variant="ghost" (click)="editing.set(false)">
               Cancel edit

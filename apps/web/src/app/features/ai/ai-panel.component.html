@@ -132,8 +132,8 @@
               } @else {
                 {{ t.category ?? 'None' }}
               }
-              <span class="conf" [attr.title]="'Confidence ' + pct(t.confidence.category)">{{
-                pct(t.confidence.category)
+              <span class="conf" title="The model's own estimate">{{
+                band(t.confidence.category)
               }}</span>
             </dd>
           </div>
@@ -151,7 +151,7 @@
               } @else {
                 {{ priorityStyles[t.priority].label }}
               }
-              <span class="conf">{{ pct(t.confidence.priority) }}</span>
+              <span class="conf">{{ band(t.confidence.priority) }}</span>
             </dd>
           </div>
           <div class="field">
@@ -168,14 +168,14 @@
               } @else {
                 {{ sentimentLabels[t.sentiment] }}
               }
-              <span class="conf">{{ pct(t.confidence.sentiment) }}</span>
+              <span class="conf">{{ band(t.confidence.sentiment) }}</span>
             </dd>
           </div>
           <div class="field">
             <dt>Language</dt>
             <dd>
               {{ languageName(t.language) }}
-              <span class="conf">{{ pct(t.confidence.language) }}</span>
+              <span class="conf">{{ band(t.confidence.language) }}</span>
             </dd>
           </div>
         </dl>
@@ -183,8 +183,8 @@
           <div id="ai-why" class="why-box" data-testid="ai-why">
             <p>
               The model read the subject and messages ({{ t.provider }} · {{ t.model }}, prompt
-              {{ t.promptVersion }}). Percentages are its own confidence; values below the threshold
-              are not written to the ticket.
+              {{ t.promptVersion }}). High, Medium and Low are the model's own estimates, not
+              measured accuracy; values below the threshold are not written to the ticket.
             </p>
             <ul>
               <li>
@@ -246,10 +246,11 @@
           [unverifiedSender]="ticket().unverifiedSender"
           [busy]="busy() === 'approve' || busy() === 'reject'"
           [stale]="staleDrafts().has(draft.id)"
+          [newMessages]="newMessages()"
           (regenerate)="generateDraft()"
           (approve)="approveDraft(draft, $event)"
           (reject)="rejectDraft(draft, $event)"
-          (insert)="insert.emit($event)"
+          (insert)="insert.emit({ draft, text: $event })"
         />
       } @else {
         <p class="note">No suggestion yet.</p>
@@ -279,6 +280,8 @@
           [actions]="actions()"
           [canApprove]="canAct()"
           [busyId]="busy()"
+          [injection]="injectionSuspected()"
+          [unverifiedSender]="ticket().unverifiedSender"
           (decide)="decide($event)"
         />
       </div>

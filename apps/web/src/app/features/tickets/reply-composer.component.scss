@@ -84,3 +84,17 @@
     display: none;
   }
 }
+
+.insert-choice,
+.ai-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--rs-space-1-5);
+  margin: 0;
+  font: var(--rs-text-body-sm);
+}
+
+.ai-note {
+  color: var(--rs-accent-text);
+}

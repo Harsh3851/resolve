@@ -54,6 +54,7 @@ import { type ComposerDraft, ReplyComposerComponent } from './reply-composer.com
 import { ThreadMessageComponent } from './thread-message.component';
 import { TicketPanelComponent } from './ticket-panel.component';
 import { type AiPanelComponent } from '../ai/ai-panel.component';
+import { type AiDraft } from '@resolve/shared';
 
 const OBJECT_ID = /^[a-f0-9]{24}$/;
 
@@ -244,8 +245,8 @@ export class TicketDetailPageComponent {
             const ref = target.createComponent(Panel);
             ref.setInput('ticket', current);
             ref.setInput('workspaceId', workspace);
-            ref.instance.insert.subscribe((text) => {
-              this.insertIntoComposer(text);
+            ref.instance.insert.subscribe((event) => {
+              this.insertIntoComposer(event);
             });
             ref.instance.sent.subscribe((result) => {
               this.onAiSent(result);
@@ -549,11 +550,20 @@ export class TicketDetailPageComponent {
     }
   }
 
-  /** An AI suggestion goes into the composer; the agent edits and sends it the normal way. */
-  protected insertIntoComposer(text: string): void {
+  /** AI text goes into the composer with its draft: same checklist, sent through the AI approval. */
+  protected insertIntoComposer(event: { draft: AiDraft; text: string }): void {
     const composer = this.composer();
-    if (composer) composer.insert(text);
-    else this.toast.info('Replying is not available on this ticket');
+    const panel = this.aiRef?.instance;
+    if (!composer || !panel) {
+      this.toast.info('Replying is not available on this ticket');
+      return;
+    }
+    composer.insertAi({
+      draft: event.draft,
+      text: event.text,
+      unverified: this.ticket()?.unverifiedSender ?? false,
+      approve: (approval) => panel.approveFromComposer(event.draft, approval),
+    });
   }
 
   /** An approved AI draft was sent through the reply path: show it like any reply. */

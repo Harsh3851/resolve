@@ -79,35 +79,60 @@ describe('AiDraftComponent', () => {
     fixture.detectChanges();
     expect(approve()?.disabled).toBeFalse();
     approve()?.click();
-    // Client-derived items (no server issues) are not sent as indexes.
+    // Client-detected items are not server issues: no indexes are sent for them.
     expect(approvals[0]?.acknowledgedIssues).toEqual([]);
   });
 
-  it('asks for each held-back sentence by index and sends the acknowledgements', () => {
+  it('merges server issues with client findings and never drops the unexpected link (M1)', () => {
     const d = {
-      ...draft({ body: 'Refunds take 5 business days.[1]' }),
+      ...draft({ flags: ['unexpected_link'] }),
       issues: [
         { index: 3, text: 'We will refund shipping too.', reasons: ['unsupported_commitment'] },
       ],
       needsReview: true,
     } as unknown as AiDraft;
     const { fixture, el, approve, approvals } = setup(d);
-    expect(el.querySelector('[data-testid="ai-review"]')?.textContent).toContain(
-      'promises something the sources do not',
-    );
-    expect(approve()?.disabled).toBeTrue();
-    el.querySelector<HTMLInputElement>('[data-testid="ai-review-item"]')?.click();
+    const items = el.querySelectorAll<HTMLInputElement>('[data-testid="ai-review-item"]');
+    // Held-back issue + the body's unsourced sentence + the unexpected link.
+    expect(items.length).toBe(3);
+    for (const item of Array.from(items)) item.click();
     fixture.detectChanges();
     approve()?.click();
     expect(approvals[0]?.acknowledgedIssues).toEqual([3]);
   });
 
-  it('never offers sending a stale draft or one without a confident answer', () => {
-    const stale = setup(draft({ body: 'Refunds take 5 business days.[1]' }), { stale: true });
-    expect(stale.el.querySelector('[data-testid="ai-stale"]')).not.toBeNull();
-    // Out of date: the person may still choose to send it, explicitly.
-    expect(stale.approve()?.textContent).toContain('Send anyway');
-    TestBed.resetTestingModule();
+  it('a trivial edit does not count as review; removing the flagged sentence resolves it (H2)', () => {
+    const { fixture, el, approve } = setup(draft());
+    el.querySelector<HTMLButtonElement>('[data-testid="ai-edit"]')?.click();
+    fixture.detectChanges();
+    const editor = el.querySelector<HTMLTextAreaElement>('[data-testid="ai-draft-editor"]');
+    if (!editor) throw new Error('no editor');
+    editor.value = `${editor.value}!`;
+    editor.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(approve()?.disabled).toBeTrue();
+    editor.value = 'Refunds take 5 business days.';
+    editor.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(approve()?.disabled).toBeFalse();
+  });
+
+  it('out of date: Regenerate is primary; sending anyway needs a separate confirmation (M2)', () => {
+    const stale = setup(draft({ body: 'Refunds take 5 business days.[1]' }), {
+      stale: true,
+      newMessages: ['Actually I found the invoice, never mind.'],
+    });
+    expect(stale.el.querySelector('[data-testid="ai-stale-message"]')?.textContent).toContain(
+      'never mind',
+    );
+    expect(stale.approve()).toBeNull();
+    stale.el.querySelector<HTMLButtonElement>('[data-testid="ai-stale-anyway"]')?.click();
+    stale.fixture.detectChanges();
+    stale.el.querySelector<HTMLButtonElement>('[data-testid="ai-stale-send"]')?.click();
+    expect(stale.approvals[0]?.acknowledgeStale).toBeTrue();
+  });
+
+  it('never offers sending a draft without a confident answer', () => {
     const none = setup(
       draft({ body: '', noConfidentAnswer: true, flags: ['no_confident_answer'] }),
     );

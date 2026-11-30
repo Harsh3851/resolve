@@ -81,8 +81,25 @@ function describeArgs(action: AgentAction): { label: string; value: string }[] {
           }
           @if (a.status === 'proposed') {
             <p class="muted">{{ tool.text }}</p>
+            @if (injection()) {
+              <p class="injection" role="note" data-testid="ai-action-injection">
+                The customer's message looked like an attempt to steer the AI. Make sure this action
+                is something you would do anyway.
+              </p>
+            }
             @if (canApprove()) {
-              @if (a.requiresConfirmation) {
+              @if (injection()) {
+                <label class="rs-check confirm">
+                  <input
+                    type="checkbox"
+                    [checked]="injectionAcked().has(a.id)"
+                    (change)="setInjectionAck(a.id, $any($event.target).checked)"
+                    data-testid="ai-action-injection-ack"
+                  />
+                  I read the customer's message and this action is justified on its own.
+                </label>
+              }
+              @if (needsConfirm(a)) {
                 <label class="rs-check confirm" data-testid="ai-action-confirm">
                   <input
                     type="checkbox"
@@ -131,9 +148,7 @@ function describeArgs(action: AgentAction): { label: string; value: string }[] {
                     size="sm"
                     variant="primary"
                     [loading]="busyId() === a.id"
-                    [disabled]="
-                      busyId() !== a.id && a.requiresConfirmation && !confirmed().has(a.id)
-                    "
+                    [disabled]="busyId() !== a.id && !ready(a)"
                     (click)="approve(a)"
                     data-testid="ai-action-approve"
                   >
@@ -232,6 +247,14 @@ function describeArgs(action: AgentAction): { label: string; value: string }[] {
     .result {
       color: var(--rs-success-fg);
     }
+    .injection {
+      margin: 0;
+      padding: var(--rs-space-1-5) var(--rs-space-2);
+      border-radius: var(--rs-radius-sm);
+      background: var(--rs-danger-bg);
+      color: var(--rs-danger-fg);
+      font: var(--rs-text-body-sm);
+    }
     .error {
       color: var(--rs-danger-fg);
     }
@@ -250,12 +273,17 @@ export class AiActionsComponent {
   readonly actions = input.required<readonly AgentAction[]>();
   readonly canApprove = input(false);
   readonly busyId = input<string | null>(null);
+  /** The ticket's triage or draft was flagged as a possible prompt injection (review M3). */
+  readonly injection = input(false);
+  readonly unverifiedSender = input(false);
   readonly decide = output<ActionDecision>();
 
   protected readonly tools = TOOL;
   protected readonly status = STATUS;
   protected readonly formatDateTime = formatDateTime;
   protected readonly confirmed = signal<ReadonlySet<string>>(new Set());
+  /** Per action: the person read the customer's message (when injection is suspected). */
+  protected readonly injectionAcked = signal<ReadonlySet<string>>(new Set());
   protected readonly rejecting = signal<string | null>(null);
   protected readonly reason = signal('');
   protected readonly pending = computed(() =>
@@ -275,12 +303,33 @@ export class AiActionsComponent {
     });
   }
 
+  /** The server's flag, or an unverified sender known to the page. */
+  protected needsConfirm(a: AgentAction): boolean {
+    return a.requiresConfirmation || this.unverifiedSender();
+  }
+
+  protected ready(a: AgentAction): boolean {
+    return (
+      (!this.needsConfirm(a) || this.confirmed().has(a.id)) &&
+      (!this.injection() || this.injectionAcked().has(a.id))
+    );
+  }
+
+  protected setInjectionAck(id: string, checked: boolean): void {
+    this.injectionAcked.update((s) => {
+      const next = new Set(s);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
+
   protected approve(a: AgentAction): void {
-    if (a.requiresConfirmation && !this.confirmed().has(a.id)) return;
+    if (!this.ready(a)) return;
     this.decide.emit({
       action: a,
       approve: true,
-      confirmUnverifiedSender: a.requiresConfirmation,
+      confirmUnverifiedSender: this.needsConfirm(a),
     });
   }
 

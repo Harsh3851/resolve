@@ -35,10 +35,12 @@ import { type SelectOption } from '../../ui/forms/select.component';
 import { IconComponent } from '../../ui/icon/icon.component';
 import { SkeletonComponent } from '../../ui/skeleton/skeleton.component';
 import { ToastService } from '../../ui/toast/toast.service';
+import { TicketApi } from '../tickets/data/ticket-api';
 import { WorkspaceEvents } from '../tickets/data/workspace-events';
 import { type ActionDecision, AiActionsComponent } from './ai-actions.component';
 import { AiDraftComponent, type DraftApproval } from './ai-draft.component';
 import { AiApi } from './data/ai-api';
+import { band } from './data/review';
 
 const SENTIMENT_LABELS: Record<(typeof AI_SENTIMENTS)[number], string> = {
   negative: 'Negative',
@@ -55,8 +57,6 @@ function languageName(code: string): string {
     return code;
   }
 }
-
-const pct = (n: number): string => `${Math.round(n * 100)}%`;
 
 /**
  * The AI assistant for one ticket: triage (with confidence, the reasons and overrides), the
@@ -83,8 +83,11 @@ const pct = (n: number): string => `${Math.round(n * 100)}%`;
 export class AiPanelComponent {
   readonly ticket = input.required<Ticket>();
   readonly workspaceId = input.required<string>();
-  /** Puts text into the reply composer (the agent then sends it the normal way). */
-  readonly insert = output<string>();
+  /**
+   * Puts AI text into the reply composer together with its draft, so the composer applies the
+   * same checklist and sends through the AI approval (review H1).
+   */
+  readonly insert = output<{ readonly draft: AiDraft; readonly text: string }>();
   /** A draft was approved and sent: the reply and the updated ticket. */
   readonly sent = output<MessageResult>();
 
@@ -93,9 +96,10 @@ export class AiPanelComponent {
   private readonly toast = inject(ToastService);
   private readonly announcer = inject(LiveAnnouncer);
   private readonly live = inject(WorkspaceEvents);
+  private readonly tickets = inject(TicketApi);
 
   protected readonly formatDateTime = formatDateTime;
-  protected readonly pct = pct;
+  protected readonly band = band;
   protected readonly languageName = languageName;
   protected readonly priorityStyles = PRIORITY_STYLES;
   protected readonly sentimentLabels = SENTIMENT_LABELS;
@@ -108,6 +112,8 @@ export class AiPanelComponent {
   protected readonly quotaError = signal<string | null>(null);
   /** Drafts the API refused as out of date (the ticket changed since drafting). */
   protected readonly staleDrafts = signal<ReadonlySet<string>>(new Set());
+  /** Customer messages written after the latest draft (shown before any send-anyway). */
+  protected readonly newMessages = signal<readonly string[]>([]);
 
   private readonly perms = computed(() => {
     this.auth.role();
@@ -125,6 +131,14 @@ export class AiPanelComponent {
 
   protected readonly status = computed(() => this.data()?.aiStatus ?? this.ticket().aiStatus);
   protected readonly triage = computed(() => this.data()?.triage ?? null);
+  /** Triage or a proposed draft flagged a possible prompt injection (shown on actions too). */
+  protected readonly injectionSuspected = computed(
+    () =>
+      !!this.triage()?.injectionSuspected ||
+      !!this.data()?.drafts.some(
+        (d) => d.status === 'proposed' && d.flags.includes('injection_suspected'),
+      ),
+  );
   protected readonly latestDraft = computed<AiDraft | null>(() => this.data()?.drafts[0] ?? null);
   protected readonly olderDrafts = computed(() => this.data()?.drafts.slice(1, 6) ?? []);
   protected readonly actions = computed(() => {
@@ -313,13 +327,46 @@ export class AiPanelComponent {
         } catch (err: unknown) {
           const error = toAppError(err);
           if (error.status !== 409) throw err;
-          // Out of date (or decided elsewhere): never send; ask for a fresh draft.
-          this.staleDrafts.update((s) => new Set(s).add(draft.id));
-          this.scheduleRefetch();
+          await this.markStale(draft);
         }
       },
       'The draft was not sent',
     );
+  }
+
+  /** Out of date: never send silently; show what the customer wrote since (review M2). */
+  private async markStale(draft: AiDraft): Promise<void> {
+    this.staleDrafts.update((s) => new Set(s).add(draft.id));
+    try {
+      const detail = await firstValueFrom(this.tickets.get(this.workspaceId(), this.ticket().id));
+      const since = Date.parse(draft.createdAt);
+      this.newMessages.set(
+        detail.messages
+          .filter((m) => m.direction === 'in' && Date.parse(m.createdAt) > since)
+          .map((m) => (m.text.length > 400 ? `${m.text.slice(0, 400)}…` : m.text)),
+      );
+    } catch {
+      this.newMessages.set([]);
+    }
+    this.scheduleRefetch();
+  }
+
+  /**
+   * Approval from the composer (inserted AI text): same request, same checks. Resolves with
+   * a message to show, or null when sent.
+   */
+  async approveFromComposer(draft: AiDraft, approval: DraftApproval): Promise<string | null> {
+    try {
+      await this.sendApproval(draft, approval);
+      return null;
+    } catch (err: unknown) {
+      const error = toAppError(err);
+      if (error.status === 409) {
+        await this.markStale(draft);
+        return 'This AI draft is out of date: the customer wrote since. Regenerate it, or review the new message first.';
+      }
+      return `Not sent. ${error.message}`;
+    }
   }
 
   private async sendApproval(draft: AiDraft, approval: DraftApproval): Promise<void> {

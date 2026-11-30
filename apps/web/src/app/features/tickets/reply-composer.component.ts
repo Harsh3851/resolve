@@ -10,6 +10,11 @@ import {
   viewChild,
 } from '@angular/core';
 import { DRAFT_PREFIX } from '../../core/storage/composer-drafts';
+import { type AiDraft } from '@resolve/shared';
+import { AiReviewComponent, reviewComplete } from '../ai/ai-review.component';
+import { type DraftApproval } from '../ai/ai-draft.component';
+import { stripCitationMarkers } from '../ai/data/draft-text';
+import { reviewItems } from '../ai/data/review';
 import { ButtonDirective } from '../../ui/button/button.directive';
 import { CalloutComponent } from '../../ui/callout/callout.component';
 import { IconComponent } from '../../ui/icon/icon.component';
@@ -26,6 +31,17 @@ export interface ComposerDraft {
 
 /** Resolves null on success, or the message to show (the draft is kept for another try). */
 export type ComposerSend = (draft: ComposerDraft) => Promise<string | null>;
+
+/**
+ * AI text inserted from a draft (Phase 5 web review H1): it keeps its draft, so the composer
+ * shows the same checklist and sends through the AI approval (outcome recorded).
+ */
+export interface AiComposerContext {
+  readonly draft: AiDraft;
+  readonly text: string;
+  readonly unverified: boolean;
+  readonly approve: (approval: DraftApproval) => Promise<string | null>;
+}
 
 const MAX_LENGTH = 50_000;
 
@@ -64,7 +80,7 @@ function writeDraft(key: string | null, mode: ComposerMode, value: string): void
  */
 @Component({
   selector: 'rs-reply-composer',
-  imports: [ButtonDirective, CalloutComponent, IconComponent, KbdComponent],
+  imports: [AiReviewComponent, ButtonDirective, CalloutComponent, IconComponent, KbdComponent],
   template: `
     <form
       class="composer"
@@ -94,6 +110,56 @@ function writeDraft(key: string | null, mode: ComposerMode, value: string): void
           </button>
         }
       </div>
+      @if (pendingInsert(); as pending) {
+        <div
+          class="insert-choice"
+          role="group"
+          aria-label="Insert the AI draft"
+          data-testid="composer-insert-choice"
+        >
+          <span>You already wrote something. Insert the AI draft how?</span>
+          <button type="button" rsButton size="sm" (click)="applyInsert(pending, 'append')">
+            Append below
+          </button>
+          <button
+            type="button"
+            rsButton
+            size="sm"
+            variant="ghost"
+            (click)="applyInsert(pending, 'replace')"
+          >
+            Replace my text
+          </button>
+          <button
+            type="button"
+            rsButton
+            size="sm"
+            variant="ghost"
+            (click)="pendingInsert.set(null)"
+          >
+            Cancel
+          </button>
+        </div>
+      }
+      @if (mode() === 'reply' && ai()) {
+        <p class="ai-note" data-testid="composer-ai">
+          <rs-icon name="sparkles" [size]="14" /> Contains an AI draft: it is sent through the AI
+          review and recorded as accepted or edited.
+          <button type="button" rsButton size="sm" variant="link" (click)="removeAi()">
+            Remove it
+          </button>
+        </p>
+        <rs-ai-review
+          fieldsetId="composer-ai-review"
+          [items]="aiItems()"
+          [text]="text()"
+          [injection]="aiInjection()"
+          [unverified]="aiUnverified()"
+          [(acks)]="aiAcks"
+          [(injectionAck)]="aiInjectionAck"
+          [(confirmed)]="aiConfirmed"
+        />
+      }
       <label class="label" for="composer-text" data-testid="composer-label">
         @if (mode() === 'reply') {
           Reply to {{ recipient() }}
@@ -176,8 +242,43 @@ export class ReplyComposerComponent {
   protected readonly sending = signal(false);
   protected readonly error = signal<string | null>(null);
 
+  protected readonly ai = signal<AiComposerContext | null>(null);
+  protected readonly pendingInsert = signal<AiComposerContext | null>(null);
+  protected readonly aiAcks = signal<ReadonlySet<string>>(new Set());
+  protected readonly aiInjectionAck = signal(false);
+  protected readonly aiConfirmed = signal(false);
+  protected readonly aiItems = computed(() => {
+    const ctx = this.ai();
+    return ctx ? reviewItems(ctx.draft) : [];
+  });
+  protected readonly aiInjection = computed(
+    () => this.ai()?.draft.flags.includes('injection_suspected') ?? false,
+  );
+  protected readonly aiUnverified = computed(() => {
+    const ctx = this.ai();
+    return !!ctx && (ctx.unverified || ctx.draft.flags.includes('unverified_sender'));
+  });
+  /** Inserted AI text needs the same checklist as the draft card before Send (H1, H2). */
+  protected readonly aiReady = computed(
+    () =>
+      !this.ai() ||
+      reviewComplete({
+        items: this.aiItems(),
+        text: this.text(),
+        acks: this.aiAcks(),
+        injection: this.aiInjection(),
+        injectionAck: this.aiInjectionAck(),
+        unverified: this.aiUnverified(),
+        confirmed: this.aiConfirmed(),
+      }),
+  );
+
   protected readonly canSend = computed(
-    () => this.text().trim().length > 0 && !this.sending() && this.allowed(this.mode()),
+    () =>
+      this.text().trim().length > 0 &&
+      !this.sending() &&
+      this.allowed(this.mode()) &&
+      (this.mode() !== 'reply' || this.aiReady()),
   );
 
   constructor() {
@@ -210,13 +311,38 @@ export class ReplyComposerComponent {
     this.box()?.nativeElement.focus();
   }
 
-  /** Puts text into the reply draft (e.g. an AI suggestion), replacing what is there. */
-  insert(text: string): void {
+  /**
+   * Inserts AI text with its draft. Existing typed text is never overwritten silently: the
+   * person chooses to replace or append (review H1).
+   */
+  insertAi(ctx: AiComposerContext): void {
     if (!this.canReply()) return;
+    const current = this.drafts().reply.trim();
+    if (current && current !== ctx.text.trim()) {
+      this.mode.set('reply');
+      this.pendingInsert.set(ctx);
+      return;
+    }
+    this.applyInsert(ctx, 'replace');
+  }
+
+  protected applyInsert(ctx: AiComposerContext, how: 'replace' | 'append'): void {
+    const current = this.drafts().reply.trim();
+    this.pendingInsert.set(null);
     this.mode.set('reply');
-    this.setDraft('reply', text);
+    this.ai.set(ctx);
+    this.aiAcks.set(new Set());
+    this.aiInjectionAck.set(false);
+    this.aiConfirmed.set(false);
+    this.setDraft('reply', how === 'append' && current ? `${current}\n\n${ctx.text}` : ctx.text);
     this.error.set(null);
     setTimeout(() => this.box()?.nativeElement.focus());
+  }
+
+  /** Drops the inserted AI text (a plain reply never carries unreviewed AI text). */
+  protected removeAi(): void {
+    this.ai.set(null);
+    this.setDraft('reply', '');
   }
 
   protected onInput(value: string): void {
@@ -225,7 +351,8 @@ export class ReplyComposerComponent {
 
   private setDraft(mode: ComposerMode, value: string): void {
     this.drafts.update((d) => ({ ...d, [mode]: value }));
-    writeDraft(this.draftKey(), mode, value);
+    // Inserted AI text is not persisted: after a reload it must come back through the panel.
+    if (!(mode === 'reply' && this.ai())) writeDraft(this.draftKey(), mode, value);
   }
 
   protected onKeydown(event: KeyboardEvent): void {
@@ -242,11 +369,24 @@ export class ReplyComposerComponent {
     this.sending.set(true);
     this.error.set(null);
     const mode = this.mode();
+    const ctx = mode === 'reply' ? this.ai() : null;
     try {
-      const failure = await this.send()({ mode, text: this.text(), status: this.status() });
+      const failure = ctx
+        ? await ctx.approve({
+            ...(this.text().trim() !== stripCitationMarkers(ctx.text)
+              ? { text: this.text().trim() }
+              : {}),
+            confirmUnverifiedSender: this.aiUnverified() && this.aiConfirmed(),
+            acknowledgedIssues: this.aiItems()
+              .filter((i) => i.issueIndex !== null && this.aiAcks().has(i.key))
+              .map((i) => i.issueIndex ?? -1),
+            acknowledgeStale: false,
+          })
+        : await this.send()({ mode, text: this.text(), status: this.status() });
       if (failure) {
         this.error.set(failure);
       } else {
+        if (ctx) this.ai.set(null);
         this.setDraft(mode, '');
         this.status.set('pending');
       }

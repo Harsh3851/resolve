@@ -106,7 +106,7 @@
               type="checkbox"
               [checked]="s.providers.includes(p)"
               [disabled]="saving() === 'provider-' + p"
-              (change)="setProvider(p, $any($event.target).checked)"
+              (change)="setProvider(p, $any($event.target).checked, $any($event.target))"
               [attr.data-testid]="'ai-provider-' + p"
             />
             <span class="row-title">{{ providerInfo[p].label }}</span>
@@ -169,7 +169,7 @@
         <input
           type="checkbox"
           [checked]="s.piiRedaction"
-          (change)="setRedaction($any($event.target).checked)"
+          (change)="setRedaction($any($event.target).checked, $any($event.target))"
           data-testid="ai-redaction"
         />
         Mask personal data (names, emails, phone numbers, addresses) before any provider call

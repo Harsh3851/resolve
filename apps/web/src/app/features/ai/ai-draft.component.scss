@@ -115,31 +115,6 @@
   font: var(--rs-text-body-sm);
 }
 
-.notes {
-  display: grid;
-  gap: var(--rs-space-1);
-  margin: 0;
-  padding: 0;
-  color: var(--rs-text-muted);
-  font: var(--rs-text-caption);
-  list-style: none;
-
-  li {
-    display: flex;
-    align-items: center;
-    gap: var(--rs-space-1);
-  }
-
-  .warn {
-    color: var(--rs-warning-fg);
-  }
-}
-
-.confirm {
-  align-items: flex-start;
-  color: var(--rs-warning-fg);
-}
-
 .reject {
   display: grid;
   gap: var(--rs-space-1);
@@ -149,27 +124,22 @@
   }
 }
 
-.review {
-  display: grid;
-  gap: var(--rs-space-1-5);
-  margin: 0;
-  padding: var(--rs-space-2) var(--rs-space-3);
-  border: 1px solid var(--rs-warning-border);
-  border-radius: var(--rs-radius-md);
-
-  legend {
-    padding: 0 var(--rs-space-1);
-    color: var(--rs-warning-fg);
-    font: var(--rs-text-body-sm);
-    font-weight: 600;
-  }
-
-  .rs-check {
-    align-items: flex-start;
-  }
+.new-message {
+  display: block;
+  margin-top: var(--rs-space-1);
+  font-style: italic;
+  white-space: pre-line;
 }
 
-.reasons {
-  color: var(--rs-text-muted);
-  font: var(--rs-text-caption);
+.confirm-stale {
+  display: grid;
+  gap: var(--rs-space-1-5);
+  padding: var(--rs-space-2) var(--rs-space-3);
+  border: 1px solid var(--rs-danger-border);
+  border-radius: var(--rs-radius-md);
+
+  p {
+    margin: 0;
+    font: var(--rs-text-body-strong);
+  }
 }

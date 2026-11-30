@@ -182,7 +182,7 @@ export class AiSettingsPageComponent implements OnInit {
     void this.save(field, { [field]: value }, 'Saved');
   }
 
-  protected async setRedaction(value: boolean): Promise<void> {
+  protected async setRedaction(value: boolean, box?: HTMLInputElement): Promise<void> {
     if (!value) {
       const ok = await this.confirm.ask({
         title: 'Send personal data to AI providers?',
@@ -192,16 +192,34 @@ export class AiSettingsPageComponent implements OnInit {
         tone: 'danger',
       });
       if (!ok) {
-        this.settings.update((s) => (s ? { ...s } : s));
+        if (box) box.checked = true;
         return;
       }
     }
     await this.save('pii', { piiRedaction: value }, value ? 'Redaction on' : 'Redaction off');
   }
 
-  protected setProvider(provider: AiProvider, on: boolean): void {
+  protected async setProvider(
+    provider: AiProvider,
+    on: boolean,
+    box?: HTMLInputElement,
+  ): Promise<void> {
     const s = this.settings();
     if (!s) return;
+    // Opting in to a provider that may process data differently is a deliberate step (L1).
+    if (on && provider !== 'groq') {
+      const ok = await this.confirm.ask({
+        title: `Allow ${PROVIDER_INFO[provider].label}?`,
+        message: `${PROVIDER_INFO[provider].text}${s.piiRedaction ? '' : ' Redaction is OFF: personal data would be sent as it is.'}`,
+        confirmLabel: 'Allow',
+        tone: 'danger',
+      });
+      if (!ok) {
+        // The binding did not change, so put the checkbox back by hand.
+        if (box) box.checked = false;
+        return;
+      }
+    }
     const allowed = new Set(s.providers);
     if (on) allowed.add(provider);
     else allowed.delete(provider);
