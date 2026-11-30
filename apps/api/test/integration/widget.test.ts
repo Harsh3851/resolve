@@ -860,6 +860,7 @@ describe('review fixes (docs/reviews/phase-7.md)', () => {
   });
 
   describe('H2 and M2 with tight limits', () => {
+    const tightEmbeddings = new ControlledEmbeddings(new HashEmbeddings());
     let tight: TicketingInstance;
     let ws: TestUser;
     let k = '';
@@ -877,9 +878,11 @@ describe('review fixes (docs/reviews/phase-7.md)', () => {
             conversationsPerNetworkHour: 100,
             conversationsPerPrefixDay: 100,
             slowModeAfterSessions: 1_000,
+            suggestionEmbeddingsPerWorkspaceDay: 4,
           },
-          streamLimits: { perWorkspace: 1, heartbeatMs: 60_000 },
+          streamLimits: { perWorkspace: 1, perAccount: 2, heartbeatMs: 60_000 },
         },
+        kb: { embeddings: tightEmbeddings },
       });
       await tight.api.init();
       ws = await createUser(tight);
@@ -994,5 +997,171 @@ describe('review fixes (docs/reviews/phase-7.md)', () => {
       for (const x of [a, b, c]) x.close();
       await new Promise((r) => tightServer.close(r));
     });
+
+    it('FC7-M3: one owner account cannot take the stream slots of other tenants', async () => {
+      const tightServer = tight.app.listen(0, '127.0.0.1');
+      await new Promise((r) => tightServer.once('listening', r));
+      const url = `http://127.0.0.1:${String((tightServer.address() as AddressInfo).port)}`;
+      const owner2 = await createUser(tight);
+      const keys: string[] = [];
+      for (let i = 0; i < 3; i++) {
+        let wsId = owner2.workspaceId;
+        if (i > 0) {
+          const created = await request(tight.app)
+            .post(`${API}/workspaces`)
+            .set(bearer(owner2.accessToken))
+            .send({ name: `Account workspace ${String(i)}` });
+          wsId = (created.body as { workspace: { id: string } }).workspace.id;
+        }
+        const res = await request(tight.app)
+          .patch(settingsPath(wsId))
+          .set(bearer(owner2.accessToken))
+          .send({ enabled: true, allowedOrigins: [SHOP] });
+        keys.push(res.body.publicKey as string);
+      }
+      const other = await createUser(tight);
+      keys.push(
+        (
+          await request(tight.app)
+            .patch(settingsPath(other.workspaceId))
+            .set(bearer(other.accessToken))
+            .send({ enabled: true, allowedOrigins: [SHOP] })
+        ).body.publicKey as string,
+      );
+      const statuses: number[] = [];
+      const closers: (() => void)[] = [];
+      for (const [i, pk] of keys.entries()) {
+        const ip = `198.19.${String(i)}.1`;
+        const s = await request(tight.app)
+          .post(w('/sessions'))
+          .set('Origin', SHOP)
+          .set('X-Forwarded-For', ip)
+          .send({ key: pk });
+        const token = String(s.body.token);
+        await request(tight.app)
+          .post(w('/messages'))
+          .set({ Authorization: `Bearer ${token}`, Origin: SHOP })
+          .set('X-Forwarded-For', ip)
+          .send({ text: 'hi' });
+        const controller = new AbortController();
+        const res = await fetch(`${url}${w('/stream')}`, {
+          headers: { Authorization: `Bearer ${token}`, Origin: SHOP },
+          signal: controller.signal,
+        });
+        statuses.push(res.status);
+        closers.push(() => {
+          controller.abort();
+        });
+      }
+      // Account cap 2: the owner's third workspace is refused; another account still gets one.
+      expect(statuses).toEqual([200, 200, 503, 200]);
+      for (const c of closers) c();
+      await new Promise((r) => tightServer.close(r));
+    });
+
+    it('FC7-L1: anonymous visitors use only their share of the suggestion budget', async () => {
+      const u = await createUser(tight);
+      const pk = (
+        await request(tight.app)
+          .patch(settingsPath(u.workspaceId))
+          .set(bearer(u.accessToken))
+          .send({ enabled: true, allowedOrigins: [SHOP] })
+      ).body.publicKey as string;
+      const visitor = async (ip: string) =>
+        String(
+          (
+            await request(tight.app)
+              .post(w('/sessions'))
+              .set('Origin', SHOP)
+              .set('X-Forwarded-For', ip)
+              .send({ key: pk })
+          ).body.token,
+        );
+      const ask = (token: string, ip: string, q: string) =>
+        request(tight.app)
+          .get(w('/kb/suggest'))
+          .query({ q })
+          .set({ Authorization: `Bearer ${token}`, Origin: SHOP })
+          .set('X-Forwarded-For', ip);
+      const anon = await visitor('192.0.2.50');
+      const before = tightEmbeddings.calls;
+      for (const q of ['first question', 'second question', 'third question']) {
+        expect((await ask(anon, '192.0.2.50', q)).status).toBe(200);
+      }
+      // 60 % of 4 per day for anonymous first-time visitors: the third query is not embedded.
+      expect(tightEmbeddings.calls - before).toBe(2);
+      // A returning visitor (with a conversation) still gets suggestions from the reserved part.
+      const returning = await visitor('192.0.2.51');
+      await request(tight.app)
+        .post(w('/messages'))
+        .set({ Authorization: `Bearer ${returning}`, Origin: SHOP })
+        .set('X-Forwarded-For', '192.0.2.51')
+        .send({ text: 'hello' });
+      expect((await ask(returning, '192.0.2.51', 'fourth question')).status).toBe(200);
+      expect(tightEmbeddings.calls - before).toBe(3);
+    });
+  });
+});
+
+describe('FC7-M2: slow mode shares slots fairly by network', () => {
+  let slow: TicketingInstance;
+  let u: TestUser;
+  let pk = '';
+  beforeAll(async () => {
+    slow = startTicketingInstance(stores, {
+      trustProxy: true,
+      ticketing: { onCustomerMessage: () => undefined },
+      widget: {
+        limits: {
+          slowModeAfterSessions: 3,
+          slowModeSessionsPerNetworkMinute: 1,
+          slowModeSessionsPerIpHour: 5,
+        },
+      },
+    });
+    await slow.api.init();
+    u = await createUser(slow);
+    pk = (
+      await request(slow.app)
+        .patch(settingsPath(u.workspaceId))
+        .set(bearer(u.accessToken))
+        .send({ enabled: true, allowedOrigins: [SHOP] })
+    ).body.publicKey as string;
+  }, 120_000);
+  afterAll(async () => {
+    await slow.api.stop();
+  });
+
+  const start = (ip: string, body: Record<string, unknown> = {}) =>
+    request(slow.app)
+      .post(w('/sessions'))
+      .set('Origin', SHOP)
+      .set('X-Forwarded-For', ip)
+      .send({ key: pk, ...body });
+
+  it('an attacker network cannot take the slots of other networks; returning visitors pass; the owner is told', async () => {
+    // The burst: 3 anonymous sessions switch slow mode on.
+    for (const ip of ['10.1.0.1', '10.2.0.1', '10.3.0.1'])
+      expect((await start(ip)).status).toBe(201);
+    // One network gets 1 slot a minute in slow mode, whatever it rotates.
+    const first = await start('198.51.100.10');
+    expect(first.status).toBe(201);
+    expect((await start('198.51.100.11')).status).toBe(429);
+    expect((await start('198.51.100.12')).status).toBe(429);
+    // A visitor from another network still gets in.
+    expect((await start('203.0.113.5')).status).toBe(201);
+    // A returning visitor of the attacked network keeps priority with its previous token.
+    expect((await start('198.51.100.13', { previousToken: first.body.token })).status).toBe(201);
+    // A forged or foreign previous token gives no priority.
+    expect(
+      (await start('198.51.100.14', { previousToken: `${String(first.body.token)}x` })).status,
+    ).toBe(429);
+    // The owner gets one slow-mode notice.
+    await slow.api.background.drain();
+    await eventually(async () => {
+      await new Promise((r) => setTimeout(r, 100));
+      return readOutbox(slow.outbox).some((m) => m.to === u.email && /slow mode/i.test(m.subject));
+    }, 5_000);
+    expect(readOutbox(slow.outbox).filter((m) => /slow mode/i.test(m.subject))).toHaveLength(1);
   });
 });

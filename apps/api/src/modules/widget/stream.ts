@@ -22,6 +22,13 @@ export interface WidgetStreamLimits {
   perWorkspace: number;
   /** Per client prefix (IPv6 /64, IPv4 /32). */
   perPrefix: number;
+  /** Per owner account across all its workspaces (final check FC7-M3). */
+  perAccount: number;
+  /**
+   * Above this share of the instance cap, each account may hold at most an equal share of the
+   * instance among the accounts holding streams (global per-tenant fair share).
+   */
+  pressureShare: number;
   perInstance: number;
   heartbeatMs: number;
   /** Bytes queued for a client that stopped reading before it is cut off. */
@@ -32,18 +39,23 @@ export const DEFAULT_WIDGET_STREAM_LIMITS: WidgetStreamLimits = {
   perVisitor: 2,
   perWorkspace: 100,
   perPrefix: 20,
+  perAccount: 200,
+  pressureShare: 0.8,
   perInstance: 1_000,
   heartbeatMs: 25_000,
   maxBufferedBytes: 256 * 1024,
 };
 
-export type StreamRefusal = 'visitor' | 'prefix' | 'workspace' | 'instance' | 'draining';
+export type StreamRefusal =
+  'visitor' | 'prefix' | 'workspace' | 'account' | 'fair_share' | 'instance' | 'draining';
 
 interface StreamInit {
   workspaceId: string;
   visitorId: string;
   /** Client prefix bucket (counted per instance, review M2). */
   prefix: string;
+  /** Owner account of the workspace (FC7-M3). */
+  account: string;
   /** The visitor's conversation: a stream opens only once one exists (review M2). */
   ticketId: string;
   res: ServerResponse;
@@ -121,6 +133,7 @@ export class WidgetStreams {
   private readonly byWorkspace = new Map<string, Set<VisitorStream>>();
   private readonly byVisitor = new Map<string, Set<VisitorStream>>();
   private readonly byPrefix = new Map<string, number>();
+  private readonly byAccount = new Map<string, number>();
   private total = 0;
   private draining = false;
   private heartbeat: NodeJS.Timeout | undefined;
@@ -137,14 +150,24 @@ export class WidgetStreams {
     return this.total;
   }
 
-  canOpen(workspaceId: string, visitorId: string, prefix: string): StreamRefusal | null {
+  canOpen(
+    workspaceId: string,
+    visitorId: string,
+    prefix: string,
+    account: string,
+  ): StreamRefusal | null {
+    const l = this.limits;
     if (this.draining) return 'draining';
-    if (this.total >= this.limits.perInstance) return 'instance';
-    if ((this.byWorkspace.get(workspaceId)?.size ?? 0) >= this.limits.perWorkspace) {
-      return 'workspace';
+    if (this.total >= l.perInstance) return 'instance';
+    if ((this.byWorkspace.get(workspaceId)?.size ?? 0) >= l.perWorkspace) return 'workspace';
+    const held = this.byAccount.get(account) ?? 0;
+    if (held >= l.perAccount) return 'account';
+    if (this.total >= l.perInstance * l.pressureShare) {
+      const accounts = this.byAccount.size + (held === 0 ? 1 : 0);
+      if (held >= Math.ceil(l.perInstance / Math.max(1, accounts))) return 'fair_share';
     }
-    if ((this.byPrefix.get(prefix) ?? 0) >= this.limits.perPrefix) return 'prefix';
-    if ((this.byVisitor.get(visitorId)?.size ?? 0) >= this.limits.perVisitor) return 'visitor';
+    if ((this.byPrefix.get(prefix) ?? 0) >= l.perPrefix) return 'prefix';
+    if ((this.byVisitor.get(visitorId)?.size ?? 0) >= l.perVisitor) return 'visitor';
     return null;
   }
 
@@ -157,6 +180,7 @@ export class WidgetStreams {
     if (!v) this.byVisitor.set(init.visitorId, (v = new Set()));
     v.add(s);
     this.byPrefix.set(init.prefix, (this.byPrefix.get(init.prefix) ?? 0) + 1);
+    this.byAccount.set(init.account, (this.byAccount.get(init.account) ?? 0) + 1);
     this.total++;
     return s;
   }
@@ -173,6 +197,9 @@ export class WidgetStreams {
       const n = (this.byPrefix.get(s.init.prefix) ?? 1) - 1;
       if (n <= 0) this.byPrefix.delete(s.init.prefix);
       else this.byPrefix.set(s.init.prefix, n);
+      const a = (this.byAccount.get(s.init.account) ?? 1) - 1;
+      if (a <= 0) this.byAccount.delete(s.init.account);
+      else this.byAccount.set(s.init.account, a);
     }
   }
 

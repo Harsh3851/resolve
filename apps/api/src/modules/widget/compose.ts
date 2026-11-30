@@ -3,6 +3,7 @@ import type { Logger } from 'pino';
 import type { RawRoute } from '../../http/app.js';
 import type { Bind } from '../../http/contract-route.js';
 import { ensureIndexes } from '../../infra/mongo/indexes.js';
+import type { Mailer } from '../../infra/mail/mailer.js';
 import type { QuotaStore } from '../../infra/quota/quota-store.js';
 import { SecretBox, type EncryptionKey } from '../../infra/security/encryption.js';
 import type { AuditService } from '../audit/service.js';
@@ -44,6 +45,8 @@ export function composeWidget(deps: {
   ticketing: TicketingModule;
   kb: KbModule;
   quotas: QuotaStore;
+  /** Owner notices (slow mode); the platform's guarded mailer. */
+  mailer?: Pick<Mailer, 'send'>;
   encryptionKeys: readonly EncryptionKey[];
   /** Access-token secrets (current first); visitor-token keys are derived from them. */
   tokenSecrets: readonly string[];
@@ -58,6 +61,7 @@ export function composeWidget(deps: {
     kb: { service: deps.kb.service, search: deps.kb.search },
     workspaces: deps.workspaces,
     quotas: deps.quotas,
+    ...(deps.mailer ? { mailer: deps.mailer } : {}),
     secrets: new SecretBox(deps.encryptionKeys),
     audit: deps.audit,
     tokens: new VisitorTokens(deps.tokenSecrets, opts.tokenTtlSeconds),

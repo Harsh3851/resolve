@@ -326,6 +326,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     ticketing,
     kb,
     quotas,
+    mailer,
     encryptionKeys: opts.ticketing?.encryptionKeys ?? [],
     tokenSecrets: [
       config.auth.accessTokenSecret,

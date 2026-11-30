@@ -23368,6 +23368,11 @@
                       }
                     },
                     "required": ["email", "signature"]
+                  },
+                  "previousToken": {
+                    "type": "string",
+                    "minLength": 20,
+                    "maxLength": 1024
                   }
                 },
                 "required": ["key"]
@@ -27340,7 +27345,7 @@
     "/api/v1/workspaces/{workspaceId}/analytics/rebuild": {
       "post": {
         "operationId": "rebuildAnalytics",
-        "summary": "Recompute the rollups of a date range in the background.",
+        "summary": "Recompute the rollups of a date range in the background (31-day chunks). One rebuild at a time per workspace (409) and at most 3 an hour (429).",
         "tags": ["analytics"],
         "security": [
           {
@@ -27409,6 +27414,16 @@
           },
           "404": {
             "description": "Not found, or the workspace is not visible to the caller (never 403 for non-members)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict with current state (`CONFLICT`; see `reason`)",
             "content": {
               "application/json": {
                 "schema": {

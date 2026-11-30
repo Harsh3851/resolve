@@ -183,6 +183,11 @@ export const createWidgetSessionRequestSchema = z.object({
   /** Optional display name an anonymous visitor typed. */
   name: labelSchema(80).optional(),
   identity: widgetIdentitySchema.optional(),
+  /**
+   * The visitor's previous token for this workspace (even expired, up to 7 days): a returning
+   * visitor keeps priority while the widget is in slow mode.
+   */
+  previousToken: widgetVisitorTokenSchema.optional(),
 });
 export type CreateWidgetSessionRequest = z.infer<typeof createWidgetSessionRequestSchema>;
 

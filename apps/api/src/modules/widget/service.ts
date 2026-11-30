@@ -16,6 +16,8 @@ import mongoose, { type Connection } from 'mongoose';
 import type { Logger } from 'pino';
 import { AppError } from '../../http/errors.js';
 import type { Clock } from '../../infra/clock.js';
+import { inertName } from '../../infra/mail/templates.js';
+import type { Mailer } from '../../infra/mail/mailer.js';
 import { ulid } from '../../infra/ids.js';
 import type { QuotaStore } from '../../infra/quota/quota-store.js';
 import type { SecretBox } from '../../infra/security/encryption.js';
@@ -75,13 +77,19 @@ export interface WidgetLimits {
   anonymousShare: number;
   /** Anonymous sessions per workspace in 10 minutes beyond which slow mode starts. */
   slowModeAfterSessions: number;
-  /** In slow mode: anonymous sessions per workspace per minute, and per client prefix per hour. */
-  slowModeSessionsPerMinute: number;
+  /**
+   * In slow mode, new anonymous sessions are split fairly by network (IPv6 /48, IPv4 /24) per
+   * minute and by client prefix per hour (final check FC7-M2), so attacker networks cannot take
+   * the slots of everyone else; returning visitors are exempt.
+   */
+  slowModeSessionsPerNetworkMinute: number;
   slowModeSessionsPerIpHour: number;
   suggestionsPerVisitorMinute: number;
   suggestionsPerWorkspaceHour: number;
   /** Query embeddings (suggestion cache misses) per workspace per day (review M3). */
   suggestionEmbeddingsPerWorkspaceDay: number;
+  /** Anonymous visitors' daily query embeddings per client prefix (final check FC7-L1). */
+  suggestionEmbeddingsPerPrefixDay: number;
   /** AI triage for verified widget conversations per workspace per day (review H1). */
   verifiedTriagePerWorkspaceDay: number;
   /** Minimum gap between two typing signals of one author on one conversation. */
@@ -104,11 +112,12 @@ export const DEFAULT_WIDGET_LIMITS: WidgetLimits = {
   conversationsPerWorkspaceDay: 1_000,
   anonymousShare: 0.6,
   slowModeAfterSessions: 300,
-  slowModeSessionsPerMinute: 20,
+  slowModeSessionsPerNetworkMinute: 2,
   slowModeSessionsPerIpHour: 3,
   suggestionsPerVisitorMinute: 30,
   suggestionsPerWorkspaceHour: 3_000,
   suggestionEmbeddingsPerWorkspaceDay: 2_000,
+  suggestionEmbeddingsPerPrefixDay: 100,
   verifiedTriagePerWorkspaceDay: 50,
   typingIntervalMs: 3_000,
 };
@@ -153,7 +162,9 @@ export interface WidgetServiceDeps {
   connection: Connection;
   tickets: TicketsService;
   kb: { service: KbService; search: KbSearchService };
-  workspaces: Pick<WorkspacesService, 'workspaceIsLive'>;
+  workspaces: Pick<WorkspacesService, 'workspaceIsLive' | 'ownerContacts'>;
+  /** Slow-mode notices to workspace owners (final check FC7-M2). */
+  mailer?: Pick<Mailer, 'send'>;
   quotas: QuotaStore;
   secrets: SecretBox;
   audit: AuditService;
@@ -246,6 +257,7 @@ export class WidgetService {
     string,
     { value: WidgetArticleSuggestion[]; expires: number }
   >();
+  private readonly accounts = new Map<string, { value: string; expires: number }>();
   private readonly cache = new Map<
     string,
     { value: { config: WidgetConfigDoc | null; live: boolean }; expires: number }
@@ -544,7 +556,13 @@ export class WidgetService {
     const net = ipBuckets(ip);
     const L = this.limits;
     const entries = [{ key: `wsess:ws:${ws}`, windowMs: HOUR, limit: L.sessionsPerWorkspaceHour }];
-    if (email === null) {
+    // A returning visitor (a token this workspace issued in the last 7 days, for a session that
+    // still exists) gets priority over first-time traffic during a burst (FC7-M2).
+    const returning =
+      email === null && input.previousToken !== undefined
+        ? await this.isReturning(ws, input.previousToken)
+        : false;
+    if (email === null && !returning) {
       // Anonymous sessions: per client prefix and network, plus slow mode during a burst.
       // Verified visitors are vouched for by the company's signature and skip these.
       entries.push(
@@ -554,8 +572,13 @@ export class WidgetService {
       if (
         (await this.deps.quotas.peek(`wsess:anon:${ws}`, 10 * MINUTE)) >= L.slowModeAfterSessions
       ) {
+        this.noticeSlowMode(ws);
         entries.push(
-          { key: `wsess:slow:${ws}`, windowMs: MINUTE, limit: L.slowModeSessionsPerMinute },
+          {
+            key: `wsess:slownet:${ws}:${net.network}`,
+            windowMs: MINUTE,
+            limit: L.slowModeSessionsPerNetworkMinute,
+          },
           {
             key: `wsess:slowip:${ws}:${net.prefix}`,
             windowMs: HOUR,
@@ -565,7 +588,7 @@ export class WidgetService {
       }
     }
     await this.reserveAll(entries);
-    if (email === null) await this.deps.quotas.hit(`wsess:anon:${ws}`, 10 * MINUTE);
+    if (email === null && !returning) await this.deps.quotas.hit(`wsess:anon:${ws}`, 10 * MINUTE);
     const now = this.now();
     const visitor = await this.repo(workspaceId).insertVisitor({
       _id: ulid(now.getTime()),
@@ -580,6 +603,59 @@ export class WidgetService {
       expiresAt: new Date(now.getTime() + SESSION_LIFETIME_MS),
     });
     return this.session(visitor, workspaceId);
+  }
+
+  /** Whether `token` was issued by this workspace for a visitor session that still exists. */
+  private async isReturning(workspaceId: WorkspaceId, token: string): Promise<boolean> {
+    const claims = this.deps.tokens.verify(token, this.now().getTime(), 7 * 24 * 3_600);
+    if (claims?.ws !== workspaceId) return false;
+    return (await this.repo(workspaceId).findVisitor(claims.vid)) !== null;
+  }
+
+  /**
+   * Tells the workspace's owners that slow mode started, at most once per 6 hours (FC7-M2).
+   * Fire and forget: a failed notice never fails a visitor's request.
+   */
+  private noticeSlowMode(workspaceId: WorkspaceId): void {
+    const mailer = this.deps.mailer;
+    if (!mailer) return;
+    void (async () => {
+      if (!(await this.deps.quotas.reserve(`wslow:notice:${workspaceId}`, 6 * HOUR, 1))) return;
+      const contacts = await this.deps.workspaces.ownerContacts(workspaceId);
+      const name = inertName(contacts?.name ?? 'your workspace');
+      for (const to of contacts?.emails ?? []) {
+        const text = [
+          `The chat widget of "${name}" received an unusual burst of new anonymous visitors and switched to slow mode.`,
+          'New anonymous chats are limited per network for a while; signed-in (verified) visitors, returning visitors and open conversations are not affected.',
+          'If this keeps happening, consider identity verification or requiring signed-in visitors in the widget settings.',
+        ];
+        await mailer.send({
+          tag: 'security_notice',
+          to,
+          subject: 'Your Resolve chat widget is in slow mode',
+          text: text.join('\n\n'),
+          html: text
+            .map((p) => `<p>${p.replace(/[&<>"']/g, (c) => `&#${String(c.charCodeAt(0))};`)}</p>`)
+            .join('\n'),
+        });
+      }
+    })().catch((err: unknown) => {
+      this.deps.logger.warn({ err, workspaceId }, 'widget slow-mode notice not sent');
+    });
+  }
+
+  /**
+   * Owner account of a workspace (its owners' emails), the unit of the stream fair share across
+   * workspaces (FC7-M3). Cached for 10 minutes.
+   */
+  async accountOf(workspaceId: WorkspaceId): Promise<string> {
+    const hit = this.accounts.get(workspaceId);
+    if (hit && hit.expires > Date.now()) return hit.value;
+    const contacts = await this.deps.workspaces.ownerContacts(workspaceId);
+    const value = hashKey(`account:${[...(contacts?.emails ?? [workspaceId])].sort().join(',')}`);
+    if (this.accounts.size > 10_000) this.accounts.clear();
+    this.accounts.set(workspaceId, { value, expires: Date.now() + 10 * MINUTE });
+    return value;
   }
 
   // ---------------------------------------------------------------- public: visitor routes
@@ -819,12 +895,40 @@ export class WidgetService {
       this.suggestionCache.set(cacheKey, hit);
       return hit.value;
     }
-    const budget = await this.deps.quotas.reserve(
-      `wkb:emb:${v.workspaceId}`,
-      DAY,
-      this.limits.suggestionEmbeddingsPerWorkspaceDay,
-    );
-    if (!budget) return [];
+    // FC7-L1: anonymous first-time visitors may use only their share of the daily budget, and a
+    // per-prefix slice of it; verified and returning visitors (a conversation exists) use the rest.
+    const L = this.limits;
+    const priority = v.visitor.email !== null || v.visitor.ticketId !== null;
+    const budget = [
+      {
+        key: `wkb:emb:${v.workspaceId}`,
+        windowMs: DAY,
+        limit: L.suggestionEmbeddingsPerWorkspaceDay,
+      },
+      ...(priority
+        ? []
+        : [
+            {
+              key: `wkb:emb:anon:${v.workspaceId}`,
+              windowMs: DAY,
+              limit: Math.max(
+                1,
+                Math.floor(L.suggestionEmbeddingsPerWorkspaceDay * L.anonymousShare),
+              ),
+            },
+            {
+              key: `wkb:emb:pd:${v.workspaceId}:${ipBuckets(v.ip).prefix}`,
+              windowMs: DAY,
+              limit: L.suggestionEmbeddingsPerPrefixDay,
+            },
+          ]),
+    ];
+    try {
+      await this.reserveAll(budget);
+    } catch (err) {
+      if (err instanceof AppError && err.status === 429) return [];
+      throw err;
+    }
     // Published AND public documents only (audience `customer`), PII-minimised query.
     const found = await this.deps.kb.search.retrieveForTicket(
       v.workspaceId,

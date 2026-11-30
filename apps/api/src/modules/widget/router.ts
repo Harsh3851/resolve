@@ -247,7 +247,10 @@ export function widgetPublicRouter(deps: WidgetRouterDeps): Router {
       throw new AppError(409, 'CONFLICT', 'Start the conversation before opening live updates');
     }
     const prefix = ipBuckets(v.ip).prefix;
-    const refusal = streams.canOpen(v.workspaceId, v.visitor._id, prefix);
+    const account = await runInTenant({ workspaceId: v.workspaceId }, () =>
+      widget.accountOf(v.workspaceId),
+    );
+    const refusal = streams.canOpen(v.workspaceId, v.visitor._id, prefix, account);
     if (refusal) {
       res.set('Retry-After', refusal === 'draining' ? '1' : '10');
       throw new AppError(503, 'SERVICE_UNAVAILABLE', 'Live updates are busy; retry shortly');
@@ -265,6 +268,7 @@ export function widgetPublicRouter(deps: WidgetRouterDeps): Router {
       workspaceId: v.workspaceId,
       visitorId: v.visitor._id,
       prefix,
+      account,
       ticketId,
       res,
       expiresAt: claims.exp * 1000,
