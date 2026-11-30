@@ -4,6 +4,7 @@ import * as z from 'zod';
 import { parseEncryptionKeys, type EncryptionKey } from '../infra/security/encryption.js';
 import { parseAiConfig, type AiConfig } from './ai-config.js';
 import { parseKbConfig, type KbConfig } from './kb-config.js';
+import { DEFAULT_MAIL_LIMITS } from '../infra/mail/guarded-mailer.js';
 
 const port = z.coerce.number().int().min(1).max(65535);
 const positiveInt = z.coerce.number().int().positive();
@@ -152,6 +153,8 @@ const envSchema = z
     MAIL_PRIORITY_RESERVE: nonNegativeInt.default(100),
     /** Test-only multiplier for the auth route limits (E2E suites); refused outside NODE_ENV=test. */
     AUTH_RATE_LIMIT_SCALE: z.coerce.number().positive().max(10_000).optional(),
+    /** Test-only multiplier of the new-account verification-mail caps (like AUTH_RATE_LIMIT_SCALE). */
+    MAIL_NEW_ACCOUNT_SCALE: z.coerce.number().positive().max(10_000).optional(),
     /** Optional fallback SMTP relay (Brevo: smtp-relay.brevo.com:587), used when the primary fails. */
     SMTP_FALLBACK_HOST: z.string().min(1).optional(),
     SMTP_FALLBACK_PORT: port.default(587),
@@ -176,6 +179,14 @@ const envSchema = z
     ROLE: z.enum(['all', 'http', 'worker']).default('all'),
     /** AES-256-GCM keys for *_enc columns: `kid:base64(32 bytes)[,...]`, first one encrypts. */
     ENCRYPTION_KEYS: z.string().optional(),
+    /**
+     * SHA-256 (hex) of the operator token that may pause outbound mail (`X-Resolve-Operator-Token`
+     * on /api/v1/ops/*, FC-M1). Unset: the operator API answers 404.
+     */
+    OPERATOR_TOKEN_SHA256: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/, 'a 64-character lower-case hex SHA-256')
+      .optional(),
     /** Shared support inbox whose plus-addresses route mail to channels (defaults to IMAP_USER). */
     INBOUND_ADDRESS: z.email().optional(),
     /** Receiving MTA ids whose Authentication-Results we trust for sender verification (M1). */
@@ -226,6 +237,13 @@ const envSchema = z
         code: 'custom',
         path: ['ENCRYPTION_KEYS'],
         message: err instanceof Error ? err.message : 'invalid',
+      });
+    }
+    if (env.MAIL_NEW_ACCOUNT_SCALE !== undefined && env.NODE_ENV !== 'test') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['MAIL_NEW_ACCOUNT_SCALE'],
+        message: 'is a test-only switch; allowed only when NODE_ENV=test',
       });
     }
     if (env.AUTH_RATE_LIMIT_SCALE !== undefined && env.NODE_ENV !== 'test') {
@@ -361,6 +379,8 @@ export interface Config {
   drainDelayMs: number;
   /** Edge-proxy shared secret; when set, only proxied requests are served (ADR-0016). */
   proxySecret: string | undefined;
+  /** SHA-256 (hex) of the operator token (outbound-mail kill switch); undefined disables it. */
+  operatorTokenSha256: string | undefined;
   appBaseUrl: string;
   auth: {
     /** Signing secret for access tokens; generated per process outside production. */
@@ -377,6 +397,9 @@ export interface Config {
     perClass: Readonly<Record<string, { perRecipientHour: number; perRecipientDay: number }>>;
     replyReserve: number;
     replyPerWorkspaceDay: number;
+    /** Only with the test-only MAIL_NEW_ACCOUNT_SCALE: scaled new-account verification caps. */
+    newAccountVerifyHour?: number;
+    newAccountVerifyDay?: number;
   };
   /** Multiplier for the auth route limits (1 outside tests). */
   authRateLimitScale: number;
@@ -478,6 +501,7 @@ export function loadConfig(source: NodeJS.ProcessEnv): Config {
     shutdownGraceMs: e.SHUTDOWN_GRACE_MS,
     drainDelayMs: e.DRAIN_DELAY_MS ?? (e.NODE_ENV === 'production' ? 5_000 : 0),
     proxySecret: e.PROXY_SHARED_SECRET,
+    operatorTokenSha256: e.OPERATOR_TOKEN_SHA256,
     appBaseUrl: e.APP_BASE_URL ?? e.CORS_ORIGINS[0] ?? 'http://localhost:4200',
     auth: {
       // Outside production a missing secret is generated per process (never a hardcoded value).
@@ -499,6 +523,17 @@ export function loadConfig(source: NodeJS.ProcessEnv): Config {
       },
       replyReserve: e.MAIL_REPLY_RESERVE,
       replyPerWorkspaceDay: e.MAIL_REPLY_PER_WORKSPACE_DAY,
+      // Test-only (refused outside NODE_ENV=test above): e2e suites sign up many accounts.
+      ...(e.MAIL_NEW_ACCOUNT_SCALE !== undefined
+        ? {
+            newAccountVerifyHour: Math.ceil(
+              (DEFAULT_MAIL_LIMITS.newAccountVerifyHour ?? 30) * e.MAIL_NEW_ACCOUNT_SCALE,
+            ),
+            newAccountVerifyDay: Math.ceil(
+              (DEFAULT_MAIL_LIMITS.newAccountVerifyDay ?? 100) * e.MAIL_NEW_ACCOUNT_SCALE,
+            ),
+          }
+        : {}),
     },
     authRateLimitScale: e.AUTH_RATE_LIMIT_SCALE ?? 1,
     mail:

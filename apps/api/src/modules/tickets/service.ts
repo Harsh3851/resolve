@@ -13,6 +13,7 @@ import {
   type Message,
   type Ticket,
   type TicketCountsResponse,
+  type TicketMessagesResponse,
   type TicketDetailResponse,
   type TicketListQuery,
   type TicketListResponse,
@@ -27,6 +28,7 @@ import { AppError } from '../../http/errors.js';
 import type { Clock } from '../../infra/clock.js';
 import { ulid } from '../../infra/ids.js';
 import type { JobQueue, JobSpec } from '../../infra/jobs/queue.js';
+import type { SenderReputation } from '../../infra/mail/guarded-mailer.js';
 import { addressOf } from '../../infra/mail/mailer.js';
 import type { MessageDoc, TicketDoc } from '../../infra/mongo/models/ticketing.js';
 import {
@@ -215,6 +217,10 @@ const domainOf = (address: string | undefined): string | null =>
   address?.includes('@') ? address.slice(address.lastIndexOf('@') + 1).toLowerCase() : null;
 
 export class TicketsService {
+  private readonly reputationCache = new Map<
+    string,
+    { value: SenderReputation; expires: number }
+  >();
   private readonly countsCache = new Map<
     string,
     { value: TicketCountsResponse; expires: number }
@@ -332,6 +338,28 @@ export class TicketsService {
 
   async get(ctx: TenantContext, ticketId: string): Promise<TicketDetailResponse> {
     return this.getForWorkspace(ctx.workspaceId, ticketId);
+  }
+
+  /** A page of a ticket's thread (oldest first), older than `before` when given. */
+  async listMessages(
+    ctx: TenantContext,
+    ticketId: string,
+    q: { before?: string | undefined; limit: number },
+  ): Promise<TicketMessagesResponse> {
+    const repo = this.repo(ctx.workspaceId);
+    const ticket = await repo.findTicket(this.parseId(ticketId));
+    if (!ticket) throw notFound();
+    let before: { createdAt: Date; id: mongoose.Types.ObjectId } | null = null;
+    if (q.before) {
+      const anchor = await repo.findMessageById(this.parseId(q.before));
+      if (!anchor || String(anchor.ticketId) !== ticketId) throw notFound();
+      before = { createdAt: anchor.createdAt, id: anchor._id };
+    }
+    const rows = await repo.listMessagesBefore(ticket._id, before, q.limit + 1);
+    return {
+      messages: rows.slice(0, q.limit).reverse().map(toMessage),
+      hasMore: rows.length > q.limit,
+    };
   }
 
   /** One message of a ticket, with full text/HTML (web: render a `message.created` event). */
@@ -945,6 +973,13 @@ export class TicketsService {
           results.push({ id, outcome: 'not_found', ticket: null });
           continue;
         }
+        // Optimistic concurrency (web team): a ticket changed since the client saw it is left
+        // alone, so an Undo never overwrites a colleague's change.
+        const expected = input.expectedUpdatedAt?.[id];
+        if (expected !== undefined && t.updatedAt.getTime() !== Date.parse(expected)) {
+          results.push({ id, outcome: 'conflict', ticket: toTicket(t) });
+          continue;
+        }
         if (t.mergedIntoId) {
           results.push({ id, outcome: 'unchanged', ticket: toTicket(t) });
           continue;
@@ -1165,6 +1200,8 @@ export class TicketsService {
     senderUserId: string | null;
     /** The account owning the workspace (per-account reply cap, RH1). */
     accountId: string | null;
+    /** Reputation for the reply floor and the account cap (final check FC-M1). */
+    reputation: SenderReputation;
   } | null> {
     const repo = this.repo(workspaceId);
     const message = await repo.findMessageById(this.parseId(messageId));
@@ -1189,7 +1226,38 @@ export class TicketsService {
       workspaceCreatedAt: profile?.createdAt ?? null,
       senderUserId,
       accountId: profile?.ownerUserId ?? null,
+      reputation: await this.reputation(workspaceId, profile),
     };
+  }
+
+  /**
+   * Sending reputation of a workspace (FC-M1), cached 10 minutes: established (7+ days, verified
+   * owner), the owning account's age, customers who wrote in with authenticated mail in the last
+   * 30 days, and the failed share of its outbound mail.
+   */
+  private async reputation(
+    workspaceId: WorkspaceId,
+    profile: { createdAt: Date; verifiedOwner: boolean; ownerCreatedAt?: Date | null } | undefined,
+  ): Promise<SenderReputation> {
+    const nowMs = this.now().getTime();
+    const hit = this.reputationCache.get(workspaceId);
+    if (hit && hit.expires > nowMs) return hit.value;
+    const since = new Date(nowMs - 30 * 86_400_000);
+    const stats = await this.repo(workspaceId).senderStats(since);
+    const value: SenderReputation = {
+      established:
+        profile !== undefined &&
+        profile.verifiedOwner &&
+        nowMs - profile.createdAt.getTime() >= 7 * 86_400_000,
+      accountAgeDays: profile?.ownerCreatedAt
+        ? Math.floor((nowMs - profile.ownerCreatedAt.getTime()) / 86_400_000)
+        : 0,
+      verifiedCustomers30d: stats.verifiedCustomers,
+      bounceRate: stats.outbound > 0 ? stats.failed / stats.outbound : 0,
+    };
+    if (this.reputationCache.size > 5_000) this.reputationCache.clear();
+    this.reputationCache.set(workspaceId, { value, expires: nowMs + 10 * 60_000 });
+    return value;
   }
 
   /** Records a delivery attempt's outcome and emits `message.updated`. */

@@ -37,8 +37,30 @@ export interface MailLimits {
    * one small pool instead of multiplying `replyYoungWorkspaceDay`.
    */
   replyYoungPoolDay?: number;
-  /** Replies per day per owning account, across every workspace that account owns (RH1). */
+  /**
+   * Base replies per day per owning account, across every workspace it owns (RH1). Scaled up by
+   * reputation (account age, verified customers, bounces), see `accountReplyCap` (FC-M1).
+   */
   replyPerAccountDay?: number;
+  /**
+   * Guaranteed reply floor (final check FC-M1): part of the reply slice only workspaces under
+   * their own floor may draw from, so a few heavy senders cannot take every tenant's replies.
+   */
+  replyFloorPool?: number;
+  /** Floor per established workspace (7+ days old) with verified customers. */
+  replyFloorPerWorkspaceDay?: number;
+  /** Floor per young workspace with verified customers. */
+  replyYoungFloorPerWorkspaceDay?: number;
+  /** Floor replies per account across its workspaces (more workspaces do not add floors). */
+  replyFloorPerAccountDay?: number;
+  /** Fair share: replies per workspace per day from the burst pool (beyond its floor). */
+  replyBurstPerWorkspaceDay?: number;
+  /** Young-pool replies per account per day (sybil accounts cannot empty the pool alone). */
+  replyYoungPerAccountDay?: number;
+  /** Account age needed for the established-workspace floor (aged sybils cost a month). */
+  replyFloorMinAccountAgeDays?: number;
+  /** Part of the floor pool for young workspaces' floors (young sybils cannot touch the rest). */
+  replyYoungFloorPool?: number;
   /**
    * Platform-wide caps on verification mail for NEW accounts (FC-M1). That mail is outside the
    * priority reserve, so throwaway sign-ups can never stop password resets of existing accounts.
@@ -52,14 +74,26 @@ export const DEFAULT_MAIL_LIMITS: MailLimits = {
   perRecipientDay: 10,
   dailyBudget: 400,
   priorityReserve: 100,
-  perClass: { ticket_reply: { perRecipientHour: 20, perRecipientDay: 60 } },
+  perClass: {
+    ticket_reply: { perRecipientHour: 20, perRecipientDay: 60 },
+    // One survey per resolved ticket; a customer with many tickets gets a few at most.
+    csat_request: { perRecipientHour: 2, perRecipientDay: 5 },
+  },
   replyReserve: 150,
   replyPerWorkspaceDay: 100,
   replyYoungWorkspaceDay: 20,
   replyUnsolicitedPerWorkspaceDay: 10,
   replyPerUserDay: 150,
   replyYoungPoolDay: 40,
-  replyPerAccountDay: 100,
+  replyPerAccountDay: 30,
+  replyFloorPool: 100,
+  replyFloorPerWorkspaceDay: 5,
+  replyYoungFloorPerWorkspaceDay: 2,
+  replyFloorPerAccountDay: 10,
+  replyBurstPerWorkspaceDay: 30,
+  replyYoungPerAccountDay: 10,
+  replyFloorMinAccountAgeDays: 30,
+  replyYoungFloorPool: 20,
   newAccountVerifyHour: 30,
   newAccountVerifyDay: 100,
 };
@@ -83,8 +117,40 @@ const PRIORITY_TAGS: ReadonlySet<MailTag> = new Set(['verify_email', 'reset_pass
 const ACCOUNT_EXISTS_PER_DAY = 1;
 
 /** A send refused by a quota (nothing was sent). */
+/**
+ * Reputation of the sending workspace/account (FC-M1), computed by the caller: it scales the
+ * per-account reply cap and decides the reply floor.
+ */
+export interface SenderReputation {
+  /** The workspace is 7+ days old with a verified owner. */
+  established: boolean;
+  accountAgeDays: number;
+  /** Customers who wrote in with authenticated mail in the last 30 days. */
+  verifiedCustomers30d: number;
+  /** Failed share of the workspace's outbound mail in the last 30 days (0..1). */
+  bounceRate: number;
+}
+
+/** Replies per day an account may send from the burst pool, scaled by reputation (FC-M1). */
+export function accountReplyCap(base: number, rep: SenderReputation | undefined): number {
+  if (!rep) return base;
+  let cap = rep.accountAgeDays >= 30 ? base + Math.min(70, 2 * rep.verifiedCustomers30d) : base;
+  if (rep.bounceRate > 0.05) cap = Math.max(5, Math.floor(cap / 2));
+  return cap;
+}
+
+/** Operator pause of outbound mail (kill switch, FC-M1). */
+export interface MailPauseCheck {
+  /** True when mail of this kind for this workspace/account is paused. */
+  isPaused(q: {
+    workspaceId: string | undefined;
+    accountId: string | undefined;
+    accountMail: boolean;
+  }): Promise<boolean>;
+}
+
 export class MailQuotaError extends MailDeliveryError {
-  constructor(readonly quota: 'recipient' | 'budget') {
+  constructor(readonly quota: 'recipient' | 'budget' | 'paused') {
     super(new Error(`mail ${quota} quota exceeded`));
     this.name = 'MailQuotaError';
   }
@@ -108,6 +174,7 @@ export class GuardedMailer implements Mailer {
     private readonly store: QuotaStore,
     private readonly limits: MailLimits,
     private readonly logger: Logger,
+    private readonly pauses?: MailPauseCheck,
   ) {}
 
   async send(message: MailMessage): Promise<void> {
@@ -122,6 +189,18 @@ export class GuardedMailer implements Mailer {
       if (ok) taken.push({ key, windowMs });
       return ok;
     };
+    /** Takes every counter or none (a partial group is refunded at once). */
+    const takeGroup = async (items: readonly [string, number, number][]) => {
+      const mark = taken.length;
+      for (const [key, windowMs, limit] of items) {
+        if (!(await take(key, windowMs, limit))) {
+          const undo = taken.splice(mark);
+          await Promise.all(undo.map((r) => this.store.refund(r.key, r.windowMs, now)));
+          return false;
+        }
+      }
+      return true;
+    };
     const refundAll = () =>
       Promise.all(taken.map((r) => this.store.refund(r.key, r.windowMs, now))).catch(
         (err: unknown) => {
@@ -129,7 +208,22 @@ export class GuardedMailer implements Mailer {
         },
       );
 
-    const caps = this.limits.perClass?.[cls] ?? this.limits;
+    // Operator kill switch (FC-M1): checked before any counter is taken.
+    if (
+      this.pauses &&
+      (await this.pauses.isPaused({
+        workspaceId: message.workspaceId,
+        accountId: message.accountId,
+        accountMail: PRIORITY_TAGS.has(message.tag),
+      }))
+    ) {
+      this.logger.warn(
+        { mailTag: message.tag, workspaceId: message.workspaceId },
+        'mail refused: outbound mail paused by an operator',
+      );
+      throw new MailQuotaError('paused');
+    }
+    const caps = this.limits.perClass?.[cls] ?? DEFAULT_MAIL_LIMITS.perClass?.[cls] ?? this.limits;
     const recipientOk =
       (message.tag !== 'account_exists' ||
         (await take(`mail:exists:d:${rcpt}`, DAY, ACCOUNT_EXISTS_PER_DAY))) &&
@@ -149,11 +243,16 @@ export class GuardedMailer implements Mailer {
     // Replies can therefore never consume the new-account slice or the priority reserve.
     const isNewAccount = message.newAccount === true;
     const isPriority = PRIORITY_TAGS.has(message.tag) && !isNewAccount;
-    const isReply = message.tag === 'ticket_reply';
+    // CSAT surveys (Phase 6) are conversation mail too: same slice and per-workspace caps.
+    const isReply = message.tag === 'ticket_reply' || message.tag === 'csat_request';
     const nonPriority = this.limits.dailyBudget - this.limits.priorityReserve;
     const newAccountDay = Math.min(this.limits.newAccountVerifyDay ?? 0, nonPriority);
     const shared = Math.max(0, nonPriority - newAccountDay);
     const noticeBudget = Math.max(0, shared - (this.limits.replyReserve ?? 0));
+    // FC-M1: the reply reserve holds a floor pool (replies only, per-workspace floors) and the
+    // rest of `shared` is the burst pool, fair-shared by replies and notices.
+    const floorPool = Math.min(this.limits.replyFloorPool ?? 0, this.limits.replyReserve ?? 0);
+    const burstPool = Math.max(0, shared - floorPool);
     const budget = isPriority
       ? this.limits.dailyBudget
       : isNewAccount
@@ -166,10 +265,10 @@ export class GuardedMailer implements Mailer {
         ? (await take('mail:newacct:h', HOUR, this.limits.newAccountVerifyHour ?? nonPriority)) &&
           (await take('mail:newacct:d', DAY, this.limits.newAccountVerifyDay ?? nonPriority))
         : isPriority ||
-          ((isReply
-            ? await this.takeReplyCaps(message, take, shared)
-            : await take('mail:global:notice', DAY, noticeBudget)) &&
-            (await take('mail:global:shared', DAY, shared)))) &&
+          (isReply
+            ? await this.takeReplyCaps(message, take, takeGroup, shared, floorPool, burstPool)
+            : (await take('mail:global:notice', DAY, noticeBudget)) &&
+              (await take('mail:global:burst', DAY, burstPool)))) &&
       (await take('mail:global', DAY, this.limits.dailyBudget));
     if (!budgetOk) {
       await refundAll();
@@ -199,50 +298,84 @@ export class GuardedMailer implements Mailer {
   private async takeReplyCaps(
     message: MailMessage,
     take: (key: string, windowMs: number, limit: number) => Promise<boolean>,
-    nonPriority: number,
+    takeGroup: (items: readonly [string, number, number][]) => Promise<boolean>,
+    shared: number,
+    floorPool: number,
+    burstPool: number,
   ): Promise<boolean> {
+    const l = this.limits;
     const ws = message.workspaceId;
-    if (!ws) return true;
+    if (!ws) return take('mail:global:burst', DAY, burstPool);
+    // Per-tenant caps that always apply (H2): workspace, unsolicited, sending member.
     const wsCap = message.workspaceYoung
-      ? (this.limits.replyYoungWorkspaceDay ?? nonPriority)
-      : (this.limits.replyPerWorkspaceDay ?? nonPriority);
+      ? (l.replyYoungWorkspaceDay ?? shared)
+      : (l.replyPerWorkspaceDay ?? shared);
     if (!(await take(`mail:reply:ws:${ws}`, DAY, wsCap))) return false;
-    if (
-      message.workspaceYoung &&
-      !(await take('mail:reply:young', DAY, this.limits.replyYoungPoolDay ?? nonPriority))
-    ) {
-      return false;
-    }
-    if (
-      message.accountId &&
-      !(await take(
-        `mail:reply:account:${message.accountId}`,
-        DAY,
-        this.limits.replyPerAccountDay ?? nonPriority,
-      ))
-    ) {
-      return false;
-    }
     if (
       message.unsolicited &&
       !(await take(
         `mail:reply:unsolicited:ws:${ws}`,
         DAY,
-        this.limits.replyUnsolicitedPerWorkspaceDay ?? nonPriority,
+        l.replyUnsolicitedPerWorkspaceDay ?? shared,
       ))
     ) {
       return false;
     }
     if (
       message.senderUserId &&
-      !(await take(
-        `mail:reply:user:${message.senderUserId}`,
-        DAY,
-        this.limits.replyPerUserDay ?? nonPriority,
-      ))
+      !(await take(`mail:reply:user:${message.senderUserId}`, DAY, l.replyPerUserDay ?? shared))
     ) {
       return false;
     }
-    return true;
+    // 1. Guaranteed floor (FC-M1): a workspace with verified customers draws its first few
+    // replies of the day from the floor pool, which heavy senders' bursts never touch.
+    const rep = message.reputation;
+    const account = message.accountId;
+    // Eligibility needs an account of 30+ days (new sybil accounts cannot reach the floor).
+    if (
+      floorPool > 0 &&
+      account &&
+      rep &&
+      rep.verifiedCustomers30d > 0 &&
+      (rep.accountAgeDays >= (l.replyFloorMinAccountAgeDays ?? 30) || !rep.established)
+    ) {
+      const youngPool = Math.min(l.replyYoungFloorPool ?? 0, floorPool);
+      const floor = rep.established
+        ? (l.replyFloorPerWorkspaceDay ?? 0)
+        : (l.replyYoungFloorPerWorkspaceDay ?? 0);
+      const pool: [string, number, number] = rep.established
+        ? ['mail:reply:floorpool', DAY, floorPool - youngPool]
+        : ['mail:reply:floorpool:young', DAY, youngPool];
+      if (
+        floor > 0 &&
+        pool[2] > 0 &&
+        (await takeGroup([
+          [`mail:reply:floor:ws:${ws}`, DAY, floor],
+          [`mail:reply:floor:acct:${account}`, DAY, l.replyFloorPerAccountDay ?? floor],
+          pool,
+        ]))
+      ) {
+        return true;
+      }
+    }
+    // 2. Burst pool, fair-shared: per workspace, per account (reputation-scaled), young limits.
+    const items: [string, number, number][] = [
+      [`mail:reply:burst:ws:${ws}`, DAY, l.replyBurstPerWorkspaceDay ?? shared],
+    ];
+    if (account) {
+      items.push([
+        `mail:reply:account:${account}`,
+        DAY,
+        accountReplyCap(l.replyPerAccountDay ?? shared, rep),
+      ]);
+    }
+    if (message.workspaceYoung) {
+      items.push(['mail:reply:young', DAY, l.replyYoungPoolDay ?? shared]);
+      if (account) {
+        items.push([`mail:reply:young:acct:${account}`, DAY, l.replyYoungPerAccountDay ?? shared]);
+      }
+    }
+    items.push(['mail:global:burst', DAY, burstPool]);
+    return takeGroup(items);
   }
 }

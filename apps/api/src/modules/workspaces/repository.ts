@@ -70,7 +70,15 @@ export const workspacesRepository = {
   async outboundProfile(
     db: Kysely<Database>,
     id: string,
-  ): Promise<{ createdAt: Date; verifiedOwner: boolean; ownerUserId: string | null } | undefined> {
+  ): Promise<
+    | {
+        createdAt: Date;
+        verifiedOwner: boolean;
+        ownerUserId: string | null;
+        ownerCreatedAt: Date | null;
+      }
+    | undefined
+  > {
     const ws = await db
       .selectFrom('workspaces')
       .select('workspaces.created_at')
@@ -81,7 +89,7 @@ export const workspacesRepository = {
     const owners = await db
       .selectFrom('memberships')
       .innerJoin('users', 'users.id', 'memberships.user_id')
-      .select(['memberships.user_id', 'users.email_verified_at'])
+      .select(['memberships.user_id', 'users.email_verified_at', 'users.created_at'])
       .where('memberships.workspace_id', '=', id)
       .where('memberships.role', '=', 'owner')
       .orderBy('memberships.user_id')
@@ -92,6 +100,7 @@ export const workspacesRepository = {
       verifiedOwner: verified !== undefined,
       // The account charged for the workspace's outbound mail (re-review RH1).
       ownerUserId: (verified ?? owners[0])?.user_id ?? null,
+      ownerCreatedAt: (verified ?? owners[0])?.created_at ?? null,
     };
   },
 

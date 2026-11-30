@@ -3,6 +3,7 @@ import { dirname, resolve } from 'node:path';
 import nodemailer, { type Transporter } from 'nodemailer';
 import type { Logger } from 'pino';
 import type { Config } from '../../config/config.js';
+import type { SenderReputation } from './guarded-mailer.js';
 
 export type MailTag =
   | 'verify_email'
@@ -10,7 +11,9 @@ export type MailTag =
   | 'invite'
   | 'account_exists'
   | 'security_notice'
-  | 'ticket_reply';
+  | 'ticket_reply'
+  /** CSAT survey after a ticket is resolved (Phase 6): budgeted like a reply. */
+  | 'csat_request';
 
 /** Threading headers for conversation mail (RFC 5322 ids WITHOUT angle brackets). */
 export interface MailThreading {
@@ -39,6 +42,8 @@ export interface MailMessage {
   senderUserId?: string;
   /** Account owning the workspace (per-account cap across all its workspaces, RH1). */
   accountId?: string;
+  /** Sender reputation: scales the account cap and grants the reply floor (FC-M1). */
+  reputation?: SenderReputation;
   /**
    * Verification mail for an account created in the last 24 h (sign-up, or a resend for it):
    * budgeted in its own capped slice, never in the reset reserve (final check FC-M1).

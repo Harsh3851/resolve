@@ -202,6 +202,31 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
       return created.toObject();
     },
 
+    /** Up to `limit` messages before `before` (createdAt, _id), newest first (thread paging). */
+    listMessagesBefore(
+      ticketId: ObjectId,
+      before: { createdAt: Date; id: ObjectId } | null,
+      limit: number,
+    ): Promise<MessageDoc[]> {
+      return m.messages
+        .find({
+          ...ws,
+          ticketId,
+          ...(before
+            ? {
+                $or: [
+                  { createdAt: op({ $lt: before.createdAt }) },
+                  { createdAt: before.createdAt, _id: op({ $lt: before.id }) },
+                ],
+              }
+            : {}),
+        })
+        .sort({ createdAt: -1, _id: -1 })
+        .limit(limit)
+        .lean<MessageDoc[]>()
+        .exec();
+    },
+
     listMessages(ticketId: ObjectId, limit: number): Promise<MessageDoc[]> {
       return m.messages
         .find({ ...ws, ticketId })
@@ -369,6 +394,32 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
         return { ...doc, firstInboundAt: now };
       }
       return doc;
+    },
+
+    /** Sender reputation inputs since `since` (FC-M1): verified customers and outbound mail. */
+    async senderStats(
+      since: Date,
+    ): Promise<{ verifiedCustomers: number; outbound: number; failed: number }> {
+      const [verifiedCustomers, outbound, failed] = await Promise.all([
+        m.customers.countDocuments({ ...ws, firstInboundAt: op({ $gte: since }) }).exec(),
+        m.messages
+          .countDocuments({
+            ...ws,
+            direction: 'out',
+            'email.messageId': op({ $type: 'string' }),
+            createdAt: op({ $gte: since }),
+          })
+          .exec(),
+        m.messages
+          .countDocuments({
+            ...ws,
+            direction: 'out',
+            'delivery.status': 'failed',
+            createdAt: op({ $gte: since }),
+          })
+          .exec(),
+      ]);
+      return { verifiedCustomers, outbound, failed };
     },
 
     findCustomerByEmail(email: string): Promise<CustomerDoc | null> {

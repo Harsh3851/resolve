@@ -90,6 +90,7 @@ export function mailSendHandler(deps: TicketJobDeps): JobHandler {
         unsolicited: !loaded.customerContacted,
         ...(loaded.senderUserId ? { senderUserId: loaded.senderUserId } : {}),
         ...(loaded.accountId ? { accountId: loaded.accountId } : {}),
+        reputation: loaded.reputation,
         // Fixed pattern: tenant names never stand alone on platform mail (review L5).
         fromName: `${channel?.name ?? 'Support'} via Resolve`,
         threading: {
@@ -103,8 +104,11 @@ export function mailSendHandler(deps: TicketJobDeps): JobHandler {
       if (err instanceof MailQuotaError) {
         // A quota refusal is not a delivery failure (review M3): nothing was sent, so defer to
         // the quota window's end without consuming attempts; only real failures reach the DLQ.
+        // An operator pause (FC-M1) is re-checked every 15 minutes; quotas at their window end.
         const runAt = new Date(
-          windowEnd(err.quota === 'recipient' ? HOUR : DAY, Date.now()).getTime() +
+          (err.quota === 'paused'
+            ? Date.now() + 15 * 60_000
+            : windowEnd(err.quota === 'recipient' ? HOUR : DAY, Date.now()).getTime()) +
             Math.floor(Math.random() * 5 * 60_000),
         );
         await deps.tickets.recordDelivery(ws, messageId, {
