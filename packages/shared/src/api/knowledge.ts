@@ -25,6 +25,8 @@ import {
   kbSearchResponseSchema,
   kbStatusResponseSchema,
   kbUploadFieldsSchema,
+  previewKbMarkdownRequestSchema,
+  previewKbMarkdownResponseSchema,
   updateKbCollectionRequestSchema,
   updateKbDocumentRequestSchema,
 } from '../kb/kb.schemas.js';
@@ -114,6 +116,20 @@ export const KB_CONTRACTS = {
     body: createKbArticleRequestSchema,
     responses: { 201: kbDocumentResponseSchema, 200: kbDocumentResponseSchema },
     errors: [409],
+  }),
+  previewKbMarkdown: contract({
+    operationId: 'previewKbMarkdown',
+    method: 'post',
+    path: `${KB}/preview`,
+    summary:
+      'Render unsaved article markdown through the same sandboxed sanitiser the KB uses (safe source + sanitised HTML). Nothing is stored. Owners and admins only; 30 previews per member per minute.',
+    tag: 'kb',
+    auth: 'bearer',
+    permission: 'kb.write',
+    params: workspaceParamsSchema,
+    body: previewKbMarkdownRequestSchema,
+    responses: { 200: previewKbMarkdownResponseSchema },
+    errors: [503],
   }),
   uploadKbDocument: contract({
     operationId: 'uploadKbDocument',

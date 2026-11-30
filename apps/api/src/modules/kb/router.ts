@@ -1,13 +1,34 @@
 import { CONTRACTS } from '@resolve/shared';
 import type { Bind } from '../../http/contract-route.js';
-import { tenantContext } from '../../http/middleware/auth.js';
+import { principalOf, tenantContext } from '../../http/middleware/auth.js';
+import { createRateLimiter } from '../../http/middleware/rate-limit.js';
 import { minimisePii } from '../../infra/privacy/pii.js';
 import type { UploadedFile } from './ingest/extract.js';
 import type { KbSearchService } from './retrieval/search.js';
 import type { KbService } from './service.js';
 import { kbUpload } from './upload.js';
 
-export function registerKbRoutes(bind: Bind, kb: KbService, search: KbSearchService): void {
+export function registerKbRoutes(
+  bind: Bind,
+  kb: KbService,
+  search: KbSearchService,
+  opts: { previewsPerMinute?: number } = {},
+): void {
+  // Editor previews run the sandboxed sanitiser: 30 per member per minute (in-process, ADR-0012),
+  // on top of the sanitiser's own per-workspace queue cap.
+  const previewLimit = createRateLimiter({
+    name: 'kb-preview',
+    windowMs: 60_000,
+    limit: opts.previewsPerMinute ?? 30,
+    key: (req) => {
+      const p = req.res ? principalOf(req.res) : null;
+      return p?.kind === 'user' ? p.userId : 'unknown';
+    },
+  });
+  bind(CONTRACTS.previewKbMarkdown, [previewLimit], async ({ body }, _req, res) => {
+    res.set('Cache-Control', 'no-store').json(await kb.preview(tenantContext(res), body.markdown));
+  });
+
   bind(CONTRACTS.listKbCollections, [], async (_input, _req, res) => {
     res.json(await kb.listCollections(tenantContext(res)));
   });

@@ -132,6 +132,7 @@ export class KbService {
   private async sanitise(
     markdown: string,
     workspaceId: string,
+    field = 'body.body',
   ): Promise<{ body: string; bodyHtml: string }> {
     let safe: SanitisedMarkdown;
     try {
@@ -142,12 +143,20 @@ export class KbService {
       }
       if (err instanceof MarkdownTooComplexError) {
         throw new AppError(400, 'VALIDATION_FAILED', 'Request validation failed', [
-          { path: 'body.body', message: err.message },
+          { path: field, message: err.message },
         ]);
       }
       throw err;
     }
     return { body: safe.markdown, bodyHtml: safe.html };
+  }
+
+  /**
+   * Article editor preview: the same sandboxed sanitiser as a save (child process, size cap,
+   * per-workspace queue limit), nothing persisted or audited.
+   */
+  async preview(ctx: TenantContext, markdown: string): Promise<{ body: string; bodyHtml: string }> {
+    return this.sanitise(markdown, ctx.workspaceId, 'body.markdown');
   }
 
   /** Owners/admins (and API keys with kb.write) manage the KB and see drafts. */

@@ -28,6 +28,8 @@ export interface KbComposeOptions {
   runnerOptions?: RunnerOptions;
   /** Search similarity floor override (evals). */
   minScore?: number;
+  /** Editor previews per member per minute (tests). */
+  previewsPerMinute?: number;
 }
 
 export interface KbModule {
@@ -113,7 +115,9 @@ export function composeKb(deps: {
     embeddings,
     index,
     register: (bind) => {
-      registerKbRoutes(bind, service, search);
+      registerKbRoutes(bind, service, search, {
+        ...(opts.previewsPerMinute ? { previewsPerMinute: opts.previewsPerMinute } : {}),
+      });
     },
     // autoIndex is off in production; the text index is required by `$text` search.
     ready: () => repo.ensureIndexes(),

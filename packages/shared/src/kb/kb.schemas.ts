@@ -183,6 +183,23 @@ export const createKbArticleRequestSchema = z.object({
 });
 export type CreateKbArticleRequest = z.infer<typeof createKbArticleRequestSchema>;
 
+/**
+ * Article editor preview: unsaved markdown in, the same safe source and sanitised HTML the KB
+ * would store out (nothing is persisted).
+ */
+export const previewKbMarkdownRequestSchema = z.object({
+  markdown: z.string().max(KB_LIMITS.articleBodyMax),
+});
+export type PreviewKbMarkdownRequest = z.infer<typeof previewKbMarkdownRequestSchema>;
+
+export const previewKbMarkdownResponseSchema = z.object({
+  /** The sanitised markdown source as it would be stored. */
+  body: z.string(),
+  /** Sanitised HTML render (allowlisted tags, safe URL schemes only). */
+  bodyHtml: z.string(),
+});
+export type PreviewKbMarkdownResponse = z.infer<typeof previewKbMarkdownResponseSchema>;
+
 export const updateKbDocumentRequestSchema = z
   .object({
     /** The version the edit is based on; a newer stored version gives 409 VERSION_CONFLICT. */
