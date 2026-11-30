@@ -24,7 +24,10 @@
         <rs-callout tone="warning" heading="Confirm your email address">
           Inviting teammates needs a confirmed address. Earlier links stop working when you send a
           new one.
-          @if (resend() === 'sent') {
+          @if (resender.error(); as message) {
+            <span class="resend-error" role="alert" data-testid="resend-error">{{ message }}</span>
+          }
+          @if (resender.state() === 'sent') {
             <span role="status"> A new link is on its way.</span>
           } @else {
             <button
@@ -33,7 +36,8 @@
               rsButton
               size="sm"
               variant="secondary"
-              [loading]="resend() === 'sending'"
+              [loading]="resender.state() === 'sending'"
+              [disabled]="resender.state() === 'paused'"
               (click)="resendVerification()"
             >
               Send a new link

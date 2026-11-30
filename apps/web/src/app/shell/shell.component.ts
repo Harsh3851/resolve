@@ -17,7 +17,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { type ActivatedRouteSnapshot, NavigationEnd, Router, RouterOutlet } from '@angular/router';
-import { filter, firstValueFrom, map } from 'rxjs';
+import { filter, map } from 'rxjs';
 import { ApiStatusService } from '../core/api-status/api-status.service';
 import { NetworkStatusService } from '../core/network/network-status.service';
 import { SessionTokens } from '../core/auth/session-tokens';
@@ -35,7 +35,7 @@ import {
   type WorkspaceSummary,
 } from './workspace-switcher/workspace-switcher.component';
 import { toAppError } from '../core/api/app-error';
-import { AuthApi } from '../core/identity/auth-api';
+import { VerificationResend } from '../core/identity/verification-resend';
 import { AuthService } from '../core/identity/auth.service';
 import { ROLE_LABELS } from '../core/identity/roles';
 import { ConfirmService } from '../ui/dialog/confirm.service';
@@ -104,7 +104,6 @@ export class ShellComponent {
   ]);
   private readonly confirm = inject(ConfirmService);
   private readonly toast = inject(ToastService);
-  private readonly authApi = inject(AuthApi);
 
   /** Session-fed slots for the sidebar. */
   protected readonly workspace = computed<WorkspaceSummary | null>(() => {
@@ -118,7 +117,7 @@ export class ShellComponent {
     const u = this.auth.user();
     return u ? { name: u.displayName, email: u.email } : null;
   });
-  protected readonly resendState = signal<'idle' | 'sending' | 'sent'>('idle');
+  protected readonly resender = new VerificationResend();
   /** Nav badge counts, fed by the realtime layer in Phase 3. */
   protected readonly counts = signal<NavCounts>({});
 
@@ -285,13 +284,10 @@ export class ShellComponent {
   }
 
   protected async resendVerification(): Promise<void> {
-    this.resendState.set('sending');
-    try {
-      await firstValueFrom(this.authApi.resendVerification());
-      this.resendState.set('sent');
-    } catch (err: unknown) {
-      this.resendState.set('idle');
-      this.toast.error('Could not send the link', { description: toAppError(err).message });
+    // A paused button explains itself inline; other failures get a toast.
+    const failure = await this.resender.send();
+    if (failure?.cooldownMs === 0) {
+      this.toast.error('Could not send the link', { description: failure.message });
     }
   }
 

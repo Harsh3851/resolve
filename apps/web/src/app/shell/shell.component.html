@@ -123,7 +123,10 @@
         >
           We sent a link to {{ auth.user()?.email }}. Until you confirm it you cannot invite
           teammates.
-          @if (resendState() === 'sent') {
+          @if (resender.state() === 'paused' && resender.error(); as message) {
+            <span class="sent" role="alert" data-testid="resend-error">{{ message }}</span>
+          }
+          @if (resender.state() === 'sent') {
             <span class="sent" role="status">A new link is on its way.</span>
           } @else {
             <button
@@ -132,7 +135,8 @@
               rsButton
               size="sm"
               variant="secondary"
-              [loading]="resendState() === 'sending'"
+              [loading]="resender.state() === 'sending'"
+              [disabled]="resender.state() === 'paused'"
               (click)="resendVerification()"
             >
               Resend link

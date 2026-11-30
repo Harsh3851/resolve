@@ -178,3 +178,9 @@ code.secret {
   border-top: 1px solid var(--rs-border);
   text-align: center;
 }
+
+.resend-error {
+  display: block;
+  margin-top: var(--rs-space-1);
+  color: var(--rs-danger-fg);
+}

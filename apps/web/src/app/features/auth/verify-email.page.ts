@@ -3,6 +3,7 @@ import { RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { type AppError, toAppError } from '../../core/api/app-error';
 import { AuthApi } from '../../core/identity/auth-api';
+import { VerificationResend } from '../../core/identity/verification-resend';
 import { AuthService } from '../../core/identity/auth.service';
 import { ButtonDirective } from '../../ui/button/button.directive';
 import { CalloutComponent } from '../../ui/callout/callout.component';
@@ -48,7 +49,7 @@ type State = 'verifying' | 'verified' | 'failed' | 'missing';
             {{ state() === 'missing' ? 'This link is incomplete' : 'This link no longer works' }}
           </h1>
           <p class="sub">{{ failureText() }}</p>
-          @if (resent()) {
+          @if (resender.state() === 'sent') {
             <rs-callout tone="success" [live]="true" data-testid="resent">
               A new confirmation link is on its way. Earlier links no longer work.
             </rs-callout>
@@ -59,7 +60,8 @@ type State = 'verifying' | 'verified' | 'failed' | 'missing';
               variant="primary"
               size="lg"
               [block]="true"
-              [loading]="resending()"
+              [loading]="resender.state() === 'sending'"
+              [disabled]="resender.state() === 'paused'"
               (click)="resend()"
             >
               Send a new link
@@ -76,8 +78,10 @@ type State = 'verifying' | 'verified' | 'failed' | 'missing';
               Sign in to send a new link
             </a>
           }
-          @if (resendError(); as e) {
-            <rs-callout tone="danger" [live]="true">{{ e.message }}</rs-callout>
+          @if (resender.error(); as message) {
+            <rs-callout tone="danger" [live]="true" data-testid="resend-error">{{
+              message
+            }}</rs-callout>
           }
         </div>
       }
@@ -93,9 +97,7 @@ export class VerifyEmailPageComponent implements OnInit {
 
   protected readonly state = signal<State>(this.token ? 'verifying' : 'missing');
   protected readonly error = signal<AppError | null>(null);
-  protected readonly resending = signal(false);
-  protected readonly resent = signal(false);
-  protected readonly resendError = signal<AppError | null>(null);
+  protected readonly resender = new VerificationResend();
 
   protected failureText(): string {
     if (this.state() === 'missing') return 'Open the link from the email again.';
@@ -124,15 +126,6 @@ export class VerifyEmailPageComponent implements OnInit {
   }
 
   protected async resend(): Promise<void> {
-    this.resending.set(true);
-    this.resendError.set(null);
-    try {
-      await firstValueFrom(this.api.resendVerification());
-      this.resent.set(true);
-    } catch (err: unknown) {
-      this.resendError.set(toAppError(err));
-    } finally {
-      this.resending.set(false);
-    }
+    await this.resender.send();
   }
 }

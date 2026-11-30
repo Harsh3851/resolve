@@ -5,6 +5,7 @@ import { firstValueFrom } from 'rxjs';
 import { type AppError, toAppError } from '../../core/api/app-error';
 import { formatDateTime, formatRelative } from '../../core/format/date';
 import { AuthApi } from '../../core/identity/auth-api';
+import { VerificationResend } from '../../core/identity/verification-resend';
 import { AuthService } from '../../core/identity/auth.service';
 import { AvatarComponent } from '../../ui/avatar/avatar.component';
 import { BadgeComponent } from '../../ui/badge/badge.component';
@@ -81,7 +82,7 @@ export class AccountPageComponent implements OnInit {
   protected readonly revoking = signal<string | null>(null);
   protected readonly savingPassword = signal(false);
   protected readonly passwordError = signal<string | null>(null);
-  protected readonly resend = signal<'idle' | 'sending' | 'sent'>('idle');
+  protected readonly resender = new VerificationResend();
 
   protected readonly passwordForm = inject(NonNullableFormBuilder).group(
     {
@@ -186,13 +187,7 @@ export class AccountPageComponent implements OnInit {
   }
 
   protected async resendVerification(): Promise<void> {
-    this.resend.set('sending');
-    try {
-      await firstValueFrom(this.api.resendVerification());
-      this.resend.set('sent');
-    } catch (err: unknown) {
-      this.resend.set('idle');
-      this.toast.error('Could not send the link', { description: toAppError(err).message });
-    }
+    // The failure message shows inline next to the (possibly paused) button.
+    await this.resender.send();
   }
 }
