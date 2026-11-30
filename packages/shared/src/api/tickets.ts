@@ -1,11 +1,5 @@
 import * as z from 'zod';
-import {
-  emailSchema,
-  isoDateTimeSchema,
-  labelSchema,
-  slugSchema,
-  ulidSchema,
-} from '../common/primitives.js';
+import { emailSchema, isoDateTimeSchema, labelSchema, ulidSchema } from '../common/primitives.js';
 
 /*
  * Phase 3 ticketing contracts: tickets, messages, SLA policies and email channels.
@@ -107,6 +101,8 @@ export const ticketSchema = z.object({
     outbound: z.number().int(),
     notes: z.number().int(),
   }),
+  /** Opened by inbound mail whose sender failed SPF/DKIM/DMARC; it never joined another thread. */
+  unverifiedSender: z.boolean(),
   /** Set when this ticket was merged into another (it is then closed). */
   mergedIntoId: objectIdSchema.nullable(),
   createdAt: isoDateTimeSchema,
@@ -131,6 +127,8 @@ export const messageEmailSchema = z.object({
   to: z.array(z.string()),
   cc: z.array(z.string()),
   subject: z.string().nullable(),
+  /** Inbound mail: the sender passed SPF/DKIM/DMARC per our receiving server; null for outbound. */
+  senderVerified: z.boolean().nullable(),
 });
 
 export const messageDeliverySchema = z.object({
@@ -160,6 +158,24 @@ export const messageSchema = z.object({
   createdAt: isoDateTimeSchema,
 });
 export type Message = z.infer<typeof messageSchema>;
+
+/**
+ * Compact message carried by realtime events (review H3): ids, a short text preview and delivery
+ * state, never the full text or HTML. Clients fetch the thread for the content.
+ */
+export const messageSummarySchema = z.object({
+  id: objectIdSchema,
+  ticketId: objectIdSchema,
+  direction: messageDirectionSchema,
+  authorType: messageAuthorTypeSchema,
+  authorId: z.string().nullable(),
+  /** First characters of the text (at most 280). */
+  preview: z.string(),
+  attachmentCount: z.number().int().nonnegative(),
+  delivery: messageDeliverySchema.nullable(),
+  createdAt: isoDateTimeSchema,
+});
+export type MessageSummary = z.infer<typeof messageSummarySchema>;
 
 // ------------------------------------------------------------------ params
 
@@ -344,8 +360,19 @@ export const WEBHOOK_PROVIDERS = ['postmark', 'sendgrid', 'mailgun'] as const;
 export const webhookProviderSchema = z.enum(WEBHOOK_PROVIDERS);
 export type WebhookProvider = z.infer<typeof webhookProviderSchema>;
 
-/** Public plus-address key: lower-case letters, digits and single hyphens (no dots). */
-export const addressKeySchema = slugSchema;
+/**
+ * Public plus-address key: lower-case letters, digits and hyphens (no dots), 3-48 characters.
+ * Vanity keys are the workspace slug or `<slug>--<suffix>`: slugs never contain `--`, so a key
+ * can never be read as another workspace's slug (review H1).
+ */
+export const addressKeySchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(
+    /^[a-z0-9](?:[a-z0-9]|--?(?=[a-z0-9])){2,47}$/,
+    'use 3-48 lower-case letters, digits and hyphens',
+  );
 
 export const channelSchema = z.object({
   id: ulidSchema,
@@ -419,6 +446,6 @@ export const inboundEmailParamsSchema = z.object({
 });
 
 export const inboundEmailResponseSchema = z.object({
-  status: z.enum(['accepted', 'duplicate', 'ignored']),
+  status: z.enum(['accepted', 'duplicate', 'ignored', 'throttled']),
 });
 export type InboundEmailResponse = z.infer<typeof inboundEmailResponseSchema>;

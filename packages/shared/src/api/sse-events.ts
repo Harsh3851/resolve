@@ -4,7 +4,7 @@ import { isoDateTimeSchema } from '../common/primitives.js';
 import { kbIndexStateSchema } from '../kb/kb.schemas.js';
 import {
   messageDeliverySchema,
-  messageSchema,
+  messageSummarySchema,
   objectIdSchema,
   slaKindSchema,
   ticketPrioritySchema,
@@ -50,7 +50,8 @@ export const SSE_EVENT_DATA = {
   /** `changes` names the fields that changed (status, priority, assigneeId, tags, ...). */
   'ticket.updated': z.object({ ticket: ticketSchema, changes: z.array(z.string()) }),
   'ticket.merged': z.object({ targetId: objectIdSchema, sourceIds: z.array(objectIdSchema) }),
-  'message.created': z.object({ ticketId: objectIdSchema, message: messageSchema }),
+  /** Compact summary only; fetch the ticket for the message body (review H3). */
+  'message.created': z.object({ ticketId: objectIdSchema, message: messageSummarySchema }),
   'message.updated': z.object({
     ticketId: objectIdSchema,
     messageId: objectIdSchema,
@@ -109,6 +110,7 @@ export const sseReadySchema = z.object({ headSeq: z.number().int().nonnegative()
 
 /** `reset` control frame data: replay is impossible; refetch and continue from `headSeq`. */
 export const sseResetSchema = z.object({
-  reason: z.enum(['retention', 'ahead_of_head']),
+  /** `replay_limit`: more history than one reconnect may replay (events or bytes). */
+  reason: z.enum(['retention', 'ahead_of_head', 'replay_limit']),
   headSeq: z.number().int().nonnegative(),
 });
