@@ -80,7 +80,8 @@ schema.index(
 );
 schema.index(
   { finishedAt: 1 },
-  { expireAfterSeconds: 7 * 86_400, partialFilterExpression: { status: 'done' } },
+  // Finished jobs are kept one day (Phase 6 review H1: a busy tenant's churn must not pile up).
+  { expireAfterSeconds: 86_400, partialFilterExpression: { status: 'done' } },
 );
 
 export function jobModel(connection: Connection): Model<JobDoc> {
@@ -103,6 +104,17 @@ export interface JobSpec {
 }
 
 /** A failure that must not be retried (bad payload, deleted target): the job goes to `dead`. */
+/**
+ * Not now: the handler asks to run THIS job again at `runAt`, without counting an attempt and
+ * without minting a new job document (busy endpoint, rate limit; Phase 6 review H1).
+ */
+export class DeferJobError extends Error {
+  constructor(readonly runAt: Date) {
+    super(`deferred until ${runAt.toISOString()}`);
+    this.name = 'DeferJobError';
+  }
+}
+
 export class PermanentJobError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
@@ -424,6 +436,22 @@ export class JobQueue {
     });
     if (r.matchedCount === 0) throw new LeaseLostError(String(job._id));
     return dead ? 'dead' : 'queued';
+  }
+
+  /** Reschedules the same job at `runAt` without counting the attempt (DeferJobError). */
+  async defer(job: JobDoc, runAt: Date): Promise<void> {
+    const r = await this.model.updateOne(this.fence(job), {
+      $set: {
+        status: 'queued',
+        lockedBy: null,
+        leaseToken: null,
+        lockedUntil: null,
+        runAt,
+        updatedAt: this.clock.now(),
+      },
+      $inc: { attempts: -1 },
+    });
+    if (r.matchedCount === 0) throw new LeaseLostError(String(job._id));
   }
 
   /** Gives a job back without counting the attempt (runner shutdown). */

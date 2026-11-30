@@ -1268,13 +1268,21 @@ export class TicketsService {
    */
   private async reputation(
     workspaceId: WorkspaceId,
-    profile: { createdAt: Date; verifiedOwner: boolean; ownerCreatedAt?: Date | null } | undefined,
+    profile:
+      | {
+          createdAt: Date;
+          verifiedOwner: boolean;
+          ownerCreatedAt?: Date | null;
+          ownerEmail?: string | null;
+        }
+      | undefined,
   ): Promise<SenderReputation> {
     const nowMs = this.now().getTime();
     const hit = this.reputationCache.get(workspaceId);
     if (hit && hit.expires > nowMs) return hit.value;
     const since = new Date(nowMs - 30 * 86_400_000);
-    const stats = await this.repo(workspaceId).senderStats(since);
+    const ownDomain = profile?.ownerEmail?.split('@')[1]?.toLowerCase() ?? null;
+    const stats = await this.repo(workspaceId).senderStats(since, ownDomain);
     const value: SenderReputation = {
       established:
         profile !== undefined &&
@@ -1284,6 +1292,7 @@ export class TicketsService {
         ? Math.floor((nowMs - profile.ownerCreatedAt.getTime()) / 86_400_000)
         : 0,
       verifiedCustomers30d: stats.verifiedCustomers,
+      verifiedDomains30d: stats.verifiedDomains,
       bounceRate: stats.outbound > 0 ? stats.failed / stats.outbound : 0,
     };
     if (this.reputationCache.size > 5_000) this.reputationCache.clear();

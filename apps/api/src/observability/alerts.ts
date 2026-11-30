@@ -69,3 +69,48 @@ export function createFatalAlerter(opts: {
     },
   };
 }
+
+/**
+ * Operator alerts for abuse and budget signals (Phase 3 final check FC2-L2): mailed to
+ * ALERT_EMAIL through the raw transport (not the guarded mailer, so an exhausted budget can still
+ * be reported), at most one mail per key per `minIntervalMs`. Runbook: docs/DEPLOY.md,
+ * "Operator alerts". Never throws, never blocks the caller.
+ */
+export function createOpsAlerter(opts: {
+  to: string | undefined;
+  mailer: Mailer;
+  logger: Logger;
+  env: string;
+  minIntervalMs?: number;
+  now?: () => number;
+}): (key: string, subject: string, details: Record<string, unknown>) => void {
+  const minInterval = opts.minIntervalMs ?? 3_600_000;
+  const now = opts.now ?? Date.now;
+  const last = new Map<string, number>();
+  return (key, subject, details) => {
+    opts.logger.warn({ alert: key, ...details }, subject);
+    if (!opts.to) return;
+    const at = now();
+    if (at - (last.get(key) ?? Number.NEGATIVE_INFINITY) < minInterval) return;
+    if (last.size > 1_000) last.clear();
+    last.set(key, at);
+    const text = [
+      `resolve-api ${opts.env}: ${subject} (${new Date(at).toISOString()})`,
+      '',
+      ...Object.entries(details).map(([k, v]) => `${k}: ${String(v)}`),
+      '',
+      'Runbook: docs/DEPLOY.md, "Operator alerts" (pause with /api/v1/ops/mail-pauses).',
+    ].join('\n');
+    opts.mailer
+      .send({
+        to: opts.to,
+        subject: `[resolve-api] ${subject}`,
+        text,
+        html: `<pre>${text.replace(/[&<>]/g, (c) => `&#${String(c.charCodeAt(0))};`)}</pre>`,
+        tag: 'security_notice',
+      })
+      .catch((err: unknown) => {
+        opts.logger.warn({ err, alert: key }, 'operator alert email not sent');
+      });
+  };
+}

@@ -135,6 +135,7 @@ export class WorkspacesService {
         verifiedOwner: boolean;
         ownerUserId: string | null;
         ownerCreatedAt: Date | null;
+        ownerEmail: string | null;
       }
     | undefined
   > {

@@ -6,6 +6,7 @@
  *
  *   node scripts/gen-secrets.mjs          # human-readable, grouped by where each value goes
  *   node scripts/gen-secrets.mjs --env    # KEY=value lines (for a local .env.production test)
+ *   --operator=<label>                    # operator label for OPERATOR_TOKENS (default harsh)
  *
  * Third-party credentials (Atlas/TiDB passwords, Gmail app password, Groq/Gemini/Cloudflare
  * keys) are created in those consoles, not here.
@@ -16,13 +17,17 @@ const b64url = (n) => randomBytes(n).toString('base64url');
 
 const proxySecret = b64url(48); // >= 32 chars; shared by the Pages Function and the API
 const operatorToken = `op_${b64url(32)}`; // kept by the operator; only its hash is deployed
+const operatorLabel = (
+  process.argv.find((a) => a.startsWith('--operator='))?.slice(11) ?? 'harsh'
+).toLowerCase();
 const secrets = {
   ACCESS_TOKEN_SECRET: b64url(48), // HS256 signing key for access tokens (>= 32 bytes)
   CSRF_SECRET: b64url(48), // HMAC key for the double-submit CSRF token
   PROXY_SHARED_SECRET: proxySecret,
   // AES-256-GCM keys for *_enc columns: kid:base64(32 bytes); the first encrypts, all decrypt.
   ENCRYPTION_KEYS: `k1:${randomBytes(32).toString('base64')}`,
-  OPERATOR_TOKEN_SHA256: createHash('sha256').update(operatorToken).digest('hex'),
+  // One named token per operator (label:sha256); the audit log records the label.
+  OPERATOR_TOKENS: `${operatorLabel}:${createHash('sha256').update(operatorToken).digest('hex')}`,
 };
 
 if (process.argv.includes('--env')) {

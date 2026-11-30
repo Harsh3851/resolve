@@ -20,7 +20,8 @@ import {
 } from './infra/mail/guarded-mailer.js';
 import { createMailer, type Mailer } from './infra/mail/mailer.js';
 import { MailPauses } from './infra/mail/mail-pauses.js';
-import { registerOpsRoutes } from './modules/ops/router.js';
+import { operatorGate, registerOpsRoutes } from './modules/ops/router.js';
+import { createOpsAlerter } from './observability/alerts.js';
 import { mailTemplates } from './infra/mail/templates.js';
 import { createMongoQuotaStore } from './infra/mongo/quota-store.js';
 import type { QuotaStore } from './infra/quota/quota-store.js';
@@ -70,8 +71,10 @@ import {
 
 export interface ComposeOptions {
   config: Pick<Config, 'env' | 'corsOrigins' | 'appBaseUrl' | 'auth' | 'mail'> & {
-    /** SHA-256 of the operator token (outbound-mail kill switch, FC-M1). */
-    operatorTokenSha256?: string | undefined;
+    /** Recipient of operator alerts (budget/abuse, FC2-L2). */
+    alertEmail?: string | undefined;
+    /** Named operator tokens (label + SHA-256) for /api/v1/ops (ADR-0018). */
+    operatorTokens?: readonly { label: string; sha256: string }[];
     mailLimits?: Config['mailLimits'];
     authRateLimitScale?: number;
   };
@@ -139,12 +142,15 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
   // Every transport sits behind the per-recipient caps and the daily budget (review H1).
   // Operator kill switch for outbound mail (Phase 3 final check FC-M1).
   const mailPauses = new MailPauses(opts.mongo);
+  const transport = opts.mailer ?? createMailer(config.mail, logger);
   const mailer = new GuardedMailer(
-    opts.mailer ?? createMailer(config.mail, logger),
+    transport,
     quotas,
     { ...DEFAULT_MAIL_LIMITS, ...config.mailLimits, ...opts.mailLimits },
     logger,
     mailPauses,
+    // Budget/abuse alerts reach a human (FC2-L2), through the raw transport.
+    createOpsAlerter({ to: config.alertEmail, mailer: transport, logger, env: config.env }),
   );
   const knownNetworks = new KnownNetworks(quotas);
   const passwords = opts.passwords ?? new PasswordHasher();
@@ -239,11 +245,9 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
   registerWorkspaceRoutes(bind, workspaces, invites, auth, limiters);
   registerApiKeyRoutes(bind, apiKeys);
   registerAuditRoutes(bind, audit);
-  registerOpsRoutes(bind, {
-    pauses: mailPauses,
-    audit,
-    tokenSha256: config.operatorTokenSha256,
-  });
+  // The operator gate runs before validation and limiters: no token, always 404 (review L2).
+  router.use('/ops', operatorGate(config.operatorTokens ?? []));
+  registerOpsRoutes(bind, { pauses: mailPauses, audit });
   const ticketing = composeTicketing({
     mongo: opts.mongo,
     db,
@@ -278,6 +282,8 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
   });
   kb.register(bind);
 
+  // The widget is composed after the AI module; the AI layer reads its origins lazily.
+  const widgetRef: { current: WidgetModule | null } = { current: null };
   const ai = composeAi({
     mongo: opts.mongo,
     db,
@@ -289,6 +295,15 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     runner: ticketing.runner,
     kb: kbPortFromModule(kb),
     quotas,
+    // Default link allowlist for drafts: the hosts of the widget's allowed origins.
+    workspaceDomains: async (ws) =>
+      ((await widgetRef.current?.service.activeConfig(ws))?.allowedOrigins ?? []).flatMap((o) => {
+        try {
+          return [new URL(o).hostname.toLowerCase()];
+        } catch {
+          return [];
+        }
+      }),
     ...(opts.ai ? { options: opts.ai } : {}),
   });
   ai.register(bind);
@@ -306,6 +321,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     clock: ticketing.clock,
     appBaseUrl: config.appBaseUrl,
     accessTokenSecret: config.auth.accessTokenSecret,
+    previousAccessTokenSecret: config.auth.accessTokenPreviousSecret,
     encryptionKeys: opts.ticketing?.encryptionKeys ?? [],
     production: config.env === 'production',
     runJobs: opts.ticketing?.runJobs !== false,
@@ -321,6 +337,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     ticketing,
     kb,
     quotas,
+    mailer,
     encryptionKeys: opts.ticketing?.encryptionKeys ?? [],
     tokenSecrets: [
       config.auth.accessTokenSecret,
@@ -329,6 +346,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     bound,
     ...(opts.widget ? { options: opts.widget } : {}),
   });
+  widgetRef.current = widget;
   widget.register(bind);
 
   const rawRoutes: RawRoute[] = [...ticketing.rawRoutes, ...widget.rawRoutes];

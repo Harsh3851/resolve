@@ -60,6 +60,7 @@ export function composeIntegrations(deps: {
   clock: Clock;
   appBaseUrl: string;
   accessTokenSecret: string;
+  previousAccessTokenSecret?: string | undefined;
   encryptionKeys: readonly EncryptionKey[];
   production: boolean;
   /** False for ROLE=http: no scheduler is started. */
@@ -94,7 +95,12 @@ export function composeIntegrations(deps: {
     clock: deps.clock,
     logger,
     appBaseUrl: deps.appBaseUrl,
-    csatKey: csatKey(deps.accessTokenSecret),
+    // CSAT links survive an access-secret rotation: the previous secret still verifies (L3).
+    csatKeys: [
+      deps.accessTokenSecret,
+      ...(deps.previousAccessTokenSecret ? [deps.previousAccessTokenSecret] : []),
+    ].map(csatKey),
+    quotas: deps.quotas,
   });
 
   const workspaceOf = (id: string | null) => {
@@ -132,10 +138,14 @@ export function composeIntegrations(deps: {
   // System job: rolls up every workspace with events since the previous slot, then reschedules.
   deps.runner.register(ANALYTICS_SCHEDULE_JOB, async (job) => {
     const s = Number(job.payload['slot']);
+    // After a pause (a sleeping free instance, a stopped worker) catch up in ONE run: roll up
+    // everything active since the missed slot and schedule the next slot after now, instead of
+    // replaying every missed 15-minute slot back to back.
+    const current = slot(deps.clock.now().getTime());
     const since = new Date((s - 1) * ROLLUP_INTERVAL_MS - 5 * 60_000);
     const workspaces = await analyticsSystemRepository.activeWorkspaces(deps.mongo, since);
-    for (const ws of workspaces) await analytics.enqueueRollup(ws, null, `slot:${String(s)}`);
-    await deps.queue.enqueueSystem(scheduleJob((s + 1) * ROLLUP_INTERVAL_MS));
+    for (const ws of workspaces) await analytics.enqueueRollup(ws, null, `slot:${String(current)}`);
+    await deps.queue.enqueueSystem(scheduleJob((Math.max(s, current) + 1) * ROLLUP_INTERVAL_MS));
   });
 
   // Outbox hook: resolving an email ticket queues its CSAT survey in the same transaction.

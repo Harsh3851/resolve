@@ -420,9 +420,23 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
     /** Sender reputation inputs since `since` (FC-M1): verified customers and outbound mail. */
     async senderStats(
       since: Date,
-    ): Promise<{ verifiedCustomers: number; outbound: number; failed: number }> {
-      const [verifiedCustomers, outbound, failed] = await Promise.all([
+      ownDomain: string | null,
+    ): Promise<{
+      verifiedCustomers: number;
+      verifiedDomains: number;
+      outbound: number;
+      failed: number;
+    }> {
+      const [verifiedCustomers, domains, outbound, failed] = await Promise.all([
         m.customers.countDocuments({ ...ws, firstInboundAt: op({ $gte: since }) }).exec(),
+        // Distinct customer domains (FC-M1: the reputation bonus counts domains, not addresses).
+        m.customers
+          .aggregate<{ _id: string }>([
+            { $match: { ...ws, firstInboundAt: { $gte: since } } },
+            { $group: { _id: { $arrayElemAt: [{ $split: ['$email', '@'] }, 1] } } },
+            { $limit: 1_000 },
+          ])
+          .exec(),
         m.messages
           .countDocuments({
             ...ws,
@@ -440,7 +454,8 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
           })
           .exec(),
       ]);
-      return { verifiedCustomers, outbound, failed };
+      const verifiedDomains = domains.filter((d) => d._id && d._id !== ownDomain).length;
+      return { verifiedCustomers, verifiedDomains, outbound, failed };
     },
 
     findCustomerByEmail(email: string): Promise<CustomerDoc | null> {

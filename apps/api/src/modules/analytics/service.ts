@@ -12,6 +12,7 @@ import type { Clock } from '../../infra/clock.js';
 import { PermanentJobError, type JobQueue, type JobSpec } from '../../infra/jobs/queue.js';
 import { MailQuotaError } from '../../infra/mail/guarded-mailer.js';
 import type { Mailer } from '../../infra/mail/mailer.js';
+import type { QuotaStore } from '../../infra/quota/quota-store.js';
 import {
   DURATION_BUCKETS_SEC,
   integrationsModels,
@@ -54,8 +55,16 @@ export interface AnalyticsServiceDeps {
   logger: Logger;
   /** Web app origin for CSAT links (`<appBaseUrl>/csat#token=...`). */
   appBaseUrl: string;
-  csatKey: Buffer;
+  /** Current CSAT link key first, then the previous one during a secret rotation (L3). */
+  csatKeys: readonly Buffer[];
+  /** Rebuild rate limit (Phase 6 review M1). */
+  quotas: QuotaStore;
 }
+
+/** Days one rollup job recomputes before it hands the rest of a range to a follow-up job. */
+export const ROLLUP_CHUNK_DAYS = 31;
+/** Manual rebuilds per workspace per hour (Phase 6 review M1). */
+export const REBUILDS_PER_HOUR = 3;
 
 const round = (n: number, digits = 4) => Math.round(n * 10 ** digits) / 10 ** digits;
 
@@ -206,7 +215,7 @@ export class AnalyticsService {
     await this.deps.queue.enqueue({
       type: ANALYTICS_ROLLUP_JOB,
       workspaceId,
-      payload: range ? { from: range.from, to: range.to } : {},
+      payload: range ? { from: range.from, to: range.to, rebuild: true } : {},
       priorityClass: 'bulk',
       maxAttempts: 5,
       idempotencyKey: `an:roll:${workspaceId}:${key}`,
@@ -223,16 +232,60 @@ export class AnalyticsService {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) {
       throw new PermanentJobError('invalid analytics.rollup range');
     }
-    const days = daysBetween(from, to > today ? today : to);
+    const all = daysBetween(from, to > today ? today : to);
+    // Long ranges run in chunks of 31 days, each its own job, so one rebuild never holds a
+    // worker for minutes (Phase 6 review M1).
+    const days = all.slice(0, ROLLUP_CHUNK_DAYS);
     for (const day of days) await rollupDay(this.deps.connection, workspaceId, day, timezone, now);
+    const rest = all[ROLLUP_CHUNK_DAYS];
+    if (rest) {
+      await this.enqueueRollup(
+        workspaceId,
+        { from: rest, to },
+        `cont:${rest}:${to}:${String(now.getTime())}`,
+      );
+    }
     return days.length;
   }
 
+  /** A rebuild (or its follow-up chunks) is queued or running for this workspace. */
+  private async rebuildInFlight(workspaceId: string): Promise<boolean> {
+    const n = await this.deps.queue.model
+      .countDocuments({
+        workspaceId,
+        type: ANALYTICS_ROLLUP_JOB,
+        'payload.rebuild': true,
+        status: op({ $in: ['queued', 'running'] }),
+      })
+      .exec();
+    return n > 0;
+  }
+
+  /** One rebuild in flight per workspace and at most 3 an hour (Phase 6 review M1). */
   async rebuild(ctx: TenantContext, range: { from: string; to: string }): Promise<void> {
+    const ws = ctx.workspaceId;
+    if (await this.rebuildInFlight(ws)) {
+      throw new AppError(409, 'CONFLICT', 'A rebuild is already running for this workspace');
+    }
+    const now = this.now();
+    if (
+      !(await this.deps.quotas.reserve(
+        `an:rebuild:${ws}`,
+        3_600_000,
+        REBUILDS_PER_HOUR,
+        now.getTime(),
+      ))
+    ) {
+      throw new AppError(
+        429,
+        'RATE_LIMITED',
+        `At most ${String(REBUILDS_PER_HOUR)} rebuilds an hour`,
+      );
+    }
     await this.enqueueRollup(
-      ctx.workspaceId,
+      ws,
       range,
-      `rebuild:${range.from}:${range.to}:${String(this.now().getTime())}`,
+      `rebuild:${range.from}:${range.to}:${String(now.getTime())}`,
     );
   }
 
@@ -462,7 +515,7 @@ export class AnalyticsService {
       )
       .exec();
     if (claimed.modifiedCount === 0) return 'skipped';
-    const token = signCsatToken(this.deps.csatKey, {
+    const token = signCsatToken(this.deps.csatKeys[0] ?? Buffer.alloc(32), {
       w: workspaceId,
       t: ticketId,
       n: nonce,
@@ -509,7 +562,9 @@ export class AnalyticsService {
     token: string,
     fn: (workspaceId: string, ticket: TicketDoc) => Promise<T>,
   ): Promise<T | null> {
-    const p = verifyCsatToken(this.deps.csatKey, token, this.now().getTime());
+    const p = this.deps.csatKeys
+      .map((k) => verifyCsatToken(k, token, this.now().getTime()))
+      .find((x) => x !== null);
     if (!p) return null;
     // The workspace id comes from a verified HMAC, so entering its scope is safe.
     return runInTenant({ workspaceId: toWorkspaceId(p.w) }, async () => {

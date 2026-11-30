@@ -64,8 +64,8 @@ services:
       # Production refuses to boot without ENCRYPTION_KEYS, or with IMAP enabled but no credentials.
       - key: ENCRYPTION_KEYS
         sync: false
-      # Outbound-mail kill switch (ADR-0018): SHA-256 of the operator token; unset disables it.
-      - key: OPERATOR_TOKEN_SHA256
+      # Outbound-mail kill switch (ADR-0018): label:sha256 per operator; unset disables it.
+      - key: OPERATOR_TOKENS
         sync: false
       - key: IMAP_ENABLED
         value: 'true'

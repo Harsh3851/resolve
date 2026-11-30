@@ -572,13 +572,15 @@ export const INTEGRATIONS_CONTRACTS = {
     operationId: 'rebuildAnalytics',
     method: 'post',
     path: `${WS}/analytics/rebuild`,
-    summary: 'Recompute the rollups of a date range in the background.',
+    summary:
+      'Recompute the rollups of a date range in the background (31-day chunks). One rebuild at a time per workspace (409) and at most 3 an hour (429).',
     tag: 'analytics',
     auth: 'bearer',
     permission: 'workspace.update',
     params: workspaceParamsSchema,
     body: rebuildAnalyticsRequestSchema,
     responses: { 202: rebuildAnalyticsResponseSchema },
+    errors: [409, 429],
   }),
 
   listMailPauses: contract({

@@ -76,6 +76,7 @@ export const workspacesRepository = {
         verifiedOwner: boolean;
         ownerUserId: string | null;
         ownerCreatedAt: Date | null;
+        ownerEmail: string | null;
       }
     | undefined
   > {
@@ -89,7 +90,7 @@ export const workspacesRepository = {
     const owners = await db
       .selectFrom('memberships')
       .innerJoin('users', 'users.id', 'memberships.user_id')
-      .select(['memberships.user_id', 'users.email_verified_at', 'users.created_at'])
+      .select(['memberships.user_id', 'users.email_verified_at', 'users.created_at', 'users.email'])
       .where('memberships.workspace_id', '=', id)
       .where('memberships.role', '=', 'owner')
       .orderBy('memberships.user_id')
@@ -101,6 +102,7 @@ export const workspacesRepository = {
       // The account charged for the workspace's outbound mail (re-review RH1).
       ownerUserId: (verified ?? owners[0])?.user_id ?? null,
       ownerCreatedAt: (verified ?? owners[0])?.created_at ?? null,
+      ownerEmail: (verified ?? owners[0])?.email ?? null,
     };
   },
 

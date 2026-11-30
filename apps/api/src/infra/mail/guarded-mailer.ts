@@ -53,6 +53,8 @@ export interface MailLimits {
   replyYoungFloorPerWorkspaceDay?: number;
   /** Floor replies per account across its workspaces (more workspaces do not add floors). */
   replyFloorPerAccountDay?: number;
+  /** Young-floor replies per account (FC2-L1: two young sybil accounts cannot fill the pool). */
+  replyYoungFloorPerAccountDay?: number;
   /** Fair share: replies per workspace per day from the burst pool (beyond its floor). */
   replyBurstPerWorkspaceDay?: number;
   /** Young-pool replies per account per day (sybil accounts cannot empty the pool alone). */
@@ -90,6 +92,7 @@ export const DEFAULT_MAIL_LIMITS: MailLimits = {
   replyFloorPerWorkspaceDay: 5,
   replyYoungFloorPerWorkspaceDay: 2,
   replyFloorPerAccountDay: 10,
+  replyYoungFloorPerAccountDay: 4,
   replyBurstPerWorkspaceDay: 30,
   replyYoungPerAccountDay: 10,
   replyFloorMinAccountAgeDays: 30,
@@ -125,8 +128,14 @@ export interface SenderReputation {
   /** The workspace is 7+ days old with a verified owner. */
   established: boolean;
   accountAgeDays: number;
-  /** Customers who wrote in with authenticated mail in the last 30 days. */
+  /** Customers who wrote in with authenticated mail in the last 30 days (floor eligibility). */
   verifiedCustomers30d: number;
+  /**
+   * Distinct domains of those customers, not counting the owner's own domain. The cap bonus
+   * counts domains, not addresses: an attacker can mint addresses on one DKIM domain for free,
+   * each extra domain costs a real setup (Phase 3 final check FC-M1).
+   */
+  verifiedDomains30d: number;
   /** Failed share of the workspace's outbound mail in the last 30 days (0..1). */
   bounceRate: number;
 }
@@ -134,10 +143,13 @@ export interface SenderReputation {
 /** Replies per day an account may send from the burst pool, scaled by reputation (FC-M1). */
 export function accountReplyCap(base: number, rep: SenderReputation | undefined): number {
   if (!rep) return base;
-  let cap = rep.accountAgeDays >= 30 ? base + Math.min(70, 2 * rep.verifiedCustomers30d) : base;
+  let cap = rep.accountAgeDays >= 30 ? base + Math.min(30, 2 * rep.verifiedDomains30d) : base;
   if (rep.bounceRate > 0.05) cap = Math.max(5, Math.floor(cap / 2));
   return cap;
 }
+
+/** Sends an operator alert; the implementation rate-limits per key (observability/alerts.ts). */
+export type OpsAlert = (key: string, subject: string, details: Record<string, unknown>) => void;
 
 /** Operator pause of outbound mail (kill switch, FC-M1). */
 export interface MailPauseCheck {
@@ -175,6 +187,8 @@ export class GuardedMailer implements Mailer {
     private readonly limits: MailLimits,
     private readonly logger: Logger,
     private readonly pauses?: MailPauseCheck,
+    /** Abuse/budget alerts that must reach a human (FC2-L2); rate limited by the receiver. */
+    private readonly alert?: OpsAlert,
   ) {}
 
   async send(message: MailMessage): Promise<void> {
@@ -277,6 +291,18 @@ export class GuardedMailer implements Mailer {
         { mailTag: message.tag, budget },
         'mail refused: daily send budget exhausted',
       );
+      // Page a human only when a shared pool is empty (a tenant at its own cap is normal).
+      const exhausted =
+        (await this.store.peek('mail:global', DAY, now)) >= this.limits.dailyBudget ||
+        (!isPriority &&
+          !isNewAccount &&
+          (await this.store.peek('mail:global:burst', DAY, now)) >= burstPool);
+      if (exhausted) {
+        this.alert?.('mail:budget', 'Outbound mail: daily send budget exhausted', {
+          mailTag: message.tag,
+          workspaceId: message.workspaceId ?? null,
+        });
+      }
       throw new MailQuotaError('budget');
     }
     if (isReply && message.workspaceId) {
@@ -284,6 +310,11 @@ export class GuardedMailer implements Mailer {
       if (used * 2 > shared) {
         // Alertable: one workspace is using more than half of the shared reply budget.
         this.logger.warn({ workspaceId: message.workspaceId, used }, 'workspace reply volume high');
+        this.alert?.(
+          `mail:volume:${message.workspaceId}`,
+          'Outbound mail: one workspace is using more than half of the reply budget',
+          { workspaceId: message.workspaceId, used },
+        );
       }
     }
     try {
@@ -351,7 +382,13 @@ export class GuardedMailer implements Mailer {
         pool[2] > 0 &&
         (await takeGroup([
           [`mail:reply:floor:ws:${ws}`, DAY, floor],
-          [`mail:reply:floor:acct:${account}`, DAY, l.replyFloorPerAccountDay ?? floor],
+          [
+            `mail:reply:floor:acct:${account}`,
+            DAY,
+            rep.established
+              ? (l.replyFloorPerAccountDay ?? floor)
+              : (l.replyYoungFloorPerAccountDay ?? floor),
+          ],
           pool,
         ]))
       ) {

@@ -180,17 +180,21 @@ const envSchema = z
     /** AES-256-GCM keys for *_enc columns: `kid:base64(32 bytes)[,...]`, first one encrypts. */
     ENCRYPTION_KEYS: z.string().optional(),
     /**
-     * SHA-256 (hex) of the operator token that may pause outbound mail (`X-Resolve-Operator-Token`
-     * on /api/v1/ops/*, FC-M1). Unset: the operator API answers 404.
-     */
-    /**
-     * Where fatal errors (startup failure, crash) are emailed, at most one mail per 10 minutes
-     * (Phase 9 alerting; Render's own deploy/crash notifications cover the rest).
+     * Where fatal errors (startup failure, crash) and abuse/budget alerts are emailed, rate
+     * limited (Phase 9 alerting; Render's own deploy/crash notifications cover the rest).
      */
     ALERT_EMAIL: z.email().optional(),
-    OPERATOR_TOKEN_SHA256: z
+    /**
+     * Operators allowed on /api/v1/ops/* (outbound-mail kill switch, ADR-0018), as
+     * `label:sha256hex[,label:sha256hex...]`: each operator has a named token, and the audit
+     * log records the label. Unset: the operator API answers 404.
+     */
+    OPERATOR_TOKENS: z
       .string()
-      .regex(/^[a-f0-9]{64}$/, 'a 64-character lower-case hex SHA-256')
+      .regex(
+        /^[a-z0-9][a-z0-9_-]{0,31}:[a-f0-9]{64}(,[a-z0-9][a-z0-9_-]{0,31}:[a-f0-9]{64})*$/,
+        'label:sha256hex pairs, comma separated (scripts/gen-secrets.mjs)',
+      )
       .optional(),
     /** Shared support inbox whose plus-addresses route mail to channels (defaults to IMAP_USER). */
     INBOUND_ADDRESS: z.email().optional(),
@@ -385,7 +389,8 @@ export interface Config {
   /** Edge-proxy shared secret; when set, only proxied requests are served (ADR-0016). */
   proxySecret: string | undefined;
   /** SHA-256 (hex) of the operator token (outbound-mail kill switch); undefined disables it. */
-  operatorTokenSha256: string | undefined;
+  /** Operators of /api/v1/ops (label + SHA-256 of their token); empty disables the API. */
+  operatorTokens: readonly { label: string; sha256: string }[];
   /** Recipient of fatal-error alerts; undefined disables them. */
   alertEmail: string | undefined;
   appBaseUrl: string;
@@ -513,7 +518,13 @@ export function loadConfig(source: NodeJS.ProcessEnv): Config {
     shutdownGraceMs: e.SHUTDOWN_GRACE_MS,
     drainDelayMs: e.DRAIN_DELAY_MS ?? (e.NODE_ENV === 'production' ? 5_000 : 0),
     proxySecret: e.PROXY_SHARED_SECRET,
-    operatorTokenSha256: e.OPERATOR_TOKEN_SHA256,
+    operatorTokens: (e.OPERATOR_TOKENS ?? '')
+      .split(',')
+      .filter(Boolean)
+      .map((pair) => {
+        const [label = '', sha256 = ''] = pair.split(':');
+        return { label, sha256 };
+      }),
     alertEmail: e.ALERT_EMAIL,
     appBaseUrl: e.APP_BASE_URL ?? e.CORS_ORIGINS[0] ?? 'http://localhost:4200',
     auth: {

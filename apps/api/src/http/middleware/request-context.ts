@@ -21,8 +21,12 @@ export const LOGGED_HEADERS = [
 const SENSITIVE_QUERY =
   /^(token|code|sig|signature|key|secret|password|access_token|refresh_token)$/i;
 
+/** Path segments that are bearer secrets (CSAT survey links, Phase 6 review L1). */
+const SECRET_PATH = /^(\/api\/v1\/csat\/)[^/?]+/;
+
 export function redactUrl(url: string | undefined): string {
   if (!url) return '';
+  url = url.replace(SECRET_PATH, '$1[REDACTED]');
   const q = url.indexOf('?');
   if (q < 0) return url;
   const params = new URLSearchParams(url.slice(q + 1));

@@ -93,6 +93,21 @@ export function deliveriesRepository(connection: Connection, workspaceId: string
         .exec();
     },
 
+    /** Pending deliveries of an endpoint (backlog cap, Phase 6 review H1). */
+    countPending(endpointId: string): Promise<number> {
+      return m.countDocuments({ ...ws, endpointId, status: 'pending' }).exec();
+    },
+
+    /** Dead-letters a fresh delivery without an attempt (backlog full). */
+    async deadLetter(id: string, reason: string, now: Date): Promise<void> {
+      await m
+        .updateOne(
+          { ...ws, _id: op({ $eq: oid(id) }), status: 'pending' },
+          { $set: { status: 'dead', lastError: reason, nextAttemptAt: null, updatedAt: now } },
+        )
+        .exec();
+    },
+
     /** Deliveries of the endpoint currently being sent (per-endpoint concurrency cap). */
     countSending(endpointId: string, now: Date): Promise<number> {
       return m.countDocuments({ ...ws, endpointId, sendingUntil: op({ $gt: now }) }).exec();

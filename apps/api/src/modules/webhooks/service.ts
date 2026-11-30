@@ -17,7 +17,7 @@ import {
   type SafeHttpResponse,
 } from '../../infra/http/safe-http-client.js';
 import { ulid } from '../../infra/ids.js';
-import { PermanentJobError, type JobQueue } from '../../infra/jobs/queue.js';
+import { DeferJobError, PermanentJobError, type JobQueue } from '../../infra/jobs/queue.js';
 import type { JobContext } from '../../infra/jobs/runner.js';
 import type { Mailer } from '../../infra/mail/mailer.js';
 import type {
@@ -60,6 +60,11 @@ export interface WebhookLimits {
   pingsPerMinute: number;
   /** Endpoints per workspace. */
   maxEndpoints: number;
+  /**
+   * Pending deliveries per endpoint (Phase 6 review H1). Beyond it new events are dead-lettered
+   * (`backlog_full`, redeliverable) and the endpoint is disabled as saturated, owners emailed.
+   */
+  maxPendingPerEndpoint: number;
   /** How long the previous secret keeps signing after a rotation. */
   rotationOverlapMs: number;
 }
@@ -75,6 +80,7 @@ export const DEFAULT_WEBHOOK_LIMITS: WebhookLimits = {
   perWorkspacePerMinute: 300,
   pingsPerMinute: 10,
   maxEndpoints: 10,
+  maxPendingPerEndpoint: 2_000,
   rotationOverlapMs: 24 * 3_600_000,
 };
 
@@ -476,6 +482,7 @@ export class WebhooksService {
       .exec();
     const now = this.now();
     let created = 0;
+    const pendingCount: Record<string, number> = {};
     for (const event of events) {
       for (const we of webhookEventsFor(event)) {
         const body = JSON.stringify({
@@ -488,13 +495,23 @@ export class WebhooksService {
         if (Buffer.byteLength(body) > MAX_BODY_BYTES) continue; // events are capped at 16 KB
         for (const ep of endpoints) {
           if (!ep.events.includes(we.type)) continue;
-          const { delivery } = await this.deliveries(workspaceId).upsert({
+          const repoD = this.deliveries(workspaceId);
+          const pending = (pendingCount[ep.id] ??= await repoD.countPending(ep.id));
+          const { delivery, created: isNew } = await repoD.upsert({
             endpointId: ep.id,
             eventId: we.id,
             eventType: we.type,
             body,
             now,
           });
+          if (isNew && pending >= this.limits.maxPendingPerEndpoint) {
+            // Backlog full: dead-letter the event (redeliverable later) and disable the endpoint
+            // as saturated, so one slow receiver cannot grow the shared queue without bound.
+            await repoD.deadLetter(String(delivery._id), 'backlog_full', now);
+            await this.disable(workspaceId, ep, 'saturated');
+            continue;
+          }
+          if (isNew) pendingCount[ep.id] = pending + 1;
           // Idempotent: the job key is derived from the delivery, series and attempt.
           if (delivery.status === 'pending' && delivery.attempts === 0) {
             await this.enqueueAttempt(workspaceId, delivery, now);
@@ -557,14 +574,9 @@ export class WebhooksService {
         now.getTime(),
       ));
     if (busy) {
+      // Reschedule THIS job (no new document, no attempt used; Phase 6 review H1).
       const wait = 1_000 + Math.round(this.random() * 4_000);
-      await this.enqueueAttempt(
-        workspaceId,
-        current,
-        new Date(now.getTime() + wait),
-        `:w${String(now.getTime())}`,
-      );
-      return;
+      throw new DeferJobError(new Date(now.getTime() + wait));
     }
     const claimed = await repoD.claim(deliveryId, series, now, this.limits.timeoutMs + 5_000);
     if (!claimed) return;
@@ -624,10 +636,11 @@ export class WebhooksService {
   private async disable(
     workspaceId: string,
     endpoint: WebhookEndpointRow,
-    reason: 'gone' | 'failing',
+    reason: 'gone' | 'failing' | 'saturated',
   ): Promise<void> {
     const now = this.now();
-    if (!(await repo.disable(this.deps.db, workspaceId, endpoint.id, reason, now))) return;
+    const stored = reason === 'gone' ? 'gone' : 'failing';
+    if (!(await repo.disable(this.deps.db, workspaceId, endpoint.id, stored, now))) return;
     await this.refreshFlag(workspaceId);
     this.deps.logger.warn(
       { workspaceId, endpointId: endpoint.id, reason },
@@ -651,7 +664,9 @@ export class WebhooksService {
     const why =
       reason === 'gone'
         ? 'it answered 410 Gone'
-        : `${String(this.limits.disableAfterDead)} deliveries in a row failed after every retry`;
+        : reason === 'saturated'
+          ? `its backlog reached ${String(this.limits.maxPendingPerEndpoint)} undelivered events (new events were dead-lettered and can be redelivered)`
+          : `${String(this.limits.disableAfterDead)} deliveries in a row failed after every retry`;
     for (const to of contacts?.emails ?? []) {
       await this.deps.mailer
         .send({

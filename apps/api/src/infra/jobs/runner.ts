@@ -4,6 +4,7 @@ import type { ClientSession } from 'mongoose';
 import type { Logger } from 'pino';
 import { runAsSystem, runInTenant, toWorkspaceId } from '../tenancy/context.js';
 import {
+  DeferJobError,
   LeaseLostError,
   PermanentJobError,
   type JobDoc,
@@ -263,6 +264,12 @@ export class JobRunner {
       if (this.stopped && lease.signal.aborted) {
         await asSystem(() => this.queue.release(job)).catch((releaseErr: unknown) => {
           log.warn({ err: releaseErr }, 'job release on shutdown failed');
+        });
+        return;
+      }
+      if (err instanceof DeferJobError) {
+        await asSystem(() => this.queue.defer(job, err.runAt)).catch((deferErr: unknown) => {
+          log.warn({ err: deferErr }, 'job deferral failed');
         });
         return;
       }
