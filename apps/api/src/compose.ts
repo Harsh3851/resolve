@@ -91,7 +91,12 @@ export interface ComposedApi {
   background: BackgroundTasks;
   kb: KbModule;
   ticketing: TicketingModule;
-  /** Starts the system-event stream (call once Mongo is connecting). */
+  /**
+   * Creates every module's Mongo collections and indexes (unique/idempotency indexes included).
+   * Await it after Mongo has connected and before `start` and listening; it rejects on failure.
+   */
+  init(): Promise<void>;
+  /** Starts the system-event stream, realtime and job runners (after `init`). */
   start(): void;
   /** Stops the stream and waits for background work. */
   stop(): Promise<void>;
@@ -255,6 +260,10 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     background,
     kb,
     ticketing,
+    init: async () => {
+      await ticketing.ready();
+      await kb.ready();
+    },
     start: () => {
       events.start();
       kb.start();

@@ -1,4 +1,20 @@
-import type { Connection, Model } from 'mongoose';
+import mongoose, { type Connection, type Model } from 'mongoose';
+
+/**
+ * Resolves once `connection` is connected. `connection.asPromise()` is not enough: before
+ * `openUri` has been called it resolves at once (there is no initial connection yet), and DDL then
+ * fails on an undefined `connection.db` (startup race found on the live preview, 30-11-2026).
+ */
+export function whenConnected(connection: Connection): Promise<void> {
+  if (connection.readyState === mongoose.ConnectionStates.connected && connection.db) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    connection.once('connected', () => {
+      resolve();
+    });
+  });
+}
 
 /**
  * Creates the collections and indexes of `models` if missing (never drops anything). Production
@@ -10,7 +26,7 @@ export async function ensureIndexes(
   connection: Connection,
   models: readonly Model<never>[],
 ): Promise<void> {
-  await connection.asPromise();
+  await whenConnected(connection);
   for (const model of models) {
     try {
       await model.createCollection();

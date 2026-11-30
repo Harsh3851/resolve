@@ -62,11 +62,17 @@ const api = composeApi({
 });
 
 let draining = false;
+// /ready stays false until collections and indexes exist and the background work has started.
+let started = false;
+const startupReadiness = {
+  name: 'startup',
+  check: () => (started ? Promise.resolve() : Promise.reject(new Error('starting up'))),
+};
 const app = createApp({
   config,
   logger,
   version,
-  readiness: [mysqlReadiness(mysql), mongoReadiness(mongo.connection)],
+  readiness: [mysqlReadiness(mysql), mongoReadiness(mongo.connection), startupReadiness],
   isDraining: () => draining,
   rawRoutes: api.rawRoutes,
   routes: api.routes,
@@ -99,12 +105,46 @@ server.on('error', (err) => {
   process.exit(1);
 });
 
-server.listen(config.port, config.host, () => {
-  logger.info({ host: config.host, port: config.port, version }, 'resolve-api listening');
-});
+const STARTUP_MYSQL_TIMEOUT_MS = 60_000;
 
-api.start();
-void mongo.connect();
+/** Waits for MySQL to answer (bounded), so a broken database fails the boot instead of requests. */
+async function waitForMysql(): Promise<void> {
+  const check = mysqlReadiness(mysql);
+  const deadline = Date.now() + STARTUP_MYSQL_TIMEOUT_MS;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await check.check(new AbortController().signal);
+      return;
+    } catch (err) {
+      if (Date.now() > deadline) throw err;
+      logger.warn({ err, attempt }, 'mysql not reachable yet; retrying');
+      await new Promise((r) => setTimeout(r, Math.min(500 * attempt, 5_000)));
+    }
+  }
+}
+
+/**
+ * Boot order (fixes a live-preview race, 30-11-2026): connect Mongo and MySQL, create every
+ * collection and index (unique/idempotency ones included), start the event streams and job
+ * runners, and only then listen. Any failure exits non-zero, so the platform restarts the
+ * instance instead of serving without its indexes.
+ */
+async function boot(): Promise<void> {
+  await mongo.connect();
+  await waitForMysql();
+  await api.init();
+  api.start();
+  await new Promise<void>((resolve) => {
+    server.listen(config.port, config.host, resolve);
+  });
+  started = true;
+  logger.info({ host: config.host, port: config.port, version }, 'resolve-api listening');
+}
+
+boot().catch((err: unknown) => {
+  logger.fatal({ err }, 'startup failed');
+  void shutdown('startupFailed', 1);
+});
 
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.once(signal, () => void shutdown(signal, 0));

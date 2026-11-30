@@ -166,8 +166,9 @@ export function startInstance(
       dailyBudget: 1_000_000,
       priorityReserve: 100,
       replyReserve: 0,
-      newAccountVerifyHour: 1_000_000,
-      newAccountVerifyDay: 1_000_000,
+      // A slice of the budget (it is hard-partitioned, re-review RH1), still never reached.
+      newAccountVerifyHour: 100_000,
+      newAccountVerifyDay: 100_000,
       ...opts.mailLimits,
     },
     inviteLimits: {
@@ -176,6 +177,11 @@ export function startInstance(
       perWorkspaceDay: 1_000,
       ...opts.inviteLimits,
     },
+  });
+  // Stores are connected here, so collections/indexes are created in the background (main.ts
+  // awaits `init` before starting).
+  api.init().catch((err: unknown) => {
+    logger.error({ err }, 'collections/indexes could not be ensured');
   });
   api.start();
   const app = createApp({

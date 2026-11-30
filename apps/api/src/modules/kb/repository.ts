@@ -2,6 +2,7 @@
 import mongoose, { Schema, type ClientSession, type Connection, type Model } from 'mongoose';
 import type { KbDocumentStatus, KbIndexState, KbSourceType, KbVisibility } from '@resolve/shared';
 import type { WorkspaceId } from '../../infra/tenancy/context.js';
+import { whenConnected } from '../../infra/mongo/indexes.js';
 
 /*
  * Knowledge base collections (ARCHITECTURE 3.2, Phase 4). Every schema carries `workspaceId`,
@@ -305,7 +306,7 @@ export class KbRepository {
    * `$text` search needs the text index, so the module ensures them before first use.
    */
   async ensureIndexes(): Promise<void> {
-    await this.connection.asPromise();
+    await whenConnected(this.connection);
     for (const model of Object.values(this.m) as Model<unknown>[]) {
       try {
         await model.createCollection();

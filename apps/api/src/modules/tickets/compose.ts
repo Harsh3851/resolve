@@ -93,6 +93,9 @@ export interface TicketingModule {
   clock: Clock;
   rawRoutes: RawRoute[];
   register(bind: Bind): void;
+  /** Creates the collections and indexes (await before `start`, then before listening). */
+  ready(): Promise<void>;
+  /** Starts the event stream, the realtime hub and (unless disabled) the job runner. */
   start(): void;
   /** Refuse new event streams and end open ones (graceful shutdown). */
   beginDrain(): void;
@@ -145,6 +148,7 @@ export function composeTicketing(deps: {
       models.receipts,
       models.webhookTokens,
       models.imapCheckpoints,
+      models.quarantine,
       eventModel(deps.mongo),
       counterModel(deps.mongo),
       queue.model,
@@ -344,10 +348,8 @@ export function composeTicketing(deps: {
           : {}),
       });
     },
+    ready,
     start: () => {
-      ready().catch((err: unknown) => {
-        logger.error({ err }, 'ticketing collections/indexes could not be ensured');
-      });
       eventStream.start();
       hub.start();
       if (opts.runJobs !== false) {

@@ -39,6 +39,8 @@ export interface KbModule {
   embeddings: EmbeddingProvider;
   index: BruteForceVectorIndex;
   register(bind: Bind): void;
+  /** Creates the KB collections and indexes (awaited at startup before `start`). */
+  ready(): Promise<void>;
   start(): void;
   stop(): Promise<void>;
 }
@@ -113,11 +115,9 @@ export function composeKb(deps: {
     register: (bind) => {
       registerKbRoutes(bind, service, search);
     },
+    // autoIndex is off in production; the text index is required by `$text` search.
+    ready: () => repo.ensureIndexes(),
     start: () => {
-      // autoIndex is off in production; the text index is required by `$text` search.
-      repo.ensureIndexes().catch((err: unknown) => {
-        logger.error({ err }, 'kb indexes could not be ensured');
-      });
       if (ownsRunner) runner.start();
     },
     stop: async () => {
