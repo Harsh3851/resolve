@@ -103,6 +103,12 @@ export const ticketSchema = z.object({
   }),
   /** Opened by inbound mail whose sender failed SPF/DKIM/DMARC; it never joined another thread. */
   unverifiedSender: z.boolean(),
+  /**
+   * Merge cue (re-review RL2): this ticket's first mail referenced an existing conversation but
+   * was not threaded onto it (unverified sender or a different address). The UI shows "possible
+   * continuation of #N" with a one-click merge into this ticket id.
+   */
+  possibleDuplicateOfId: objectIdSchema.nullable(),
   /** Set when this ticket was merged into another (it is then closed). */
   mergedIntoId: objectIdSchema.nullable(),
   createdAt: isoDateTimeSchema,
@@ -240,6 +246,90 @@ export const ticketDetailResponseSchema = z.object({
 });
 export type TicketDetailResponse = z.infer<typeof ticketDetailResponseSchema>;
 
+export const messageResponseSchema = z.object({ message: messageSchema });
+export type MessageResponse = z.infer<typeof messageResponseSchema>;
+
+/** Inbox nav badges: cheap counts, cached for a few seconds (Cache-Control: private). */
+export const ticketCountsResponseSchema = z.object({
+  /** Tickets per status (merged duplicates are closed and count as closed). */
+  status: z.object({
+    open: z.number().int().nonnegative(),
+    pending: z.number().int().nonnegative(),
+    resolved: z.number().int().nonnegative(),
+    closed: z.number().int().nonnegative(),
+  }),
+  /** Open + pending tickets assigned to the caller (0 for API keys). */
+  mine: z.number().int().nonnegative(),
+  /** Open + pending tickets without an assignee. */
+  unassigned: z.number().int().nonnegative(),
+  /** Matching tickets per saved view the caller can see (personal + shared), by view id. */
+  views: z.record(z.string(), z.number().int().nonnegative()),
+  /** Server time of the snapshot (counts may be up to a few seconds old). */
+  countedAt: isoDateTimeSchema,
+});
+export type TicketCountsResponse = z.infer<typeof ticketCountsResponseSchema>;
+
+// ------------------------------------------------------------------ saved views
+
+/** The list filters a view stores (the list query without paging). */
+export const savedViewFiltersSchema = ticketListQuerySchema
+  .omit({ cursor: true, limit: true })
+  .partial({ sort: true, order: true });
+export type SavedViewFilters = z.infer<typeof savedViewFiltersSchema>;
+
+export const SAVED_VIEW_SCOPES = ['personal', 'shared'] as const;
+export const savedViewScopeSchema = z.enum(SAVED_VIEW_SCOPES);
+
+export const savedViewSchema = z.object({
+  id: objectIdSchema,
+  name: labelSchema(80),
+  /** `personal`: only its creator sees it; `shared`: every member (managed by admins). */
+  scope: savedViewScopeSchema,
+  ownerId: ulidSchema,
+  /** Stored as the list query string values, e.g. `{ status: 'open,pending', assignee: 'me' }`. */
+  filters: z.record(z.string(), z.string()),
+  position: z.number().int().nonnegative(),
+  createdAt: isoDateTimeSchema,
+  updatedAt: isoDateTimeSchema,
+});
+export type SavedView = z.infer<typeof savedViewSchema>;
+
+/** Filters as query-string values; validated against the list query on write. */
+const savedViewFilterInputSchema = z
+  .record(z.string().max(40), z.string().max(200))
+  .refine((f) => Object.keys(f).length <= 12, 'at most 12 filters')
+  .superRefine((f, ctx) => {
+    const r = savedViewFiltersSchema.strict().safeParse(f);
+    if (!r.success) {
+      for (const issue of r.error.issues) {
+        ctx.addIssue({ code: 'custom', path: issue.path, message: issue.message });
+      }
+    }
+  });
+
+export const createSavedViewRequestSchema = z.object({
+  name: labelSchema(80),
+  scope: savedViewScopeSchema.default('personal'),
+  filters: savedViewFilterInputSchema,
+});
+export type CreateSavedViewRequest = z.infer<typeof createSavedViewRequestSchema>;
+
+export const updateSavedViewRequestSchema = z
+  .object({
+    name: labelSchema(80).optional(),
+    filters: savedViewFilterInputSchema.optional(),
+    position: z.number().int().min(0).max(1000).optional(),
+  })
+  .refine((v) => Object.keys(v).length > 0, 'nothing to update');
+export type UpdateSavedViewRequest = z.infer<typeof updateSavedViewRequestSchema>;
+
+export const savedViewListResponseSchema = z.object({ views: z.array(savedViewSchema) });
+export type SavedViewListResponse = z.infer<typeof savedViewListResponseSchema>;
+
+export const savedViewResponseSchema = z.object({ view: savedViewSchema });
+
+export const savedViewParamsSchema = z.object({ workspaceId: ulidSchema, viewId: objectIdSchema });
+
 // ------------------------------------------------------------------ mutations
 
 export const createTicketRequestSchema = z.object({
@@ -319,6 +409,8 @@ export const bulkTicketsResponseSchema = z.object({
     z.object({
       id: objectIdSchema,
       outcome: z.enum(['updated', 'unchanged', 'not_found']),
+      /** The ticket after the action (null when not found), so lists update without refetching. */
+      ticket: ticketSchema.nullable(),
     }),
   ),
 });
@@ -444,6 +536,51 @@ export const inboundEmailParamsSchema = z.object({
   provider: webhookProviderSchema,
   routeKey: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
 });
+
+// ------------------------------------------------------------------ inbound quarantine (RM1)
+
+export const quarantineParamsSchema = z.object({
+  workspaceId: ulidSchema,
+  quarantineId: objectIdSchema,
+});
+
+export const quarantineListQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  /** ISO time: entries strictly older than this (paging). */
+  before: isoDateTimeSchema.optional(),
+});
+
+/** Inbound mail held back by a flood cap (metadata only; the content is never listed). */
+export const quarantineEntrySchema = z.object({
+  id: objectIdSchema,
+  reason: z.enum(['poison', 'transient_exhausted', 'throttled']),
+  messageId: z.string().nullable(),
+  from: z.string().nullable(),
+  subject: z.string().nullable(),
+  senderVerified: z.boolean(),
+  size: z.number().int().nonnegative(),
+  /** `none`: only metadata was kept (storage budget), so it cannot be released. */
+  payload: z.enum(['full', 'truncated', 'none']),
+  releasable: z.boolean(),
+  releasedAt: isoDateTimeSchema.nullable(),
+  releasedTicketId: objectIdSchema.nullable(),
+  createdAt: isoDateTimeSchema,
+});
+export type QuarantineEntry = z.infer<typeof quarantineEntrySchema>;
+
+export const quarantineListResponseSchema = z.object({
+  entries: z.array(quarantineEntrySchema),
+  /** Messages over the record cap that were only counted (not stored), last 7 days. */
+  summarised: z.number().int().nonnegative(),
+});
+export type QuarantineListResponse = z.infer<typeof quarantineListResponseSchema>;
+
+export const releaseQuarantineResponseSchema = z.object({
+  /** `duplicate`: the same Message-ID was already ingested (for example redelivered). */
+  status: z.enum(['accepted', 'duplicate']),
+  ticketId: objectIdSchema.nullable(),
+});
+export type ReleaseQuarantineResponse = z.infer<typeof releaseQuarantineResponseSchema>;
 
 export const inboundEmailResponseSchema = z.object({
   status: z.enum(['accepted', 'duplicate', 'ignored', 'throttled']),
