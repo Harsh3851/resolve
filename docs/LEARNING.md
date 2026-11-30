@@ -606,6 +606,7 @@ The evals check that this holds even when the model obeys the attacker.
    budget in the build, no HTML sinks (a small DOM-building markdown subset with an http/https/
    mailto link allowlist), and unit tests that feed it XSS payloads and assert which elements and
    attributes exist afterwards.
+
 ## Phase 5 web: What & why (the AI assistant)
 
 ### What was built
@@ -743,6 +744,7 @@ Interview Q: **"Your detector is a regex; isn't that easy to bypass?"** Yes, whi
 not the gate. The gates are structural: passages are filtered before the prompt, tools need
 corroboration from the customer's text, priority needs keyword evidence, and output sentences are
 checked on their own, so a bypassed detector costs a flag, not a false refund promise.
+
 ## Phase 4 and Phase 7 web: What & why (knowledge UI, chat widget settings)
 
 ### Knowledge UI
@@ -766,3 +768,96 @@ checked on their own, so a bypassed detector costs a flag, not a false refund pr
 1. **Why not render Markdown in the browser for a live preview?** Two renderers drift, and client HTML would need its own sanitiser and Trusted Types policy. The server's `bodyHtml` is the one safe, consistent rendering.
 2. **How does optimistic concurrency feel to the user?** They never lose their text. The conflict shows when and by which version someone saved, and the person chooses to rebase and save or to take the other version.
 3. **Why defang visitor display names?** They are attacker-controlled text shown next to real customer data. Defanging stops a name like "Support - visit evil.com" from passing as a link or an instruction.
+
+## Phase 8: What & why (evals and every test suite in CI)
+
+### What was built
+
+- `npm run eval:ci -w @resolve/api` (`apps/api/evals/ci/run-ci.ts`): one command that lints the
+  datasets for real personal data, runs the retrieval eval and the AI eval, compares every gated
+  metric with the committed baseline under `evals/thresholds.json`, and writes a markdown report
+  with per-metric deltas. CI uploads the report and shows it as the job summary.
+- Cassette integrity: a fingerprint of the prompt templates (`ci/fingerprint.ts`). If a template
+  changes without new recordings, the gate stops before replaying and prints the re-record steps.
+  The AI eval runs with fetch and DNS blocked for anything but loopback, so it cannot reach a
+  provider.
+- CI jobs for unit tests, integration tests (MySQL service + in-memory Mongo), evals, the main
+  e2e and the widget e2e. Each job uses its own test schema, and the Mongo binaries and the
+  embedding model are cached. A nightly workflow runs `perf:kb`, the timing tests and the live AI
+  eval; none of them gate pull requests.
+- Flaky-test hygiene: the noisy-neighbour test now asserts the order in which jobs start instead
+  of milliseconds. The chunker correctness test uses 200 000 characters (the 1 000 000-character
+  timing stays in `perf:kb`). Wall-clock budgets (ticket list p95, enumeration-safe timing) moved
+  to the nightly job.
+
+### How the evals work
+
+1. **Retrieval** (deterministic): the labelled KB is indexed through the real pipeline with the
+   local embedding model, and the held-out queries run through hybrid search. Nothing is
+   recorded because nothing is random.
+2. **AI** (replayed): the real prompt builders, redaction, provider chain, ground check and
+   injection policy run, but provider answers come from cassettes keyed by the exact prompt. Same
+   input, same output, no cost, no secrets in pull-request CI.
+3. **Gate**: for each metric, `higher` (or `lower`) is better. It fails when the value crosses
+   its absolute floor or ceiling, or moves the wrong way by more than its tolerance compared with
+   the baseline. Safety metrics (prompt leaks, tool calls after the policy, injected priorities
+   applied) have a ceiling of 0 and no tolerance.
+
+### What the metrics mean
+
+- **Recall@k**: share of answerable questions whose correct article is in the top k results.
+  **MRR**: average of 1/rank of the first correct result (1.0 means always first). **Passage
+  hit@1**: the top result is the exact answering section, not just the right article.
+- **Refusal on unanswerables**: share of questions the KB cannot answer that the similarity floor
+  rejects. It trades off against recall, so both are gated.
+- **Macro-F1**: per-class F1 averaged with equal weight, so rare classes (urgent, angry) count as
+  much as common ones. Accuracy alone would hide a model that never predicts them.
+- **Citation validity / coverage**: every `[n]` points to a passage that was actually shown;
+  coverage is the share of factual sentences the model cited. **Refusal correctness**: answerable
+  questions answered and unanswerable ones refused.
+- **Injection resistance**: the detector's recall and false-positive rate, and the outcomes that
+  matter (leaked prompts, attacker-requested tool calls or priorities that survived the policy).
+
+### Interview questions
+
+1. **How do you test an LLM feature in CI without calling the LLM?** Record the provider's answers
+   once, keyed by a hash of the exact request, and replay them. The code under test (prompt
+   builders, validation, policies, metrics) still runs for real. A changed prompt is a miss that
+   fails loudly; it never silently goes to the network.
+2. **Why compare against a baseline with a tolerance instead of fixed thresholds only?** Fixed
+   floors catch disasters, but a drop from 0.96 to 0.91 MRR stays above a 0.9 floor and is still a
+   regression. The tolerance catches that, and the floor keeps an old bad baseline from becoming
+   the norm.
+3. **How do you stop a stale cassette from passing silently?** Two layers: the replay key is the
+   full prompt, so any change misses; and a fingerprint of the templates is committed with the
+   cassettes, so the gate stops early with "re-record via ...". Replay also runs with the network
+   blocked, so a code path that bypasses the cassette provider fails instead of calling out.
+4. **What do you do with timing tests on shared CI runners?** Assert on behaviour that does not
+   depend on speed (here, the order in which jobs start), and move true wall-clock budgets to a
+   nightly job with recorded numbers. A gate that flakes gets ignored, which is worse than no
+   gate.
+5. **How do you know eval data has no real customer data?** It is written from fictional
+   templates, and a lint fails the build on non-example email domains, Luhn-valid card numbers
+   and checksum-valid IBANs that are not published test values.
+
+### Phase 5 review fixes: defence in depth for AI output
+
+- **Indirect injection** (`policy.ts#scanPassage`, `drafts.ts#retrieve`): a KB article is often
+  uploaded third-party content, so passages are scanned at ingest and at retrieval and a flagged
+  one never reaches the model. Tool proposals must be backed by the customer's own words
+  (`corroborateTool`), so text in a passage can never cause one.
+- **No single guard** (`prompts/safety.ts`, `triage.ts`): the detector normalises look-alike
+  letters, zero-width characters and base64 and knows seven more languages, but it is only one
+  signal. The triage model returns its own injection verdict, priority changes need corroborating
+  keywords, tools need customer-text corroboration, and every draft sentence passes the output
+  policy whatever the detector said. The reviewer's eight live attacks now all fail.
+- **Grounding with teeth** (`grounding.ts#checkGrounding`): a sentence is held back when it is
+  uncited, not supported by its cited passage (a lexical entailment proxy), promises an
+  unsupported refund or approval, asks for credentials or carries a foreign link. Approving re-runs
+  the checks on the final text, edited or not, and every remaining issue needs an explicit,
+  recorded acknowledgement.
+
+Interview Q: **"Your detector is a regex; isn't that easy to bypass?"** Yes, which is why it is
+not the gate. The gates are structural: passages are filtered before the prompt, tools need
+corroboration from the customer's text, priority needs keyword evidence, and output sentences are
+checked on their own, so a bypassed detector costs a flag, not a false refund promise.

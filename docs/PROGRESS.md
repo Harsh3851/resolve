@@ -1001,3 +1001,68 @@ Each extra-provider opt-in now records who, when and under which consent text.
   NULL). Workspaces that opted in before it have no record until they opt in again; the UI should
   show "opted in (no record)" for an opt-in without an entry.
 - Covered in `ai.test.ts` (consent and settings).
+
+## Phase 8 evals and test suites in CI (01-12-2026, AI quality)
+
+Delivered (ARCHITECTURE 12, ADR-0014 amendment, LEARNING "Phase 8: What & why"):
+
+- **Eval gate** `npm run eval:ci -w @resolve/api` (`apps/api/evals/ci/`):
+  - required `evals/thresholds.json` (direction, tolerance against the committed baseline,
+    absolute floor or ceiling per metric);
+  - dataset PII lint;
+  - retrieval eval: held-out recall@k, MRR, passage hit@1, refusal of unanswerables;
+  - AI eval in replay with fetch and DNS blocked: triage macro-F1, citation validity and
+    coverage, refusal correctness, injection resistance including the adversarial sets;
+  - markdown report with per-metric deltas (artifact and job summary).
+- **Cassette integrity:** a prompt-template fingerprint (`evals/ci/cassette-fingerprints.json`).
+  A mismatch or a replay miss fails with the re-record steps (`eval:ai -- --record`,
+  `test:ai-live`, `eval:fingerprint -- --write`).
+- **CI** (`.github/workflows/ci.yml`): separate `unit` and `integration` jobs (per-job schema
+  `resolve_test_ciint`), an `evals` job, `e2e` on `resolve_test_web`, and a new `e2e-widget` job
+  on `resolve_test_widget_e2e`. Mongo binaries and the embedding model are cached.
+- **Nightly** (`.github/workflows/nightly.yml`, non-blocking): `perf:kb` with recorded output,
+  timing budgets (`npm run test:timing`, `resolve_test_citiming`), and the live AI eval when the
+  `GROQ_API_KEY` secret exists (refreshed cassettes uploaded for review).
+- **Flaky-test hygiene:**
+  - noisy-neighbour fairness asserts the order of job starts, not wall-clock delays;
+  - the chunker correctness test uses 200 000 characters;
+  - ticket list p95 and enumeration-safe timing run nightly only;
+  - the shutdown test was already made deterministic by the Phase 3 final check (FC-L1).
+
+Local runs of every job's commands (worktree of HEAD plus these changes, 01-12-2026, load
+average 15-30 on 4 cores):
+
+| Job                                  | Result                                                                                                                                                                                                                                                                       |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| static: typecheck, audit gate, build | pass                                                                                                                                                                                                                                                                         |
+| static: lint / format:check          | lint passes; format:check fails only on other teams' files (AI cassette JSON, `evals/ai/run.ts`, PROGRESS, `reviews/phase-2-web.md`); the LEARNING blank line is fixed with this change                                                                                      |
+| unit                                 | API, shared and widget pass; one web Karma test (`App routes ... return URL`) hit the 5 s Jasmine timeout under load                                                                                                                                                         |
+| integration (`resolve_test_ciint`)   | 951 passed, 3 skipped (the nightly timing tests)                                                                                                                                                                                                                             |
+| evals                                | retrieval: all 9 gated metrics equal to the baseline. AI: fails at HEAD with 1 cassette miss (Phase 5 re-record pending), reported with the re-record steps. The full AI path was proven on `c491154`: 38 metrics pass, a seeded regression and a changed template both fail |
+| e2e-widget                           | 2/2                                                                                                                                                                                                                                                                          |
+| e2e (`resolve_test_cie2e`, `CI=1`)   | 110 passed, 2 flaky, 4 failed on 30 s test timeouts at load average 30 (a11y overlays, mobile scroll at 360/375 px, ticketing roles): web-team items                                                                                                                         |
+| nightly timing                       | 8/8                                                                                                                                                                                                                                                                          |
+| nightly perf:kb                      | pass: sequential hybrid p95 348 ms, 8 clients p95 1 086 ms, churn peak RSS 266 MiB                                                                                                                                                                                           |
+| compose-smoke                        | not runnable here (no Docker)                                                                                                                                                                                                                                                |
+| workflow syntax                      | actionlint (wasm build) on `ci.yml` and `nightly.yml`: no findings other than its outdated runner list (`ubuntu-24.04` unknown)                                                                                                                                              |
+
+Open:
+
+- **For Phase 5:** re-record the 1 missing prompt, then run
+  `npm run eval:fingerprint -w @resolve/api -- --write`. Once the reviewer's probes are in the
+  baseline, drop `optional` from `reviewProbes.attacksSucceeded` in `evals/thresholds.json`.
+- **Dataset size:** PLAN asks for at least 200 tickets and 100 RAG questions. Today there are
+  80 triage tickets (50 tune, 30 held-out) and 97 retrieval queries. Growing them needs live
+  re-recording (Phase 5) and new labels.
+- **Live eval:** the nightly job uploads refreshed cassettes; opening a pull request with them
+  needs a write token and Harsh's approval.
+- **Web team:** raise or remove the 5 s Karma timeout in the app-routes test. Look at the four
+  e2e tests that time out at 30 s under load.
+- **Other teams:** fix the format failures listed above so the `static` job can pass.
+
+Also in this round (web-team request): `POST /workspaces/:id/kb/preview` (`previewKbMarkdown`,
+owners and admins, member bearer tokens only). It renders unsaved article markdown through the
+same sandboxed sanitiser (safe source plus `bodyHtml`) and stores nothing. It is capped at the
+article size (500 000 characters) and limited to 30 previews per member per minute, on top of
+the sanitiser's per-workspace queue. `kb-preview.test.ts` covers a 17-payload XSS corpus, size
+limits, no persistence, RBAC/XT/API keys and the rate limit (6/6).

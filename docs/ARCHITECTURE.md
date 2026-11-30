@@ -947,14 +947,35 @@ customers who wrote in with authenticated mail, when enabled), submitted once
 
 ## 12. Evals
 
-ADR-0014 holds the rationale. `evals/` holds a labelled, synthetic (no customer PII) dataset:
-`tickets.jsonl` (text, expected category/priority/sentiment) and `rag.jsonl` (question,
-expected supporting chunk ids, KB fixture). Metrics: triage accuracy and macro-F1 per field;
-retrieval recall@8 and MRR; grounding = citation precision (cited chunks within expected) and
-unsupported-claim rate. CI on every PR: retrieval metrics (deterministic, local embeddings)
-plus triage/grounding replayed from recorded provider responses (cassettes); thresholds fail
-the build. Nightly/manual workflow runs live providers with repository secrets and refreshes
-cassettes by PR.
+ADR-0014 holds the rationale. The datasets are synthetic (no customer PII) and live in
+`apps/api/evals`: `retrieval/` (36 KB articles, labelled queries with tune/test splits and hard
+negatives, Phase 4) and `ai/` (triage tickets, draft questions and adversarial sets with tune and
+held-out splits, recorded provider responses in `ai/cassettes`, Phase 5). Metrics: retrieval
+recall@k, MRR, passage hit@1 and refusal of unanswerable questions behind the similarity floor;
+triage accuracy and macro-F1 per field; draft citation validity and coverage, refusal
+correctness; injection resistance (detector recall/false positives, leaks, tool calls that
+survive the policy).
+
+As built in Phase 8 (`apps/api/evals/ci`, `npm run eval:ci -w @resolve/api`):
+
+- **Gate.** `evals/thresholds.json` (required; a missing or invalid file fails) lists every gated
+  metric with a direction, a tolerance against the committed baseline (`retrieval/baseline.json`,
+  `ai/baseline.json`, owned by the suites' teams) and an absolute floor or ceiling. The gate runs
+  the retrieval eval live (local embeddings, deterministic) and the AI eval in replay, compares,
+  and writes a markdown report with per-metric deltas (CI artifact and job summary). A metric
+  missing from a report fails unless marked `optional` (owner still adding it).
+- **No network in replay.** The AI eval runs with a preload (`ci/no-network.mjs`) that blocks
+  fetch and DNS for anything but loopback, and without provider keys; a cassette miss fails.
+- **Cassette integrity.** `ci/fingerprint.ts` hashes what the prompt templates render for fixed
+  fixtures plus the prompt versions; `ci/cassette-fingerprints.json` records the fingerprint and
+  the cassette hashes the cassettes were recorded with. A mismatch fails before replay with the
+  re-record steps (`eval:ai -- --record`, `test:ai-live`, `eval:fingerprint -- --write`).
+- **PII lint.** Dataset files may only contain reserved example email domains, published test card
+  numbers and example IBANs (`ci/pii-lint.ts`).
+- **Nightly** (`.github/workflows/nightly.yml`, non-blocking): `perf:kb` numbers, wall-clock
+  timing budgets (`RUN_TIMING_TESTS=1`: ticket list p95, enumeration-safe timing) and, when the
+  `GROQ_API_KEY` secret exists, the live AI eval with refreshed cassettes uploaded for review
+  (committing them stays a human step; no bot PR).
 
 ## 13. Errors, logging, observability
 
