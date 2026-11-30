@@ -1138,3 +1138,17 @@ final check resolution").
 | Held mail         | Settings > Held mail (`channels.manage`): quarantined inbound metadata, reason, unverified sender, paging, one-time release with confirmation                                                                                                                                         |
 | CSAT page         | `/csat#token=…&rating=N` (public): the link only preselects a rating; nothing is recorded until "Send rating"; the token leaves the address bar at once; used and expired links explained                                                                                             |
 | E2E robustness    | API-driven e2e files get a 90 s test budget; queue-bound waits (mail delivery, panels) use explicit expect timeouts, no fixed waits for state. New `inbox-extras.spec.ts` (merge cue, badge, held mail, CSAT; `inboundTicket({ verified })` sends an SPF-pass mail)                   |
+
+## Phase 7 final-check fixes (01-12-2026, Frontend widget + Backend)
+
+docs/reviews/phase-7.md "Final check": approved with conditions. All five findings are now
+closed; the "Final-check resolution" table maps each one to a change and a test.
+
+- **FC7-M1:** sessions follow the verified email, so re-signed expiring signatures keep the
+  conversation across navigations. Covered by a new widget e2e.
+- **FC7-M2:** slow-mode slots are split by network and prefix; returning visitors with their
+  previous token are exempt; owners are notified once per 6 hours.
+- **FC7-M3:** streams are capped per owner account, with an equal per-account share under
+  pressure.
+- **FC7-L1:** anonymous visitors get a share and a per-prefix slice of the suggestion budget.
+- **FC7-L2:** already fixed in `059f01c`.

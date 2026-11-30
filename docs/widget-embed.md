@@ -60,8 +60,9 @@ If a secret may have leaked, rotate it in Settings, Widget. Every older signatur
 Call `Resolve.reset()` when your site signs a user out. It forgets the visitor's chat session in
 that tab, so the next person on the same device does not see the previous conversation.
 
-The widget also discards a stored session when the signed-in identity on the page changes or
-disappears. `Resolve.reset()` additionally covers anonymous visitors.
+The widget also discards a stored session when the signed-in email on the page changes or
+disappears, or when the signature has expired. A new signature for the same email, minted on each
+page view, keeps the conversation. `Resolve.reset()` additionally covers anonymous visitors.
 
 Other calls: `Resolve.open()`, `Resolve.close()`.
 
