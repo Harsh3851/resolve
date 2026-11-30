@@ -1,0 +1,10 @@
+{
+  "fingerprint": "5c79139605cfc63af8b034dcd5c13c2eff5f05327c891704a9b6c538aa1d71b3",
+  "promptVersions": {
+    "triage": "triage-v3",
+    "draft": "draft-v3"
+  },
+  "cassettes": {
+    "cassettes/groq__openai_gpt-oss-20b.json": "3f6bf10a80f13e097af38c91c6495ff65b1b3de3daedb9a6c551eea996ce4aba"
+  }
+}

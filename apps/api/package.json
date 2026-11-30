@@ -17,6 +17,9 @@
     "openapi": "tsx src/scripts/openapi.ts && prettier --write openapi.json",
     "eval:retrieval": "tsx evals/retrieval/run.ts",
     "eval:ai": "tsx evals/ai/run.ts",
+    "eval:ci": "tsx evals/ci/run-ci.ts",
+    "eval:fingerprint": "tsx evals/ci/fingerprint.ts",
+    "test:timing": "RUN_TIMING_TESTS=1 vitest run --project integration test/integration/tickets-perf.test.ts test/integration/rate-limits.test.ts",
     "test:ai-live": "vitest run --config test/live/vitest.config.ts",
     "models:fetch": "tsx src/scripts/fetch-models.ts",
     "perf:kb": "NODE_OPTIONS=--max-old-space-size=400 tsx evals/perf/vector-index.ts && tsx evals/perf/redos.ts && NODE_OPTIONS=--max-old-space-size=400 tsx evals/perf/kb-load.ts"

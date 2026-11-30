@@ -15,6 +15,7 @@
  *
  *   npm run eval:retrieval -w @resolve/api                     # print the report
  *   npm run eval:retrieval -w @resolve/api -- --write-baseline # also update baseline.json
+ *   npm run eval:retrieval -w @resolve/api -- --json out.json  # also write the report (CI gate)
  */
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -167,6 +168,9 @@ function floorAt(floor: number, ans: Query[], unans: Query[], ranked: Map<string
 
 async function main(): Promise<void> {
   const writeBaseline = process.argv.includes('--write-baseline');
+  const jsonAt = process.argv.indexOf('--json');
+  const jsonOut = jsonAt >= 0 ? process.argv[jsonAt + 1] : undefined;
+  if (jsonAt >= 0 && !jsonOut) throw new Error('--json needs an output path');
   const queries = readFileSync(join(DIR, 'queries.jsonl'), 'utf8')
     .split('\n')
     .filter(Boolean)
@@ -393,6 +397,7 @@ async function main(): Promise<void> {
       `search latency (local model, incl. query embedding): p50 ${String(report.latencyMs.p50)} ms, p95 ${String(report.latencyMs.p95)} ms`,
     ];
     process.stdout.write(`${lines.join('\n')}\n`);
+    if (jsonOut) writeFileSync(jsonOut, `${JSON.stringify(report, null, 2)}\n`);
     if (writeBaseline) {
       writeFileSync(join(DIR, 'baseline.json'), `${JSON.stringify(report, null, 2)}\n`);
       process.stdout.write('baseline.json updated\n');
