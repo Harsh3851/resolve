@@ -59,8 +59,17 @@ export function startTicketingInstance(
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Waits until no ticketing job is due or running (jobs run on the instance's runner). */
-export async function settleJobs(inst: TicketingInstance, timeoutMs = 15_000): Promise<void> {
+/**
+ * Waits until no ticketing job is due or running (jobs run on the instance's runner). A
+ * transient failure of a mail or audit job (e.g. a lock timeout on a loaded machine) leaves a
+ * retry scheduled in the future; by default the manual clock is moved to it, because the
+ * contract is eventual delivery. Tests of the retry path itself pass `followRetries: false`.
+ */
+export async function settleJobs(
+  inst: TicketingInstance,
+  opts: { timeoutMs?: number; followRetries?: boolean } = {},
+): Promise<void> {
+  const timeoutMs = opts.timeoutMs ?? 15_000;
   const { queue, runner } = inst.api.ticketing;
   const types = ['mail.send', 'sla.check', 'audit.record', 'imap.poll'];
   const started = Date.now();
@@ -74,7 +83,20 @@ export async function settleJobs(inst: TicketingInstance, timeoutMs = 15_000): P
     );
     if (busy === 0) {
       await runner.idle();
-      return;
+      if (opts.followRetries === false) return;
+      const retry = await runAsSystem('test: pending retries', () =>
+        queue.model
+          .findOne({
+            type: op({ $in: ['mail.send', 'audit.record'] }),
+            status: 'queued',
+            attempts: op({ $gt: 0 }),
+          })
+          .sort({ runAt: 1 })
+          .lean(),
+      );
+      if (!retry) return;
+      inst.clock.set(Math.max(inst.clock.now().getTime(), retry.runAt.getTime()));
+      continue;
     }
     if (Date.now() - started > timeoutMs)
       throw new Error(`jobs did not settle (${String(busy)} busy)`);

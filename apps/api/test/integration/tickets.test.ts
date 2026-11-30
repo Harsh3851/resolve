@@ -261,16 +261,16 @@ describe('replies and outbound email', () => {
         runAsSystem('test: inspect job', () =>
           local.api.ticketing.queue.findByKey(`mail:${reply.message.id}`, owner.workspaceId),
         );
-      await settleJobs(local);
+      await settleJobs(local, { followRetries: false });
       expect(await job()).toMatchObject({ status: 'queued', attempts: 1 });
       const firstRetryAt = (await job())?.runAt.getTime() ?? 0;
       // Equal jitter: at least half the 1 s base delay, at most the full delay.
       expect(firstRetryAt - local.clock.now().getTime()).toBeGreaterThanOrEqual(500);
       expect(firstRetryAt - local.clock.now().getTime()).toBeLessThanOrEqual(1_000);
       local.clock.advance(5_000);
-      await settleJobs(local);
+      await settleJobs(local, { followRetries: false });
       local.clock.advance(5_000);
-      await settleJobs(local);
+      await settleJobs(local, { followRetries: false });
       expect(await job()).toMatchObject({ status: 'dead', attempts: 3 });
       expect((await job())?.lastError).toContain('smtp 421');
       const detail = (
