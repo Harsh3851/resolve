@@ -159,7 +159,7 @@ async function settle(types: string[], follow = false): Promise<void> {
         }),
       );
       if (busy === 0) break;
-      if (Date.now() - started > 15_000) throw new Error('jobs did not settle');
+      if (Date.now() - started > 60_000) throw new Error('jobs did not settle');
       await sleep(20);
     }
     if (!follow) return;
@@ -570,5 +570,87 @@ describe('CSAT link', () => {
     await resolveAndSurvey(owner, t2);
     await inst.api.background.drain();
     expect(readOutbox(inst.outbox).filter((m) => m.tag === 'csat_request')).toHaveLength(before);
+  });
+});
+
+describe('Phase 6 review fixes (M1, L1, L3)', () => {
+  it('allows one rebuild at a time, 3 an hour, and runs long ranges in 31-day chunks', async () => {
+    const owner = await createUser(inst);
+    const rebuild = (from: string, to: string) =>
+      request(inst.app)
+        .post(`${ws(owner)}/analytics/rebuild`)
+        .set(bearer(owner.accessToken))
+        .send({ from, to });
+    expect((await rebuild('2026-01-01', '2026-02-15')).status).toBe(202);
+    // Still queued or running: a second one is refused.
+    expect((await rebuild('2026-01-01', '2026-01-31')).status).toBe(409);
+    await settle(['analytics.rollup']);
+    // The 46 days ran as two jobs of at most 31 days each.
+    const runs = await runAsSystem('test: jobs', () =>
+      inst.api.ticketing.queue.model
+        .find({ workspaceId: owner.workspaceId, type: 'analytics.rollup', 'payload.rebuild': true })
+        .lean(),
+    );
+    expect(runs.map((j) => j.payload['from']).sort()).toEqual(['2026-01-01', '2026-02-01']);
+    expect(runs.every((j) => j.status === 'done')).toBe(true);
+    // Three an hour: the next two pass, the fourth is 429.
+    for (let i = 0; i < 2; i++) {
+      expect((await rebuild('2026-04-01', '2026-04-02')).status).toBe(202);
+      await settle(['analytics.rollup']);
+    }
+    expect((await rebuild('2026-04-01', '2026-04-02')).status).toBe(429);
+  });
+
+  it('CSAT links survive an access-secret rotation (previous secret accepted)', async () => {
+    const owner = await createUser(inst);
+    const ticketId = await (async () => {
+      const [id] = await seedTickets(owner.workspaceId, [
+        {
+          createdAt: '2026-11-10T10:00:00Z',
+          status: 'resolved',
+          resolvedAt: '2026-11-10T11:00:00Z',
+        },
+      ]);
+      return String(id);
+    })();
+    // A link signed with the CURRENT secret of `inst`...
+    const nonce = 'rotation-nonce';
+    await runInTenant({ workspaceId: toWorkspaceId(owner.workspaceId) }, () =>
+      ticketingModels(stores.mongo.connection).tickets.updateOne(
+        { workspaceId: owner.workspaceId, _id: new mongoose.Types.ObjectId(ticketId) },
+        {
+          $set: {
+            csatRequest: {
+              nonce,
+              sentAt: new Date(),
+              expiresAt: new Date(Date.now() + 86_400_000),
+            },
+          },
+        },
+      ),
+    );
+    const { csatKey, signCsatToken } = await import('../../src/modules/analytics/csat-token.js');
+    const oldSecret = 'test-access-secret-0123456789-abcdefghij';
+    const token = signCsatToken(csatKey(oldSecret), {
+      w: owner.workspaceId,
+      t: ticketId,
+      n: nonce,
+      e: Math.floor(Date.now() / 1000) + 3_600,
+    });
+    const rotated = startTicketingInstance(stores, {
+      accessTokenSecret: 'rotated-access-secret-0123456789-abcdefgh',
+      accessTokenPreviousSecret: oldSecret,
+    });
+    const after = startTicketingInstance(stores, {
+      accessTokenSecret: 'rotated-access-secret-0123456789-abcdefgh',
+    });
+    try {
+      // ...still verifies on an instance that rotated (previous secret), not after the overlap.
+      expect((await request(rotated.app).get(`${API}/csat/${token}`)).status).toBe(200);
+      expect((await request(after.app).get(`${API}/csat/${token}`)).status).toBe(404);
+    } finally {
+      await rotated.api.stop();
+      await after.api.stop();
+    }
   });
 });

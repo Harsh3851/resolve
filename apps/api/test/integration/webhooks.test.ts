@@ -12,7 +12,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { SafeHttpClient, type ResolvedAddress } from '../../src/infra/http/safe-http-client.js';
 import { integrationsModels } from '../../src/infra/mongo/models/integrations.js';
 import { op } from '../../src/infra/mongo/trusted.js';
-import { runAsSystem } from '../../src/infra/tenancy/context.js';
+import { runAsSystem, runInTenant, toWorkspaceId } from '../../src/infra/tenancy/context.js';
 import { retryDelayMs } from '../../src/modules/webhooks/service.js';
 import { verifyWebhook } from '../../src/modules/webhooks/signing.js';
 import {
@@ -639,5 +639,85 @@ describe('isolation', () => {
       }),
     );
     expect(count).toBe(0);
+  });
+});
+
+describe('queue hygiene under a slow endpoint (Phase 6 review H1)', () => {
+  it('a busy endpoint reschedules the same job instead of minting new ones', async () => {
+    const local = startTicketingInstance(stores, {
+      integrations: {
+        http: new SafeHttpClient({
+          allowHttp: true,
+          resolver,
+          testOnlyAllowedAddresses: ['127.0.0.1'],
+        }),
+        random: () => 0.5,
+        webhookLimits: { timeoutMs: 1_500, perEndpointConcurrency: 1 },
+      },
+    });
+    try {
+      const owner = await createUser(inst);
+      await createEndpoint(owner, '/tarpit', ['ticket.created'], local);
+      behaviour.set('/tarpit', { status: 200, delayMs: 600 });
+      for (let i = 0; i < 6; i++)
+        await createTicket(local, owner, { subject: `Tarpit ${String(i)}` });
+      await settle(local, true, 400);
+      expect(hits('/tarpit')).toHaveLength(6);
+      const jobs = await runAsSystem('test: jobs', () =>
+        local.api.ticketing.queue.model.countDocuments({
+          workspaceId: owner.workspaceId,
+          type: 'webhook.deliver',
+        }),
+      );
+      // One job per delivery: deferrals while the endpoint was busy reused the same document.
+      expect(jobs).toBe(6);
+    } finally {
+      await local.api.stop();
+    }
+  });
+
+  it('caps the pending backlog per endpoint: overflow is dead-lettered and the endpoint disabled', async () => {
+    const local = startTicketingInstance(stores, {
+      ticketing: { runJobs: false },
+      integrations: {
+        http: new SafeHttpClient({
+          allowHttp: true,
+          resolver,
+          testOnlyAllowedAddresses: ['127.0.0.1'],
+        }),
+        webhookLimits: { maxPendingPerEndpoint: 3 },
+      },
+    });
+    try {
+      const owner = await createUser(inst);
+      // Events first, endpoint second: no fan-out job exists that another instance's runner
+      // could pick up, so the one fan-out below sees all five events at once.
+      for (let i = 0; i < 5; i++) await createTicket(local, owner, { subject: `B${String(i)}` });
+      const ep = await createEndpoint(owner, '/backlog', ['ticket.created'], local);
+      await runInTenant({ workspaceId: toWorkspaceId(owner.workspaceId) }, () =>
+        local.api.integrations.webhooks.fanout(owner.workspaceId, 1, 1_000),
+      );
+      const list = await deliveriesOf(owner, ep.endpoint.id, local);
+      expect(list).toHaveLength(5);
+      // Three were accepted into the backlog (their later fate does not matter here)...
+      expect(list.filter((d) => d.status !== 'dead')).toHaveLength(3);
+      // ...and the two beyond the cap were dead-lettered as backlog_full.
+      const dead = list.filter((d) => d.status === 'dead') as unknown as { lastError: string }[];
+      expect(dead.map((d) => d.lastError)).toEqual(['backlog_full', 'backlog_full']);
+      const endpoint = (
+        await request(local.app)
+          .get(`${ws(owner)}/webhooks`)
+          .set(bearer(owner.accessToken))
+      ).body.endpoints[0];
+      expect(endpoint).toMatchObject({ enabled: false, disabledReason: 'failing' });
+      await local.api.background.drain();
+      expect(
+        readOutbox(local.outbox).some(
+          (m) => m.to === owner.email && m.subject.includes('disabled'),
+        ),
+      ).toBe(true);
+    } finally {
+      await local.api.stop();
+    }
   });
 });

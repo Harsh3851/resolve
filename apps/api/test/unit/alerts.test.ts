@@ -66,3 +66,66 @@ describe('fatal alerts', () => {
     );
   });
 });
+
+describe('operator alerts (FC2-L2) and log redaction (Phase 6 review L1)', () => {
+  it('mails each alert key at most once an hour and logs every occurrence', async () => {
+    const { createOpsAlerter } = await import('../../src/observability/alerts.js');
+    const sent: MailMessage[] = [];
+    let t = 0;
+    const alert = createOpsAlerter({
+      to: 'ops@example.com',
+      mailer: { send: (m) => (sent.push(m), Promise.resolve()) },
+      logger: silentLogger,
+      env: 'production',
+      now: () => t,
+    });
+    alert('mail:budget', 'Outbound mail: daily send budget exhausted', { workspaceId: 'W' });
+    alert('mail:budget', 'Outbound mail: daily send budget exhausted', { workspaceId: 'W' });
+    alert('mail:volume:W', 'volume', { used: 120 });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(sent.map((m) => m.subject)).toEqual([
+      '[resolve-api] Outbound mail: daily send budget exhausted',
+      '[resolve-api] volume',
+    ]);
+    t += 3_600_001;
+    alert('mail:budget', 'Outbound mail: daily send budget exhausted', {});
+    await new Promise((r) => setTimeout(r, 10));
+    expect(sent).toHaveLength(3);
+  });
+
+  it('the mail guard raises the budget alert only when a shared pool is empty', async () => {
+    const { GuardedMailer } = await import('../../src/infra/mail/guarded-mailer.js');
+    const { MemoryQuotaStore } = await import('../../src/infra/quota/quota-store.js');
+    const alerts: string[] = [];
+    const guard = new GuardedMailer(
+      { send: () => Promise.resolve() },
+      new MemoryQuotaStore(),
+      {
+        perRecipientHour: 100,
+        perRecipientDay: 100,
+        dailyBudget: 3,
+        priorityReserve: 1,
+        replyReserve: 0,
+      },
+      silentLogger,
+      undefined,
+      (key) => alerts.push(key),
+    );
+    const invite = (i: number) =>
+      guard
+        .send({ to: `i${String(i)}@x.example`, subject: 's', text: 't', html: 'h', tag: 'invite' })
+        .catch(() => undefined);
+    await invite(1);
+    await invite(2);
+    expect(alerts).toEqual([]);
+    await invite(3); // the notice/burst pool (2) is empty
+    expect(alerts).toEqual(['mail:budget']);
+  });
+
+  it('redacts CSAT tokens in logged paths', async () => {
+    const { redactUrl } = await import('../../src/http/middleware/request-context.js');
+    expect(redactUrl('/api/v1/csat/v1.abc.def')).toBe('/api/v1/csat/[REDACTED]');
+    expect(redactUrl('/api/v1/csat/v1.abc.def?x=1')).toBe('/api/v1/csat/[REDACTED]?x=1');
+    expect(redactUrl('/api/v1/tickets/abc')).toBe('/api/v1/tickets/abc');
+  });
+});

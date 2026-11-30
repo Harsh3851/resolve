@@ -134,6 +134,7 @@ export function startInstance(
     /** Isolated counters (budget tests); defaults to the shared Mongo store. */
     quotas?: QuotaStore;
     accessTokenSecret?: string;
+    accessTokenPreviousSecret?: string;
     csrfSecret?: string;
     /** Knowledge base wiring (embeddings provider, queue/runner options). */
     kb?: KbComposeOptions;
@@ -141,8 +142,8 @@ export function startInstance(
     ticketing?: TicketingComposeOptions;
     /** Phase 5 wiring (stub providers, outbound client, encryption keys). */
     ai?: AiComposeOptions;
-    /** SHA-256 of the operator token (outbound-mail kill switch, FC-M1). */
-    operatorTokenSha256?: string;
+    /** Named operator tokens for /api/v1/ops (outbound-mail kill switch, ADR-0018). */
+    operatorTokens?: readonly { label: string; sha256: string }[];
     /** Phase 6 wiring (HTTP client allowing a local receiver, webhook limits). */
     integrations?: IntegrationsComposeOptions;
     /** Phase 7 widget limits and token lifetime. */
@@ -157,11 +158,14 @@ export function startInstance(
       appBaseUrl: ORIGIN,
       auth: {
         accessTokenSecret: opts.accessTokenSecret ?? 'test-access-secret-0123456789-abcdefghij',
+        ...(opts.accessTokenPreviousSecret
+          ? { accessTokenPreviousSecret: opts.accessTokenPreviousSecret }
+          : {}),
         csrfSecret: opts.csrfSecret ?? 'test-csrf-secret-0123456789-abcdefghijklm',
         ephemeralSecrets: false,
       },
       mail: { transport: 'outbox', from: 'Resolve <test@localhost>', outboxPath: outbox },
-      ...(opts.operatorTokenSha256 ? { operatorTokenSha256: opts.operatorTokenSha256 } : {}),
+      ...(opts.operatorTokens ? { operatorTokens: opts.operatorTokens } : {}),
     },
     logger,
     version: '9.9.9-test',

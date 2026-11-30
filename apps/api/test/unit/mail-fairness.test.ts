@@ -20,6 +20,7 @@ const aged = (verifiedCustomers30d: number, accountAgeDays = 8): SenderReputatio
   established: true,
   accountAgeDays,
   verifiedCustomers30d,
+  verifiedDomains30d: verifiedCustomers30d,
   bounceRate: 0,
 });
 
@@ -132,14 +133,14 @@ describe('outbound mail fairness (FC-M1)', () => {
   it('sybils cannot empty the young pool for genuinely new tenants (young floor)', async () => {
     const g = guard();
     const attack: MailMessage[] = [];
-    // Five verified sybil accounts with verified customers of their own (ADR-0018: emptying the
-    // young floor takes 10+ such accounts in a day, which the volume alert and the kill switch
-    // are for).
-    for (let a = 0; a < 5; a++) {
+    // Four verified sybil accounts with verified customers of their own: at 4 young-floor
+    // replies per account (FC2-L1) they cannot empty the 20-reply young floor; five can, which
+    // ADR-0018 records along with the alert and the kill switch.
+    for (let a = 0; a < 4; a++) {
       for (let i = 0; i < 50; i++) {
         attack.push(
           reply({
-            workspaceId: `Y${String(a)}`,
+            workspaceId: `Y${String(a)}W${String(i % 5)}`, // five workspaces each (reviewer probe Y)
             accountId: `Y${String(a)}`,
             workspaceYoung: true,
             reputation: { ...aged(5, 1), established: false },
@@ -167,7 +168,9 @@ describe('outbound mail fairness (FC-M1)', () => {
     expect(accountReplyCap(30, undefined)).toBe(30);
     expect(accountReplyCap(30, aged(50, 10))).toBe(30); // account younger than 30 days
     expect(accountReplyCap(30, aged(10, 90))).toBe(50);
-    expect(accountReplyCap(30, aged(500, 90))).toBe(100); // bonus capped at +70
+    expect(accountReplyCap(30, aged(500, 90))).toBe(60); // bonus capped at +30
+    // The bonus counts distinct customer domains, not addresses minted on one DKIM domain.
+    expect(accountReplyCap(30, { ...aged(35, 90), verifiedDomains30d: 1 })).toBe(32);
     expect(accountReplyCap(30, { ...aged(10, 90), bounceRate: 0.2 })).toBe(25); // bounces halve it
   });
 

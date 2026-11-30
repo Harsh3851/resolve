@@ -45,7 +45,7 @@ const SECRETS = [
   'GROQ_API_KEY',
   'GEMINI_API_KEY',
   'CLOUDFLARE_API_TOKEN',
-  'OPERATOR_TOKEN_SHA256',
+  'OPERATOR_TOKENS',
 ];
 
 function renderVars(): Map<string, { value: string | null; sync: boolean }> {

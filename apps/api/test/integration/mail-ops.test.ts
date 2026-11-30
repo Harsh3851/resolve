@@ -29,7 +29,7 @@ let inst: TicketingInstance;
 beforeAll(async () => {
   stores = await startStores();
   inst = startTicketingInstance(stores, {
-    operatorTokenSha256: createHash('sha256').update(TOKEN).digest('hex'),
+    operatorTokens: [{ label: 'harsh', sha256: createHash('sha256').update(TOKEN).digest('hex') }],
   });
 });
 afterAll(async () => {
@@ -46,6 +46,12 @@ describe('outbound mail kill switch (FC-M1)', () => {
     expect(
       (await request(inst.app).get(`${API}/ops/mail-pauses`).set(HEADER, 'x'.repeat(48))).status,
     ).toBe(404);
+    // Before validation and limiters (review L2): a malformed body without a token is 404 too,
+    // and repeated probes never turn into a distinguishable 429.
+    expect((await request(inst.app).post(`${API}/ops/mail-pauses`).send({})).status).toBe(404);
+    for (let i = 0; i < 35; i++) {
+      expect((await request(inst.app).get(`${API}/ops/mail-pauses`)).status).toBe(404);
+    }
     const owner = await createUser(inst);
     // A workspace owner is not an operator.
     expect(
@@ -122,5 +128,9 @@ describe('outbound mail kill switch (FC-M1)', () => {
       .set(bearer(paused.accessToken));
     const actions = (audit.body.entries as { action: string }[]).map((e) => e.action);
     expect(actions).toEqual(expect.arrayContaining(['mail.paused', 'mail.resumed']));
+    const pausedEntry = (
+      audit.body.entries as { action: string; meta: { operator?: string } }[]
+    ).find((e) => e.action === 'mail.paused');
+    expect(pausedEntry?.meta.operator).toBe('harsh'); // the named operator who acted
   });
 });
