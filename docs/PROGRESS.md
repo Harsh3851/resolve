@@ -713,3 +713,67 @@ Open / next:
   - A thread paging query (`before=<messageId>`) for "Load earlier messages".
   - A test-only replay provider (`AI_REPLAY_CASSETTES=<path>`, NODE_ENV=test only) so web e2e can drive triage/drafts/actions through the real API from recorded output. The running API has no replay mode, and the Groq base URL is fixed.
 - **Repo owner:** the select guard is a static e2e test; moving it into an ESLint rule needs the root ESLint config.
+
+## Phase 7 chat widget (30-11-2026, Frontend widget + Backend)
+
+Delivered (ARCHITECTURE 7.8; LEARNING "Phase 7: What & why"):
+
+- `apps/widget` (new workspace): one script tag (`data-workspace-key`, optional `data-api` and
+  `data-user-email/-name/-signature`, `window.Resolve.open/close/identify`), closed Shadow DOM,
+  constructable stylesheets, no HTML sinks (safe markdown subset), launcher + panel + KB
+  suggestions + article view + conversation with live replies and typing, keyboard and screen
+  reader support, reduced motion, full screen under 480 px, i18n dictionary. Bundle 27.4 kB raw /
+  9.6 kB gzip; `npm run build -w @resolve/widget` fails above 50 kB gzip. Demo host page with a
+  strict CSP and hostile CSS: `npm run serve:demo -w @resolve/widget`.
+- API (`modules/widget`, Mongo `widget_configs` + `widget_visitors`): 6 dashboard routes
+  (settings, key rotation, identity secret shown once, agent typing) and 10 public routes under
+  `/api/v1/widget` (config, sessions + rotating refresh, conversation, messages, send, typing,
+  stream, KB suggest, article). Per-workspace CORS/Origin enforcement, signed visitor tokens
+  (1 h, rotation, 24 h refresh grace), HMAC identity verification, one conversation per session,
+  durable atomic abuse limits, visitor streams with the Phase 3 caps model.
+- Tickets: widget conversations in `TicketsService`; replies on widget tickets send no mail;
+  internal notes never reach visitors. Shared: `api/widget.ts` contracts, auth modes
+  `widgetKey`/`widgetVisitor`, SSE `conversation.typing`, five error reasons, four audit actions.
+
+Verification (MySQL `resolve_test_widget` / `resolve_test_widget_e2e`, private Mongo):
+
+| Check                         | Result                                                                                                                                                                                                                               |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Integration `widget.test.ts`  | 32 passing: origin enforcement, token tampering/expiry/rotation, key revocation, identity forgery, XT and cross-visitor isolation, atomic abuse limits, KB public-only, XSS as text, no mail for widget replies, notes hidden, stream |
+| Unit                          | API `widget-tokens.test.ts` 6; widget 33 (markdown renderer against 16 XSS payloads, DOM helpers, SSE parser, session transport)                                                                                                     |
+| E2E `npm run e2e:widget`      | demo page on its own origin -> first message -> ticket live in the dashboard inbox -> agent reply live in the widget; hostile CSS isolated; axe (no serious violations); unlisted origin renders nothing                             |
+
+API needs for the web team (contracts in `packages/shared/src/api/widget.ts`):
+
+1. Settings page (`channels.manage`): enable toggle, allowed origins list, title, greeting,
+   accent colour (warn on low contrast), position, locale, KB suggestions toggle, identity mode;
+   `GET/PATCH /workspaces/:id/widget`.
+2. Install snippet with the publishable key (`publicKey`, always readable) and a "rotate key"
+   action that warns it ends every visitor session (`POST .../widget/key/rotate`).
+3. Identity verification: "create/rotate secret" shows the secret once with a server-side code
+   sample (`hex(HMAC-SHA256(secret, email))`), and remove (`POST .../identity-secret/rotate`,
+   `DELETE .../identity-secret`).
+4. Ticket view: call `POST .../tickets/:id/typing` while an agent types on a widget ticket
+   (throttled server-side), show `conversation.typing` events from visitors, and label widget
+   tickets (channel `widget`, anonymous customers as `visitor-...@widget.invalid`).
+
+Open: file upload (Phase 9 object store); a CSAT prompt in the widget (Phase 6 owns CSAT);
+agent display names in the widget; hosting `widget.js` on the Pages host (DevOps); the widget
+e2e uses its own Playwright config and stack (`e2e/playwright.widget.config.ts`) and is not yet
+part of `npm run e2e` or CI.
+## Phase 3 web final-check fix N1 and Phase 5 web slice 1 (30-11-2026, Frontend)
+
+- **N1 fixed.** Bulk changes are queued and never dropped; an Undo or a second shortcut during a change in flight runs right after it.
+  - Undo reverts only tickets still at the version the change produced; others get "changed by someone else".
+  - Bulk responses (`results[].ticket`) are applied at once.
+  - Composer drafts are cleared on sign-out and workspace switch.
+  - E2E covers the queue and the conflict.
+- **Phase 5 web, slice 1** (e337efb):
+  - The ticket AI panel (triage, cited draft, actions, live `ai.*` updates, degraded states) as its own lazy chunk; initial bundle 388 kB.
+  - Settings › AI and the AI call log.
+  - Still to come: needs-human acknowledgements and stale drafts (waiting for the AI team's contract), e2e with recorded AI output, LEARNING section.
+- **Backend requests:**
+  - Bulk `expectedUpdatedAt` per ticket (or If-Match), so Undo cannot overwrite a change made between check and write.
+  - A thread paging query (`before=<messageId>`) for "Load earlier messages".
+  - A test-only replay provider (`AI_REPLAY_CASSETTES=<path>`, NODE_ENV=test only) so web e2e can drive triage/drafts/actions through the real API from recorded output. The running API has no replay mode, and the Groq base URL is fixed.
+- **Repo owner:** the select guard is a static e2e test; moving it into an ESLint rule needs the root ESLint config.

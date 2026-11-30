@@ -59,7 +59,7 @@ flowchart LR
 | `apps/web`         | Agent/admin dashboard SPA. Production: Cloudflare Pages; a Pages Function proxies `/api/*` and `/health` to the API (one origin). Self-host: nginx does the same. | Static, CDN-able           |
 | `apps/api` HTTP    | REST `/api/v1`, SSE streams, inbound webhooks, probes `/health` `/ready`.                                                                                         | Stateless; N instances     |
 | `apps/api` workers | Same image, `ROLE=worker`: jobs (triage, drafts, embeddings, deliveries, mail).                                                                                   | Independent of HTTP        |
-| `apps/widget`      | Embeddable script + iframe for end customers (Phase 7).                                                                                                           | Static                     |
+| `apps/widget`      | Embeddable script (Shadow DOM, no framework) for end customers (Phase 7, section 7.8).                                                                            | Static                     |
 | MySQL 8            | System of record for identity, tenancy, configuration, quotas. Production: TiDB Cloud Starter (MySQL-compatible, TLS mandatory).                                  | Primary + replicas later   |
 | MongoDB            | Ticket/message/KB/AI documents, event log, job queue. Always a replica set.                                                                                       | Atlas M0 or self-hosted RS |
 
@@ -201,6 +201,8 @@ infra code under a system scope.
 | `inbound_receipts`     | provider, providerMessageId, receivedAt                                                                                                                                                                                                                                                                                                                                   | {ws,providerMessageId} uq (any provider, 7.5); TTL 30 d                                                                                          |
 | `ai_cache`             | key (sha256), response, provider, model                                                                                                                                                                                                                                                                                                                                   | {ws,key} uq; TTL 7 d                                                                                                                             |
 | `ai_calls`             | purpose, provider, model, latencyMs, tokensIn/Out, outcome, fallbackFrom, requestId                                                                                                                                                                                                                                                                                       | {ws,createdAt:-1}; TTL 90 d                                                                                                                      |
+| `widget_configs`       | publicKey (`rs_pk_<ws>_<random>`), keyVersion, enabled, allowedOrigins[], title, greeting, accentColor, position, locale, kbSuggestions, identityMode(off,optional,required), identitySecretEnc (AES-GCM) (Phase 7, 7.8)                                                                                                                                                  | {ws} uq                                                                                                                                          |
+| `widget_visitors`      | _id (visitor ULID), keyVersion, tokenVersion, ticketId (the one conversation), email (verified only), name, origin, lastSeenAt, expiresAt (Phase 7, 7.8)                                                                                                                                                                                                                  | {ws,createdAt:-1}; TTL expiresAt                                                                                                                 |
 
 Cross-store rules: MySQL is authoritative for "does this workspace/user/membership exist".
 Workspace deletion is a soft delete in MySQL plus a `workspace.purge` job that deletes Mongo
@@ -622,6 +624,72 @@ These refine 7.1, 7.4 and 8 as built in Phase 3; code paths are in docs/LEARNING
   after it is renamed (RL1); brand names are compared on a confusable skeleton. A new ticket
   whose first mail referenced an existing conversation carries `possibleDuplicateOfId` (merge
   cue, RL2).
+
+### 7.8 Chat widget (Phase 7, 30-11-2026)
+
+The widget runs on customers' sites, so unlike the dashboard (one origin, ADR-0016) it is
+cross-origin by nature. Code: `apps/widget` (embed) and `apps/api/src/modules/widget` (API).
+
+- **Embed.** One script tag (`data-workspace-key`, optional `data-api`, optional
+  `data-user-email/-name/-signature`) builds a launcher and panel inside a CLOSED shadow root.
+  Styles are constructable stylesheets and theme values are CSS custom properties set through
+  CSSOM, so a host CSP without `style-src 'unsafe-inline'` works; no HTML sinks are used anywhere
+  (Trusted-Types safe), agent replies and articles go through a DOM-building markdown subset
+  (links http/https/mailto only). Host CSP needs `script-src <widget host>` and
+  `connect-src <API origin>`. Bundle budget 50 kB gzip, enforced by the build. PLAN.md's original
+  "script injecting an iframe" was replaced by Shadow DOM: same style isolation, no second
+  document, no postMessage protocol, and the widget can follow the host page's viewport for the
+  mobile full-screen panel. The trade-off is that host scripts run in the same JS realm (they
+  could read the in-memory visitor token); the token only reaches that visitor's own
+  conversation, which the host page could show anyway.
+- **Publishable key** `rs_pk_<workspace ULID>_<128-bit random>`: public, stored in
+  `widget_configs` (one document per workspace, Mongo tenant collection). The public API reads
+  the workspace from the key, enters that tenant scope and compares the key in constant time, so
+  no cross-tenant lookup (`resolveThenEnterTenant`) is needed. Rotating the key bumps
+  `keyVersion`, which ends every session started with the old key.
+- **CORS and Origin.** The dashboard allowlist skips `/api/v1/widget/*`; the widget router answers
+  CORS itself, never with credentials, and every handler checks the request Origin against the
+  workspace's `allowedOrigins` (exact `scheme://host[:port]`, https or http on localhost) before
+  producing a success response, so a site that is not listed can only read error envelopes.
+  Origin is a browser control only; the real limits are the quotas below.
+- **Visitor sessions.** `POST /widget/sessions` creates a `widget_visitors` document and returns
+  a token `v1.<claims>.<HMAC-SHA256>` (key derived with HKDF from `ACCESS_TOKEN_SECRET`; the
+  previous secret still verifies) carrying workspace, visitor, key version, token version and
+  the session origin; 1 h TTL. Refresh rotates the token version (an older token stops working),
+  accepted up to 24 h after expiry; sessions end after 7 days (TTL index). The widget keeps the
+  token in memory and sessionStorage, never cookies. A session reads and writes exactly ONE
+  conversation (`visitor.ticketId`), claimed atomically before the ticket is created; there is no
+  ticket id in any widget route.
+- **Identity verification (optional/required).** The company's backend signs the normalised
+  email: `hex(HMAC-SHA256(identitySecret, email))`. The secret (`rs_wis_...`) is shown once and
+  stored as AES-GCM ciphertext (`ENCRYPTION_KEYS`, AAD `widget-identity:<ws>`). A verified email
+  becomes the ticket customer; anonymous visitors get `visitor-<id>@widget.invalid` (RFC 2606
+  `.invalid`, so no mail can ever go to it). With verification off a claimed email is ignored.
+  Sessions never resume older conversations (a static signature would otherwise be a bearer
+  credential for a customer's history).
+- **Tickets.** The first visitor message opens a ticket on channel `widget` through
+  `TicketsService.widgetCustomerMessage` (outbox transaction: ticket, message, events, SLA jobs,
+  audit, AI triage hook). Agent replies on widget tickets skip mail entirely (no `mail.send`
+  job, delivery `sent` at commit). Visitors only ever receive `in`/`out` messages; internal
+  notes are filtered by direction in the thread query and on the stream.
+- **Live updates.** `GET /widget/stream` (fetch-based SSE with the visitor token). Each instance
+  taps the ticketing change stream (`TicketingModule.tapEvents`) and forwards only the visitor's
+  conversation: `message` (id, author), `conversation` (status), `typing` (agent). No replay:
+  after a reconnect the widget catches up with `GET /widget/messages?after=<id>`. Caps: 2 per
+  visitor, 500 per workspace, 1000 per instance (503); 25 s heartbeats re-check key version,
+  enablement and origin; streams end at token expiry and on a change-stream gap. Typing is a
+  `conversation.typing` event throttled to one per 3 s per author and conversation.
+- **Abuse limits** (durable atomic reservations, refunded when a later cap refuses): sessions 30
+  per IP and workspace per hour, 5000 per workspace per hour; messages 20 per visitor per minute,
+  300 per day, 120 per IP per 10 min, 5000 per workspace per day; new conversations 10 per IP
+  per hour, 1000 per workspace per day; KB suggestions 30 per visitor per minute, 3000 per
+  workspace per hour; plus 300 requests per IP per minute on the whole widget API (in-process).
+  Quota keys hold hashed IPs. Bodies are capped at 16 kB, messages at 4000 characters.
+- **KB suggestions.** Phase 4 `retrieveForTicket` with audience `customer` (published AND public
+  only, PII-minimised query); `GET /widget/kb/articles/:id` serves published public articles only
+  (sanitised markdown). Off when the workspace disables `kbSuggestions`.
+- Deferred: file upload (Phase 9 object store), CSAT prompt in the widget (Phase 6 owns CSAT),
+  agent display names in the widget, a hosted `widget.js` path on the Pages host (DevOps).
 
 ## 8. Background jobs
 

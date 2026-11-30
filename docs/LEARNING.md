@@ -527,3 +527,82 @@ The evals check that this holds even when the model obeys the attacker.
 - **Deterministic e2e.** Shared platform limits (here, 30 verification mails per hour) turn a
   green suite red as it grows. Seed what the test is not about, and keep one test for the real
   flow.
+
+## Phase 7: What & why (embeddable chat widget)
+
+### What was built
+
+- `apps/widget`: one script tag puts a launcher and a chat panel on any website. No framework,
+  about 10 kB gzip (the build fails above 50 kB). It lives in a closed Shadow DOM, so the host's
+  CSS cannot reach it. It is accessible: keyboard operable, focus moves in and back, Escape
+  closes, ARIA live regions announce new messages and typing, and it respects reduced motion. It
+  goes full screen on phones and keeps its strings in one dictionary per locale. A demo shop page
+  with a strict CSP and hostile CSS lives in `apps/widget/demo`.
+- `apps/api/src/modules/widget`: dashboard settings (key, allowed origins, theme, greeting,
+  identity-verification secret shown once) and the public visitor API (config, sessions,
+  conversation, messages, typing, live stream, KB suggestions and articles).
+- `TicketsService` gained widget conversations (open, continue, read public messages, typing),
+  and replies on widget tickets skip email.
+
+### How a chat flows, end to end
+
+1. The script reads `data-workspace-key`, calls `GET /widget/config?key=` from the customer's
+   page and renders the launcher. The API takes the workspace id out of the key itself, enters
+   that tenant scope, compares the key in constant time and checks the page's Origin against the
+   workspace's allowed origins.
+2. On first open it creates a session (`POST /widget/sessions`): a `widget_visitors` document
+   and a signed visitor token that is valid for 1 hour and bound to workspace, visitor, key
+   version, token version and origin. The token lives in memory and sessionStorage, never in a
+   cookie.
+3. While the visitor types, suggestions come from Phase 4 retrieval restricted to published,
+   public articles. Sending the first message claims the session's one conversation id
+   atomically, then opens a ticket on the widget channel in one outbox transaction (ticket,
+   message, events, SLA jobs, audit, AI triage).
+4. The widget opens `GET /widget/stream`. Each API instance taps its ticketing change stream and
+   forwards only that conversation's public messages, status changes and agent typing. The frame
+   carries only the message id, so the widget fetches the text with its token.
+5. An agent replies in the dashboard as usual. For widget tickets no mail job is queued; the
+   reply is delivered when the transaction commits and appears in the widget within a second.
+
+### Key decisions
+
+- **Shadow DOM instead of an iframe** (PLAN said iframe): same style isolation without a second
+  document or a postMessage protocol. Constructable stylesheets and CSSOM custom properties keep
+  it working under strict host CSPs, and DOM-only rendering keeps it Trusted-Types safe.
+- **The key carries the workspace id.** That avoids a cross-tenant lookup on every public request.
+  The key is public anyway, and rotating it (key version) ends every session.
+- **Origin is not a security boundary on its own.** Browsers enforce it, scripts do not. So every
+  abuse limit is an atomic durable reservation per visitor, per IP and per workspace, refunded
+  when a later cap refuses.
+- **One session, one conversation; sessions never resume.** If a session could reopen a
+  customer's history from a verified email, the static identity signature would become a
+  password for that history.
+- **Anonymous customers get a `.invalid` address.** The ticket model needs an email, and RFC 2606
+  guarantees mail to `.invalid` can never be delivered. A claimed but unverified email is ignored,
+  so a visitor cannot pose as another customer.
+- **No replay on the visitor stream.** Frames are notifications; catching up by message id from
+  the messages collection is simpler than per-visitor event offsets and cannot leak other events.
+
+### Interview questions
+
+1. **How do you let any website call your API without opening CSRF or data leaks?** The widget
+   uses bearer tokens (never cookies), CORS never allows credentials, and success responses are
+   produced only after the Origin was matched against the workspace's list. A site that is not
+   listed only ever reads error envelopes. Abuse limits do not trust Origin at all.
+2. **How does identity verification stop impersonation?** The company's backend, which knows who
+   is logged in, signs the email with a secret only it and Resolve hold:
+   `HMAC-SHA256(secret, email)`. Resolve recomputes it in constant time. Without a valid signature
+   the email is ignored (or the session refused in `required` mode). Rotating the secret
+   invalidates every old signature.
+3. **Why rotate visitor tokens?** Each refresh increments the visitor's token version and the token
+   must carry the current one, so a token copied from a page stops working at the next refresh.
+   Expired tokens can still refresh for 24 h, which keeps idle tabs working without long-lived
+   tokens.
+4. **How do you keep internal notes away from customers when they share the messages
+   collection?** By direction: the visitor's thread query and the stream filter accept only `in`
+   and `out` messages. Tests post a note and assert it appears in neither the conversation nor the
+   stream.
+5. **How do you keep a third-party embed small and safe?** No framework, esbuild IIFE with a gzip
+   budget in the build, no HTML sinks (a small DOM-building markdown subset with an http/https/
+   mailto link allowlist), and unit tests that feed it XSS payloads and assert which elements and
+   attributes exist afterwards.
