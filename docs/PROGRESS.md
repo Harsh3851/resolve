@@ -485,3 +485,17 @@ The 50 ms end-to-end p95 target is not met on this machine (provisional; Phase 9
 Render). Open items added: a cgroup/container memory limit for PDF extraction, a separate pacer
 lane for query embeddings, the Atlas M0 storage budget for KB data (ADR-0016), and an exact
 chunk-budget reservation (the per-document check can overshoot under concurrent ingestion).
+
+### Phase 3 review fix round (30-11-2026)
+
+docs/reviews/phase-3.md (CHANGES REQUIRED: 1 critical, 3 high, 3 medium, 7 low); its Resolution
+section maps every finding to a change and a test. Highlights: poison inbound mail is quarantined
+instead of blocking the shared inbox (C1); deleted channels' address keys are never reused and
+vanity keys derive from the workspace slug (H1); replies need a verified sender and are capped
+per workspace, young workspace, unsolicited recipient and member (H2); SSE events are compact and
+replay is cursor-batched with event/byte caps (H3); only an authenticated customer continues a
+conversation (M1); inbound flood caps with quarantine (M2); quota refusals defer instead of
+failing (M3). New setting: `INBOUND_TRUSTED_AUTHSERV_IDS` (default `mx.google.com`).
+
+Open: fair per-address ordering inside one IMAP poll (M2 note; caps bound the impact); an admin
+view and re-import for quarantined mail (records are kept 30 days); KB PDF test speed (Phase 4).

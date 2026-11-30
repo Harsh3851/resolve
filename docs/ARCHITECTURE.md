@@ -548,6 +548,39 @@ These refine 7.1, 7.4 and 8 as built in Phase 3; code paths are in docs/LEARNING
 - **MySQL ordering.** Phase 3 lists only need ascending order (channels by id, SLA policies sorted
   by priority rank in memory), so they do not depend on the guard's DESC support.
 
+### 7.6 Phase 3 review hardening (30-11-2026, docs/reviews/phase-3.md)
+
+- **Poison mail never blocks the shared inbox (C1).** Each IMAP message is handled in isolation:
+  a permanent failure is quarantined at once (`inbound_quarantine`, system collection, raw source
+  up to 1 MB, 30-day TTL, error-level log), a transient one (store unreachable, write conflict)
+  holds the checkpoint for at most 5 polls and is then quarantined too. Attachment metadata is
+  normalised (blank name, invalid type), address lists and lengths are capped.
+- **Address keys are never reused (H1).** Deleting a channel tombstones it (disabled, secrets
+  wiped, key kept under its unique index). Vanity keys are the workspace slug or
+  `<slug>--<suffix>` (slugs never contain `--`), never a reserved mailbox name; generated keys are
+  20 random base32 characters. Channels of soft-deleted workspaces receive nothing (L1).
+- **No relay (H2).** Replies need a verified member (or, for API keys, a verified owner). The
+  mail guard caps replies per workspace (100/day, 20/day in the first 7 days), to customers who
+  never wrote in (10/day per workspace), per member across workspaces (150/day), inside the reply
+  slice of the daily budget; From is always `"<channel> via Resolve"` and brand-like channel names
+  are refused (L5). A quota refusal defers the reply to the window's end without consuming
+  attempts (M3).
+- **Bounded SSE replay (H3).** Events carry compact payloads (`message.created` has a 280-char
+  preview, never the body; 16 KB cap per event at emit). Replay streams from a cursor in batches
+  of 20, waits for the socket to drain, stops at 1000 events or 2 MB (`reset`, reason
+  `replay_limit`), runs at most 8 replays per instance, and stream opens are limited to 30 per
+  user per minute.
+- **Sender authentication (M1).** The verdict of our receiving MTA is used (Gmail's topmost
+  `Authentication-Results`, authserv-id from `INBOUND_TRUSTED_AUTHSERV_IDS`; provider verdicts for
+  webhooks). A mail continues a conversation only if its sender is that ticket's customer AND
+  passed DMARC or aligned DKIM/SPF; otherwise it opens a new ticket with `unverifiedSender: true`.
+- **Inbound flood caps (M2).** Per customer (30 / 10 min), per sender domain (60/h) and per
+  workspace (300/h, 2000/day); mail over a cap gets a `throttled` receipt and is quarantined with
+  its raw source for later import.
+- **Smaller items.** Outbox: nested same-workspace transactions throw, at most 200 queued per
+  workspace and process, `maxCommitTimeMS` 10 s (L2). Claims group only the 1000 oldest due jobs
+  (L3). `audit.record` retries 1000 times (L4).
+
 ## 8. Background jobs
 
 Mongo-backed queue (ADR-0009), `jobs` system collection:
