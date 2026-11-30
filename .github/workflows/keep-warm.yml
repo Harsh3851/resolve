@@ -1,0 +1,19 @@
+# Keep the Render free instance warm (docs/DEPLOY-SETUP.md, "Keep-warm ping"). Optional:
+# cron-job.org is the recommended pinger; on a private repository each run uses Actions minutes.
+# Enable by setting the repository variable KEEP_WARM_URL (for example https://resolve.pages.dev/health).
+name: keep-warm
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+permissions: {}
+jobs:
+  ping:
+    if: ${{ vars.KEEP_WARM_URL != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: GET /health through the Pages proxy (allows a cold start)
+        run: curl -fsS --max-time 90 --retry 2 --retry-delay 5 "$KEEP_WARM_URL"
+        env:
+          KEEP_WARM_URL: ${{ vars.KEEP_WARM_URL }}

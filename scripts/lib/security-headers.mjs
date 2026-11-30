@@ -26,6 +26,10 @@ export function renderPagesHeaders(headers = readHeaders()) {
     ...headers.map(([name, value]) => `  ${name}: ${value}`),
     '/index.html',
     '  Cache-Control: no-cache',
+    // The chat widget is embedded by customers' sites: short cache so a release reaches them
+    // within minutes (scripts/build-pages.mjs copies it into the Pages output, Phase 9).
+    '/widget.js',
+    '  Cache-Control: public, max-age=300, must-revalidate',
     '',
   ];
   return lines.join('\n');

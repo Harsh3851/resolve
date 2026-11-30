@@ -9,3 +9,5 @@
   Cross-Origin-Opener-Policy: same-origin
 /index.html
   Cache-Control: no-cache
+/widget.js
+  Cache-Control: public, max-age=300, must-revalidate
