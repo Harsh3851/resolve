@@ -622,3 +622,49 @@ Phase 5 open items:
 | AI settings, triage, draft approval and tool UI (contracts in `packages/shared/src/api/ai.ts`) | Frontend | 5 (web) |
 | Use `SafeHttpClient` for KB URL import | Backend (AI/data) | 4 follow-up |
 | A draft approved but not yet marked `sent` when the process dies stays `approved` (the reply itself is committed); a sweep could reconcile by `sentMessageId` | Backend (AI) | 9 |
+
+## Phase 3 re-review fixes and web-team API (30-11-2026, Backend)
+
+Startup race (live preview) fixed first in `d6a555c`: Mongo, MySQL, `api.init()` (all
+collections and indexes), runners, then listen; `/ready` false until then; failure exits 1.
+Re-review RH1-RH3, RM1-RM3, RL1, RL2 fixed with tests; details in `docs/reviews/phase-3.md`
+("Re-review resolution") and ARCHITECTURE 7.7.
+
+### API changes for the web team
+
+| Change                                                                                                                                                   | Contract                                                                                                                                       |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| One message with full text/HTML (render a `message.created` without refetching the thread)                                                               | `GET /workspaces/:ws/tickets/:ticketId/messages/:messageId` -> `{ message }` (`getTicketMessage`, `tickets.read`)                              |
+| Bulk results carry the ticket after the action (`null` when not found)                                                                                   | `bulkUpdateTickets` -> `results[].ticket`                                                                                                      |
+| Inbox badge counts: per status, open+pending `mine` and `unassigned`, and per visible saved view                                                         | `GET /workspaces/:ws/ticket-counts` (`countTickets`, `tickets.read`, cached 5 s per workspace and caller, `Cache-Control: private, max-age=5`) |
+| Saved views: personal (any member, 50 each) and shared (admins/owners, 50 per workspace); filters are the list query's string values, validated on write | `GET/POST /workspaces/:ws/views`, `PATCH/DELETE /workspaces/:ws/views/:viewId` (bearer only; another member's personal view is 404)            |
+| Merge cue: a new ticket whose first mail referenced an existing conversation (unverified sender or another address)                                      | `Ticket.possibleDuplicateOfId` (show "possible continuation of #N" + one-click merge)                                                          |
+| Held-back inbound mail: list (metadata only) and one-time release into the inbox                                                                         | `GET /workspaces/:ws/inbound/quarantine`, `POST /workspaces/:ws/inbound/quarantine/:id/release` (`channels.manage`)                            |
+
+Attachment download is not built: attachments are metadata only. It is a Phase 9/deploy item that
+needs the object-store decision (for example Cloudflare R2's free tier: private bucket, signed
+short-lived GET URLs, size and type allowlist, malware scanning decision). No half-built endpoint.
+
+### Breaking changes
+
+- `ticketSchema` has a new required field `possibleDuplicateOfId` (nullable) and
+  `bulkTicketsResponseSchema.results[]` a required `ticket`: web fixtures that build these objects
+  by hand need the fields. Parsing API responses is unaffected.
+- Mail budget semantics (`GuardedMailer`): `newAccountVerifyDay` is now a reserved slice that
+  replies and notices cannot use (it no longer shares `mail:global:nonpriority`); notices get
+  `dailyBudget - priorityReserve - newAccountVerifyDay - replyReserve` (50/day with defaults). New
+  limits `replyYoungPoolDay` (40) and `replyPerAccountDay` (100); `MailMessage.accountId` added.
+  Tests with tiny budgets must set `newAccountVerifyDay` (abuse.test.ts does).
+- Kept stable for Phase 5: `JobQueue` (enqueue/claim/requeue signatures unchanged; claims now take
+  system jobs first), `unverifiedSender`, `senderVerified`, `onCustomerMessage`.
+  `TicketsService.ingestInbound` has an optional 6th argument `{ release }`.
+  `QUARANTINE_RAW_BYTES` was replaced by `QUARANTINE_PAYLOAD_BYTES` (512 KB).
+- New dependency `tldts` 7.5.4 (public suffix list) in apps/api.
+
+Open items:
+
+| Item                                                                                                                               | Owner            | Target  |
+| ---------------------------------------------------------------------------------------------------------------------------------- | ---------------- | ------- |
+| Web: badges from `ticket-counts`, server-side saved views, single-message fetch on `message.created`, merge cue, quarantine screen | Frontend         | 3 (web) |
+| Attachment storage and download (object-store decision, e.g. R2)                                                                   | Backend + DevOps | 9       |
+| Alerting on `inbound quarantine over its record cap` and `workspace reply volume high` logs                                        | DevOps           | 9       |

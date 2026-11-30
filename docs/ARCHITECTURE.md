@@ -579,7 +579,49 @@ These refine 7.1, 7.4 and 8 as built in Phase 3; code paths are in docs/LEARNING
   its raw source for later import.
 - **Smaller items.** Outbox: nested same-workspace transactions throw, at most 200 queued per
   workspace and process, `maxCommitTimeMS` 10 s (L2). Claims group only the 1000 oldest due jobs
-  (L3). `audit.record` retries 1000 times (L4).
+  (L3; replaced by the re-review, see 7.7). `audit.record` retries 1000 times (L4).
+
+### 7.7 Phase 3 re-review hardening (30-11-2026, docs/reviews/phase-3.md "Re-review")
+
+- **Startup order.** `main.ts` connects Mongo, waits for MySQL, awaits `api.init()` (every
+  module's collections and indexes, unique idempotency indexes included; production runs with
+  autoIndex off), starts streams and job runners, and only then listens. `/ready` is false until
+  then; a failure exits non-zero. `ensureIndexes` waits for the `connected` event
+  (`connection.asPromise()` resolves at once before `openUri`).
+- **Hard-partitioned mail budget (RH1).** Priority mail (resets, verify of existing accounts) may
+  use the whole daily budget; new-account verification has its own slice (`newAccountVerifyDay`)
+  that nothing else counts against; replies and notices share the rest, replies owning
+  `replyReserve`. Young workspaces share ONE pool (40 replies/day in total), each owning account
+  is capped across its workspaces (100/day), API-key replies are charged to the key's creator,
+  and only authenticated inbound mail makes a customer "contacted".
+- **Fair claims (RH2).** System jobs (`workspaceId: null`: IMAP polls, SLA scans, audit relay)
+  are claimed first in their own lane; workspaces at their running cap are excluded before
+  looking for work; the next workspace is found round-robin by an index seek
+  (`{workspaceId, priorityClass, status, runAt}`), so cost does not grow with a backlog.
+- **Budgeted quarantine (RH3).** Throttled mail stores the normalised mail (JSON, at most
+  512 KB) for release, poison mail its raw MIME cut at 512 KB. Payloads are kept for the first 20
+  throttled messages per workspace per day, 30 per hour and 8 MB per day platform-wide; beyond
+  that metadata only, and beyond 200 records per workspace per day or 200 per hour platform-wide
+  messages are only counted in hourly summary records (error-level log). Everything expires after
+  7 days (`expiresAt` TTL).
+- **Flood caps cannot lock out customers (RM1).** Authenticated mail from a known customer is
+  exempt from, and not counted by, the domain and workspace caps; the domain cap counts
+  unverified mail only; the per-customer window counts only verified mail for verified senders.
+  Admins list held mail and release it once (`GET /inbound/quarantine`,
+  `POST /inbound/quarantine/:id/release`, `channels.manage`); a release bypasses the caps and the
+  `throttled` receipt and keeps the original sender verdict.
+- **Authentication-Results (RM2).** An RFC 8601 lexer drops comments and keeps quoted strings
+  literal; `dmarc=pass` counts only with `header.from` equal to the parsed From domain; DKIM/SPF
+  alignment is relaxed alignment on the organisational domain from the public suffix list
+  (`tldts`, private suffixes included). Postmark payloads with two `Received-SPF` headers lose
+  the verdict.
+- **SSE replay slots (RM3).** `close()` resolves pending `drained()` waits and destroys a blocked
+  socket; a replay has a 30 s deadline; a reconnect with `Last-Event-ID` takes its slot before
+  the stream starts and gets 503 + `Retry-After` when 32 already wait or none frees up in 10 s.
+- **Lows.** A slug another workspace first used for address keys stays reserved as a key prefix
+  after it is renamed (RL1); brand names are compared on a confusable skeleton. A new ticket
+  whose first mail referenced an existing conversation carries `possibleDuplicateOfId` (merge
+  cue, RL2).
 
 ## 8. Background jobs
 
@@ -707,7 +749,7 @@ ADR-0010 (Phase 5 notes).
 - **Approval API.** `GET .../tickets/:id/ai`; `POST .../ai/drafts` (regenerate, quota-checked,
   202); `POST .../ai/drafts/:id/approve|reject`; `POST .../ai/actions/:id/approve|reject`;
   `PUT|POST .../ai/triage`; `GET|PATCH /ai/settings`; `GET /ai/tools`, `PUT
-  /ai/tools/get-order-status`; `GET /ai/calls` (admins). Signed-in members only (no API keys).
+/ai/tools/get-order-status`; `GET /ai/calls` (admins). Signed-in members only (no API keys).
   Approval claims the draft/action with a conditional status update, so a double click or a
   second agent gets `409 *_NOT_PENDING`. Approved actions run as an `ai.action.execute` job
   enqueued in the same transaction; the approver's role is re-checked at execution.
