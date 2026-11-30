@@ -1,6 +1,8 @@
 import { EventEmitter } from 'node:events';
 import type { ServerResponse } from 'node:http';
 import { describe, expect, it } from 'vitest';
+import { GuardedMailer } from '../../src/infra/mail/guarded-mailer.js';
+import { MemoryQuotaStore } from '../../src/infra/quota/quota-store.js';
 import { parseEncryptionKeys, SecretBox } from '../../src/infra/security/encryption.js';
 import {
   buildInboundEmail,
@@ -325,5 +327,84 @@ describe('realtime hub', () => {
     for (let i = 6; i < 20; i++) h.dispatch(ev(i));
     expect(s.isClosed).toBe(true);
     expect(h.size).toBe(0);
+  });
+});
+
+describe('mail guard budget slices for customer replies', () => {
+  const sent: string[] = [];
+  const inner = {
+    send: (m: { tag: string }) => {
+      sent.push(m.tag);
+      return Promise.resolve();
+    },
+  };
+  const mail = (
+    tag: 'invite' | 'ticket_reply' | 'verify_email',
+    i: number,
+    workspaceId?: string,
+  ) => ({
+    to: `r${String(i)}@example.com`,
+    subject: 's',
+    text: 't',
+    html: 'h',
+    tag,
+    ...(workspaceId ? { workspaceId } : {}),
+  });
+  const limits = {
+    perRecipientHour: 3,
+    perRecipientDay: 10,
+    dailyBudget: 20,
+    priorityReserve: 5,
+    perClass: { ticket_reply: { perRecipientHour: 3, perRecipientDay: 5 } },
+    replyReserve: 6,
+    replyPerWorkspaceDay: 4,
+  };
+
+  it('invites cannot consume the reply slice; one workspace cannot drain it; reserves hold', async () => {
+    const guard = new GuardedMailer(inner, new MemoryQuotaStore(), limits, silentLogger);
+    let invites = 0;
+    for (let i = 0; i < 30; i++) {
+      await guard.send(mail('invite', i)).then(
+        () => invites++,
+        () => undefined,
+      );
+    }
+    expect(invites).toBe(20 - 5 - 6); // notices stop at budget - priority - reply reserve
+    let wsA = 0;
+    for (let i = 0; i < 10; i++) {
+      await guard.send(mail('ticket_reply', 100 + i, 'WSA')).then(
+        () => wsA++,
+        () => undefined,
+      );
+    }
+    expect(wsA).toBe(4); // per-workspace cap
+    let wsB = 0;
+    for (let i = 0; i < 10; i++) {
+      await guard.send(mail('ticket_reply', 200 + i, 'WSB')).then(
+        () => wsB++,
+        () => undefined,
+      );
+    }
+    expect(wsB).toBe(2); // the rest of the reply slice (6 - 4)
+    let verify = 0;
+    for (let i = 0; i < 10; i++) {
+      await guard.send(mail('verify_email', 300 + i)).then(
+        () => verify++,
+        () => undefined,
+      );
+    }
+    expect(verify).toBe(5); // the priority reserve is untouched
+  });
+
+  it('allows several replies to one customer per hour (conversation caps)', async () => {
+    const guard = new GuardedMailer(
+      inner,
+      new MemoryQuotaStore(),
+      { ...limits, dailyBudget: 100 },
+      silentLogger,
+    );
+    const one = { ...mail('ticket_reply', 1, 'WS'), to: 'same@example.com' };
+    for (let i = 0; i < 3; i++) await guard.send(one);
+    await expect(guard.send(one)).rejects.toMatchObject({ quota: 'recipient' });
   });
 });

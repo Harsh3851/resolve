@@ -21,6 +21,8 @@ export interface MailMessage {
   text: string;
   html: string;
   tag: MailTag;
+  /** Workspace the mail is sent for (per-workspace send budgets). */
+  workspaceId?: string;
   /** Display name for the From header (the address always comes from MAIL_FROM). */
   fromName?: string;
   threading?: MailThreading;

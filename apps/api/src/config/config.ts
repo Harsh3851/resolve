@@ -165,6 +165,10 @@ const envSchema = z
     /** Per-customer caps for ticket replies (a support thread has many); inside the daily budget. */
     MAIL_REPLY_PER_RECIPIENT_HOUR: positiveInt.max(1_000).default(20),
     MAIL_REPLY_PER_RECIPIENT_DAY: positiveInt.max(10_000).default(60),
+    /** Daily budget slice only customer replies may use (invites/notices cannot touch it). */
+    MAIL_REPLY_RESERVE: nonNegativeInt.default(150),
+    /** Customer replies per workspace per day. */
+    MAIL_REPLY_PER_WORKSPACE_DAY: positiveInt.default(100),
     /** Delivery attempts for a ticket reply before it is dead-lettered. */
     MAIL_SEND_MAX_ATTEMPTS: positiveInt.max(30).default(8),
     /** all (HTTP + jobs, default) | http (no job runner) | worker (jobs; HTTP serves probes). */
@@ -226,6 +230,17 @@ const envSchema = z
         code: 'custom',
         path: ['AUTH_RATE_LIMIT_SCALE'],
         message: 'is a test-only switch; allowed only when NODE_ENV=test',
+      });
+    }
+    if (
+      env.MAIL_PRIORITY_RESERVE < env.MAIL_DAILY_BUDGET &&
+      env.MAIL_PRIORITY_RESERVE + env.MAIL_REPLY_RESERVE >= env.MAIL_DAILY_BUDGET
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['MAIL_REPLY_RESERVE'],
+        message:
+          'MAIL_PRIORITY_RESERVE + MAIL_REPLY_RESERVE must be smaller than MAIL_DAILY_BUDGET',
       });
     }
     if (env.MAIL_PRIORITY_RESERVE >= env.MAIL_DAILY_BUDGET) {
@@ -351,6 +366,8 @@ export interface Config {
     priorityReserve: number;
     /** Per-recipient caps per mail class (ticket replies, Phase 3). */
     perClass: Readonly<Record<string, { perRecipientHour: number; perRecipientDay: number }>>;
+    replyReserve: number;
+    replyPerWorkspaceDay: number;
   };
   /** Multiplier for the auth route limits (1 outside tests). */
   authRateLimitScale: number;
@@ -465,6 +482,8 @@ export function loadConfig(source: NodeJS.ProcessEnv): Config {
           perRecipientDay: e.MAIL_REPLY_PER_RECIPIENT_DAY,
         },
       },
+      replyReserve: e.MAIL_REPLY_RESERVE,
+      replyPerWorkspaceDay: e.MAIL_REPLY_PER_WORKSPACE_DAY,
     },
     authRateLimitScale: e.AUTH_RATE_LIMIT_SCALE ?? 1,
     mail:

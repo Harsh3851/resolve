@@ -71,6 +71,7 @@ export function mailSendHandler(deps: TicketJobDeps): JobHandler {
         text: message.text,
         html,
         tag: 'ticket_reply',
+        workspaceId: ws,
         ...(channel ? { fromName: channel.name } : {}),
         threading: {
           messageId: email.messageId,

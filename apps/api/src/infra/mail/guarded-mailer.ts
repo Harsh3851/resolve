@@ -19,6 +19,13 @@ export interface MailLimits {
    * replies (Phase 3) are a conversation, not account mail: a thread can have many replies.
    */
   perClass?: Readonly<Record<string, { perRecipientHour: number; perRecipientDay: number }>>;
+  /**
+   * Part of the daily budget only customer replies (`ticket_reply`) may use: invites and notices
+   * can never consume it, so invite volume cannot starve the product's core mail.
+   */
+  replyReserve?: number;
+  /** Customer replies per workspace per day (one tenant cannot drain the reply slice). */
+  replyPerWorkspaceDay?: number;
 }
 
 export const DEFAULT_MAIL_LIMITS: MailLimits = {
@@ -27,6 +34,8 @@ export const DEFAULT_MAIL_LIMITS: MailLimits = {
   dailyBudget: 400,
   priorityReserve: 100,
   perClass: { ticket_reply: { perRecipientHour: 20, perRecipientDay: 60 } },
+  replyReserve: 150,
+  replyPerWorkspaceDay: 100,
 };
 
 /**
@@ -104,13 +113,26 @@ export class GuardedMailer implements Mailer {
       this.logger.warn({ mailTag: message.tag }, 'mail refused: per-recipient cap reached');
       throw new MailQuotaError('recipient');
     }
-    const budget = PRIORITY_TAGS.has(message.tag)
-      ? this.limits.dailyBudget
-      : this.limits.dailyBudget - this.limits.priorityReserve;
-    // Non-priority mail takes from its own sub-budget AND the global one, so it can never use
-    // the reserve; priority mail takes only from the global budget.
+    // Slices of the daily budget: priority (verify/reset) mail may use all of it; everything else
+    // shares `nonPriority` (budget - priority reserve); within that, customer replies own
+    // `replyReserve`, so invites/notices are capped at nonPriority - replyReserve, and each
+    // workspace's replies are capped per day.
+    const isPriority = PRIORITY_TAGS.has(message.tag);
+    const isReply = message.tag === 'ticket_reply';
+    const nonPriority = this.limits.dailyBudget - this.limits.priorityReserve;
+    const noticeBudget = nonPriority - (this.limits.replyReserve ?? 0);
+    const budget = isPriority ? this.limits.dailyBudget : isReply ? nonPriority : noticeBudget;
     const budgetOk =
-      (PRIORITY_TAGS.has(message.tag) || (await take('mail:global:notice', DAY, budget))) &&
+      (isPriority ||
+        (isReply
+          ? !message.workspaceId ||
+            (await take(
+              `mail:reply:ws:${message.workspaceId}`,
+              DAY,
+              this.limits.replyPerWorkspaceDay ?? nonPriority,
+            ))
+          : await take('mail:global:notice', DAY, noticeBudget))) &&
+      (isPriority || (await take('mail:global:nonpriority', DAY, nonPriority))) &&
       (await take('mail:global', DAY, this.limits.dailyBudget));
     if (!budgetOk) {
       await refundAll();

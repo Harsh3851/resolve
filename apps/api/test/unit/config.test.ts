@@ -255,6 +255,8 @@ describe('loadConfig', () => {
       dailyBudget: 400,
       priorityReserve: 100,
       perClass: { ticket_reply: { perRecipientHour: 20, perRecipientDay: 60 } },
+      replyReserve: 150,
+      replyPerWorkspaceDay: 100,
     });
   });
 
