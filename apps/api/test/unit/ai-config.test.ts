@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseAiConfig } from '../../src/config/ai-config.js';
 import { providersFromConfig } from '../../src/modules/ai/compose.js';
-import { cassetteKey } from '../../src/modules/ai/providers/replay.js';
+import { cassetteKey, ReplayProvider } from '../../src/modules/ai/providers/replay.js';
 
 /** AI provider configuration: optional keys, Gemini off unless enabled, production guard. */
 const KEY = 'gsk_test_key_0123456789abcdef';
@@ -64,7 +64,16 @@ describe('test-only replay provider', () => {
       maxTokens: 1,
       temperature: 0,
     };
-    writeFileSync(join(dir, 'triage.json'), JSON.stringify({ category: 'billing' }));
+    const triage = {
+      category: 'billing',
+      priority: 'normal',
+      sentiment: 'neutral',
+      language: 'en',
+      summary: 's',
+      confidence: { category: 0.9, priority: 0.9, sentiment: 0.9, language: 1 },
+      injection: false,
+    };
+    writeFileSync(join(dir, 'triage.json'), JSON.stringify(triage));
     writeFileSync(
       join(dir, 'cassettes.json'),
       JSON.stringify({
@@ -76,7 +85,7 @@ describe('test-only replay provider', () => {
     if (!cfg.ok) return;
     const [p] = providersFromConfig(cfg.config);
     expect((await p?.complete(req, new AbortController().signal))?.text).toBe(
-      '{"category":"billing"}',
+      JSON.stringify(triage),
     );
     expect(
       (await p?.complete({ ...req, system: 'exact' }, new AbortController().signal))?.text,
@@ -84,5 +93,16 @@ describe('test-only replay provider', () => {
     await expect(
       p?.complete({ ...req, system: 'other' }, new AbortController().signal),
     ).rejects.toMatchObject({ kind: 'bad_request' });
+  });
+});
+
+describe('replay fixtures are checked at boot', () => {
+  it('refuses stale prompt versions and default files in an old format', () => {
+    const stale = mkdtempSync(join(tmpdir(), 'replay-'));
+    writeFileSync(join(stale, 'meta.json'), JSON.stringify({ draft: 'draft-v1' }));
+    expect(() => new ReplayProvider(stale)).toThrow(/re-record/);
+    const old = mkdtempSync(join(tmpdir(), 'replay-'));
+    writeFileSync(join(old, 'draft.json'), JSON.stringify({ needsHuman: false }));
+    expect(() => new ReplayProvider(old)).toThrow(/draft output schema/);
   });
 });

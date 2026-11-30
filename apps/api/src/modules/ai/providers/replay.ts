@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DRAFT_PROMPT_VERSION, draftOutputSchema } from '../prompts/draft.js';
+import { TRIAGE_PROMPT_VERSION, triageOutputSchema } from '../prompts/triage.js';
 import { ProviderError, type LlmProvider, type LlmRequest, type LlmResult } from './types.js';
 
 /*
@@ -13,7 +15,12 @@ import { ProviderError, type LlmProvider, type LlmRequest, type LlmResult } from
  * - `<dir>/triage.json` and `<dir>/draft.json` (optional): the raw model output (a JSON object)
  *   used for any triage or draft prompt without an exact cassette.
  *
- * A request with neither fails like a provider refusal, so the product's degraded path runs.
+ * - `<dir>/meta.json` (optional): `{ "triage": "triage-v3", "draft": "draft-v3" }`, the prompt
+ *   versions `cassettes.json` was recorded with. A mismatch fails at boot (stale cassettes).
+ *
+ * The default files are validated against the current output schemas at boot, so a fixture in an
+ * old format fails loudly instead of silently degrading every draft. A request with no match
+ * fails like a provider refusal, so the product's degraded path runs.
  */
 
 /** Same key as the eval recorder (evals/ai/run.ts). */
@@ -37,8 +44,25 @@ export class ReplayProvider implements LlmProvider {
 
   constructor(dir: string) {
     this.cassettes = (readJson(join(dir, 'cassettes.json')) ?? {}) as Record<string, Recorded>;
+    const meta = readJson(join(dir, 'meta.json')) as
+      { triage?: string; draft?: string } | undefined;
+    if (
+      meta &&
+      ((meta.triage !== undefined && meta.triage !== TRIAGE_PROMPT_VERSION) ||
+        (meta.draft !== undefined && meta.draft !== DRAFT_PROMPT_VERSION))
+    ) {
+      throw new Error(
+        `AI_REPLAY_CASSETTES were recorded for ${JSON.stringify(meta)}; current prompts are ${TRIAGE_PROMPT_VERSION}/${DRAFT_PROMPT_VERSION}: re-record them`,
+      );
+    }
     const triage = readJson(join(dir, 'triage.json'));
     const draft = readJson(join(dir, 'draft.json'));
+    if (triage !== undefined && !triageOutputSchema().safeParse(triage).success) {
+      throw new Error('AI_REPLAY_CASSETTES/triage.json does not match the triage output schema');
+    }
+    if (draft !== undefined && !draftOutputSchema.safeParse(draft).success) {
+      throw new Error('AI_REPLAY_CASSETTES/draft.json does not match the draft output schema');
+    }
     this.defaults = {
       ...(triage !== undefined ? { triage: JSON.stringify(triage) } : {}),
       ...(draft !== undefined ? { draft: JSON.stringify(draft) } : {}),
