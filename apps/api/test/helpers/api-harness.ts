@@ -9,6 +9,7 @@ import type { Response } from 'supertest';
 import { composeApi, type ComposedApi } from '../../src/compose.js';
 import { createApp } from '../../src/http/app.js';
 import type { AuthLimits } from '../../src/http/middleware/auth-limits.js';
+import type { AiComposeOptions } from '../../src/modules/ai/compose.js';
 import type { KbComposeOptions } from '../../src/modules/kb/compose.js';
 import type { TicketingComposeOptions } from '../../src/modules/tickets/compose.js';
 import type { MailLimits } from '../../src/infra/mail/guarded-mailer.js';
@@ -135,6 +136,8 @@ export function startInstance(
     kb?: KbComposeOptions;
     /** Phase 3 wiring (clock, job runner, IMAP connector, SSE limits). */
     ticketing?: TicketingComposeOptions;
+    /** Phase 5 wiring (stub providers, outbound client, encryption keys). */
+    ai?: AiComposeOptions;
   } = {},
 ): Instance {
   const outbox = join(s.outboxDir, `outbox-${String(++instanceCounter)}.jsonl`);
@@ -159,6 +162,7 @@ export function startInstance(
     authLimits: { ...RELAXED_LIMITS, ...opts.limits },
     ...(opts.kb ? { kb: opts.kb } : {}),
     ...(opts.ticketing ? { ticketing: opts.ticketing } : {}),
+    ...(opts.ai ? { ai: opts.ai } : {}),
     ...(opts.quotas ? { quotas: opts.quotas } : {}),
     // Production per-recipient caps; a large global budget so suites never share it by accident.
     // No reply reserve unless a suite asks for one: budget tests use tiny daily budgets.
