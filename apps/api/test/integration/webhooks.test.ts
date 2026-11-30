@@ -1,4 +1,4 @@
-/* eslint-disable @typescript-eslint/no-unsafe-member-access -- supertest response bodies are untyped JSON; each value is asserted with expect() */
+/* eslint-disable @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment -- supertest response bodies are untyped JSON; each value is asserted with expect() */
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
@@ -46,12 +46,12 @@ interface Received {
   at: number;
 }
 
-type Behaviour = {
+interface Behaviour {
   status: number;
   delayMs?: number;
   headers?: Record<string, string>;
   body?: string;
-};
+}
 
 let stores: Stores;
 let inst: TicketingInstance;
@@ -147,7 +147,11 @@ beforeAll(async () => {
 afterAll(async () => {
   await inst.api.stop();
   await stopStores(stores);
-  await new Promise<void>((r) => receiver.close(() => r()));
+  await new Promise<void>((r) =>
+    receiver.close(() => {
+      r();
+    }),
+  );
 });
 
 beforeEach(async () => {

@@ -59,7 +59,9 @@ describe('createShutdown', () => {
   it('force-closes stuck connections after the grace period and reports resource failures', async () => {
     let arrived: () => void = () => undefined;
     const reached = new Promise<void>((r) => (arrived = r));
-    const { srv, port } = await listen(() => arrived()); // never responds
+    const { srv, port } = await listen(() => {
+      arrived();
+    }); // never responds
     const stuck = fetch(`http://127.0.0.1:${port}/hang`).catch(() => 'cut');
     await reached;
     const exit = vi.fn();

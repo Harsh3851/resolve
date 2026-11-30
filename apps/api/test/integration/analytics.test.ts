@@ -57,7 +57,7 @@ const at = (iso: string) => new Date(iso);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let seq = 0;
 
-type Seed = {
+interface Seed {
   createdAt: string;
   channel?: 'email' | 'api' | 'widget';
   priority?: 'low' | 'normal' | 'high' | 'urgent';
@@ -72,7 +72,7 @@ type Seed = {
   outbound?: number;
   csat?: { score: number; comment?: string; at: string };
   subject?: string;
-};
+}
 
 /** Inserts fixture tickets directly (tenant scope), bypassing the services. */
 async function seedTickets(workspaceId: string, seeds: Seed[]): Promise<mongoose.Types.ObjectId[]> {
@@ -516,7 +516,7 @@ describe('CSAT link', () => {
     );
     expect(survey).toMatchObject({ subject: 'csat-flow', submitted: false });
     const mac = token.slice(-43);
-    const tampered = `${token.slice(0, -43)}${mac[0] === 'A' ? 'B' : 'A'}${mac.slice(1)}`;
+    const tampered = `${token.slice(0, -43)}${mac.startsWith('A') ? 'B' : 'A'}${mac.slice(1)}`;
     expect((await request(inst.app).get(`${API}/csat/${tampered}`)).status).toBe(404);
     const [, payload] = token.split('.');
     const forged = JSON.parse(Buffer.from(payload ?? '', 'base64url').toString()) as Record<

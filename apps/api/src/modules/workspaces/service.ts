@@ -129,9 +129,7 @@ export class WorkspacesService {
   }
 
   /** Creation time and verified-owner flag for outbound mail rules (tenant scope). */
-  outboundProfile(
-    workspaceId: string,
-  ): Promise<
+  outboundProfile(workspaceId: string): Promise<
     | {
         createdAt: Date;
         verifiedOwner: boolean;

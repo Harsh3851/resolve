@@ -21,11 +21,7 @@ export interface KyselyMigrationTable {
  * Typed schema of the relational store. Each migration that adds a table also adds its
  * row interface here and classifies the table in TABLE_SCOPES (tenant-guard.ts).
  */
-export interface Database
-  extends IdentitySchema,
-    TicketingSchema,
-    AiSchema,
-    IntegrationsSchema {
+export interface Database extends IdentitySchema, TicketingSchema, AiSchema, IntegrationsSchema {
   kysely_migration: KyselyMigrationTable;
 }
 
