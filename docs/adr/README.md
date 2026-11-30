@@ -22,3 +22,4 @@ changed only by a new ADR that supersedes the old one (update the old one's stat
 | [0015](0015-angular-19-compensating-controls.md)     | Stay on Angular 19.2 with compensating controls (CSP + Trusted Types, lint bans, audit exceptions)                                  |
 | [0016](0016-deployment-topology.md)                  | Free-tier deployment: Cloudflare Pages + Function proxy (one origin), proxied-only Render API, TiDB, Atlas                          |
 | [0017](0017-api-keys-of-departed-members.md)         | API keys of removed, departed or demoted members (and of a reset account) are revoked with the change                               |
+| [0018](0018-outbound-mail-abuse-controls.md)         | Outbound-mail abuse controls for the shared free Gmail sender: partitions, per-tenant floors, fair shares, operator kill switch     |

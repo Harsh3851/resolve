@@ -795,3 +795,47 @@ part of `npm run e2e` or CI.
   - A test-only replay provider (`AI_REPLAY_CASSETTES`) so e2e can run triage and drafting themselves on cassettes. Today e2e seeds the recorded outputs into the private test Mongo and emits `ai.*` events like the outbox does.
   - Commit the `issues`/`acknowledgedIssues`/`acknowledgeStale` contract. The web already sends and reads these fields, tolerating their absence.
 - **Next (Frontend):** ticket-count badges, server-side saved views, the merge cue (`possibleDuplicateOfId`), the quarantine screen, and "Open the article" once the knowledge UI exists (citation links already carry `document`/`chunk`).
+
+## Phase 3 final check FC-M1/FC-L1 and Phase 6 backend (01-12-2026, Backend)
+
+FC-M1 (outbound-mail fairness, ADR-0018): per-workspace reply floor (5 a day for established
+workspaces with verified customers and a 30+ day account, 2 for young ones, separate pools, 10
+per account), fair-share burst pool (per workspace 30, per account 30 scaled by reputation up to
+100, halved above 5 % failures, young 10 per account), operator kill switch
+`/api/v1/ops/mail-pauses` (token SHA-256 in `OPERATOR_TOKEN_SHA256`, audited). The reviewer's
+sybil probes are `test/unit/mail-fairness.test.ts`. FC-L1: the Phase 0 shutdown tests wait for
+the request to arrive instead of sleeping, and the drain window is 3 s.
+
+Phase 6: outbound webhooks (`modules/webhooks`, receiver guide `docs/webhooks.md`), analytics
+rollups, summary and CSV (`modules/analytics`), CSAT survey links, all on the shared queue
+(`modules/integrations/compose.ts`). Contracts: `packages/shared/src/api/integrations.ts`.
+
+### API changes for the web team
+
+| Change                                                                                                                                                                                                                                  | Contract                                                                                    |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| Webhook endpoints: list, create (secret once), update/enable, delete, rotate (24 h overlap), test ping, delivery log, delivery detail, redeliver                                                                                        | `/workspaces/:ws/webhooks...` (`webhooks.manage`: admins and owners)                        |
+| Analytics: settings (time zone, CSAT on/off), daily rollups with cursor, summary, CSV exports, rebuild                                                                                                                                  | `/workspaces/:ws/analytics/...` (`analytics.read`; settings and rebuild `workspace.update`) |
+| CSAT survey page: the email links to `<APP_BASE_URL>/csat#token=...&rating=N`; the page reads the fragment, shows `GET /api/v1/csat/:token` and posts `POST /api/v1/csat/:token` `{ rating, comment? }` (404 invalid/expired, 409 used) | `getCsatSurvey`, `submitCsat` (no login)                                                    |
+| Bulk updates with optimistic concurrency: `expectedUpdatedAt: { [ticketId]: updatedAt }`; changed tickets come back as `outcome: 'conflict'` with their current state                                                                   | `bulkUpdateTickets`                                                                         |
+| Thread paging: `GET /workspaces/:ws/tickets/:ticketId/messages?before=<messageId>&limit=` (oldest first, `hasMore`) for "Load earlier messages"                                                                                         | `listTicketMessages`                                                                        |
+| New SSE event `csat.received` (`tickets.read`)                                                                                                                                                                                          | `sse-events.ts`                                                                             |
+| Test-only `MAIL_NEW_ACCOUNT_SCALE` (refused unless `NODE_ENV=test`), like `AUTH_RATE_LIMIT_SCALE`                                                                                                                                       | config                                                                                      |
+
+### Breaking changes
+
+- `bulkTicketsResponseSchema` outcome gained `conflict` (only when `expectedUpdatedAt` is sent).
+- `ApiContract.stream` may be `text/csv`; contract tags gained `webhooks`, `analytics`, `ops`.
+- Mail budget: replies no longer share `mail:global:shared`; notices draw from the burst pool.
+  `replyPerAccountDay` default 100 -> 30 (scaled by reputation). `MailQuotaError.quota` may be
+  `paused`. `GuardedMailer` takes an optional `MailPauseCheck`. Tickets gained optional `csat`
+  and `csatRequest` fields. Outbox: `registerOutboxJobHook` and `webhook.fanout` jobs.
+
+Open items:
+
+| Item                                                                                                                                                       | Owner             | Target              |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- | ------------------- |
+| Web: webhooks settings and delivery log, analytics dashboard, CSAT page, conflict handling for Undo, "Load earlier messages"                               | Frontend          | 6 (web)             |
+| `OPERATOR_TOKEN_SHA256` on Render; alerting on `inbound quarantine over its record cap`, `webhook endpoint disabled`, `mail refused: outbound mail paused` | DevOps            | 9                   |
+| Per-tenant sending domains on a transactional provider (ADR-0018 long-term fix)                                                                            | Backend + product | Before paid tenants |
+| Attachment storage and download (unchanged from Phase 3)                                                                                                   | Backend + DevOps  | 9                   |

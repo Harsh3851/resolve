@@ -456,6 +456,14 @@ happens **before** the untrusted body is parsed.
   4xx: no retry. 410: disable endpoint.
 - Dead letter: final failures get `status=dead`, visible in the UI with manual replay.
   20 consecutive dead deliveries auto-disable the endpoint and notify admins.
+- Phase 6 implementation (30-11-2026): events reach webhooks through the outbox (a
+  `webhook.fanout` job committed with the events when the workspace has an enabled endpoint),
+  extra events `ticket.replied`, `message.received`, `sla.breached` and `draft.approved`, stable
+  event ids (hash of the outbox event and type), one delivery per event and endpoint (unique),
+  one keyed job per attempt, at most 2 sends in flight per endpoint and 300 attempts a minute
+  per workspace, `bulk` class. Delivery log kept 30 days (request with the signature redacted,
+  up to 30 attempts with status, duration, error and a 512-byte response snippet). Rotation
+  overlap: both secrets sign (two `v1=`) for 24 h. Receiver guide: `docs/webhooks.md`.
 
 ### 7.3 Outbound HTTP safety (webhooks, agent tools, URL import)
 
@@ -691,6 +699,19 @@ cross-origin by nature. Code: `apps/widget` (embed) and `apps/api/src/modules/wi
 - Deferred: file upload (Phase 9 object store), CSAT prompt in the widget (Phase 6 owns CSAT),
   agent display names in the widget, a hosted `widget.js` path on the Pages host (DevOps).
 
+### 7.8 Outbound-mail fairness and the kill switch (Phase 3 final check FC-M1, ADR-0018)
+
+- The reply reserve holds a floor pool (80 for established workspaces, 20 for young ones); the
+  rest of the reply/notice slice is a burst pool. A workspace with verified customers in the last
+  30 days draws its first 5 replies a day (young: 2) from the floor, if its account is 30+ days
+  old (young floor: any age), at most 10 floor replies per account.
+- Burst: 30 per workspace a day, per account 30 plus 2 per verified customer (up to +70) for
+  accounts older than 30 days, halved above a 5 % failure rate; young workspaces share 40 a day
+  with at most 10 per account.
+- Operator kill switch: `/api/v1/ops/mail-pauses` (token SHA-256 in `OPERATOR_TOKEN_SHA256`,
+  404 without it, audited `mail.paused`/`mail.resumed`), global, per workspace or per account;
+  paused replies are deferred 15 minutes at a time, account mail continues unless included.
+
 ## 8. Background jobs
 
 Mongo-backed queue (ADR-0009), `jobs` system collection:
@@ -876,6 +897,22 @@ aggregates: first response time, resolution time (median/p90), tickets by channe
 AI-handled share (tickets resolved with an approved AI draft and no human-written reply),
 draft outcomes (accepted as-is vs edited vs rejected, mean edit ratio), CSAT (1-5 from email
 link or widget, one per ticket), SLA breach rate.
+
+Phase 6 implementation (30-11-2026): `analytics_days` holds one document per workspace and
+local day in the workspace's IANA time zone (`analytics_settings`, default UTC), recomputed by
+`analytics.rollup` jobs. Every metric counts on the local day of its event (created, first
+response, resolution, SLA met on the answer/resolve day or breached on the breach day, triage,
+override, draft decision, CSAT rating), so the scheduler (`analytics.schedule`, every 15 min,
+workspaces with events since the previous slot) recomputes today and yesterday only; a
+time-zone change rebuilds 90 days and `POST /analytics/rebuild` any range. Backlog is
+"unresolved at the end of the day" from createdAt/resolvedAt/closedAt. Durations store exact
+nearest-rank median/p90 per day and a log-bucket histogram for range summaries. DST days have 23
+or 25 hourly buckets. AI-handled = resolved tickets whose every outbound message was an approved,
+unedited draft. CSV exports neutralise formula cells. CSAT: a `v1.<payload>.<HMAC>` link
+(workspace, ticket, nonce, 14-day expiry; key derived from the access-token secret) in the URL
+fragment, emailed by a `csat.request` job queued in the resolving transaction (email tickets of
+customers who wrote in with authenticated mail, when enabled), submitted once
+(`POST /api/v1/csat/:token`), emitting `csat.received`.
 
 ## 12. Evals
 

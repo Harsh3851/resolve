@@ -639,3 +639,85 @@ The evals check that this holds even when the model obeys the attacker.
 2. **What happens if the customer writes again while an agent reads a draft?** The API compares the draft's source message with the thread and answers 409. The UI marks the draft out of date and offers Regenerate or an explicit Send anyway, never a silent send.
 3. **Why load the AI panel with `import()` instead of `@defer`?** `@defer` pulls its runtime into the core chunk that every page loads. A dynamic import plus `createComponent` keeps both the panel and its runtime cost out of the initial bundle.
 4. **How do citations stay accessible?** Each `[n]` is a real button with an accessible name ("Source 2: Refund policy"), reachable by Tab, and toggles an `aria-live` source panel. Invalid markers are disabled and styled differently, not just coloured.
+
+## Phase 6: What & why (outbound webhooks, analytics, CSAT)
+
+### What was built
+
+- `modules/webhooks`: per-workspace endpoints (admins and owners, `webhooks.manage`), event
+  subscriptions, HMAC-SHA256 signing with a timestamp, a secret shown once and a 24-hour
+  rotation overlap, a delivery log with redelivery, a test ping, retries with equal jitter, dead
+  letters and auto-disable. Receivers read `docs/webhooks.md` (with the reference verifier).
+- `modules/analytics`: daily rollups per workspace time zone, a range API with cursor pages, a
+  summary, CSV exports, settings (time zone, CSAT on/off), and the CSAT survey: a signed,
+  expiring, single-use link emailed when an email ticket is resolved.
+- `modules/integrations/compose.ts` wires both onto the shared job queue and runner.
+
+### How an event becomes a webhook
+
+1. A ticket write commits its events in one outbox transaction. In the same transaction the
+   outbox reads a per-workspace flag (`counters` doc `<ws>:webhooks`, set while an endpoint is
+   enabled) and, if set, enqueues ONE `webhook.fanout` job for the event range. Workspaces
+   without endpoints pay nothing; and because the job commits with the events, no event can be
+   lost between "committed" and "queued" (the reason for the transactional outbox).
+2. The fan-out job maps each event to webhook events (`ticket.updated` with a status change to
+   `resolved` also gives `ticket.resolved`; outbound messages give `ticket.replied`, inbound
+   ones `message.received`; a sent AI draft gives `draft.approved`). Each event id is a hash of
+   the outbox event id and the type, so it never changes across retries or redeliveries: that is
+   the receiver's idempotency key. One delivery document per (event, endpoint), unique index, so
+   a re-run fan-out creates nothing twice.
+3. Each attempt is its own keyed job (`wh:dlv:<delivery>:<series>:<attempt>`). The job signs
+   `t + "." + body` with the endpoint secret (both secrets during a rotation), sends it through
+   the SafeHttpClient (DNS pinned, private ranges blocked, no redirects, 10 s, 64 KB) and decides:
+   2xx done; 408/429/5xx/network retry after `cap/2 + random(cap/2)` with `cap = min(6 h,
+30 s * 2^n)` (or `Retry-After`, if longer); other 4xx failed; 410 disables the endpoint; the
+   14th failed attempt is dead, and 20 dead in a row disable the endpoint and email the owners.
+
+### Why these choices
+
+- **Equal jitter, not full jitter.** Full jitter can retry almost at once; equal jitter keeps a
+  minimum gap (half the cap) while still spreading receivers' retry storms. The 14 attempts give
+  a predictable 16 to 32 hour window, enough to survive a receiver's weekend outage.
+- **Isolation by counting, not by queues.** A slow receiver holds at most 2 sends (deliveries
+  with a live `sendingUntil` lease); the rest wait a few seconds and retry without using an
+  attempt. A workspace gets at most 300 attempts a minute. Deliveries run in the `bulk` class,
+  so triage and mail never wait behind them, and the queue's per-workspace caps keep other
+  tenants unaffected (ADR-0009).
+- **Rollups attributed to the event's day.** Resolution time counts on the resolution day, first
+  response on its day, a breach on the breach day, CSAT on the rating day. So only today and
+  yesterday change, and the scheduler (every 15 minutes, only for workspaces with recent events,
+  found through the events TTL index) recomputes just those two days. A time-zone change drops
+  the old days and rebuilds 90.
+- **Local days without a library.** `Intl.DateTimeFormat` gives the zone offset at an instant;
+  midnight is found by guessing UTC midnight, subtracting the offset and correcting once. A day
+  is [midnight, next midnight), so DST days have 23 or 25 hourly buckets.
+- **Percentiles.** Each day stores exact nearest-rank median and p90 plus a log-bucket histogram;
+  a range summary merges histograms, so range percentiles are approximate (bucket bounds) but
+  never require re-reading raw tickets.
+- **CSAT without login.** The link carries `v1.<payload>.<HMAC>` (workspace, ticket, nonce,
+  expiry) in the URL fragment, so it never reaches server logs. The HMAC key is derived from the
+  access-token secret with a fixed label. The nonce is also stored on the ticket, so a ticket has
+  one live link, and the submit is an atomic "set csat where csat is null and nonce matches":
+  single use without a token table. Surveys go only to customers who wrote in with authenticated
+  mail (no unsolicited mail) and count against the reply budget.
+- **CSV injection.** A spreadsheet runs a cell starting with `=`, `+`, `-`, `@`, tab or carriage
+  return as a formula; customer-written text (CSAT comments, subjects) is prefixed with an
+  apostrophe, and numbers stay numbers.
+
+### Also in this phase: outbound-mail fairness (Phase 3 final check FC-M1, ADR-0018)
+
+A single free Gmail sender cannot guarantee every tenant a share against unlimited sybil
+accounts. What it can do: reserve a floor pool (5 replies a day per established workspace with
+verified customers and a 30+ day account, 2 for young ones from a separate pool), fair-share the
+rest (per workspace, per account scaled by reputation, per young account), and give operators a
+kill switch (`/api/v1/ops/mail-pauses`, audited). The real fix is per-tenant sending domains on a
+transactional provider before paid tenants.
+
+### Pitfalls met
+
+- Job idempotency keys are global: a fan-out key built from the per-workspace event seq alone
+  collided across workspaces (`E11000 ... wh:fan:1`); keys now include the workspace id.
+- Mongoose `distinct` casts a filter with `$gte` unless it is marked as a trusted operator
+  (`op()`), because of the global `sanitizeFilter`.
+- Kysely raw `sql` in an update's `set` is refused by the tenant guard; an expression builder
+  (`eb('table.col', '+', 1)`) passes.
