@@ -107,7 +107,7 @@ afterAll(async () => {
 
 describe('Phase 3 authorisation matrix', () => {
   it('covers every workspace-scoped ticketing contract', () => {
-    expect(contracts.length).toBe(26);
+    expect(contracts.length).toBe(27);
     for (const c of contracts) expect(c.permission).toBeDefined();
   });
 

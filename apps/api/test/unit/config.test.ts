@@ -274,6 +274,19 @@ describe('loadConfig', () => {
     ]);
   });
 
+  it('accepts MAIL_NEW_ACCOUNT_SCALE only when NODE_ENV=test (web team)', () => {
+    expect(
+      loadConfig({ ...base, NODE_ENV: 'test', MAIL_NEW_ACCOUNT_SCALE: '10' }).mailLimits,
+    ).toMatchObject({ newAccountVerifyHour: 300, newAccountVerifyDay: 1_000 });
+    expect(loadConfig(base).mailLimits).not.toHaveProperty('newAccountVerifyDay');
+    expect(issuesOf({ ...base, MAIL_NEW_ACCOUNT_SCALE: '10' })).toEqual([
+      'MAIL_NEW_ACCOUNT_SCALE: is a test-only switch; allowed only when NODE_ENV=test',
+    ]);
+    expect(issuesOf({ ...prod, MAIL_NEW_ACCOUNT_SCALE: '10' })).toEqual([
+      'MAIL_NEW_ACCOUNT_SCALE: is a test-only switch; allowed only when NODE_ENV=test',
+    ]);
+  });
+
   it('generates per-process auth secrets outside production', () => {
     const a = loadConfig(base);
     const b = loadConfig(base);

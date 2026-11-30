@@ -10,6 +10,7 @@ import { composeApi, type ComposedApi } from '../../src/compose.js';
 import { createApp } from '../../src/http/app.js';
 import type { AuthLimits } from '../../src/http/middleware/auth-limits.js';
 import type { AiComposeOptions } from '../../src/modules/ai/compose.js';
+import type { IntegrationsComposeOptions } from '../../src/modules/integrations/compose.js';
 import type { KbComposeOptions } from '../../src/modules/kb/compose.js';
 import type { TicketingComposeOptions } from '../../src/modules/tickets/compose.js';
 import type { WidgetComposeOptions } from '../../src/modules/widget/compose.js';
@@ -39,6 +40,7 @@ export const API = '/api/v1';
 export const FAST_ARGON2 = { memoryCost: 1024, timeCost: 1, parallelism: 1 };
 
 const IDENTITY_TABLES = [
+  'webhook_endpoints',
   'channels',
   'sla_policies',
   'audit_logs',
@@ -139,6 +141,10 @@ export function startInstance(
     ticketing?: TicketingComposeOptions;
     /** Phase 5 wiring (stub providers, outbound client, encryption keys). */
     ai?: AiComposeOptions;
+    /** SHA-256 of the operator token (outbound-mail kill switch, FC-M1). */
+    operatorTokenSha256?: string;
+    /** Phase 6 wiring (HTTP client allowing a local receiver, webhook limits). */
+    integrations?: IntegrationsComposeOptions;
     /** Phase 7 widget limits and token lifetime. */
     widget?: WidgetComposeOptions;
   } = {},
@@ -155,6 +161,7 @@ export function startInstance(
         ephemeralSecrets: false,
       },
       mail: { transport: 'outbox', from: 'Resolve <test@localhost>', outboxPath: outbox },
+      ...(opts.operatorTokenSha256 ? { operatorTokenSha256: opts.operatorTokenSha256 } : {}),
     },
     logger,
     version: '9.9.9-test',
@@ -167,6 +174,7 @@ export function startInstance(
     ...(opts.ticketing ? { ticketing: opts.ticketing } : {}),
     ...(opts.ai ? { ai: opts.ai } : {}),
     ...(opts.widget ? { widget: opts.widget } : {}),
+    ...(opts.integrations ? { integrations: opts.integrations } : {}),
     ...(opts.quotas ? { quotas: opts.quotas } : {}),
     // Production per-recipient caps; a large global budget so suites never share it by accident.
     // No reply reserve unless a suite asks for one: budget tests use tiny daily budgets.

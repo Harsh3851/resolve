@@ -25,11 +25,15 @@ function listen(
 describe('createShutdown', () => {
   it('drains, lets in-flight requests finish, closes resources, exits 0', async () => {
     let release: () => void = () => undefined;
+    let arrived: () => void = () => undefined;
+    const reached = new Promise<void>((r) => (arrived = r));
     const { srv, port } = await listen((_req, res) => {
       release = () => res.end('done');
+      arrived();
     });
     const inflight = fetch(`http://127.0.0.1:${port}/slow`).then((r) => r.text());
-    await new Promise((r) => setTimeout(r, 50));
+    // Wait until the request is really in flight (a fixed sleep is flaky under load, FC-L1).
+    await reached;
 
     const order: string[] = [];
     const exit = vi.fn();
@@ -53,9 +57,11 @@ describe('createShutdown', () => {
   });
 
   it('force-closes stuck connections after the grace period and reports resource failures', async () => {
-    const { srv, port } = await listen(() => undefined); // never responds
+    let arrived: () => void = () => undefined;
+    const reached = new Promise<void>((r) => (arrived = r));
+    const { srv, port } = await listen(() => arrived()); // never responds
     const stuck = fetch(`http://127.0.0.1:${port}/hang`).catch(() => 'cut');
-    await new Promise((r) => setTimeout(r, 50));
+    await reached;
     const exit = vi.fn();
     await createShutdown({
       server: srv,
@@ -73,13 +79,14 @@ describe('createShutdown', () => {
 describe('drain delay (L4)', () => {
   it('reports draining for DRAIN_DELAY_MS before the listener stops accepting', async () => {
     const { srv, port } = await listen((_req, res) => res.end('ok'));
+    // A generous window keeps the "still accepting" request stable on a loaded machine (FC-L1).
     let draining = false;
     const exit = vi.fn();
     const done = createShutdown({
       server: srv,
       logger: silentLogger,
       graceMs: 1_000,
-      drainDelayMs: 150,
+      drainDelayMs: 3_000,
       markDraining: () => {
         draining = true;
       },

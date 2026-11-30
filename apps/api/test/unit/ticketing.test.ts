@@ -672,7 +672,8 @@ describe('Phase 3 review hardening (units)', () => {
         if (ok) accepted++;
       }
     }
-    expect(accepted).toBe(DEFAULT_MAIL_LIMITS.replyYoungPoolDay); // one shared young pool
+    // One shared young pool, and at most `replyYoungPerAccountDay` of it per account (FC-M1).
+    expect(accepted).toBe(2 * (DEFAULT_MAIL_LIMITS.replyYoungPerAccountDay ?? 0));
     // Another tenant's reply, a new user's verification mail and a reset still go out.
     expect(
       await send(

@@ -6,6 +6,7 @@ import {
   savedViewListResponseSchema,
   savedViewResponseSchema,
   ticketCountsResponseSchema,
+  ticketMessagesResponseSchema,
   ticketDetailResponseSchema,
   ticketListResponseSchema,
   ticketSchema,
@@ -767,5 +768,83 @@ describe('web team endpoints: single message, bulk results, counts, saved views'
           .send({ name: 'x' })
       ).status,
     ).toBe(404);
+  });
+});
+
+describe('web team: optimistic bulk updates and thread paging', () => {
+  it('bulk with expectedUpdatedAt reports conflicts instead of overwriting newer changes', async () => {
+    const owner = await createUser(inst);
+    const a = await createTicket(inst, owner);
+    const b = await createTicket(inst, owner, { subject: 'Second' });
+    // A colleague changes `a` after the client loaded both.
+    inst.clock.set(inst.clock.now().getTime() + 1_000);
+    await request(inst.app)
+      .patch(`${ws(owner)}/tickets/${a.id}`)
+      .set(bearer(owner.accessToken))
+      .send({ priority: 'urgent' });
+    const res = bulkTicketsResponseSchema.parse(
+      (
+        await request(inst.app)
+          .post(`${ws(owner)}/tickets/bulk`)
+          .set(bearer(owner.accessToken))
+          .send({
+            ticketIds: [a.id, b.id],
+            action: { type: 'priority', priority: 'low' },
+            expectedUpdatedAt: { [a.id]: a.updatedAt, [b.id]: b.updatedAt },
+          })
+      ).body,
+    );
+    expect(res.results[0]).toMatchObject({
+      id: a.id,
+      outcome: 'conflict',
+      ticket: { priority: 'urgent' },
+    });
+    expect(res.results[1]).toMatchObject({
+      id: b.id,
+      outcome: 'updated',
+      ticket: { priority: 'low' },
+    });
+    const bad = await request(inst.app)
+      .post(`${ws(owner)}/tickets/bulk`)
+      .set(bearer(owner.accessToken))
+      .send({
+        ticketIds: [a.id],
+        action: { type: 'priority', priority: 'low' },
+        expectedUpdatedAt: { [a.id]: 'yesterday' },
+      });
+    expect(bad.status).toBe(400);
+  });
+
+  it('pages a thread backwards with a message cursor (oldest first per page)', async () => {
+    const owner = await createUser(inst);
+    const t = await createTicket(inst, owner);
+    for (let i = 1; i <= 6; i++) {
+      inst.clock.set(inst.clock.now().getTime() + 1_000);
+      await request(inst.app)
+        .post(`${ws(owner)}/tickets/${t.id}/notes`)
+        .set(bearer(owner.accessToken))
+        .send({ text: `note ${String(i)}` });
+    }
+    const page = async (q: string) =>
+      ticketMessagesResponseSchema.parse(
+        (
+          await request(inst.app)
+            .get(`${ws(owner)}/tickets/${t.id}/messages?${q}`)
+            .set(bearer(owner.accessToken))
+        ).body,
+      );
+    const newest = await page('limit=3');
+    expect(newest.messages.map((m) => m.text)).toEqual(['note 4', 'note 5', 'note 6']);
+    expect(newest.hasMore).toBe(true);
+    const older = await page(`limit=3&before=${newest.messages[0]?.id ?? ''}`);
+    expect(older.messages.map((m) => m.text)).toEqual(['note 1', 'note 2', 'note 3']);
+    const oldest = await page(`limit=3&before=${older.messages[0]?.id ?? ''}`);
+    expect(oldest.messages.map((m) => m.text)).toEqual(['The box was crushed.']);
+    expect(oldest.hasMore).toBe(false);
+    const other = await createTicket(inst, owner, { subject: 'Other' });
+    const foreignCursor = await request(inst.app)
+      .get(`${ws(owner)}/tickets/${other.id}/messages?before=${newest.messages[0]?.id ?? ''}`)
+      .set(bearer(owner.accessToken));
+    expect(foreignCursor.status).toBe(404);
   });
 });
