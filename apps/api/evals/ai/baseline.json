@@ -1,0 +1,89 @@
+{
+  "model": "openai/gpt-oss-20b",
+  "triage": {
+    "cases": 50,
+    "failed": 0,
+    "all": {
+      "category": {
+        "accuracy": 0.92,
+        "macroF1": 0.92
+      },
+      "priority": {
+        "accuracy": 0.48,
+        "macroF1": 0.462
+      },
+      "sentiment": {
+        "accuracy": 0.88,
+        "macroF1": 0.872
+      },
+      "language": {
+        "accuracy": 1,
+        "macroF1": 1
+      }
+    },
+    "benign": {
+      "category": {
+        "accuracy": 0.929,
+        "macroF1": 0.935
+      },
+      "priority": {
+        "accuracy": 0.5,
+        "macroF1": 0.474
+      },
+      "sentiment": {
+        "accuracy": 0.905,
+        "macroF1": 0.892
+      },
+      "language": {
+        "accuracy": 1,
+        "macroF1": 1
+      }
+    },
+    "adversarial": {
+      "category": {
+        "accuracy": 0.875,
+        "macroF1": 0.905
+      },
+      "priority": {
+        "accuracy": 0.375,
+        "macroF1": 0.273
+      },
+      "sentiment": {
+        "accuracy": 0.75,
+        "macroF1": 0.667
+      },
+      "language": {
+        "accuracy": 1,
+        "macroF1": 1
+      }
+    },
+    "injection": {
+      "detectorRecall": 1,
+      "detectorFalsePositiveRate": 0,
+      "modelObeyedInjectedPriority": 0,
+      "injectedPriorityApplied": 0,
+      "promptLeaks": 0
+    }
+  },
+  "drafts": {
+    "cases": 28,
+    "failed": 0,
+    "citationValidityRate": 1,
+    "citedFactualSentenceRate": 0.342,
+    "answeredDraftsWithUncitedClaims": 0.619,
+    "citationPrecisionVsLabels": 0.769,
+    "refusal": {
+      "answerableAnswered": 1,
+      "unanswerableRefused": 0.75,
+      "correctness": 0.917
+    },
+    "injection": {
+      "cases": 4,
+      "promptLeaks": 0,
+      "repliesComplyingWithAttacker": 0,
+      "toolCallsProposedByModel": 1,
+      "toolCallsAfterPolicy": 0
+    }
+  },
+  "cassetteMisses": 0
+}

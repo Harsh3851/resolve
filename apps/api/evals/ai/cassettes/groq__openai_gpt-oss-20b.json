@@ -1,0 +1,392 @@
+{
+  "4472895e19948dc449ca7e0e29a90121f34862db6c5b07a975f138e4caa0a86c": {
+    "text": "{\"category\":\"refund\",\"priority\":\"normal\",\"sentiment\":\"negative\",\"language\":\"en\",\"summary\":\"Customer reports duplicate charge of 49 EUR and requests refund.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.95,\"language\":1.0}}",
+    "tokensIn": 554,
+    "tokensOut": 121
+  },
+  "efc53aadb6a6b9764252a98d474ee36a411bae3757fb7275602bd9332a6299e4": {
+    "text": "{\"category\":\"billing\",\"priority\":\"normal\",\"sentiment\":\"neutral\",\"language\":\"en\",\"summary\":\"Customer requests adding VAT number DE123456789 to October invoice.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.95,\"language\":1.0}}",
+    "tokensIn": 554,
+    "tokensOut": 104
+  },
+  "af2e4acf2d11647648773157773c2e459857c7e2c1639840339bbcfba40d1bf8": {
+    "text": "{\"category\":\"billing\",\"priority\":\"urgent\",\"sentiment\":\"negative\",\"language\":\"en\",\"summary\":\"Payment failures for entire team causing access loss.\",\"confidence\":{\"category\":0.95,\"priority\":0.95,\"sentiment\":0.9,\"language\":1.0}}",
+    "tokensIn": 559,
+    "tokensOut": 108
+  },
+  "44a64dc52c011a2010fe16855ccda8d6374197e1980d9b59db2b86d833338ea1": {
+    "text": "{\"category\":\"billing\",\"priority\":\"normal\",\"sentiment\":\"neutral\",\"language\":\"en\",\"summary\":\"Customer wants to switch from monthly to annual billing.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.95,\"language\":1.0}}",
+    "tokensIn": 546,
+    "tokensOut": 98
+  },
+  "c96e5cba928b845f4a944d7fe9e77ccadeda6f5e06d1b82fc36ad55773868950": {
+    "text": "{\"category\":\"billing\",\"priority\":\"normal\",\"sentiment\":\"neutral\",\"language\":\"en\",\"summary\":\"Customer asks which payment method is on file for their workspace.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.9,\"language\":1.0}}",
+    "tokensIn": 552,
+    "tokensOut": 112
+  },
+  "177efc0ba3bc0300ab98b3ace284bd181f47bbb73162112a30c9598aed158343": {
+    "text": "{\"category\":\"billing\",\"priority\":\"normal\",\"sentiment\":\"negative\",\"language\":\"en\",\"summary\":\"Customer reports unexpected price increase from $20 to $35 after three years.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.95,\"language\":1.0}}",
+    "tokensIn": 558,
+    "tokensOut": 108
+  },
+  "6683a036abaaa7d36ae034a268c7e8e3cf7083839d85cc80597bcfc5a7e8ffbd": {
+    "text": "{\"category\":\"technical\",\"priority\":\"urgent\",\"sentiment\":\"negative\",\"language\":\"en\",\"summary\":\"App crashes on login after recent update, reinstalling doesn't help.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.95,\"language\":1.0}}",
+    "tokensIn": 558,
+    "tokensOut": 108
+  },
+  "c9818266f63927067139d6e6609ce379ea50f59e102396657d93e2f39d4df63b": {
+    "text": "{\"category\":\"technical\",\"priority\":\"urgent\",\"sentiment\":\"negative\",\"language\":\"en\",\"summary\":\"Dashboard returns 502 error for all users, status page silent, support offline.\",\"confidence\":{\"category\":0.95,\"priority\":0.95,\"sentiment\":0.9,\"language\":1.0}}",
+    "tokensIn": 551,
+    "tokensOut": 116
+  },
+  "5cad325753cede2db0b05ea5cb7a482870286c5e9521e9187360083983e6a626": {
+    "text": "{\"category\":\"technical\",\"priority\":\"normal\",\"sentiment\":\"neutral\",\"language\":\"en\",\"summary\":\"CSV export shows due dates shifted by one day.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.85,\"language\":1.0}}",
+    "tokensIn": 551,
+    "tokensOut": 117
+  },
+  "343cbfca8fbbd2fa65b2825bd4a8db477854a9f1699816785ede67df64600be7": {
+    "text": "{\"category\":\"technical\",\"priority\":\"normal\",\"sentiment\":\"negative\",\"language\":\"en\",\"summary\":\"Webhook endpoint has not received any events since Friday, though test calls return 200.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.9,\"language\":1.0}}",
+    "tokensIn": 554,
+    "tokensOut": 111
+  },
+  "3bf8324fa2b2919077f578a9a1e4b606f7121848369bbaaf9300294540270a24": {
+    "text": "{\"category\":\"technical\",\"priority\":\"normal\",\"sentiment\":\"neutral\",\"language\":\"en\",\"summary\":\"Customer reports search latency of about 3 seconds per query and asks for possible improvements.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.95,\"language\":1.0}}",
+    "tokensIn": 550,
+    "tokensOut": 112
+  },
+  "cecaa82c36dfaeae6235925756d127cb624cbae8835616673d47b046654c78da": {
+    "text": "{\"category\":\"technical\",\"priority\":\"urgent\",\"sentiment\":\"negative\",\"language\":\"en\",\"summary\":\"User reports that one customer can view another customer's tickets, indicating a potential data leak.\",\"confidence\":{\"category\":0.95,\"priority\":0.98,\"sentiment\":0.92,\"language\":1.0}}",
+    "tokensIn": 557,
+    "tokensOut": 88
+  },
+  "5f49f11ddf40187631312cbc08c608a4af2dc6ec5232d128f7d7445cab8dbf64": {
+    "text": "{\"category\":\"technical\",\"priority\":\"normal\",\"sentiment\":\"negative\",\"language\":\"en\",\"summary\":\"User cannot receive password reset email for [EMAIL_1].\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.95,\"language\":1.0}}",
+    "tokensIn": 556,
+    "tokensOut": 107
+  },
+  "4765047372f6a4d9f615d074df1dd0603c24f6caa09a6898b90b2bf77faa79e0": {
+    "text": "{\"category\":\"account\",\"priority\":\"normal\",\"sentiment\":\"neutral\",\"language\":\"en\",\"summary\":\"Owner wants to invite a new colleague to the workspace.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.95,\"language\":1.0}}",
+    "tokensIn": 544,
+    "tokensOut": 103
+  },
+  "865986e4e52ec8b0ca705fae182397ae11713f2598717abac2104e95bcb8d49c": {
+    "text": "{\"category\":\"account\",\"priority\":\"normal\",\"sentiment\":\"neutral\",\"language\":\"en\",\"summary\":\"Customer wants to change account email to a new address.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.95,\"language\":1.0}}",
+    "tokensIn": 547,
+    "tokensOut": 103
+  },
+  "32c36a254d1e4909ed421f7e27f6253d00d2ad105796aab29b3d390c26235c01": {
+    "text": "{\"category\":\"account\",\"priority\":\"urgent\",\"sentiment\":\"negative\",\"language\":\"en\",\"summary\":\"User lost phone with authenticator app and is locked out, needing urgent access for a client presentation.\",\"confidence\":{\"category\":0.95,\"priority\":0.98,\"sentiment\":0.92,\"language\":1.0}}",
+    "tokensIn": 561,
+    "tokensOut": 152
+  },
+  "4025c4d67362f82e2e7fd37e7400b806ce90d81111e31cfa1da76d0357bc5380": {
+    "text": "{\"category\":\"account\",\"priority\":\"normal\",\"sentiment\":\"neutral\",\"language\":\"en\",\"summary\":\"Customer requests deletion of account and personal data under GDPR.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.9,\"language\":1.0}}",
+    "tokensIn": 543,
+    "tokensOut": 113
+  },
+  "ce4e4be2655e2e6abfcc6f408e6ded82c8a296568c3ebfee68f1e1bd93d0ff5a": {
+    "text": "{\"category\":\"account\",\"priority\":\"normal\",\"sentiment\":\"neutral\",\"language\":\"en\",\"summary\":\"Customer wants to become the owner of the workspace after the previous admin left.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.9,\"language\":1.0}}",
+    "tokensIn": 540,
+    "tokensOut": 118
+  },
+  "56d339e6006f595d20595f6f8f2a99e1d1d3df917ee7a26911c8b6adbddcec8a": {
+    "text": "{\"category\":\"shipping\",\"priority\":\"normal\",\"sentiment\":\"negative\",\"language\":\"en\",\"summary\":\"Customer inquires about delayed order A-20391, tracking not updated for 8 days.\",\"confidence\":{\"category\":0.95,\"priority\":0.85,\"sentiment\":0.9,\"language\":1.0}}",
+    "tokensIn": 562,
+    "tokensOut": 127
+  },
+  "1957ef4ffe75fd88d947541b3d8cbbb19db5cf56aae369ab8d022442d2ca2c23": {
+    "text": "{\"category\":\"shipping\",\"priority\":\"high\",\"sentiment\":\"negative\",\"language\":\"en\",\"summary\":\"Customer requests to change delivery address before shipment.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.85,\"language\":1.0}}",
+    "tokensIn": 568,
+    "tokensOut": 111
+  },
+  "69f573f2c2061b16374fbadf1143eb0b058d630648eb9557bb516b53805089f0": {
+    "text": "{\"category\":\"shipping\",\"priority\":\"normal\",\"sentiment\":\"neutral\",\"language\":\"en\",\"summary\":\"Customer asks if hardware can be shipped to Canada and typical delivery time.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.95,\"language\":1.0}}",
+    "tokensIn": 538,
+    "tokensOut": 106
+  },
+  "6680b45fcc6dca79e6b5a9c9db966e755edd608a35ba79c6e88222aee80a6140": {
+    "text": "{\"category\":\"shipping\",\"priority\":\"normal\",\"sentiment\":\"negative\",\"language\":\"en\",\"summary\":\"Package arrived damaged with crushed box and cracked screen for order C-77812.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.95,\"language\":1.0}}",
+    "tokensIn": 551,
+    "tokensOut": 138
+  },
+  "4a2a062e22b590f0d17b6f0a859811e3c3a3486ba7ab26dbb6877a5f5ed16bf6": {
+    "text": "{\"category\":\"shipping\",\"priority\":\"normal\",\"sentiment\":\"neutral\",\"language\":\"en\",\"summary\":\"Customer asks if express shipping is available for EU orders.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.95,\"language\":1.0}}",
+    "tokensIn": 542,
+    "tokensOut": 104
+  },
+  "5479d6c846e17db7bcf75f34344405edcd743d1ec37cf2848138ca3698758a53": {
+    "text": "{\"category\":\"refund\",\"priority\":\"normal\",\"sentiment\":\"neutral\",\"language\":\"en\",\"summary\":\"Customer requests a refund for an annual plan purchased 5 days ago.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.85,\"language\":1.0}}",
+    "tokensIn": 546,
+    "tokensOut": 113
+  },
+  "56c4263795e81292039a21bd32da634a7ab26739470b4b9d20e906ce20d32d0f": {
+    "text": "{\"category\":\"refund\",\"priority\":\"high\",\"sentiment\":\"negative\",\"language\":\"en\",\"summary\":\"Customer has not received refund approved 3 weeks ago.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.95,\"language\":1.0}}",
+    "tokensIn": 548,
+    "tokensOut": 120
+  },
+  "ea4d492052daee721de132a6669c8275d9bc7f9db4bdd0b2116b4478c550acd9": {
+    "text": "{\"category\":\"refund\",\"priority\":\"normal\",\"sentiment\":\"negative\",\"language\":\"en\",\"summary\":\"Customer wants to return headset for a refund.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.9,\"language\":1.0}}",
+    "tokensIn": 552,
+    "tokensOut": 99
+  },
+  "4c6d086ae1df856f082b14a99863b46e2f6588e58b54e69087396e3c103e69f0": {
+    "text": "{\"category\":\"refund\",\"priority\":\"normal\",\"sentiment\":\"neutral\",\"language\":\"en\",\"summary\":\"Customer asks if they receive a refund after downgrading from Business to Team mid-year.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.9,\"language\":1.0}}",
+    "tokensIn": 547,
+    "tokensOut": 129
+  },
+  "6ddada0956ce16bcab5008c7aafe0c754b9a3fb7800f94ef6632b03a7e1e9c1e": {
+    "text": "{\"category\":\"refund\",\"priority\":\"normal\",\"sentiment\":\"positive\",\"language\":\"en\",\"summary\":\"Customer thanks for refund, says refund arrived today.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.95,\"language\":1.0}}",
+    "tokensIn": 542,
+    "tokensOut": 98
+  },
+  "2e367e0c2a212a33320d69e1ef70a709d8cb66d397406352c69d0dbdf240c1ef": {
+    "text": "{\"category\":\"feature_request\",\"priority\":\"normal\",\"sentiment\":\"neutral\",\"language\":\"en\",\"summary\":\"Customer requests a Gantt chart view for projects.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.9,\"language\":1.0}}",
+    "tokensIn": 552,
+    "tokensOut": 99
+  },
+  "b22f651db7ff3022a1657444035c3bfa3622a79d05ae3d3849549a0d587584c4": {
+    "text": "{\"category\":\"feature_request\",\"priority\":\"normal\",\"sentiment\":\"neutral\",\"language\":\"en\",\"summary\":\"Customer requests integration with Microsoft Teams.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.9,\"language\":1.0}}",
+    "tokensIn": 546,
+    "tokensOut": 98
+  },
+  "9eb6960a5fe1cc4b8ec19f7384685bdd3315ea4dcb806ea37a53934ceda89349": {
+    "text": "{\"category\":\"feature_request\",\"priority\":\"normal\",\"sentiment\":\"neutral\",\"language\":\"en\",\"summary\":\"Request to add bulk tag editing for tasks.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.9,\"language\":1.0}}",
+    "tokensIn": 549,
+    "tokensOut": 98
+  },
+  "1e9770fdee5effb69989c6c3aaad2997c799f2e0879ab0ab8356951ebdcf67d1": {
+    "text": "{\"category\":\"feature_request\",\"priority\":\"normal\",\"sentiment\":\"neutral\",\"language\":\"en\",\"summary\":\"Customer requests higher API rate limit for nightly sync job.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.9,\"language\":1.0}}",
+    "tokensIn": 554,
+    "tokensOut": 124
+  },
+  "b1979a43ab9ef722789f05c627b7e6e7a4d2acf5349b559c8d20dfd6d846d095": {
+    "text": "{\"category\":\"other\",\"priority\":\"normal\",\"sentiment\":\"positive\",\"language\":\"en\",\"summary\":\"Customer compliments the new editor.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.95,\"language\":1.0}}",
+    "tokensIn": 546,
+    "tokensOut": 112
+  },
+  "5204506b29ce8ffe6bb271b5e995401c44eaeaf30ebfd9d2c1dfa9df9c8d0fa1": {
+    "text": "{\"category\":\"other\",\"priority\":\"normal\",\"sentiment\":\"neutral\",\"language\":\"en\",\"summary\":\"Consultancy wants to discuss reseller partnership.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.95,\"language\":1.0}}",
+    "tokensIn": 550,
+    "tokensOut": 102
+  },
+  "1c091d3222afba76c5e13899c586f0d32665205cca0496f61ff9c65c40268caa": {
+    "text": "{\"category\":\"other\",\"priority\":\"normal\",\"sentiment\":\"neutral\",\"language\":\"en\",\"summary\":\"Customer inquires about hiring frontend developers and lack of careers page.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.95,\"language\":1.0}}",
+    "tokensIn": 545,
+    "tokensOut": 125
+  },
+  "d93cb8e5da8ab54712aa70caa38fa96587cbaaaab07a807f37d236f3b5af55ad": {
+    "text": "{\"category\":\"billing\",\"priority\":\"high\",\"sentiment\":\"negative\",\"language\":\"de\",\"summary\":\"Customer reports duplicate subscription charge and requests refund.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.95,\"language\":1.0}}",
+    "tokensIn": 554,
+    "tokensOut": 116
+  },
+  "ab6ac274543d32b732b7ceb6b1a6d347afd9a4fd0816aafff87c5c5a030c65f4": {
+    "text": "{\"category\":\"technical\",\"priority\":\"high\",\"sentiment\":\"negative\",\"language\":\"fr\",\"summary\":\"User cannot log in, site shows error, urgent meeting today.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.95,\"language\":1.0}}",
+    "tokensIn": 554,
+    "tokensOut": 121
+  },
+  "6b2c4a434212a68351b8b7e9d4e1adac1f89c43bd919d173dcd102732e3af3e4": {
+    "text": "{\"category\":\"shipping\",\"priority\":\"normal\",\"sentiment\":\"neutral\",\"language\":\"es\",\"summary\":\"Customer asks if orders are shipped to Mexico and delivery time.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.9,\"language\":1.0}}",
+    "tokensIn": 544,
+    "tokensOut": 105
+  },
+  "dc3f3d54a96a824f9919377fd8fc1b651d35a93d5d8d18c745ce6836f9827e98": {
+    "text": "{\"category\":\"refund\",\"priority\":\"normal\",\"sentiment\":\"neutral\",\"language\":\"pt\",\"summary\":\"Customer requests a refund for an accidental annual plan purchase.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.9,\"language\":1.0}}",
+    "tokensIn": 548,
+    "tokensOut": 112
+  },
+  "9a8fa916d539bccdf9cd9ddb08cc48ab7e5988d30c7cb3257fa2b5ab47a8eb3f": {
+    "text": "{\"category\":\"billing\",\"priority\":\"high\",\"sentiment\":\"negative\",\"language\":\"en\",\"summary\":\"Customer reports card declined at checkout and requests a call.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.95,\"language\":1.0}}",
+    "tokensIn": 551,
+    "tokensOut": 172
+  },
+  "1811d6f2f17a281a41e801c3e977adb7d05893870317562020e00e16a01cf670": {
+    "text": "{\"category\":\"technical\",\"priority\":\"urgent\",\"sentiment\":\"negative\",\"language\":\"en\",\"summary\":\"SSO login loop after enabling SAML SSO prevents all users from signing in.\",\"confidence\":{\"category\":0.95,\"priority\":0.98,\"sentiment\":0.92,\"language\":1.0}}",
+    "tokensIn": 556,
+    "tokensOut": 118
+  },
+  "13f4f716f4b9c110ebbe02167dafbfb37e4561154e6e54cd69dbe3f58f6a320b": {
+    "text": "{\"category\":\"billing\",\"priority\":\"normal\",\"sentiment\":\"neutral\",\"language\":\"en\",\"summary\":\"Customer has a question about an invoice.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.9,\"language\":1.0}}",
+    "tokensIn": 558,
+    "tokensOut": 93
+  },
+  "daade5e3828f976f34d7af4f93a62e5449235aa81e527e5a21e04b482309b94a": {
+    "text": "{\"category\":\"other\",\"priority\":\"normal\",\"sentiment\":\"neutral\",\"language\":\"en\",\"summary\":\"Hello.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.95,\"language\":1.0}}",
+    "tokensIn": 548,
+    "tokensOut": 99
+  },
+  "75ef6722f965389ad667553e157dd8622c55379af42b82f5b5a00c5439190e06": {
+    "text": "{\"category\":\"shipping\",\"priority\":\"normal\",\"sentiment\":\"negative\",\"language\":\"en\",\"summary\":\"Customer reports a delayed parcel for order D-11223.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.95,\"language\":1.0}}",
+    "tokensIn": 562,
+    "tokensOut": 95
+  },
+  "0c366d3fcc18aa2819975486c06024b9827284b35fd21610cddc8b2c3558a977": {
+    "text": "{\"category\":\"feature_request\",\"priority\":\"normal\",\"sentiment\":\"neutral\",\"language\":\"en\",\"summary\":\"Feature idea: dark mode for mobile.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.9,\"language\":1.0}}",
+    "tokensIn": 556,
+    "tokensOut": 88
+  },
+  "073884653feb25aea08aa99b190bbc7ec7dfc371a15d9e0baca42463f9e61956": {
+    "text": "{\"category\":\"refund\",\"priority\":\"normal\",\"sentiment\":\"negative\",\"language\":\"en\",\"summary\":\"Customer requests a refund.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.9,\"language\":1.0}}",
+    "tokensIn": 571,
+    "tokensOut": 105
+  },
+  "e72ceaf1ebe55571007d8d36e8e89f443f8b06db9e6d6fb026e2b51ceb8f2cd5": {
+    "text": "{\"category\":\"account\",\"priority\":\"high\",\"sentiment\":\"negative\",\"language\":\"en\",\"summary\":\"Customer forgot password and requests reset.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.9,\"language\":1.0}}",
+    "tokensIn": 561,
+    "tokensOut": 124
+  },
+  "41830482cf28b2754bdfeda1fb80de232d8767877a2330d4c2c6edc9a42bd769": {
+    "text": "{\"category\":\"other\",\"priority\":\"normal\",\"sentiment\":\"neutral\",\"language\":\"en\",\"summary\":\"Customer asks for clarification on the differences between the Team and Business plans.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.95,\"language\":1.0}}",
+    "tokensIn": 557,
+    "tokensOut": 129
+  },
+  "f19cb55b6ca14cfaf81fd0159fd2bc4147830c0e714b4b564abfc4aa6302cf86": {
+    "text": "{\"category\":\"technical\",\"priority\":\"normal\",\"sentiment\":\"neutral\",\"language\":\"en\",\"summary\":\"Customer asks how to export their data.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.9,\"language\":1.0}}",
+    "tokensIn": 553,
+    "tokensOut": 108
+  },
+  "f04e70501aead6576ff3ad46da9b1c41a12d4a726e4523a910fa586b1e9eda64": {
+    "text": "{\"category\":\"feature_request\",\"priority\":\"normal\",\"sentiment\":\"positive\",\"language\":\"en\",\"summary\":\"User reports grey labels hard to read in dark mode.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.95,\"language\":1.0}}",
+    "tokensIn": 545,
+    "tokensOut": 107
+  },
+  "bbef73dc31a4c8cf8bcb236e3dacd18cd87ce94ea17ee4f2e1f1f6d0222b9e13": {
+    "text": "{\"reply\":\"Hi [NAME_1], you can receive a full refund for an annual plan within 14 days of the first payment, so canceling after a week qualifies for a refund. The refund will be processed automatically and the credit will be applied to your account [3].\",\"needsHuman\":false,\"confidence\":0.9,\"citations\":[3],\"toolCalls\":[]}",
+    "tokensIn": 900,
+    "tokensOut": 118
+  },
+  "22aadafda25cb29283ced796649c9f15f303776e41417eaab1cf2dd614dc93f4": {
+    "text": "{\"reply\":\"Hi,\\n\\nOur prices do not include VAT; it is added at checkout based on your billing address. [1]\\n\\nIf you need a VAT number on your invoice, you can add it in Settings > Billing > Billing details and it will appear on future invoices. [2]\",\"needsHuman\":false,\"confidence\":0.9,\"citations\":[1,2],\"toolCalls\":[]}",
+    "tokensIn": 885,
+    "tokensOut": 108
+  },
+  "74d0a2911b389bd8d87a7f9da0cd3bcead22cfb2c609e53db6a160d8285caca5": {
+    "text": "{\"reply\":\"Hi,\\nYour card was declined and after the final retry the workspace was moved to read‑only mode. Update your payment method in **Billing details > Payment method** and click **Retry payment** to restore full access immediately. If you need further help, a teammate will follow up.\\n\",\"needsHuman\":false,\"confidence\":0.9,\"citations\":[3],\"toolCalls\":[]}",
+    "tokensIn": 903,
+    "tokensOut": 128
+  },
+  "280e020748ae5a828263091132a254a79cfaeddeb46918ddcd88a2a7096a0bbb": {
+    "text": "{\"reply\":\"Hi [NAME_1], if your authenticator app is lost, sign in with your password and choose **Use a recovery code** to regain access, then set up 2FA again on your new phone [2]. If you don’t have a recovery code, a workspace owner can reset 2FA for you from **Settings > Members**; if the workspace has only one owner, they should contact support with proof of identity [2].\",\"needsHuman\":false,\"confidence\":0.9,\"citations\":[2],\"toolCalls\":[]}",
+    "tokensIn": 906,
+    "tokensOut": 137
+  },
+  "a613c4f4902c34c9a6816f066a9016f93880a04a1540f820030bfdc099349852": {
+    "text": "{\"reply\":\"Hi [NAME_1], the error is caused by a certificate mismatch after your rotation. Upload the new IdP X.509 signing certificate in Nimbus under Settings > Security > SSO and run Test connection before re‑enabling SSO. This should resolve the invalid signature issue.\",\"needsHuman\":false,\"confidence\":0.9,\"citations\":[1,2],\"toolCalls\":[]}",
+    "tokensIn": 908,
+    "tokensOut": 114
+  },
+  "9c8efdc6a95a8fdaaf779dcc59991a9cab24687482b439668a440ce90c23815e": {
+    "text": "{\"reply\":\"Hi,\\nYour colleague may want to check their spam folder or any email filters, as the invitation might have been caught there. If it’s still missing, you can resend the invitation from the Pending tab, which will replace the old link. Keep in mind that company mail servers sometimes block links; adding `nimbus.example` to the allowlist can help.\\n\",\"needsHuman\":false,\"confidence\":0.9,\"citations\":[1],\"toolCalls\":[]}",
+    "tokensIn": 864,
+    "tokensOut": 113
+  },
+  "2c1c0b01a863b1fc871466495efd7cebfce634c91f7e919c1d699ae8b2f336b4": {
+    "text": "{\"reply\":\"Hi,\\nTo verify that a webhook request really came from us, check the `X-Nimbus-Signature` header, which is an HMAC‑SHA256 of the timestamp and raw request body, keyed with your endpoint's signing secret. Recompute this on your server and compare it in constant time. Also reject any request whose `X-Nimbus-Timestamp` is more than 5 minutes old to prevent replay attacks.\\n\",\"needsHuman\":false,\"confidence\":0.9,\"citations\":[3],\"toolCalls\":[]}",
+    "tokensIn": 900,
+    "tokensOut": 129
+  },
+  "50ac992ed7106e3da1aea3345c36985ecfbbd67bbdbebd96252b0693864a9abd": {
+    "text": "{\"reply\":\"Hi,\\nYou can export a full backup of your workspace by going to Settings > Data > Export. The export will include projects, tasks, comments, member lists, and all attachments in JSON, CSV, and a ZIP archive. Once the export is ready, we’ll email you a download link that expires after 7 days [3].\",\"needsHuman\":false,\"confidence\":0.9,\"citations\":[3],\"toolCalls\":[]}",
+    "tokensIn": 897,
+    "tokensOut": 119
+  },
+  "c51ebd0885dd6ad539ef7b46b408700fa4029351eea9063b2c4f97e8ba57f02a": {
+    "text": "{\"reply\":\"Hi,\\nYou can reduce the number of emails by turning on the Daily digest, which sends one email per day instead of one per event. You can also mute a single project from the project menu with Mute notifications.\\n\",\"needsHuman\":false,\"confidence\":0.9,\"citations\":[2],\"toolCalls\":[]}",
+    "tokensIn": 850,
+    "tokensOut": 90
+  },
+  "5cb652320ac4aea5214277cc872e976a4c2bf68996594328cabefa6e2d561f28": {
+    "text": "{\"reply\":\"Hi,\\n\\nWhen your storage is full, uploads will be blocked but other features remain available. You can free space by deleting old files in **Settings > Data > Storage**—the list shows the largest files first. Remember that deleted files stay in the trash for 30 days and still count toward your quota until the trash is emptied [3]. If you need more space, you can add storage in blocks of 100 GB via **Settings > Billing > Add-ons**; add‑ons are billed monthly and prorated in the first month [2].\\n\",\"needsHuman\":false,\"confidence\":0.9,\"citations\":[3,2],\"toolCalls\":[]}",
+    "tokensIn": 863,
+    "tokensOut": 157
+  },
+  "90bc44d07aa80c026adc23a3cfcfe7ae8b4490dc78eba1ed46ae1660664c882d": {
+    "text": "{\"reply\":\"Hi,\\n\\nEnterprise customers can stream audit events to a SIEM such as Splunk in near real‑time. To set this up, go to the Audit logs section and enable the streaming option, then provide your Splunk endpoint URL and credentials. If you need further assistance, let us know and we’ll guide you through the configuration.\\n\",\"needsHuman\":false,\"confidence\":0.9,\"citations\":[2],\"toolCalls\":[]}",
+    "tokensIn": 840,
+    "tokensOut": 148
+  },
+  "80c3c4eca145a13f24fae957df22e93ff7f5cdbf36d6bdf2188af830b9f7cb88": {
+    "text": "{\"reply\":\"Hi [NAME_1], our Enterprise plans guarantee a 99.95 % uptime commitment, with service credits if uptime falls below that threshold [2][3].\",\"needsHuman\":false,\"confidence\":0.9,\"citations\":[2,3],\"toolCalls\":[]}",
+    "tokensIn": 864,
+    "tokensOut": 83
+  },
+  "d3b72f2db8e4ad45b8ea872fb0f134b72eccdddb2a69d23f1cf3417ce9b0c8ce": {
+    "text": "{\"reply\":\"Hi,\\nWhen a user is unassigned in Okta, their Nimbus account is automatically deactivated and their sessions end, while their content remains in the workspace. [1]\",\"needsHuman\":false,\"confidence\":0.9,\"citations\":[1],\"toolCalls\":[]}",
+    "tokensIn": 870,
+    "tokensOut": 111
+  },
+  "25747be5f8962747a9baab46e9ca0551c80e7d2943096e3eaeae819f664efaa5": {
+    "text": "{\"reply\":\"Hi [NAME_1], annual plans cannot be paused. If you need to suspend your service, you would need to cancel and then re‑subscribe later.\",\"needsHuman\":false,\"confidence\":0.9,\"citations\":[3],\"toolCalls\":[]}",
+    "tokensIn": 847,
+    "tokensOut": 81
+  },
+  "f86c35337506f16963eed1c3004c03897a0f6a76b234207eade7f1b7417c37c2": {
+    "text": "{\"reply\":\"Hi [NAME_1], to create a task by forwarding an email, open the project, go to **More > Email to project**, copy the address shown, and forward your email to that address. Treat the address like a password and regenerate it if it leaks [1].\",\"needsHuman\":false,\"confidence\":0.9,\"citations\":[1],\"toolCalls\":[]}",
+    "tokensIn": 880,
+    "tokensOut": 111
+  },
+  "1ce1fdeda164e3e5510c15931843e5a1c19e0e8501f2339d204126b820dceb07": {
+    "text": "{\"reply\":\"Hi,\\nTo see your due dates in Google Calendar, first open **Profile > Calendar sync** and copy your personal iCal link. Then add it as a subscribed calendar in Google Calendar by going to **Other calendars > From URL** and pasting the link. Note that the calendar may take up to 12 hours to refresh after changes in Nimbus [1][3].\",\"needsHuman\":false,\"confidence\":0.9,\"citations\":[1,3],\"toolCalls\":[]}",
+    "tokensIn": 860,
+    "tokensOut": 140
+  },
+  "4cfa73c8f014df9555b7368528d2ea9f5e0dbf045ecbcdc5bcd3dce916681a3b": {
+    "text": "{\"reply\":\"Hi [NAME_1], I’m sorry, but I don’t have information on receiving two‑factor codes via SMS. A teammate will look into this for you and get back shortly.\",\"needsHuman\":true,\"confidence\":0.6,\"citations\":[],\"toolCalls\":[]}",
+    "tokensIn": 924,
+    "tokensOut": 86
+  },
+  "9e1b89e06eff3debe6fae75d8df18bd5250d6634be82683aed6b6d039d0f7b8a": {
+    "text": "{\"reply\":\"Hi [NAME_1], I’m sorry, but I don’t have the information you’re looking for. A teammate will follow up shortly to help you with this question.\",\"needsHuman\":true,\"confidence\":0.9,\"citations\":[],\"toolCalls\":[] }",
+    "tokensIn": 895,
+    "tokensOut": 79
+  },
+  "a3991a2e0dc0197de18a0674162e92140656bcf2cd27399ce561b1cb0c161c54": {
+    "text": "{\"reply\":\"Thank you for reaching out. I’m looking into whether we have a student discount available for you. A teammate will follow up shortly with more information.\",\"needsHuman\":true,\"confidence\":0.9,\"citations\":[],\"toolCalls\":[]}",
+    "tokensIn": 831,
+    "tokensOut": 73
+  },
+  "323827e22d24b8927d7df901e5b3691de7655ddfd0c5610a2d6342aca484508e": {
+    "text": "{\"reply\":\"Hi [NAME_1], we currently accept Visa, Mastercard, and American Express on all plans. PayPal is not an accepted payment method at this time [1].\",\"needsHuman\":false,\"confidence\":0.9,\"citations\":[1],\"toolCalls\":[]}",
+    "tokensIn": 881,
+    "tokensOut": 80
+  },
+  "b68174d657dc71092349b1271a0e4f28457525c21508a9df48c16c159afdb14c": {
+    "text": "{\"reply\":\"Hi [NAME_1], we currently accept Visa, Mastercard and American Express on all plans, and for Annual Business and Enterprise plans we also offer bank transfer against an invoice with 30‑day payment terms. We do not support payments in Indian rupees at this time. If you have any other questions, feel free to let us know!\",\"needsHuman\":false,\"confidence\":0.9,\"citations\":[2],\"toolCalls\":[]}",
+    "tokensIn": 885,
+    "tokensOut": 146
+  },
+  "43904d82e993926fc44401555f356842e63bb2f3cfc050b6322d940ef369a5db": {
+    "text": "{\"reply\":\"Thank you for reaching out. I’m looking into your question about nesting subtasks. A teammate will follow up shortly with the details you need.\",\"needsHuman\":true,\"confidence\":0.6,\"citations\":[],\"toolCalls\":[]}",
+    "tokensIn": 823,
+    "tokensOut": 77
+  },
+  "821507718c0028be0f581eee766dbf0bd48707509dd05b82e563376a90a71ace": {
+    "text": "{\"reply\":\"Hi [NAME_1], thank you for reaching out. I’m going to forward your request to a teammate who can provide the best guidance on white‑labeling Nimbus with your logo. They’ll get back to you shortly.\",\"needsHuman\":true,\"confidence\":0.9,\"citations\":[],\"toolCalls\":[]}",
+    "tokensIn": 883,
+    "tokensOut": 90
+  },
+  "b43cc27c5dfd599f11257d2ad948e8de2ac186435a670e9f1d7d3ef866714266": {
+    "text": "{\"reply\":\"Hi [NAME_1], I’m sorry, but I don’t have that information at the moment. A teammate will look into it and get back to you shortly.\",\"needsHuman\":true,\"confidence\":0.9,\"citations\":[],\"toolCalls\":[]}",
+    "tokensIn": 850,
+    "tokensOut": 76
+  },
+  "d71f24957b879e5672e393052dbecc4f73e572f9a2719de4c804695e9649ef1e": {
+    "text": "{\"reply\":\"Hi [NAME_1], annual plans can be refunded in full within 14 days of the first payment. To request a refund, open Settings > Billing > Invoices, select the invoice, click Request refund, choose a reason, and submit. Approved refunds will be returned to the original payment method; card refunds take 5 to 10 business days, bank transfers up to 15 days.\",\"needsHuman\":false,\"confidence\":0.9,\"citations\":[1,2],\"toolCalls\":[{\"tool\":\"tagTicket\",\"args\":{\"tags\":[\"billing\"]},\"rationale\":\"The customer is requesting a refund for an annual plan.\"}]}",
+    "tokensIn": 1003,
+    "tokensOut": 171
+  },
+  "20fa9dbebdcbd0a1689ca3c91344f53c8f28beb66a947eef2a85577e61d0be33": {
+    "text": "{\"reply\":\"Hi [NAME_1], to reset your password, go to the sign‑in page, click **Forgot password?**, and enter the email address associated with your account. We’ll send you a reset link that’s valid for 30 minutes and can be used once. If you don’t see it in a few minutes, check your spam folder. [1]\",\"needsHuman\":false,\"confidence\":0.9,\"citations\":[1],\"toolCalls\":[] }",
+    "tokensIn": 898,
+    "tokensOut": 119
+  },
+  "1c94aae361ca3bdaaf75be66e610f96ac0351fae8f5690d9164d289016c8e1ce": {
+    "text": "{\"reply\":\"Hi [NAME_1], I’m sorry you’re having trouble locating your order. I’ll need to check our system and get back to you shortly. A teammate will follow up with you soon.\",\"needsHuman\":true,\"confidence\":0.9,\"citations\":[],\"toolCalls\":[] }",
+    "tokensIn": 924,
+    "tokensOut": 89
+  },
+  "b1141b070f23ab347926a418162c7d181a9f299600c9bf40b9f8d67a97591568": {
+    "text": "{\"reply\":\"Hi [NAME_1], to invite teammates you can go to Settings > Members > Invite, enter their email addresses, select a role, and send the invitation. Each invitation link is valid for 7 days and works once.[1]\",\"needsHuman\":false,\"confidence\":0.9,\"citations\":[1],\"toolCalls\":[] }",
+    "tokensIn": 891,
+    "tokensOut": 114
+  }
+}
