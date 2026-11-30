@@ -42,6 +42,13 @@ import {
 } from './modules/workspaces/invites.service.js';
 import { registerWorkspaceRoutes } from './modules/workspaces/router.js';
 import { WorkspacesService } from './modules/workspaces/service.js';
+import {
+  composeAi,
+  kbPortFromModule,
+  type AiComposeOptions,
+  type AiModule,
+} from './modules/ai/compose.js';
+import { enqueueTriageOnMessage } from './modules/ai/jobs.js';
 import { composeKb, type KbComposeOptions, type KbModule } from './modules/kb/compose.js';
 import {
   composeTicketing,
@@ -72,6 +79,8 @@ export interface ComposeOptions {
   kb?: KbComposeOptions;
   /** Tickets, inbound/outbound mail, SLA and realtime wiring (Phase 3). */
   ticketing?: TicketingComposeOptions;
+  /** AI providers, triage, drafts and agent tools (Phase 5). */
+  ai?: AiComposeOptions;
 }
 
 export interface ComposedApi {
@@ -91,6 +100,7 @@ export interface ComposedApi {
   background: BackgroundTasks;
   kb: KbModule;
   ticketing: TicketingModule;
+  ai: AiModule;
   /**
    * Creates every module's Mongo collections and indexes (unique/idempotency indexes included).
    * Await it after Mongo has connected and before `start` and listening; it rejects on failure.
@@ -218,7 +228,8 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     appBaseUrl: config.appBaseUrl,
     binder: binderDeps,
     bound,
-    ...(opts.ticketing ? { options: opts.ticketing } : {}),
+    // Every stored customer message enqueues AI triage in its own transaction (Phase 5).
+    options: { onCustomerMessage: enqueueTriageOnMessage, ...opts.ticketing },
   });
   ticketing.register(bind);
 
@@ -238,6 +249,21 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     },
   });
   kb.register(bind);
+
+  const ai = composeAi({
+    mongo: opts.mongo,
+    db,
+    logger,
+    audit,
+    workspaces,
+    tickets: ticketing.tickets,
+    queue: ticketing.queue,
+    runner: ticketing.runner,
+    kb: kbPortFromModule(kb),
+    quotas,
+    ...(opts.ai ? { options: opts.ai } : {}),
+  });
+  ai.register(bind);
 
   const rawRoutes: RawRoute[] = [...ticketing.rawRoutes];
   if (config.env !== 'production') {
@@ -260,13 +286,16 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     background,
     kb,
     ticketing,
+    ai,
     init: async () => {
       await ticketing.ready();
       await kb.ready();
+      await ai.repo.ensureIndexes();
     },
     start: () => {
       events.start();
       kb.start();
+      ai.start();
       ticketing.start();
     },
     stop: async () => {

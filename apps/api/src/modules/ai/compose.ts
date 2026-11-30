@@ -1,0 +1,243 @@
+import type { Kysely } from 'kysely';
+import type { Connection } from 'mongoose';
+import type { Logger } from 'pino';
+import { DEFAULT_AI_CONFIG, type AiConfig } from '../../config/ai-config.js';
+import type { Bind } from '../../http/contract-route.js';
+import { systemClock, type Clock } from '../../infra/clock.js';
+import { SafeHttpClient } from '../../infra/http/safe-http-client.js';
+import type { JobQueue } from '../../infra/jobs/queue.js';
+import { PermanentJobError } from '../../infra/jobs/queue.js';
+import type { JobRunner } from '../../infra/jobs/runner.js';
+import type { Database } from '../../infra/mysql/db.js';
+import type { QuotaStore } from '../../infra/quota/quota-store.js';
+import { SecretBox, type EncryptionKey } from '../../infra/security/encryption.js';
+import { currentScope, toWorkspaceId } from '../../infra/tenancy/context.js';
+import type { AuditService } from '../audit/service.js';
+import type { KbModule } from '../kb/compose.js';
+import type { TicketsService } from '../tickets/service.js';
+import type { WorkspacesService } from '../workspaces/service.js';
+import { ActionService } from './actions.js';
+import { DraftService, type KbPort } from './drafts.js';
+import { AiGateway } from './gateway.js';
+import {
+  actionPayloadSchema,
+  AI_ACTION_JOB,
+  AI_DRAFT_JOB,
+  AI_TRIAGE_JOB,
+  draftPayloadSchema,
+  triagePayloadSchema,
+} from './jobs.js';
+import { GeminiProvider, GroqProvider, WorkersAiProvider } from './providers/adapters.js';
+import { ProviderChain, type ChainOptions } from './providers/chain.js';
+import type { FetchLike, LlmProvider } from './providers/types.js';
+import { AiRepository } from './repository.js';
+import { registerAiRoutes } from './router.js';
+import { AiService } from './service.js';
+import { AiSettingsRepository } from './settings-repository.js';
+import { AiSettingsService } from './settings.js';
+import { TriageService } from './triage.js';
+
+const DAY_MS = 86_400_000;
+
+export interface AiComposeOptions {
+  config?: AiConfig;
+  /** Injected providers (tests, evals); default: adapters built from `config` credentials. */
+  providers?: readonly LlmProvider[];
+  /** fetch used by the default adapters (tests capture outbound payloads). */
+  fetch?: FetchLike;
+  /** Outbound client for tool endpoints (tests inject a resolver / local endpoint). */
+  http?: SafeHttpClient;
+  encryptionKeys?: readonly EncryptionKey[];
+  clock?: Clock;
+  /** Production refuses http tool endpoints. */
+  production?: boolean;
+  chain?: Partial<Pick<ChainOptions, 'maxRetryWaitMs' | 'breakerOpenMs' | 'sleep' | 'random'>>;
+}
+
+export interface AiModule {
+  service: AiService;
+  settings: AiSettingsService;
+  triage: TriageService;
+  drafts: DraftService;
+  actions: ActionService;
+  gateway: AiGateway;
+  chain: ProviderChain;
+  repo: AiRepository;
+  register(bind: Bind): void;
+  start(): void;
+}
+
+/** Default adapters from configured credentials (a provider without a key is skipped). */
+export function providersFromConfig(config: AiConfig, fetchImpl: FetchLike = fetch): LlmProvider[] {
+  const p = config.providers;
+  return [
+    ...(p.groq ? [new GroqProvider(p.groq.apiKey, p.groq.model, fetchImpl)] : []),
+    ...(p.gemini ? [new GeminiProvider(p.gemini.apiKey, p.gemini.model, fetchImpl)] : []),
+    ...(p.workersAi
+      ? [
+          new WorkersAiProvider(
+            p.workersAi.accountId,
+            p.workersAi.apiToken,
+            p.workersAi.model,
+            fetchImpl,
+          ),
+        ]
+      : []),
+  ];
+}
+
+/** Adapts the Phase 4 module: public passages only (drafts go to customers), with full text. */
+export function kbPortFromModule(kb: Pick<KbModule, 'search' | 'repo'>): KbPort {
+  return {
+    retrieveForTicket: (ws, ticket) =>
+      kb.search.retrieveForTicket(ws, ticket, { audience: 'customer', k: 6 }),
+    passages: async (ws, ids) =>
+      new Map((await kb.repo.getChunks(ws, [...ids])).map((c) => [String(c._id), c.text])),
+  };
+}
+
+/** Builds the Phase 5 AI module on the shared queue/runner, tickets and knowledge base. */
+export function composeAi(deps: {
+  mongo: Connection;
+  db: Kysely<Database>;
+  logger: Logger;
+  audit: AuditService;
+  workspaces: WorkspacesService;
+  tickets: TicketsService;
+  queue: JobQueue;
+  runner: JobRunner;
+  kb: KbPort;
+  quotas: QuotaStore;
+  options?: AiComposeOptions;
+}): AiModule {
+  const opts = deps.options ?? {};
+  const config = opts.config ?? DEFAULT_AI_CONFIG;
+  const logger = deps.logger.child({ module: 'ai' });
+  const clock = opts.clock ?? systemClock;
+  const repo = new AiRepository(deps.mongo);
+  const settingsRepo = new AiSettingsRepository(deps.db);
+  const chain = new ProviderChain({
+    providers: opts.providers ?? providersFromConfig(config, opts.fetch),
+    providerTimeoutMs: config.providerTimeoutMs,
+    // Platform-wide daily request budget per provider (durable, shared by every instance).
+    budget: {
+      reserve: (provider) =>
+        deps.quotas.reserve(
+          `ai:provider:${provider}`,
+          DAY_MS,
+          config.dailyBudgets[provider],
+          clock.now().getTime(),
+        ),
+    },
+    ...opts.chain,
+  });
+  const http =
+    opts.http ??
+    new SafeHttpClient({ allowHttp: opts.production !== true, defaultTimeoutMs: 5_000 });
+  const settings = new AiSettingsService({
+    repo: settingsRepo,
+    calls: repo,
+    audit: deps.audit,
+    secrets: new SecretBox(opts.encryptionKeys ?? []),
+    http,
+    clock,
+    logger,
+    configuredProviders: () => chain.configured,
+    production: opts.production === true,
+  });
+  const gateway = new AiGateway({ chain, repo, settings: settingsRepo, clock, logger });
+  const triage = new TriageService({
+    gateway,
+    repo,
+    settings,
+    tickets: deps.tickets,
+    queue: deps.queue,
+    audit: deps.audit,
+    clock,
+    logger,
+  });
+  const drafts = new DraftService({
+    connection: deps.mongo,
+    queue: deps.queue,
+    gateway,
+    repo,
+    settings,
+    tickets: deps.tickets,
+    kb: deps.kb,
+    audit: deps.audit,
+    clock,
+    logger,
+  });
+  const actions = new ActionService({
+    connection: deps.mongo,
+    queue: deps.queue,
+    repo,
+    settings,
+    tickets: deps.tickets,
+    workspaces: deps.workspaces,
+    http,
+    audit: deps.audit,
+    clock,
+    logger,
+  });
+  const service = new AiService({
+    settings,
+    triage,
+    drafts,
+    actions,
+    gateway,
+    repo,
+    tickets: deps.tickets,
+    queue: deps.queue,
+  });
+
+  // Job handlers run in the job's tenant scope (runner.ts).
+  const scopeWorkspace = () => {
+    const scope = currentScope();
+    if (scope?.kind !== 'tenant') throw new PermanentJobError('AI job without a workspace');
+    return toWorkspaceId(scope.workspaceId);
+  };
+  const ready = () => repo.ensureIndexes();
+  deps.runner.register(AI_TRIAGE_JOB, async (job) => {
+    const p = triagePayloadSchema.safeParse(job.payload);
+    if (!p.success) throw new PermanentJobError('invalid ai.triage payload');
+    await ready();
+    await triage.run(scopeWorkspace(), p.data, currentRequestId());
+  });
+  deps.runner.register(AI_DRAFT_JOB, async (job) => {
+    const p = draftPayloadSchema.safeParse(job.payload);
+    if (!p.success) throw new PermanentJobError('invalid ai.draft payload');
+    await ready();
+    await drafts.generate(scopeWorkspace(), p.data, currentRequestId());
+  });
+  deps.runner.register(AI_ACTION_JOB, async (job) => {
+    const p = actionPayloadSchema.safeParse(job.payload);
+    if (!p.success) throw new PermanentJobError('invalid ai.action.execute payload');
+    await ready();
+    await actions.execute(scopeWorkspace(), p.data.actionId, currentRequestId());
+  });
+
+  return {
+    service,
+    settings,
+    triage,
+    drafts,
+    actions,
+    gateway,
+    chain,
+    repo,
+    register: (bind) => {
+      registerAiRoutes(bind, { ai: service, settings, triage, drafts, actions });
+    },
+    start: () => {
+      ready().catch((err: unknown) => {
+        logger.error({ err }, 'ai collections/indexes could not be ensured');
+      });
+    },
+  };
+}
+
+function currentRequestId(): string | null {
+  const scope = currentScope();
+  return scope?.kind === 'tenant' ? (scope.requestId ?? null) : null;
+}

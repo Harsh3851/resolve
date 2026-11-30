@@ -59,6 +59,11 @@ const api = composeApi({
     encryptionKeys: config.encryptionKeys,
     runJobs: config.role !== 'http',
   },
+  ai: {
+    config: config.ai,
+    encryptionKeys: config.encryptionKeys,
+    production: config.env === 'production',
+  },
 });
 
 let draining = false;

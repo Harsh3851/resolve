@@ -1,0 +1,404 @@
+import {
+  AI_CONSENT_VERSION,
+  DEFAULT_AI_CATEGORIES,
+  type AiProvider,
+  type AiSettings,
+  type OrderStatusTool,
+  type UpdateAiSettingsRequest,
+  type UpsertOrderStatusToolRequest,
+} from '@resolve/shared';
+import type { Logger } from 'pino';
+import { AppError } from '../../http/errors.js';
+import type { Clock } from '../../infra/clock.js';
+import {
+  newSigningSecret,
+  SafeHttpError,
+  type SafeHttpClient,
+} from '../../infra/http/safe-http-client.js';
+import { ulid } from '../../infra/ids.js';
+import { EncryptionUnavailableError, type SecretBox } from '../../infra/security/encryption.js';
+import type { WorkspaceId } from '../../infra/tenancy/context.js';
+import type { AuditService } from '../audit/service.js';
+import { actorOf } from '../audit/service.js';
+import type { TenantContext } from '../context.js';
+import type { AiRepository } from './repository.js';
+import {
+  AI_OPS_METRIC,
+  AI_TOKENS_IN_METRIC,
+  AI_TOKENS_OUT_METRIC,
+  utcDay,
+  type AiSettingsRepository,
+  type AiSettingsRow,
+  type ToolConfigRow,
+} from './settings-repository.js';
+
+/*
+ * Workspace AI settings and consent (ADR-0010). AI is OFF until an owner or admin enables it,
+ * which records who, when and the consent text version. Groq is the only provider by default;
+ * Gemini (whose free tier may use prompts for product improvement) and Workers AI generation
+ * need an explicit opt-in, and a provider without its opt-in is dropped from the allowed list.
+ */
+
+export interface EffectiveAiSettings {
+  enabled: boolean;
+  consent: { by: string | null; at: Date; version: string } | null;
+  /** Allowed providers after opt-ins, in fallback order. */
+  providers: AiProvider[];
+  geminiOptIn: boolean;
+  workersAiOptIn: boolean;
+  autoTriage: boolean;
+  draftsEnabled: boolean;
+  toolsEnabled: boolean;
+  piiRedaction: boolean;
+  logRetentionDays: number;
+  categories: string[];
+  updatedAt: Date | null;
+}
+
+const ORDER: readonly AiProvider[] = ['groq', 'gemini', 'workers-ai'];
+
+export const DEFAULT_SETTINGS: EffectiveAiSettings = {
+  enabled: false,
+  consent: null,
+  providers: ['groq'],
+  geminiOptIn: false,
+  workersAiOptIn: false,
+  autoTriage: true,
+  draftsEnabled: true,
+  toolsEnabled: false,
+  piiRedaction: true,
+  logRetentionDays: 30,
+  categories: [...DEFAULT_AI_CATEGORIES],
+  updatedAt: null,
+};
+
+function effectiveProviders(
+  allowed: readonly string[],
+  geminiOptIn: boolean,
+  workersAiOptIn: boolean,
+): AiProvider[] {
+  return ORDER.filter(
+    (p) =>
+      allowed.includes(p) &&
+      (p !== 'gemini' || geminiOptIn) &&
+      (p !== 'workers-ai' || workersAiOptIn),
+  );
+}
+
+const asList = (v: unknown): string[] => {
+  const parsed: unknown = typeof v === 'string' ? JSON.parse(v) : v;
+  return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+};
+
+function fromRow(row: AiSettingsRow | undefined): EffectiveAiSettings {
+  if (!row) return { ...DEFAULT_SETTINGS, categories: [...DEFAULT_SETTINGS.categories] };
+  const gemini = row.gemini_opt_in === 1;
+  const workers = row.workers_ai_opt_in === 1;
+  const categories = asList(row.categories);
+  return {
+    enabled: row.ai_enabled === 1,
+    consent:
+      row.consent_at && row.consent_version
+        ? { by: row.consent_by, at: row.consent_at, version: row.consent_version }
+        : null,
+    providers: effectiveProviders(asList(row.allowed_providers), gemini, workers),
+    geminiOptIn: gemini,
+    workersAiOptIn: workers,
+    autoTriage: row.auto_triage === 1,
+    draftsEnabled: row.drafts_enabled === 1,
+    toolsEnabled: row.tools_enabled === 1,
+    piiRedaction: row.pii_redaction === 1,
+    logRetentionDays: row.log_retention_days,
+    categories: categories.length >= 2 ? categories : [...DEFAULT_AI_CATEGORIES],
+    updatedAt: row.updated_at,
+  };
+}
+
+const flag = (v: boolean): number => (v ? 1 : 0);
+
+export interface OrderToolConfig {
+  endpointUrl: string;
+  allowedHost: string;
+  signingSecret: string;
+  timeoutMs: number;
+}
+
+export class AiSettingsService {
+  constructor(
+    private readonly deps: {
+      repo: AiSettingsRepository;
+      calls: AiRepository;
+      audit: AuditService;
+      secrets: SecretBox;
+      http: SafeHttpClient;
+      clock: Clock;
+      logger: Logger;
+      /** Providers the server has credentials for. */
+      configuredProviders: () => AiProvider[];
+      /** Production refuses http tool endpoints. */
+      production: boolean;
+    },
+  ) {}
+
+  /** The workspace's settings (defaults when never saved). Tenant scope required. */
+  async effective(ws: WorkspaceId): Promise<EffectiveAiSettings> {
+    return fromRow(await this.deps.repo.findSettings(ws));
+  }
+
+  async view(ctx: TenantContext): Promise<AiSettings> {
+    const s = await this.effective(ctx.workspaceId);
+    const day = utcDay(this.deps.clock.now());
+    const [quota, usage] = await Promise.all([
+      this.deps.repo.dailyQuota(ctx.workspaceId),
+      this.deps.repo.usage(ctx.workspaceId, day),
+    ]);
+    return {
+      enabled: s.enabled,
+      consent: s.consent
+        ? { by: s.consent.by, at: s.consent.at.toISOString(), version: s.consent.version }
+        : null,
+      currentConsentVersion: AI_CONSENT_VERSION,
+      providers: s.providers,
+      geminiOptIn: s.geminiOptIn,
+      workersAiOptIn: s.workersAiOptIn,
+      autoTriage: s.autoTriage,
+      draftsEnabled: s.draftsEnabled,
+      toolsEnabled: s.toolsEnabled,
+      piiRedaction: s.piiRedaction,
+      logRetentionDays: s.logRetentionDays,
+      categories: s.categories,
+      usage: {
+        day,
+        used: usage[AI_OPS_METRIC] ?? 0,
+        dailyQuota: quota,
+        tokensIn: usage[AI_TOKENS_IN_METRIC] ?? 0,
+        tokensOut: usage[AI_TOKENS_OUT_METRIC] ?? 0,
+      },
+      configuredProviders: this.deps.configuredProviders(),
+      updatedAt: s.updatedAt?.toISOString() ?? null,
+    };
+  }
+
+  async update(ctx: TenantContext, input: UpdateAiSettingsRequest): Promise<AiSettings> {
+    const ws = ctx.workspaceId;
+    const row = await this.deps.repo.findSettings(ws);
+    const current = fromRow(row);
+    const now = this.deps.clock.now();
+    const userId = ctx.principal.kind === 'user' ? ctx.principal.userId : null;
+
+    const geminiOptIn = input.geminiOptIn ?? current.geminiOptIn;
+    const workersAiOptIn = input.workersAiOptIn ?? current.workersAiOptIn;
+    const requested = input.providers ?? (row ? asList(row.allowed_providers) : ['groq']);
+    if (input.providers?.includes('gemini') && !geminiOptIn) {
+      throw new AppError(400, 'VALIDATION_FAILED', 'Request validation failed', [
+        {
+          path: 'body.providers',
+          message: 'gemini needs geminiOptIn (its free tier may use prompts)',
+        },
+      ]);
+    }
+    if (input.providers?.includes('workers-ai') && !workersAiOptIn) {
+      throw new AppError(400, 'VALIDATION_FAILED', 'Request validation failed', [
+        { path: 'body.providers', message: 'workers-ai needs workersAiOptIn' },
+      ]);
+    }
+    // Withdrawing an opt-in removes the provider at once.
+    const allowed = requested.filter(
+      (p) => (p !== 'gemini' || geminiOptIn) && (p !== 'workers-ai' || workersAiOptIn),
+    );
+    if (allowed.length === 0) {
+      throw new AppError(400, 'VALIDATION_FAILED', 'Request validation failed', [
+        { path: 'body.providers', message: 'at least one provider must stay allowed' },
+      ]);
+    }
+
+    const enabling = input.enabled === true && !current.enabled;
+    if (enabling && input.consentVersion !== AI_CONSENT_VERSION) {
+      throw AppError.withReason(
+        409,
+        'CONFLICT',
+        'AI_CONSENT_REQUIRED',
+        `Enabling AI requires accepting consent version ${AI_CONSENT_VERSION}`,
+      );
+    }
+
+    const next = {
+      ai_enabled: flag(input.enabled ?? current.enabled),
+      allowed_providers: allowed,
+      gemini_opt_in: flag(geminiOptIn),
+      workers_ai_opt_in: flag(workersAiOptIn),
+      auto_triage: flag(input.autoTriage ?? current.autoTriage),
+      drafts_enabled: flag(input.draftsEnabled ?? current.draftsEnabled),
+      tools_enabled: flag(input.toolsEnabled ?? current.toolsEnabled),
+      pii_redaction: flag(input.piiRedaction ?? current.piiRedaction),
+      log_retention_days: input.logRetentionDays ?? current.logRetentionDays,
+      categories: input.categories ?? current.categories,
+      updated_by: userId,
+      updated_at: now,
+      ...(enabling
+        ? { consent_by: userId, consent_at: now, consent_version: AI_CONSENT_VERSION }
+        : {}),
+    };
+    if (row) {
+      await this.deps.repo.updateSettings(ws, next);
+    } else {
+      await this.deps.repo.insertSettings({
+        workspace_id: ws,
+        consent_by: null,
+        consent_at: null,
+        consent_version: null,
+        created_at: now,
+        ...next,
+      });
+    }
+    if (input.logRetentionDays !== undefined && input.logRetentionDays < current.logRetentionDays) {
+      await this.deps.calls.pruneCalls(
+        ws,
+        new Date(now.getTime() - input.logRetentionDays * 86_400_000),
+      );
+    }
+
+    const changed = Object.keys(input).filter((k) => k !== 'consentVersion');
+    const request = ctx.meta;
+    if (enabling) {
+      await this.deps.audit.record({
+        action: 'ai.consent_recorded',
+        workspaceId: ws,
+        actor: actorOf(ctx.principal),
+        target: { type: 'workspace', id: ws },
+        meta: { consentVersion: AI_CONSENT_VERSION, providers: allowed },
+        request,
+      });
+    }
+    await this.deps.audit.record({
+      action: 'ai.settings_updated',
+      workspaceId: ws,
+      actor: actorOf(ctx.principal),
+      target: { type: 'workspace', id: ws },
+      meta: {
+        changed,
+        enabled: next.ai_enabled === 1,
+        providers: allowed,
+        piiRedaction: next.pii_redaction === 1,
+      },
+      request,
+    });
+    return this.view(ctx);
+  }
+
+  // ---------------------------------------------------------------- tools
+
+  private toolView(row: ToolConfigRow | undefined): OrderStatusTool {
+    return {
+      tool: 'getOrderStatus',
+      enabled: row?.enabled === 1,
+      endpointUrl: row?.endpoint_url ?? null,
+      allowedHost: row?.allowed_host ?? null,
+      timeoutMs: row?.timeout_ms ?? 5_000,
+      hasSigningSecret: Boolean(row?.signing_secret_enc),
+      updatedAt: row?.updated_at.toISOString() ?? null,
+    };
+  }
+
+  async listTools(ctx: TenantContext): Promise<{ tools: OrderStatusTool[] }> {
+    return {
+      tools: [this.toolView(await this.deps.repo.findTool(ctx.workspaceId, 'get_order_status'))],
+    };
+  }
+
+  async upsertOrderTool(
+    ctx: TenantContext,
+    input: UpsertOrderStatusToolRequest,
+  ): Promise<{ tool: OrderStatusTool; signingSecret: string | null }> {
+    const ws = ctx.workspaceId;
+    if (this.deps.production && !input.endpointUrl.startsWith('https://')) {
+      throw new AppError(400, 'VALIDATION_FAILED', 'Request validation failed', [
+        { path: 'body.endpointUrl', message: 'must use https' },
+      ]);
+    }
+    let url: URL;
+    try {
+      // Refuse private, loopback and metadata hosts up front (checked again on every call).
+      url = await this.deps.http.assertPublic(input.endpointUrl);
+    } catch (err) {
+      if (err instanceof SafeHttpError) {
+        throw new AppError(400, 'VALIDATION_FAILED', 'Request validation failed', [
+          { path: 'body.endpointUrl', message: err.message },
+        ]);
+      }
+      throw err;
+    }
+    if (!this.deps.secrets.available) {
+      throw new AppError(503, 'SERVICE_UNAVAILABLE', 'Encryption keys are not configured');
+    }
+    const existing = await this.deps.repo.findTool(ws, 'get_order_status');
+    const now = this.deps.clock.now();
+    const userId = ctx.principal.kind === 'user' ? ctx.principal.userId : null;
+    const rotate = input.rotateSecret || !existing;
+    const secret = rotate ? newSigningSecret() : null;
+    const id = existing?.id ?? ulid(now.getTime());
+    let encrypted: string | undefined;
+    try {
+      encrypted = secret
+        ? this.deps.secrets.encrypt(secret, `tool_configs:${id}:secret`)
+        : undefined;
+    } catch (err) {
+      if (err instanceof EncryptionUnavailableError) {
+        throw new AppError(503, 'SERVICE_UNAVAILABLE', 'Encryption keys are not configured');
+      }
+      throw err;
+    }
+    const fields = {
+      endpoint_url: url.toString(),
+      allowed_host: url.hostname.toLowerCase(),
+      timeout_ms: input.timeoutMs,
+      enabled: flag(input.enabled),
+      updated_by: userId,
+      updated_at: now,
+      ...(encrypted ? { signing_secret_enc: encrypted } : {}),
+    };
+    if (existing) {
+      await this.deps.repo.updateTool(ws, 'get_order_status', fields);
+    } else {
+      await this.deps.repo.insertTool({
+        id,
+        workspace_id: ws,
+        tool: 'get_order_status',
+        signing_secret_enc: encrypted ?? '',
+        created_at: now,
+        ...fields,
+      });
+    }
+    await this.deps.audit.record({
+      action: 'ai.tool_updated',
+      workspaceId: ws,
+      actor: actorOf(ctx.principal),
+      target: { type: 'tool', id: 'getOrderStatus' },
+      meta: { host: fields.allowed_host, enabled: input.enabled, secretRotated: rotate },
+      request: ctx.meta,
+    });
+    const saved = await this.deps.repo.findTool(ws, 'get_order_status');
+    return { tool: this.toolView(saved), signingSecret: secret };
+  }
+
+  /** Decrypted endpoint for execution, or null when not configured / disabled. */
+  async orderTool(ws: WorkspaceId): Promise<OrderToolConfig | null> {
+    const row = await this.deps.repo.findTool(ws, 'get_order_status');
+    if (row?.enabled !== 1) return null;
+    return {
+      endpointUrl: row.endpoint_url,
+      allowedHost: row.allowed_host,
+      signingSecret: this.deps.secrets.decrypt(
+        row.signing_secret_enc,
+        `tool_configs:${row.id}:secret`,
+      ),
+      timeoutMs: row.timeout_ms,
+    };
+  }
+
+  /** True when the order tool is configured and enabled (prompt shows the tool only then). */
+  async orderToolReady(ws: WorkspaceId): Promise<boolean> {
+    const row = await this.deps.repo.findTool(ws, 'get_order_status');
+    return row?.enabled === 1;
+  }
+}

@@ -1,0 +1,313 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+import { AI_PROVIDERS, type AiProvider } from '@resolve/shared';
+import type * as z from 'zod';
+import { backoffDelayMs } from '../../../infra/resilience/backoff.js';
+import { CircuitBreaker, CircuitOpenError } from '../../../infra/resilience/circuit-breaker.js';
+import { ProviderError, type LlmMessage, type LlmProvider, type LlmRequest } from './types.js';
+
+/*
+ * Provider chain (ADR-0010): the workspace's allowed providers in the fixed order Groq, Gemini,
+ * Workers AI, each behind its own circuit breaker and platform daily budget. Within the purpose
+ * time budget (triage 8 s, draft 15 s) every call gets min(provider timeout, remaining budget);
+ * a transient failure (429, 5xx, timeout, network) is retried once on the same provider after
+ * equal-jitter backoff or the provider's short Retry-After, then the chain falls through to the
+ * next provider. Output is parsed as JSON and validated with zod; invalid output gets ONE repair
+ * attempt on the same provider, then the next provider. A provider that is not allowed for the
+ * workspace is never called, not even as a fallback.
+ */
+
+export type AttemptOutcome =
+  | 'ok'
+  | 'timeout'
+  | 'rate_limited'
+  | 'server_error'
+  | 'network_error'
+  | 'auth_error'
+  | 'bad_request'
+  | 'invalid_output'
+  | 'circuit_open'
+  | 'budget_exhausted';
+
+export interface ChainAttempt {
+  provider: AiProvider;
+  model: string;
+  outcome: AttemptOutcome;
+  latencyMs: number;
+  status: number | null;
+}
+
+export type ChainResult<T> =
+  | {
+      ok: true;
+      data: T;
+      provider: AiProvider;
+      model: string;
+      tokensIn: number;
+      tokensOut: number;
+      attempts: ChainAttempt[];
+    }
+  | {
+      ok: false;
+      reason: 'unavailable' | 'invalid_output';
+      tokensIn: number;
+      tokensOut: number;
+      attempts: ChainAttempt[];
+    };
+
+/** Platform-wide daily request budget per provider (kept below the free tiers). */
+export interface ProviderBudget {
+  reserve(provider: AiProvider): Promise<boolean>;
+}
+
+export interface ChainOptions {
+  providers: readonly LlmProvider[];
+  budget: ProviderBudget;
+  /** Upper bound of one provider call (each call also gets the remaining purpose budget). */
+  providerTimeoutMs: number;
+  /** Longest wait before the single same-provider retry (longer Retry-After: next provider). */
+  maxRetryWaitMs?: number;
+  breakerOpenMs?: number;
+  now?: () => number;
+  random?: () => number;
+  sleep?: (ms: number) => Promise<unknown>;
+}
+
+export interface RunOptions {
+  /** Purpose time budget in ms. */
+  budgetMs: number;
+  /** Cap for the first provider (triage: 5 s of 8 s, leaving time for a fallback). */
+  firstProviderMaxMs?: number;
+}
+
+/** Wraps a short Retry-After so the breaker counts the failure without opening for it. */
+class ShortRetry extends Error {
+  constructor(readonly inner: ProviderError) {
+    super(inner.message);
+  }
+}
+
+const MIN_CALL_MS = 250;
+
+/** Extracts the JSON object from model text (tolerates code fences and stray prose). */
+export function extractJson(text: string): unknown {
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);
+  const candidate = (fenced?.[1] ?? text).trim();
+  try {
+    return JSON.parse(candidate) as unknown;
+  } catch {
+    const start = candidate.indexOf('{');
+    const end = candidate.lastIndexOf('}');
+    if (start < 0 || end <= start) return undefined;
+    try {
+      return JSON.parse(candidate.slice(start, end + 1)) as unknown;
+    } catch {
+      return undefined;
+    }
+  }
+}
+
+function repairMessage(issues: readonly z.core.$ZodIssue[] | null): string {
+  const list = (issues ?? [])
+    .slice(0, 8)
+    .map((i) => `- ${i.path.join('.') || '(root)'}: ${i.message}`)
+    .join('\n');
+  return [
+    'Your previous answer was not valid JSON for the required shape.',
+    list ? `Problems:\n${list}` : 'It could not be parsed as a JSON object.',
+    'Reply again with only the corrected JSON object.',
+  ].join('\n');
+}
+
+export class ProviderChain {
+  private readonly byId: ReadonlyMap<AiProvider, LlmProvider>;
+  private readonly breakers = new Map<AiProvider, CircuitBreaker>();
+  private readonly now: () => number;
+  private readonly random: () => number;
+  private readonly sleep: (ms: number) => Promise<unknown>;
+  private readonly maxRetryWaitMs: number;
+
+  constructor(private readonly opts: ChainOptions) {
+    this.byId = new Map(opts.providers.map((p) => [p.id, p]));
+    this.now = opts.now ?? Date.now;
+    this.random = opts.random ?? Math.random;
+    this.sleep = opts.sleep ?? ((ms) => sleep(ms));
+    this.maxRetryWaitMs = opts.maxRetryWaitMs ?? 2_000;
+    for (const p of opts.providers) {
+      this.breakers.set(
+        p.id,
+        new CircuitBreaker(`ai:${p.id}`, {
+          now: this.now,
+          ...(opts.breakerOpenMs !== undefined ? { openMs: opts.breakerOpenMs } : {}),
+        }),
+      );
+    }
+  }
+
+  /** Providers the server has credentials for. */
+  get configured(): AiProvider[] {
+    return AI_PROVIDERS.filter((id) => this.byId.has(id));
+  }
+
+  modelOf(id: AiProvider): string | undefined {
+    return this.byId.get(id)?.model;
+  }
+
+  /** Closes every breaker (tests; an operator "retry now" after a provider incident). */
+  resetBreakers(): void {
+    for (const p of this.opts.providers) {
+      this.breakers.set(
+        p.id,
+        new CircuitBreaker(`ai:${p.id}`, {
+          now: this.now,
+          ...(this.opts.breakerOpenMs !== undefined ? { openMs: this.opts.breakerOpenMs } : {}),
+        }),
+      );
+    }
+  }
+
+  breakerState(id: AiProvider): string | undefined {
+    return this.breakers.get(id)?.state;
+  }
+
+  /** The order a run would try, for an allowed set (configured providers only). */
+  order(allowed: readonly AiProvider[]): LlmProvider[] {
+    return AI_PROVIDERS.filter((id) => allowed.includes(id))
+      .map((id) => this.byId.get(id))
+      .filter((p): p is LlmProvider => p !== undefined);
+  }
+
+  async run<T>(
+    allowed: readonly AiProvider[],
+    req: LlmRequest,
+    schema: z.ZodType<T>,
+    opts: RunOptions,
+  ): Promise<ChainResult<T>> {
+    const deadline = this.now() + opts.budgetMs;
+    const attempts: ChainAttempt[] = [];
+    let tokensIn = 0;
+    let tokensOut = 0;
+    const ordered = this.order(allowed);
+
+    for (const [index, provider] of ordered.entries()) {
+      const breaker = this.breakers.get(provider.id);
+      if (!breaker) continue;
+      let retries = 1;
+      let repairs = 1;
+      let messages: readonly LlmMessage[] = req.messages;
+      const record = (outcome: AttemptOutcome, started: number, status: number | null = null) => {
+        attempts.push({
+          provider: provider.id,
+          model: provider.model,
+          outcome,
+          latencyMs: Math.max(0, Math.round(this.now() - started)),
+          status,
+        });
+      };
+
+      for (;;) {
+        const started = this.now();
+        const remaining = deadline - started;
+        if (remaining < MIN_CALL_MS) {
+          return { ok: false, reason: this.failureReason(attempts), tokensIn, tokensOut, attempts };
+        }
+        if (breaker.state === 'open') {
+          record('circuit_open', started);
+          break;
+        }
+        if (!(await this.opts.budget.reserve(provider.id))) {
+          record('budget_exhausted', started);
+          break;
+        }
+        const perCall = Math.min(
+          this.opts.providerTimeoutMs,
+          remaining,
+          index === 0 && opts.firstProviderMaxMs !== undefined
+            ? opts.firstProviderMaxMs
+            : Number.POSITIVE_INFINITY,
+        );
+        let text: string;
+        try {
+          const result = await breaker.run(async () => {
+            const controller = new AbortController();
+            const timer = setTimeout(() => {
+              controller.abort();
+            }, perCall);
+            try {
+              return await provider.complete({ ...req, messages }, controller.signal);
+            } catch (err) {
+              if (
+                err instanceof ProviderError &&
+                err.retryAfterMs !== undefined &&
+                err.retryAfterMs <= this.maxRetryWaitMs
+              ) {
+                throw new ShortRetry(err);
+              }
+              throw err;
+            } finally {
+              clearTimeout(timer);
+            }
+          });
+          tokensIn += result.tokensIn;
+          tokensOut += result.tokensOut;
+          text = result.text;
+        } catch (raw) {
+          const err = raw instanceof ShortRetry ? raw.inner : raw;
+          if (err instanceof CircuitOpenError) {
+            record('circuit_open', started);
+            break;
+          }
+          if (!(err instanceof ProviderError)) {
+            record('network_error', started);
+            break;
+          }
+          const outcome: AttemptOutcome = err.kind === 'bad_response' ? 'invalid_output' : err.kind;
+          record(outcome, started, err.status);
+          // A timeout already used its slice of the budget: go straight to the next provider.
+          if (err.transient && err.kind !== 'timeout' && retries > 0) {
+            retries--;
+            const wait =
+              err.retryAfterMs ??
+              backoffDelayMs(1, { baseMs: 400, capMs: 1_000, random: this.random });
+            if (wait <= this.maxRetryWaitMs && this.now() + wait + MIN_CALL_MS < deadline) {
+              await this.sleep(wait);
+              continue;
+            }
+          }
+          break;
+        }
+
+        const parsed = schema.safeParse(extractJson(text));
+        if (parsed.success) {
+          record('ok', started);
+          return {
+            ok: true,
+            data: parsed.data,
+            provider: provider.id,
+            model: provider.model,
+            tokensIn,
+            tokensOut,
+            attempts,
+          };
+        }
+        record('invalid_output', started);
+        if (repairs > 0) {
+          repairs--;
+          messages = [
+            ...req.messages,
+            { role: 'assistant', content: text.slice(0, 4_000) },
+            { role: 'user', content: repairMessage(parsed.error.issues) },
+          ];
+          continue;
+        }
+        break;
+      }
+    }
+    return { ok: false, reason: this.failureReason(attempts), tokensIn, tokensOut, attempts };
+  }
+
+  private failureReason(attempts: readonly ChainAttempt[]): 'unavailable' | 'invalid_output' {
+    return attempts.length > 0 && attempts.every((a) => a.outcome === 'invalid_output')
+      ? 'invalid_output'
+      : 'unavailable';
+  }
+}

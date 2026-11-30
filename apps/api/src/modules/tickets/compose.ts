@@ -44,7 +44,13 @@ import { SlaService } from '../sla/service.js';
 import type { WorkspacesService } from '../workspaces/service.js';
 import { auditRecordHandler, mailSendHandler, slaCheckHandler } from './jobs.js';
 import { registerTicketRoutes } from './router.js';
-import { AUDIT_RECORD_JOB, MAIL_SEND_JOB, TicketsService, type InboundLimits } from './service.js';
+import {
+  AUDIT_RECORD_JOB,
+  MAIL_SEND_JOB,
+  TicketsService,
+  type InboundLimits,
+  type TicketsServiceDeps,
+} from './service.js';
 import { SLA_CHECK_JOB } from './sla-timers.js';
 
 export const IMAP_POLL_JOB = 'imap.poll';
@@ -75,6 +81,8 @@ export interface TicketingComposeOptions {
   inboundLimits?: Partial<InboundLimits>;
   /** SSE stream opens per user per minute (default 30). */
   sseReconnectsPerMinute?: number;
+  /** Runs inside the transaction storing a customer message (Phase 5 enqueues AI triage). */
+  onCustomerMessage?: TicketsServiceDeps['onCustomerMessage'];
 }
 
 export interface TicketingModule {
@@ -182,6 +190,7 @@ export function composeTicketing(deps: {
     mailMaxAttempts: config.mailMaxAttempts,
     ready,
     ...(opts.inboundLimits ? { inboundLimits: opts.inboundLimits } : {}),
+    ...(opts.onCustomerMessage ? { onCustomerMessage: opts.onCustomerMessage } : {}),
   });
   const quarantine = inboundQuarantine(deps.mongo);
   const ownAddresses = [

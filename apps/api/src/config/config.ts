@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { isIP } from 'node:net';
 import * as z from 'zod';
 import { parseEncryptionKeys, type EncryptionKey } from '../infra/security/encryption.js';
+import { parseAiConfig, type AiConfig } from './ai-config.js';
 import { parseKbConfig, type KbConfig } from './kb-config.js';
 
 const port = z.coerce.number().int().min(1).max(65535);
@@ -404,6 +405,8 @@ export interface Config {
   ticketing: TicketingConfig;
   /** Knowledge base and embeddings (Phase 4, see kb-config.ts). */
   kb: KbConfig;
+  /** AI providers and platform budgets (Phase 5, see ai-config.ts). */
+  ai: AiConfig;
 }
 
 /** Phase 3 settings (tickets, inbound/outbound mail, realtime). */
@@ -440,10 +443,12 @@ export class ConfigError extends Error {
 export function loadConfig(source: NodeJS.ProcessEnv): Config {
   const result = envSchema.safeParse(source);
   const kb = parseKbConfig(source);
-  if (!result.success || !kb.ok) {
+  const ai = parseAiConfig(source);
+  if (!result.success || !kb.ok || !ai.ok) {
     throw new ConfigError([
       ...(result.error?.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`) ?? []),
       ...(kb.ok ? [] : kb.issues),
+      ...(ai.ok ? [] : ai.issues),
     ]);
   }
   const e = result.data;
@@ -550,5 +555,6 @@ export function loadConfig(source: NodeJS.ProcessEnv): Config {
       },
     },
     kb: kb.config,
+    ai: ai.config,
   };
 }

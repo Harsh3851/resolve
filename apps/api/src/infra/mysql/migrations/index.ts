@@ -12,6 +12,7 @@ import {
   createUsers,
   createWorkspaces,
 } from './identity.js';
+import { createAiSettings, createToolConfigs, createUsageCounters } from './ai.js';
 import { createChannels, createSlaPolicies } from './ticketing.js';
 
 /**
@@ -34,4 +35,7 @@ export const migrations: Readonly<Record<string, Migration>> = {
   '202611291801_api_keys_workspace_id_index': addApiKeysWorkspaceIdIndex,
   '202611291900_create_channels': createChannels,
   '202611291901_create_sla_policies': createSlaPolicies,
+  '202611302000_create_ai_settings': createAiSettings,
+  '202611302001_create_tool_configs': createToolConfigs,
+  '202611302002_create_usage_counters': createUsageCounters,
 };

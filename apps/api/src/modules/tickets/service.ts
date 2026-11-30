@@ -79,6 +79,27 @@ export interface TicketsServiceDeps {
   /** Resolves once collections and indexes exist (first transaction waits for it). */
   ready?: () => Promise<void>;
   inboundLimits?: Partial<InboundLimits>;
+  /**
+   * Called inside the transaction that stores a customer message (API create, inbound mail), so
+   * work it enqueues (AI triage, Phase 5) exists if and only if the message commits.
+   */
+  onCustomerMessage?: (tx: OutboxTx, event: CustomerMessageEvent) => void;
+}
+
+/** A customer message was stored (new ticket or a reply on an existing one). */
+export interface CustomerMessageEvent {
+  workspaceId: string;
+  ticketId: string;
+  messageId: string;
+  created: boolean;
+}
+
+/** Ticket fields the AI layer may set (Phase 5); priority changes retarget the SLA. */
+export interface AiTicketPatch {
+  aiStatus: string;
+  category?: string | null;
+  priority?: TicketPriority;
+  sentiment?: number | null;
 }
 
 /** Who performs a change: an API principal or the system (inbound mail, SLA jobs). */
@@ -268,7 +289,12 @@ export class TicketsService {
   }
 
   async get(ctx: TenantContext, ticketId: string): Promise<TicketDetailResponse> {
-    const repo = this.repo(ctx.workspaceId);
+    return this.getForWorkspace(ctx.workspaceId, ticketId);
+  }
+
+  /** Ticket and thread for background work in the workspace's tenant scope (AI jobs). */
+  async getForWorkspace(workspaceId: string, ticketId: string): Promise<TicketDetailResponse> {
+    const repo = this.repo(workspaceId);
     const ticket = await repo.findTicket(ticketId);
     if (!ticket) throw notFound();
     const messages = await repo.listMessages(ticket._id, THREAD_LIMIT + 1);
@@ -352,6 +378,12 @@ export class TicketsService {
       );
       this.enqueueAll(tx, slaJobs(ws, dto.id, base));
       this.audit(tx, ws, actor, 'ticket.created', dto.id, { number: ticket.number, source: 'api' });
+      this.deps.onCustomerMessage?.(tx, {
+        workspaceId: ws,
+        ticketId: dto.id,
+        messageId: String(message._id),
+        created: true,
+      });
       return dto;
     });
   }
@@ -891,6 +923,83 @@ export class TicketsService {
     });
   }
 
+  // ---------------------------------------------------------------- AI triage (job, Phase 5)
+
+  /**
+   * Writes AI triage results (or the AI status) onto a ticket as the system, in one outbox
+   * transaction with the caller's own writes (`extra`, e.g. the triage record and its event).
+   * A priority change retargets the SLA like a manual change. Merged tickets are left alone.
+   */
+  async applyAiTriage(
+    workspaceId: WorkspaceId,
+    ticketId: string,
+    patch: AiTicketPatch,
+    extra?: (tx: OutboxTx, ticket: Ticket) => Promise<void>,
+  ): Promise<Ticket | null> {
+    const id = this.parseId(ticketId);
+    const pre = await this.repo(workspaceId).findTicket(id);
+    if (!pre || pre.mergedIntoId) return null;
+    const targets =
+      patch.priority && patch.priority !== pre.priority
+        ? await this.targets(workspaceId, patch.priority)
+        : undefined;
+    return this.tx(async (tx) => {
+      const repo = this.repo(workspaceId);
+      const t = await repo.findTicket(id, tx.session);
+      if (!t || t.mergedIntoId) return null;
+      const now = this.now();
+      const changes: string[] = [];
+      const set: Partial<TicketDoc> = {};
+      if (patch.aiStatus !== t.aiStatus) {
+        set.aiStatus = patch.aiStatus;
+        changes.push('aiStatus');
+      }
+      if (patch.category !== undefined && patch.category !== t.category) {
+        set.category = patch.category;
+        changes.push('category');
+      }
+      if (patch.sentiment !== undefined && patch.sentiment !== t.sentiment) {
+        set.sentiment = patch.sentiment;
+        changes.push('sentiment');
+      }
+      let sla = t.sla;
+      const state = {
+        sla,
+        status: t.status,
+        firstResponseAt: t.firstResponseAt,
+        createdAt: t.createdAt,
+      };
+      if (patch.priority !== undefined && patch.priority !== t.priority) {
+        set.priority = patch.priority;
+        sla = retargetSla(state, targets ?? null);
+        changes.push('priority');
+      }
+      let dto = toTicket(t);
+      if (changes.length > 0) {
+        const next = { ...state, sla };
+        const updated = await repo.updateTicket(
+          t._id,
+          { $set: { ...set, sla, ...slaSummary(next), updatedAt: now } },
+          tx.session,
+        );
+        if (!updated) return null;
+        dto = toTicket(updated);
+        tx.emit('ticket.updated', { ticket: dto, changes }, SYSTEM_ACTOR);
+        if (changes.includes('priority')) this.enqueueAll(tx, slaJobs(workspaceId, dto.id, next));
+        const labelled = changes.filter((c) => c !== 'aiStatus');
+        if (labelled.length > 0) {
+          this.audit(tx, workspaceId, SYSTEM, 'ticket.updated', dto.id, {
+            changes: labelled,
+            source: 'ai_triage',
+            ...(changes.includes('priority') ? { priority: patch.priority } : {}),
+          });
+        }
+      }
+      if (extra) await extra(tx, dto);
+      return dto;
+    });
+  }
+
   // ---------------------------------------------------------------- SLA breach (job)
 
   /** Records a breach if the deadline still applies; returns a later time to re-check, if any. */
@@ -1257,6 +1366,12 @@ export class TicketsService {
             channelId,
           });
         }
+        this.deps.onCustomerMessage?.(tx, {
+          workspaceId,
+          ticketId: String(ticket._id),
+          messageId: String(messageId),
+          created,
+        });
         return { status: 'accepted' as const, ticketId: String(ticket._id), created };
       });
     } catch (err) {
