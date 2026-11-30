@@ -131,6 +131,76 @@ function checkEventSize(type: string, data: unknown): void {
   }
 }
 
+// ------------------------------------------------------------------ webhook fan-out (Phase 6)
+
+/** Job that turns committed events into webhook deliveries (modules/webhooks). */
+export const WEBHOOK_FANOUT_JOB = 'webhook.fanout';
+
+/** Event types that can produce a webhook (modules/webhooks/events.ts maps them). */
+export const WEBHOOK_SOURCE_TYPES: ReadonlySet<SseEventType> = new Set<SseEventType>([
+  'ticket.created',
+  'ticket.updated',
+  'message.created',
+  'sla.breached',
+  'ai.draft.changed',
+  'csat.received',
+]);
+
+/**
+ * Marks whether the current workspace has (or may have) enabled webhook endpoints. Read inside
+ * every outbox transaction, so a workspace without endpoints never pays for fan-out jobs.
+ */
+export async function setWebhookFlag(connection: Connection, enabled: boolean): Promise<void> {
+  const ws = tenantScope('setWebhookFlag');
+  await counterModel(connection).updateOne(
+    { _id: `${ws}:webhooks` },
+    { $set: { seq: enabled ? 1 : 0 } },
+    { upsert: true },
+  );
+}
+
+/** In the transaction's session: enqueues one fan-out job for the events, if any can matter. */
+async function enqueueWebhookFanout(
+  connection: Connection,
+  jobs: JobQueue,
+  workspaceId: string,
+  events: readonly EventDoc[],
+  session: ClientSession,
+): Promise<boolean> {
+  const relevant = events.filter((e) => WEBHOOK_SOURCE_TYPES.has(e.type));
+  const first = relevant[0];
+  const last = relevant.at(-1);
+  if (!first || !last) return false;
+  const flag = await counterModel(connection)
+    .findById(`${workspaceId}:webhooks`)
+    .session(session)
+    .lean<CounterDoc>();
+  if (!flag || flag.seq <= 0) return false;
+  await jobs.enqueue(
+    {
+      type: WEBHOOK_FANOUT_JOB,
+      workspaceId,
+      payload: { fromSeq: first.seq, toSeq: last.seq },
+      priorityClass: 'bulk',
+      maxAttempts: 10,
+      idempotencyKey: `wh:fan:${workspaceId}:${String(first.seq)}`,
+    },
+    session,
+  );
+  return true;
+}
+
+/**
+ * Jobs other modules derive from committed events (CSAT survey on resolve, Phase 6), enqueued in
+ * the same transaction. Hooks are pure and keyed jobs make them idempotent.
+ */
+export type OutboxJobHook = (workspaceId: string, events: readonly EventDoc[]) => JobSpec[];
+const jobHooks = new Map<string, OutboxJobHook>();
+
+export function registerOutboxJobHook(name: string, hook: OutboxJobHook): void {
+  jobHooks.set(name, hook);
+}
+
 export interface PendingEvent {
   type: SseEventType;
   data: unknown;
@@ -281,8 +351,15 @@ async function runTransaction<T>(
           events = docs;
         }
         for (const job of pendingJobs) await jobs.enqueue(job, session);
+        let derived = await enqueueWebhookFanout(connection, jobs, workspaceId, events, session);
+        for (const hook of jobHooks.values()) {
+          for (const job of hook(workspaceId, events)) {
+            await jobs.enqueue(job, session);
+            derived = true;
+          }
+        }
         await commitWithRetry(session);
-        if (pendingJobs.length > 0) jobs.wake();
+        if (pendingJobs.length > 0 || derived) jobs.wake();
         return { result, events };
       } catch (err) {
         if (session.inTransaction()) await session.abortTransaction().catch(() => undefined);

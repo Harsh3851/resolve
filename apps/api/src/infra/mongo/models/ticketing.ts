@@ -58,6 +58,10 @@ export interface TicketDoc {
   unverifiedSender: boolean;
   /** Merge cue: the existing conversation this ticket's first mail referenced (RL2). */
   possibleDuplicateOfId?: ObjectId | null;
+  /** Customer satisfaction rating from the CSAT link (Phase 6), one per ticket. */
+  csat?: { score: number; comment: string | null; at: Date } | null;
+  /** The outstanding CSAT survey: its single-use nonce and expiry (Phase 6). */
+  csatRequest?: { nonce: string; sentAt: Date; expiresAt: Date } | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -102,6 +106,28 @@ const ticketSchema = new Schema<TicketDoc>(
     replyToken: { type: String, required: true },
     unverifiedSender: { type: Boolean, default: false },
     possibleDuplicateOfId: { type: Schema.Types.ObjectId, default: null },
+    csat: {
+      type: new Schema(
+        {
+          score: { type: Number, required: true },
+          comment: { type: String, default: null },
+          at: { type: Date, required: true },
+        },
+        { _id: false },
+      ),
+      default: null,
+    },
+    csatRequest: {
+      type: new Schema(
+        {
+          nonce: { type: String, required: true },
+          sentAt: { type: Date, required: true },
+          expiresAt: { type: Date, required: true },
+        },
+        { _id: false },
+      ),
+      default: null,
+    },
     createdAt: { type: Date, required: true },
     updatedAt: { type: Date, required: true },
   },
@@ -115,6 +141,27 @@ ticketSchema.index({ workspaceId: 1, assigneeId: 1, status: 1, lastMessageAt: -1
 ticketSchema.index({ workspaceId: 1, 'customer.email': 1, lastMessageAt: -1 });
 ticketSchema.index({ workspaceId: 1, tags: 1, lastMessageAt: -1 });
 ticketSchema.index({ workspaceId: 1, replyToken: 1 }, { unique: true });
+// Analytics rollups (Phase 6): one range scan per metric and local day.
+ticketSchema.index(
+  { workspaceId: 1, resolvedAt: 1 },
+  { partialFilterExpression: { resolvedAt: { $type: 'date' } } },
+);
+ticketSchema.index(
+  { workspaceId: 1, firstResponseAt: 1 },
+  { partialFilterExpression: { firstResponseAt: { $type: 'date' } } },
+);
+ticketSchema.index(
+  { workspaceId: 1, 'csat.at': 1 },
+  { partialFilterExpression: { 'csat.at': { $type: 'date' } } },
+);
+ticketSchema.index(
+  { workspaceId: 1, 'sla.firstResponseBreachedAt': 1 },
+  { partialFilterExpression: { 'sla.firstResponseBreachedAt': { $type: 'date' } } },
+);
+ticketSchema.index(
+  { workspaceId: 1, 'sla.resolutionBreachedAt': 1 },
+  { partialFilterExpression: { 'sla.resolutionBreachedAt': { $type: 'date' } } },
+);
 ticketSchema.index(
   { workspaceId: 1, slaDueAt: 1, _id: 1 },
   { partialFilterExpression: { status: { $in: ['open', 'pending'] } } },

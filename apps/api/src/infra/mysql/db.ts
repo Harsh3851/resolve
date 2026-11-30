@@ -6,6 +6,7 @@ import type { ReadinessCheck } from '../readiness.js';
 import { runAsSystem } from '../tenancy/context.js';
 import { AppendOnlyPlugin } from './append-only.js';
 import type { AiSchema } from './schema-ai.js';
+import type { IntegrationsSchema } from './schema-integrations.js';
 import type { IdentitySchema } from './schema.js';
 import type { TicketingSchema } from './schema-ticketing.js';
 import { TABLE_SCOPES, TenantGuardPlugin, type TableRegistry } from './tenant-guard.js';
@@ -20,7 +21,11 @@ export interface KyselyMigrationTable {
  * Typed schema of the relational store. Each migration that adds a table also adds its
  * row interface here and classifies the table in TABLE_SCOPES (tenant-guard.ts).
  */
-export interface Database extends IdentitySchema, TicketingSchema, AiSchema {
+export interface Database
+  extends IdentitySchema,
+    TicketingSchema,
+    AiSchema,
+    IntegrationsSchema {
   kysely_migration: KyselyMigrationTable;
 }
 

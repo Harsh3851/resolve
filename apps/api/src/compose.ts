@@ -51,6 +51,11 @@ import {
   type AiModule,
 } from './modules/ai/compose.js';
 import { enqueueTriageOnMessage } from './modules/ai/jobs.js';
+import {
+  composeIntegrations,
+  type IntegrationsComposeOptions,
+  type IntegrationsModule,
+} from './modules/integrations/compose.js';
 import { composeKb, type KbComposeOptions, type KbModule } from './modules/kb/compose.js';
 import {
   composeTicketing,
@@ -90,6 +95,8 @@ export interface ComposeOptions {
   ticketing?: TicketingComposeOptions;
   /** AI providers, triage, drafts and agent tools (Phase 5). */
   ai?: AiComposeOptions;
+  /** Outbound webhooks and analytics (Phase 6; tests inject the HTTP client and limits). */
+  integrations?: IntegrationsComposeOptions;
   /** Chat widget limits (Phase 7; tests). */
   widget?: WidgetComposeOptions;
 }
@@ -112,6 +119,7 @@ export interface ComposedApi {
   kb: KbModule;
   ticketing: TicketingModule;
   ai: AiModule;
+  integrations: IntegrationsModule;
   widget: WidgetModule;
   /**
    * Creates every module's Mongo collections and indexes (unique/idempotency indexes included).
@@ -285,6 +293,26 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
   });
   ai.register(bind);
 
+  const integrations = composeIntegrations({
+    db,
+    mongo: opts.mongo,
+    logger,
+    audit,
+    workspaces,
+    mailer,
+    quotas,
+    queue: ticketing.queue,
+    runner: ticketing.runner,
+    clock: ticketing.clock,
+    appBaseUrl: config.appBaseUrl,
+    accessTokenSecret: config.auth.accessTokenSecret,
+    encryptionKeys: opts.ticketing?.encryptionKeys ?? [],
+    production: config.env === 'production',
+    runJobs: opts.ticketing?.runJobs !== false,
+    ...(opts.integrations ? { options: opts.integrations } : {}),
+  });
+  integrations.register(bind);
+
   const widget = composeWidget({
     mongo: opts.mongo,
     logger,
@@ -333,11 +361,13 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     },
     ai,
     widget,
+    integrations,
     init: async () => {
       await ticketing.ready();
       await kb.ready();
       await ai.repo.ensureIndexes();
       await widget.ready();
+      await integrations.ready();
     },
     start: () => {
       events.start();
@@ -345,6 +375,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
       ai.start();
       ticketing.start();
       widget.start();
+      integrations.start();
     },
     stop: async () => {
       widget.stop();
