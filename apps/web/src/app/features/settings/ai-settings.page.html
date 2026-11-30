@@ -117,6 +117,9 @@
           <p class="row-sub provider-text" [class.warn]="p === 'gemini'">
             {{ providerInfo[p].text }}
           </p>
+          @if (consentLine(p); as consent) {
+            <p class="row-sub" [attr.data-testid]="'ai-consent-record-' + p">{{ consent }}</p>
+          }
         </li>
       }
     </ul>

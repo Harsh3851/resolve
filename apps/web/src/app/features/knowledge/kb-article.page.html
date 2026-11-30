@@ -58,13 +58,13 @@
         />
       </label>
       <div class="tabs" role="group" aria-label="Editor view">
-        <button type="button" [attr.aria-pressed]="tab() === 'write'" (click)="tab.set('write')">
+        <button type="button" [attr.aria-pressed]="tab() === 'write'" (click)="showWrite()">
           Write (Markdown)
         </button>
         <button
           type="button"
           [attr.aria-pressed]="tab() === 'preview'"
-          (click)="tab.set('preview')"
+          (click)="showPreview()"
           data-testid="kb-preview-tab"
         >
           Preview
@@ -83,19 +83,33 @@
           data-testid="kb-body"
         ></textarea>
       } @else {
-        <div class="preview">
-          <p class="muted">
-            The preview is the server's sanitised render of the last saved version (raw HTML is
-            removed)
-            @if (dirty()) {
-              <strong>; save to see your latest changes</strong>
-            }
-            .
-          </p>
-          @if (html()) {
-            <div class="kb-body" [innerHTML]="html()" data-testid="kb-preview"></div>
+        <div class="preview" [attr.aria-busy]="previewState() === 'loading'">
+          @let draft = draftHtml();
+          @if (previewState() === 'loading') {
+            <p class="muted" role="status">Rendering your unsaved changes…</p>
+            <rs-skeleton [lines]="4" />
+          } @else if (draft) {
+            <p class="muted" data-testid="kb-preview-note">
+              Your unsaved changes, rendered by the server's sanitiser exactly as a save would store
+              them (raw HTML is removed). Nothing is saved yet.
+            </p>
+            <div class="kb-body" [innerHTML]="draft" data-testid="kb-preview"></div>
           } @else {
-            <p class="muted">Nothing saved yet.</p>
+            @if (previewState() === 'error') {
+              <p class="muted" role="alert" data-testid="kb-preview-error">
+                The unsaved preview is not available ({{ previewError() }}). Showing the last saved
+                version.
+              </p>
+            } @else {
+              <p class="muted">
+                The server's sanitised render of the last saved version (raw HTML is removed).
+              </p>
+            }
+            @if (html()) {
+              <div class="kb-body" [innerHTML]="html()" data-testid="kb-preview"></div>
+            } @else {
+              <p class="muted">Nothing saved yet.</p>
+            }
           }
         </div>
       }

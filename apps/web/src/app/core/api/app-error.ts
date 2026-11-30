@@ -71,6 +71,15 @@ export const REASON_MESSAGES: Partial<Record<ErrorReason, string>> = {
   SCOPE_MISSING: 'This API key does not have the permission needed for that action.',
   EMAIL_DELIVERY_FAILED:
     'We could not send the email, so nothing was changed. Try again in a moment.',
+  DRAFT_NEEDS_REVIEW:
+    'Some sentences of this reply still need review. Fix them or tick each one, then send again.',
+  DRAFT_STALE:
+    'The conversation changed since this draft was written. Review the new messages or regenerate it.',
+  DRAFT_NOT_PENDING: 'This draft was already sent or discarded.',
+  ACTION_NOT_PENDING: 'This action was already approved or rejected.',
+  UNVERIFIED_SENDER_CONFIRMATION_REQUIRED:
+    'The sender of this ticket is unverified. Confirm that you checked it, then try again.',
+  NO_CONFIDENT_ANSWER: 'The AI had no confident answer here. Write the reply yourself.',
 };
 
 const KIND_MESSAGES: Record<AppErrorKind, string> = {

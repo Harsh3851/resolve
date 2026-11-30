@@ -17,7 +17,7 @@ import {
 } from '@resolve/shared';
 import { firstValueFrom } from 'rxjs';
 import { type AppError, toAppError } from '../../core/api/app-error';
-import { formatDateTime } from '../../core/format/date';
+import { formatDate, formatDateTime } from '../../core/format/date';
 import { AuthService } from '../../core/identity/auth.service';
 import { BadgeComponent } from '../../ui/badge/badge.component';
 import { ButtonDirective } from '../../ui/button/button.directive';
@@ -28,6 +28,7 @@ import { IconComponent } from '../../ui/icon/icon.component';
 import { PageHeaderComponent } from '../../ui/page-header/page-header.component';
 import { SkeletonComponent } from '../../ui/skeleton/skeleton.component';
 import { ToastService } from '../../ui/toast/toast.service';
+import { MembersDirectory } from '../tickets/data/members-directory';
 import { AiApi } from '../ai/data/ai-api';
 
 const PROVIDER_INFO: Record<AiProvider, { label: string; text: string }> = {
@@ -74,6 +75,7 @@ export class AiSettingsPageComponent implements OnInit {
   private readonly confirm = inject(ConfirmService);
   private readonly clipboard = inject(Clipboard);
   private readonly announcer = inject(LiveAnnouncer);
+  private readonly directory = inject(MembersDirectory);
 
   protected readonly providers = AI_PROVIDERS;
   protected readonly providerInfo = PROVIDER_INFO;
@@ -111,6 +113,25 @@ export class AiSettingsPageComponent implements OnInit {
 
   ngOnInit(): void {
     void this.load();
+    const ws = this.ws();
+    if (ws) void this.directory.load(ws);
+  }
+
+  /**
+   * Who opted the workspace into an extra provider, and when. Opt-ins made before consents were
+   * recorded have no record; `null` for providers that need no opt-in or are not opted in.
+   */
+  protected consentLine(provider: string): string | null {
+    const s = this.settings();
+    if (!s || (provider !== 'gemini' && provider !== 'workers-ai')) return null;
+    const optedIn = provider === 'gemini' ? s.geminiOptIn : s.workersAiOptIn;
+    const record = s.providerConsents.find((c) => c.provider === provider);
+    if (!record) return optedIn ? 'Opted in (no record of who or when)' : null;
+    const loaded = this.directory.members().length > 0;
+    const who = record.by
+      ? (this.directory.find(record.by) ?? (loaded ? 'a former member' : 'a member'))
+      : 'an API key or the system';
+    return `Enabled by ${who} on ${formatDate(record.at)} (consent text ${record.version})`;
   }
 
   private ws(): string | null {

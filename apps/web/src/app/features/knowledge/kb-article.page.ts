@@ -119,6 +119,11 @@ export class KbArticlePageComponent {
   protected readonly conflict = signal<KbDocument | null>(null);
   protected readonly formError = signal<string | null>(null);
   protected readonly tab = signal<'write' | 'preview'>('write');
+  /** Sanitised render of the unsaved text (null: show the saved version). */
+  protected readonly draftHtml = signal<string | null>(null);
+  protected readonly previewState = signal<'idle' | 'loading' | 'error'>('idle');
+  protected readonly previewError = signal<string | null>(null);
+  private previewSeq = 0;
 
   protected readonly html = computed(() => {
     const d = this.doc();
@@ -254,6 +259,42 @@ export class KbArticlePageComponent {
       this.versions.set((await firstValueFrom(this.api.versions(ws, id))).versions);
     } catch {
       this.versions.set(null);
+    }
+  }
+
+  protected showWrite(): void {
+    this.previewSeq++;
+    this.previewState.set('idle');
+    this.tab.set('write');
+  }
+
+  /**
+   * Preview: unsaved changes are rendered by the server's sanitiser (`/kb/preview`, the same
+   * one a save uses); without changes the saved render is shown. Only on an explicit click.
+   */
+  protected async showPreview(): Promise<void> {
+    this.tab.set('preview');
+    const ws = this.workspaceId();
+    this.draftHtml.set(null);
+    this.previewError.set(null);
+    if (!ws || !this.canWrite() || !this.dirty() || !this.body().trim()) {
+      this.previewState.set('idle');
+      this.afterRender();
+      return;
+    }
+    const seq = ++this.previewSeq;
+    this.previewState.set('loading');
+    try {
+      const res = await firstValueFrom(this.api.preview(ws, this.body()));
+      if (seq !== this.previewSeq) return;
+      this.draftHtml.set(this.sanitizer.sanitize(SecurityContext.HTML, res.bodyHtml) ?? '');
+      this.previewState.set('idle');
+      this.afterRender();
+    } catch (err: unknown) {
+      if (seq !== this.previewSeq) return;
+      this.previewError.set(toAppError(err).message);
+      this.previewState.set('error');
+      this.afterRender();
     }
   }
 

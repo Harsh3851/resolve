@@ -326,12 +326,28 @@ export class AiPanelComponent {
           await this.sendApproval(draft, approval);
         } catch (err: unknown) {
           const error = toAppError(err);
-          if (error.status !== 409) throw err;
-          await this.markStale(draft);
+          if (error.reason === 'DRAFT_STALE') await this.markStale(draft);
+          else if (error.reason === 'DRAFT_NEEDS_REVIEW') {
+            this.toast.error('The reply still needs review', {
+              description: this.needsReview(error),
+            });
+          } else throw err;
         }
       },
       'The draft was not sent',
     );
+  }
+
+  /**
+   * 422 `DRAFT_NEEDS_REVIEW`: the server re-checked what would be sent and found issues that
+   * were not acknowledged (for example in edited text). Lists them and refetches the draft.
+   */
+  private needsReview(error: AppError): string {
+    this.scheduleRefetch();
+    const items = error.details.map((d) => d.message);
+    if (items.length === 0) return error.message;
+    const shown = items.slice(0, 3).join(' · ');
+    return `Not sent: ${items.length === 1 ? 'one sentence needs' : `${items.length} sentences need`} review. ${shown}`;
   }
 
   /** Out of date: never send silently; show what the customer wrote since (review M2). */
@@ -361,10 +377,11 @@ export class AiPanelComponent {
       return null;
     } catch (err: unknown) {
       const error = toAppError(err);
-      if (error.status === 409) {
+      if (error.reason === 'DRAFT_STALE') {
         await this.markStale(draft);
-        return 'This AI draft is out of date: the customer wrote since. Regenerate it, or review the new message first.';
+        return 'This AI draft is out of date: the conversation moved on. Regenerate it, or review the new messages first.';
       }
+      if (error.reason === 'DRAFT_NEEDS_REVIEW') return this.needsReview(error);
       return `Not sent. ${error.message}`;
     }
   }

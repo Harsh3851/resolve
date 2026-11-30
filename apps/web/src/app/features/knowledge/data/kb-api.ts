@@ -14,6 +14,7 @@ import {
   kbDocumentSchema,
   kbDocumentVersionListResponseSchema,
   kbDocumentVersionSchema,
+  previewKbMarkdownResponseSchema,
   kbSearchDebugResponseSchema,
   kbSearchResponseSchema,
   kbStatusResponseSchema,
@@ -34,6 +35,15 @@ export interface UploadFields {
 @Injectable({ providedIn: 'root' })
 export class KbApi {
   private readonly api = inject(ApiClient);
+
+  /** Server render of unsaved markdown (same sanitiser as a save; nothing is stored). */
+  preview(workspaceId: string, markdown: string) {
+    return this.api.post(
+      endpoint('previewKbMarkdown', { workspaceId }),
+      { markdown },
+      previewKbMarkdownResponseSchema,
+    );
+  }
 
   collections(workspaceId: string) {
     return this.api.get(
