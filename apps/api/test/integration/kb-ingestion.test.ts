@@ -586,15 +586,17 @@ describe('job fairness (noisy neighbour, ADR-0009)', () => {
       interactiveReserve: 1,
       pollMs: 20,
     });
-    const started = new Map<string, number>();
+    // Fairness is asserted on the ORDER of job starts, not on wall-clock delays, so the test is
+    // deterministic on a loaded machine (Phase 8 flaky-test hygiene).
+    const order: string[] = [];
     let bulkDoneA = 0;
     runner.register('test.bulk', async (job) => {
-      started.set(String(job.payload['tag']), Date.now());
+      order.push(String(job.payload['tag']));
       await new Promise((r) => setTimeout(r, 5));
       if (job.workspaceId === noisy) bulkDoneA++;
     });
     runner.register('test.interactive', (job) => {
-      started.set(String(job.payload['tag']), Date.now());
+      order.push(String(job.payload['tag']));
       return Promise.resolve();
     });
     const noisy = '01JDZ0000000000000000NZSYA';
@@ -627,8 +629,8 @@ describe('job fairness (noisy neighbour, ADR-0009)', () => {
       ),
     );
     runner.start();
-    await eventually(() => Promise.resolve(bulkDoneA >= 20), 10_000);
-    const enqueuedAt = Date.now();
+    await eventually(() => Promise.resolve(bulkDoneA >= 20), 60_000);
+    const startsBeforeB = order.length;
     await runAsSystem('test', () =>
       fairQueue.model.insertMany([
         {
@@ -650,16 +652,18 @@ describe('job fairness (noisy neighbour, ADR-0009)', () => {
       ]),
     );
     await eventually(
-      () => Promise.resolve(started.has('b-interactive') && started.has('b-bulk')),
-      10_000,
+      () => Promise.resolve(order.includes('b-interactive') && order.includes('b-bulk')),
+      60_000,
     );
     await runner.stop();
-    const interactiveDelay = (started.get('b-interactive') ?? 0) - enqueuedAt;
-    const bulkDelay = (started.get('b-bulk') ?? 0) - enqueuedAt;
-    expect(interactiveDelay).toBeLessThan(1_000);
-    expect(bulkDelay).toBeLessThan(2_000);
-    // B's bulk job ran long before A's backlog drained (round-robin across workspaces).
+    // How many of A's jobs started after B's jobs were queued and before each of them started.
+    const aStartsBefore = (tag: string) =>
+      order.slice(startsBeforeB, order.indexOf(tag)).filter((t) => t.startsWith('a')).length;
+    // Interactive work takes the reserved slot at the next claim; B's bulk job is next in the
+    // round robin. Allow for jobs already claimed in flight (concurrency 3, workspace cap 2).
+    expect(aStartsBefore('b-interactive')).toBeLessThanOrEqual(6);
+    expect(aStartsBefore('b-bulk')).toBeLessThanOrEqual(12);
     expect(bulkDoneA).toBeLessThan(1_000);
     await runAsSystem('test', () => fairQueue.model.deleteMany({ type: /^test\./ }));
-  }, 60_000);
+  }, 180_000);
 });

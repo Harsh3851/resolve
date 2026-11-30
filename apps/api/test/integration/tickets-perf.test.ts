@@ -16,13 +16,19 @@ import {
 } from '../helpers/api-harness.js';
 import { startTicketingInstance, type TicketingInstance } from '../helpers/ticketing.js';
 
-/** PLAN Phase 3 acceptance: list p95 within budget (ARCHITECTURE 15: < 250 ms) on a 10 k seed. */
+/**
+ * PLAN Phase 3 acceptance: list p95 within budget (ARCHITECTURE 15: < 250 ms) on a 10 k seed.
+ * A wall-clock budget is load-sensitive, so it runs in the nightly workflow
+ * (`RUN_TIMING_TESTS=1`, .github/workflows/nightly.yml), not on every PR (Phase 8).
+ */
+const TIMING = process.env['RUN_TIMING_TESTS'] === '1';
 let stores: Stores;
 let inst: TicketingInstance;
 let owner: TestUser;
 const N = 10_000;
 
 beforeAll(async () => {
+  if (!TIMING) return;
   stores = await startStores();
   inst = startTicketingInstance(stores);
   await resetDatabase(stores.db);
@@ -80,11 +86,12 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  if (!TIMING) return;
   await inst.api.stop();
   await stopStores(stores);
 });
 
-describe('ticket list performance (10 k tickets)', () => {
+describe.runIf(TIMING)('ticket list performance (10 k tickets)', () => {
   it('serves board, filter, search and deep-page queries with p95 < 250 ms', async () => {
     const queries = [
       'limit=50',

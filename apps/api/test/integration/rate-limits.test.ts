@@ -179,7 +179,11 @@ describe('authenticated traffic limits (ADR-0012)', () => {
   });
 });
 
-describe('enumeration-safe timing', () => {
+/*
+ * Median timing differences are load-sensitive on shared CI runners: they run in the nightly
+ * workflow (`RUN_TIMING_TESTS=1`, .github/workflows/nightly.yml), not on every PR (Phase 8).
+ */
+describe.runIf(process.env['RUN_TIMING_TESTS'] === '1')('enumeration-safe timing', () => {
   it('sign-up for a registered and a new email: median difference < 10 ms (review L1)', async () => {
     await withInstance({ passwords: new PasswordHasher() }, async (inst) => {
       const user = await createUser(inst);
