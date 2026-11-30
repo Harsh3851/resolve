@@ -73,6 +73,9 @@ export default defineConfig({
             APP_BASE_URL: WEB_URL,
             // Shared support inbox for plus-addressed channel addresses (IMAP stays off in e2e).
             INBOUND_ADDRESS: 'support@resolve-e2e.test',
+            // Test-only AES key for encrypted secrets (tool signing secrets, Mailgun keys); the
+            // bytes spell "e2e-test-only-key-not-a-secret!!". Never used outside e2e.
+            ENCRYPTION_KEYS: 'e2e:ZTJlLXRlc3Qtb25seS1rZXktbm90LWEtc2VjcmV0ISE=',
             MONGO_URI:
               process.env['MONGO_URI'] ??
               `mongodb://127.0.0.1:${MONGO_PORT}/resolve_e2e_web?replicaSet=rs0&directConnection=true`,

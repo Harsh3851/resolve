@@ -606,3 +606,36 @@ The evals check that this holds even when the model obeys the attacker.
    budget in the build, no HTML sinks (a small DOM-building markdown subset with an http/https/
    mailto link allowlist), and unit tests that feed it XSS payloads and assert which elements and
    attributes exist afterwards.
+## Phase 5 web: What & why (the AI assistant)
+
+### What was built
+
+- **AI panel on the ticket** (`features/ai`), loaded as its own chunk once the ticket is on screen:
+  - Triage: category, priority, sentiment and language, each with the model's confidence, plus a "Why?" disclosure (model, prompt version, what was applied, what was left for a person, corrections). Corrections go through confirmed selects and are recorded as feedback.
+  - The cited draft (`ai-draft.component`).
+  - Proposed tool actions (`ai-actions.component`).
+  - Live updates from `ai.*` events; "AI off", "analysing", "unavailable" and "quota reached" states that never block the ticket.
+- **Settings › AI** for owners and admins: consent before enabling, provider opt-ins with plain data-processing text, automation and redaction switches, log retention, categories, priority guidance, the order-status tool with a one-time secret, and today's usage.
+- **AI call log** for admins: metadata only, never prompts or responses.
+
+### How a draft becomes a reply
+
+1. The body arrives with `[n]` markers. `parseDraft` (`data/draft-text.ts`) splits it into sentences and resolves each marker against the numbered sources. A marker without a source stays visible as invalid, and a non-trivial sentence without a source is underlined.
+2. Each chip is a button named "Source n: <title>"; it opens the passage and a link to the article.
+3. **Review gate.** If the server held sentences back (`issues`, each with reasons such as an unsupported commitment), every one must be acknowledged by index, or the reply edited. On older APIs the client's unsupported sentences play that role. A suspected injection needs its own acknowledgement. Only then is "Approve and send" enabled.
+4. Approval posts to the AI API. The server strips the markers, sends the reply through the normal reply path (budgets, threading), and records the outcome: accepted, or edited with an edit ratio. The web shows the reply in the thread from the response.
+5. If the conversation moved on, the API answers 409. The draft then shows "out of date" with Regenerate, or an explicit "Send anyway" (`acknowledgeStale`).
+
+### Key decisions
+
+- **Optional by construction.** The panel owns its loading and errors. A failed AI request shows a note, and replying, notes and status changes never wait for it.
+- **No `@defer`.** Angular's `@defer` runtime lives in the monolithic core chunk and cost about 8 kB of initial bundle. The panel is created with a dynamic `import()` and `ViewContainerRef.createComponent` instead: same lazy chunk, no initial cost (initial 388 kB).
+- **Model text is untrusted.** Rationales, arguments and summaries render as text only, and tool arguments are listed explicitly. An unverified sender needs an extra confirmation, and every rejection asks for a reason that feeds quality work.
+- **Recorded AI in e2e.** The running API has no replay mode yet. Instead, the e2e writes recorded cassette outputs to the private test Mongo the way the AI service stores them, and emits `ai.*` events like the outbox does. Every human decision then goes through the real API. A test-only replay provider is requested from the backend so the whole pipeline can run on cassettes.
+
+### Interview questions
+
+1. **How do you stop a one-click "send" of a hallucinated sentence?** The server holds back sentences it cannot ground and lists them as issues. The UI disables approval until each issue is acknowledged by index or the text is edited, and sends those indexes so the server can verify them.
+2. **What happens if the customer writes again while an agent reads a draft?** The API compares the draft's source message with the thread and answers 409. The UI marks the draft out of date and offers Regenerate or an explicit Send anyway, never a silent send.
+3. **Why load the AI panel with `import()` instead of `@defer`?** `@defer` pulls its runtime into the core chunk that every page loads. A dynamic import plus `createComponent` keeps both the panel and its runtime cost out of the initial bundle.
+4. **How do citations stay accessible?** Each `[n]` is a real button with an accessible name ("Source 2: Refund policy"), reachable by Tab, and toggles an `aria-live` source panel. Invalid markers are disabled and styled differently, not just coloured.

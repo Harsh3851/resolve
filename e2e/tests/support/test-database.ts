@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { MongoClient } from 'mongodb';
+import { type Db, MongoClient } from 'mongodb';
 import { createConnection } from 'mysql2/promise';
 import { EXTERNAL } from './app.js';
 
@@ -58,6 +58,13 @@ export async function markVerifiedInTestDatabase(email: string): Promise<boolean
  */
 export async function resetVerificationMailBudget(): Promise<void> {
   if (EXTERNAL) return;
+  await withTestMongo(async (db) => {
+    await db.collection<{ _id: string }>('quota_counters').deleteMany({ _id: /^mail:newacct:/ });
+  });
+}
+
+/** Runs `fn` against the private e2e Mongo database (refuses anything else). */
+export async function withTestMongo<T>(fn: (db: Db) => Promise<T>): Promise<T> {
   const port = process.env['E2E_MONGO_PORT'] ?? '27218';
   const uri =
     process.env['MONGO_URI'] ??
@@ -69,7 +76,7 @@ export async function resetVerificationMailBudget(): Promise<void> {
     if (!db.databaseName.startsWith('resolve_e2e')) {
       throw new Error(`refusing to touch ${db.databaseName}`);
     }
-    await db.collection<{ _id: string }>('quota_counters').deleteMany({ _id: /^mail:newacct:/ });
+    return await fn(db);
   } finally {
     await client.close();
   }

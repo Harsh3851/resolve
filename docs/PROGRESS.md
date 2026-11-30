@@ -777,3 +777,21 @@ part of `npm run e2e` or CI.
   - A thread paging query (`before=<messageId>`) for "Load earlier messages".
   - A test-only replay provider (`AI_REPLAY_CASSETTES=<path>`, NODE_ENV=test only) so web e2e can drive triage/drafts/actions through the real API from recorded output. The running API has no replay mode, and the Groq base URL is fixed.
 - **Repo owner:** the select guard is a static e2e test; moving it into an ESLint rule needs the root ESLint config.
+## Phase 5 web (30-11-2026, Frontend)
+
+- **Built** (e337efb, slice 2 commit, this commit):
+  - AI panel on the ticket: triage with confidence, Why and recorded overrides.
+  - Cited draft with accessible `[n]` chips, source passages, and a review gate. Held-back issues are acknowledged by index or the reply edited, and an injection needs its own acknowledgement.
+  - Approve and send through the reply path; edit; insert into the composer; discard with a reason; regenerate with quota and 429 handling; stale drafts get Regenerate or Send anyway.
+  - Tool actions with an extra confirmation for unverified senders and reasons on rejection.
+  - Live updates from `ai.*` events; degraded states that never block the ticket.
+  - Settings › AI and the AI call log.
+- **Checks:**
+  - Unit 183/183.
+  - Build: initial 388 kB; the AI panel is a dynamic-import chunk with no `@defer` runtime.
+  - E2E `ai-flows` 5/5 on recorded cassette output: live triage, override, cited draft approve → outbox, discard, tool approve/reject, injection, AI-down replies, permission limits, settings consent and the tool secret.
+  - The e2e API gets a test-only `ENCRYPTION_KEYS`.
+- **Backend requests:**
+  - A test-only replay provider (`AI_REPLAY_CASSETTES`) so e2e can run triage and drafting themselves on cassettes. Today e2e seeds the recorded outputs into the private test Mongo and emits `ai.*` events like the outbox does.
+  - Commit the `issues`/`acknowledgedIssues`/`acknowledgeStale` contract. The web already sends and reads these fields, tolerating their absence.
+- **Next (Frontend):** ticket-count badges, server-side saved views, the merge cue (`possibleDuplicateOfId`), the quarantine screen, and "Open the article" once the knowledge UI exists (citation links already carry `document`/`chunk`).
