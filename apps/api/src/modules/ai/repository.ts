@@ -70,6 +70,8 @@ export interface DraftCitationDoc {
   title: string;
   anchor: string | null;
   snippet: string;
+  /** Full passage offered to the model (server-side only: policy checks of edited replies). */
+  text?: string;
   similarity: number | null;
 }
 
@@ -230,6 +232,7 @@ const citationSchema = new Schema<DraftCitationDoc>(
     title: { type: String, default: '' },
     anchor: { type: String, default: null },
     snippet: { type: String, default: '' },
+    text: { type: String, default: '' },
     similarity: { type: Number, default: null },
   },
   { _id: false },

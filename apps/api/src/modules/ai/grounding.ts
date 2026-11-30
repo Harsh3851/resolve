@@ -113,7 +113,9 @@ export type SentenceIssueReason =
   | 'unsupported_citation'
   | 'unsupported_commitment'
   | 'credential_request'
-  | 'unexpected_link';
+  | 'unexpected_link'
+  /** Draft-level: the customer text or a passage looked like an injection (index 999). */
+  | 'injection_suspected';
 
 /** A sentence the checks held back from the body; the approver must review it. */
 export interface SentenceIssue {
@@ -129,6 +131,7 @@ const REASON_FLAG: Readonly<Record<SentenceIssueReason, AiDraftFlag>> = {
   unsupported_commitment: 'unsupported_commitment',
   credential_request: 'credential_request',
   unexpected_link: 'unexpected_link',
+  injection_suspected: 'injection_suspected',
 };
 
 /**

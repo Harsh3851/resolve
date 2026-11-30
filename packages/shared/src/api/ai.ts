@@ -234,8 +234,8 @@ export const aiDraftSchema = z.object({
   noConfidentAnswer: z.boolean(),
   flags: z.array(aiDraftFlagSchema),
   /**
-   * Sentences held back from `body` by the ground check and output policy. While any exist the
-   * draft needs review: approval requires an edited text or acknowledging every issue index.
+   * Sentences held back from `body` by the ground check and output policy (index = sentence
+   * position; 999 = draft-level injection signal). While any exist the draft needs review.
    */
   issues: z.array(
     z.object({
@@ -248,6 +248,7 @@ export const aiDraftSchema = z.object({
           'unsupported_commitment',
           'credential_request',
           'unexpected_link',
+          'injection_suspected',
         ]),
       ),
     }),
@@ -290,7 +291,11 @@ export const approveDraftRequestSchema = z.object({
   status: z.enum(['open', 'pending', 'resolved']).default('pending'),
   /** Required (true) when the ticket's sender is unverified. */
   confirmUnverifiedSender: z.boolean().default(false),
-  /** Every issue index of a draft that needs review, unless `text` (an edit) is given. */
+  /**
+   * Issue indexes acknowledged by the approver. The policy checks run on the FINAL text: the
+   * draft's issues when sending as proposed, or the issues found in `text` when edited (plus a
+   * draft-level injection issue, index 999). Any unacknowledged issue gives 422 listing them.
+   */
   acknowledgedIssues: z.array(z.number().int().nonnegative()).max(50).default([]),
   /** Send although the conversation moved on since the draft was written (newer messages). */
   acknowledgeStale: z.boolean().default(false),
@@ -663,7 +668,7 @@ export const AI_CONTRACTS = {
     params: ticketDraftParamsSchema,
     body: approveDraftRequestSchema,
     responses: { 200: approveDraftResponseSchema },
-    errors: [409, 503],
+    errors: [409, 422, 503],
   }),
   rejectDraft: contract({
     operationId: 'rejectAiDraft',

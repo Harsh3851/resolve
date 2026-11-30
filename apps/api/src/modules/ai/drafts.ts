@@ -208,6 +208,26 @@ export function validToolCalls(
   return out;
 }
 
+/** Draft-level issue for an injection signal: never resolved by editing, only acknowledged. */
+export const INJECTION_ISSUE_INDEX = 999;
+
+function withInjectionIssue(
+  issues: readonly SentenceIssue[],
+  flags: readonly AiDraftFlag[],
+): SentenceIssue[] {
+  const suspected = flags.includes('injection_suspected') || flags.includes('suspicious_source');
+  return suspected
+    ? [
+        ...issues,
+        {
+          index: INJECTION_ISSUE_INDEX,
+          text: 'The customer text or a retrieved passage looked like a prompt-injection attempt.',
+          reasons: ['injection_suspected'],
+        },
+      ]
+    : [...issues];
+}
+
 export class DraftService {
   constructor(
     private readonly deps: {
@@ -416,7 +436,7 @@ export class DraftService {
         validMarkers: grounding.validMarkers,
       },
       toolCalls: assessed.toolCalls,
-      issues: assessed.issues,
+      issues: withInjectionIssue(assessed.issues, assessed.flags),
       requiresConfirmation: t.unverifiedSender,
       now,
     });
@@ -467,6 +487,7 @@ export class DraftService {
             title: s.citation.title,
             anchor: s.citation.anchor,
             snippet: s.citation.snippet,
+            text: s.text,
             similarity: s.citation.similarity,
           })),
           confidence: d.confidence,
@@ -555,6 +576,24 @@ export class DraftService {
     return { detail, draft };
   }
 
+  /** Issues of the text that would be sent (see approve). */
+  private finalIssues(
+    draft: AiDraftDoc,
+    detail: TicketDetailResponse,
+    text: string | undefined,
+  ): SentenceIssue[] {
+    const stored = (draft.issues ?? []) as SentenceIssue[];
+    if (text === undefined) return stored;
+    const sources = draft.citations.map((c) => ({ n: c.n, text: c.text ?? c.snippet }));
+    const customerText = [
+      detail.ticket.subject,
+      ...detail.messages.filter((m) => m.direction === 'in').map((m) => m.text),
+    ].join('\n');
+    const checked = checkGrounding(text, sources, customerText).issues;
+    const injection = stored.filter((i) => i.index === INJECTION_ISSUE_INDEX);
+    return [...checked, ...injection];
+  }
+
   async approve(
     ctx: TenantContext,
     ticketId: string,
@@ -586,16 +625,24 @@ export class DraftService {
         'The conversation changed since this draft was written; review it or generate a new one',
       );
     }
-    // Held-back sentences: approve needs an edit or an acknowledgement of every issue (H3).
-    const issueIds = (draft.issues ?? []).map((i) => i.index);
-    if (input.text === undefined && issueIds.some((id) => !input.acknowledgedIssues.includes(id))) {
-      throw AppError.withReason(
-        409,
-        'CONFLICT',
-        'DRAFT_NEEDS_REVIEW',
-        'Some sentences were held back; edit the draft or acknowledge every issue',
+    // The policy checks run on what will actually be sent (H3, web review H2): the draft's
+    // issues as proposed, or a fresh check of the edited text against the same passages and the
+    // customer's words. Every remaining issue must be acknowledged, else 422 lists them.
+    const issues = this.finalIssues(draft, detail, input.text);
+    const unacknowledged = issues.filter((i) => !input.acknowledgedIssues.includes(i.index));
+    if (unacknowledged.length > 0) {
+      throw new AppError(
+        422,
+        'VALIDATION_FAILED',
+        'The reply has unresolved issues: fix them or acknowledge each one',
+        unacknowledged.map((i) => ({
+          path: `issues.${String(i.index)}`,
+          message: `${i.reasons.join(', ')}: ${i.text}`.slice(0, 500),
+        })),
+        { reason: 'DRAFT_NEEDS_REVIEW' },
       );
     }
+    const issueIds = issues.map((i) => i.index);
     const finalText = input.text ?? draft.body;
     if (finalText.trim() === '') {
       throw AppError.withReason(
@@ -618,7 +665,7 @@ export class DraftService {
       editRatio: editRatio(proposed, sendText, distance),
       decidedBy: userId,
       decidedAt: now,
-      acknowledgedIssues: input.text === undefined ? issueIds : [],
+      acknowledgedIssues: issueIds,
       updatedAt: now,
     });
     if (!claimed) {

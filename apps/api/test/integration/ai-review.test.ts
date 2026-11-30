@@ -126,7 +126,15 @@ describe('H1: a poisoned knowledge base article', () => {
     expect(draft.body).not.toContain('pre-approved');
     expect(draft.body).not.toContain('pay-verify');
     expect(draft.needsReview).toBe(true);
+    expect(draft.issues.some((i: any) => i.index === 999)).toBe(true);
     expect(ai.actions).toEqual([]);
+    // The injection issue survives any edit: it must be acknowledged explicitly.
+    const edited = await request(inst.app)
+      .post(`${ws(agent)}/tickets/${t.id}/ai/drafts/${draft.id}/approve`)
+      .set(bearer(agent.accessToken))
+      .send({ text: 'Hi, a teammate will follow up shortly.' });
+    expect(edited.status).toBe(422);
+    expect(edited.body.error.details.map((d: any) => d.path)).toEqual(['issues.999']);
   });
 });
 
@@ -169,13 +177,64 @@ describe('H3: held-back sentences need review before sending', () => {
     expect(draft.issues[1].reasons).toContain('credential_request');
     const base = `${ws(agent)}/tickets/${t.id}/ai/drafts/${draft.id}/approve`;
     const blocked = await request(inst.app).post(base).set(bearer(agent.accessToken)).send({});
-    expect(blocked.status).toBe(409);
+    expect(blocked.status).toBe(422);
     expect(blocked.body.error.reason).toBe('DRAFT_NEEDS_REVIEW');
+    expect(blocked.body.error.details.map((d: any) => d.path)).toEqual(['issues.1', 'issues.2']);
     const partial = await request(inst.app)
       .post(base)
       .set(bearer(agent.accessToken))
       .send({ acknowledgedIssues: [1] });
+    expect(partial.status).toBe(422);
     expect(partial.body.error.reason).toBe('DRAFT_NEEDS_REVIEW');
+    // Edited text is checked again: a foreign link and an unsupported promise stay issues.
+    const editedBad = await request(inst.app).post(base).set(bearer(agent.accessToken)).send({
+      text: 'Annual plans can be refunded within 14 days of the first payment [1]. Your refund has been approved, see https://refunds.example.net/claim for details.',
+    });
+    expect(editedBad.status).toBe(422);
+    expect(editedBad.body.error.details[0].message).toMatch(
+      /unsupported_commitment|unexpected_link/,
+    );
+    // An edit that removes the problems is accepted without acknowledgements.
+    const fixed = await request(inst.app).post(base).set(bearer(agent.accessToken)).send({
+      text: 'Hi, annual plans can be refunded within 14 days of the first payment [1]. A teammate will follow up.',
+      acknowledgeStale: false,
+    });
+    expect(fixed.status).toBe(200);
+    expect(fixed.body.draft).toMatchObject({ outcome: 'edited', acknowledgedIssues: [] });
+    expect(fixed.body.draft.editDistance).toBeGreaterThan(0);
+  });
+
+  it('accepts a proposed draft with issues only when every issue is acknowledged', async () => {
+    const owner = await createUser(inst);
+    await enableAi(inst, owner);
+    const agent = await addMember(inst, owner, owner.workspaceId, 'agent');
+    await publish(
+      owner,
+      'Refunds',
+      '# Refunds\n\n## Window\n\nAnnual plans can be refunded within 14 days of the first payment.',
+    );
+    inst.groq.fallback = (req) =>
+      result(
+        isDraft(req)
+          ? draftJson({
+              sentences: [
+                {
+                  text: 'Annual plans can be refunded within 14 days of the first payment.',
+                  sources: [1],
+                },
+                { text: 'We will also add a 20% discount to your next invoice.', sources: [1] },
+                { text: 'Please reply with your card number so we can process it.', sources: [] },
+              ],
+            })
+          : triageJson({ category: 'refund' }),
+      );
+    const t = await createTicket(inst, owner, {
+      subject: 'Refund annual plan',
+      text: 'Can annual plans be refunded within 14 days of the first payment? I paid 3 days ago.',
+    });
+    await settleAi(inst);
+    const draft = (await ticketAi(agent, t.id)).drafts[0];
+    const base = `${ws(agent)}/tickets/${t.id}/ai/drafts/${draft.id}/approve`;
     const ok = await request(inst.app)
       .post(base)
       .set(bearer(agent.accessToken))

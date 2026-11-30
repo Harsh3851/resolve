@@ -670,7 +670,7 @@ describe('cited drafts and the approval workflow', () => {
       .post(`${ws(agent)}/tickets/${t.id}/ai/drafts/${draft.id}/approve`)
       .set(bearer(agent.accessToken))
       .send({
-        text: 'Hi Priya, annual plans can be refunded within 14 days. Card refunds take 5 to 10 business days.',
+        text: 'Hi Priya, annual plans can be refunded within 14 days [1]. Card refunds take 5 to 10 business days [1].',
       });
     expect(edited.status).toBe(200);
     expect(edited.body.draft.outcome).toBe('edited');
