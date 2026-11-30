@@ -245,6 +245,8 @@
           [canApprove]="canDraft()"
           [unverifiedSender]="ticket().unverifiedSender"
           [busy]="busy() === 'approve' || busy() === 'reject'"
+          [stale]="staleDrafts().has(draft.id)"
+          (regenerate)="generateDraft()"
           (approve)="approveDraft(draft, $event)"
           (reject)="rejectDraft(draft, $event)"
           (insert)="insert.emit($event)"

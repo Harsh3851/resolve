@@ -148,3 +148,28 @@
     flex: 1 1 12rem;
   }
 }
+
+.review {
+  display: grid;
+  gap: var(--rs-space-1-5);
+  margin: 0;
+  padding: var(--rs-space-2) var(--rs-space-3);
+  border: 1px solid var(--rs-warning-border);
+  border-radius: var(--rs-radius-md);
+
+  legend {
+    padding: 0 var(--rs-space-1);
+    color: var(--rs-warning-fg);
+    font: var(--rs-text-body-sm);
+    font-weight: 600;
+  }
+
+  .rs-check {
+    align-items: flex-start;
+  }
+}
+
+.reasons {
+  color: var(--rs-text-muted);
+  font: var(--rs-text-caption);
+}

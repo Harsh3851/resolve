@@ -139,6 +139,75 @@
     </ul>
   }
 
+  @if (stale() && proposed()) {
+    <rs-callout
+      tone="warning"
+      icon="refresh-cw"
+      heading="This draft is out of date"
+      [live]="true"
+      data-testid="ai-stale"
+    >
+      The conversation moved on after this draft was written. Regenerate it, or send it anyway if it
+      still fits.
+      <button
+        rsCalloutActions
+        type="button"
+        rsButton
+        size="sm"
+        variant="secondary"
+        (click)="regenerate.emit()"
+        data-testid="ai-stale-regenerate"
+      >
+        Regenerate
+      </button>
+    </rs-callout>
+  }
+
+  @if (
+    proposed() &&
+    canApprove() &&
+    !d.noConfidentAnswer &&
+    !editing() &&
+    (review().length || flags().has('injection_suspected'))
+  ) {
+    <fieldset class="review" data-testid="ai-review">
+      <legend>Check before sending (or edit the reply)</legend>
+      @for (item of review(); track item.index) {
+        <label class="rs-check">
+          <input
+            type="checkbox"
+            [checked]="acks().has(item.index)"
+            (change)="setAck(item.index, $any($event.target).checked)"
+            data-testid="ai-review-item"
+          />
+          <span>
+            @if (item.heldBack) {
+              <strong>Held back:</strong>
+            }
+            {{ item.text }}
+            <span class="reasons">({{ item.reasons.map(reasonLabel).join(', ') }})</span>
+          </span>
+        </label>
+      }
+      @if (flags().has('injection_suspected')) {
+        <label class="rs-check">
+          <input
+            type="checkbox"
+            [checked]="injectionAck()"
+            (change)="injectionAck.set($any($event.target).checked)"
+            data-testid="ai-review-injection"
+          />
+          <span>I read the customer's message myself (possible prompt injection).</span>
+        </label>
+      }
+      @if (serverIssues()) {
+        <p class="reasons">
+          Held-back sentences are not in the reply; acknowledging sends it without them.
+        </p>
+      }
+    </fieldset>
+  }
+
   @if (d.status === 'discarded' && d.rejectReason) {
     <p class="muted">Reason: {{ d.rejectReason }}</p>
   }
@@ -194,7 +263,8 @@
             (click)="send()"
             data-testid="ai-approve"
           >
-            <rs-icon name="check" /> {{ edited() ? 'Send edited reply' : 'Approve and send' }}
+            <rs-icon name="check" />
+            {{ edited() ? 'Send edited reply' : stale() ? 'Send anyway' : 'Approve and send' }}
           </button>
           @if (editing()) {
             <button type="button" rsButton size="sm" variant="ghost" (click)="editing.set(false)">

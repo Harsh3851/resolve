@@ -106,6 +106,8 @@ export class AiPanelComponent {
   protected readonly why = signal(false);
   protected readonly busy = signal<string | null>(null);
   protected readonly quotaError = signal<string | null>(null);
+  /** Drafts the API refused as out of date (the ticket changed since drafting). */
+  protected readonly staleDrafts = signal<ReadonlySet<string>>(new Set());
 
   private readonly perms = computed(() => {
     this.auth.role();
@@ -306,18 +308,34 @@ export class AiPanelComponent {
     void this.run(
       'approve',
       async () => {
-        const res = await firstValueFrom(
-          this.api.approveDraft(this.workspaceId(), this.ticket().id, draft.id, {
-            ...(approval.text ? { text: approval.text } : {}),
-            confirmUnverifiedSender: approval.confirmUnverifiedSender,
-          }),
-        );
-        this.replaceDraft(res.draft);
-        this.sent.emit(res.reply);
-        void this.announcer.announce('Reply approved and queued for sending', 'polite');
+        try {
+          await this.sendApproval(draft, approval);
+        } catch (err: unknown) {
+          const error = toAppError(err);
+          if (error.status !== 409) throw err;
+          // Out of date (or decided elsewhere): never send; ask for a fresh draft.
+          this.staleDrafts.update((s) => new Set(s).add(draft.id));
+          this.scheduleRefetch();
+        }
       },
       'The draft was not sent',
     );
+  }
+
+  private async sendApproval(draft: AiDraft, approval: DraftApproval): Promise<void> {
+    // Built first: older contract versions do not know the review fields (they are ignored).
+    const body = {
+      ...(approval.text ? { text: approval.text } : {}),
+      confirmUnverifiedSender: approval.confirmUnverifiedSender,
+      acknowledgedIssues: [...approval.acknowledgedIssues],
+      acknowledgeStale: approval.acknowledgeStale,
+    };
+    const res = await firstValueFrom(
+      this.api.approveDraft(this.workspaceId(), this.ticket().id, draft.id, body),
+    );
+    this.replaceDraft(res.draft);
+    this.sent.emit(res.reply);
+    void this.announcer.announce('Reply approved and queued for sending', 'polite');
   }
 
   protected rejectDraft(draft: AiDraft, reason: string): void {
