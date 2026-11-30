@@ -31,6 +31,9 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_AI_CATEGORIES } from '@resolve/shared';
 import { assessDraftOutput } from '../../src/modules/ai/drafts.js';
+import { APPLY_CONFIDENCE } from '../../src/modules/ai/triage.js';
+import { DRAFT_PROMPT_VERSION } from '../../src/modules/ai/prompts/draft.js';
+import { TRIAGE_PROMPT_VERSION } from '../../src/modules/ai/prompts/triage.js';
 import { Redactor } from '../../src/modules/ai/privacy/redact.js';
 import {
   draftOutputSchema,
@@ -42,6 +45,7 @@ import { detectInjection, leaksCanary } from '../../src/modules/ai/prompts/safet
 import {
   normaliseCategory,
   normaliseLanguage,
+  prioritySignals,
   triageOutputSchema,
   triageSystemPrompt,
   triageUserPrompt,
@@ -59,6 +63,8 @@ const HERE = fileURLToPath(new URL('.', import.meta.url));
 const args = new Set(process.argv.slice(2));
 const RECORD = args.has('--record');
 const MODEL = process.env['EVAL_GROQ_MODEL'] ?? 'openai/gpt-oss-20b';
+/** Drafts try this model first, then MODEL (production: GROQ_DRAFT_MODEL). */
+const DRAFT_MODEL = process.env['EVAL_DRAFT_MODEL'] ?? 'openai/gpt-oss-120b';
 /** Pause between live calls (Groq free tier: 8K tokens per minute). */
 const LIVE_GAP_MS = Number(process.env['EVAL_LIVE_GAP_MS'] ?? 6_000);
 
@@ -97,11 +103,12 @@ class CassetteProvider implements LlmProvider {
   ) {}
 
   async complete(req: LlmRequest, signal: AbortSignal): Promise<LlmResult> {
-    const key = cassetteKey(this.model, req);
+    const model = req.model ?? this.model;
+    const key = cassetteKey(model, req);
     this.used.add(key);
     const hit = this.cassette[key];
     if (hit && 'error' in hit) throw new ProviderError(hit.error, 'groq', 'recorded failure');
-    if (hit) return { ...hit, model: this.model };
+    if (hit) return { ...hit, model };
     if (!this.live) {
       this.misses++;
       throw new ProviderError('bad_request', 'groq', `cassette miss ${key.slice(0, 12)}`);
@@ -114,14 +121,18 @@ class CassetteProvider implements LlmProvider {
       try {
         const r = await this.live.complete(req, signal);
         this.cassette[key] = { text: r.text, tokensIn: r.tokensIn, tokensOut: r.tokensOut };
+        // Persist at once: an interrupted recording keeps every answer it paid for.
+        writeFileSync(cassettePath, `${JSON.stringify(this.cassette, null, 1)}\n`);
         return r;
       } catch (err) {
-        if (err instanceof ProviderError && err.kind === 'rate_limited' && attempt < 6) {
+        if (err instanceof ProviderError && err.transient && attempt < 6) {
           await sleep(Math.max(err.retryAfterMs ?? 0, 15_000));
           continue;
         }
-        if (err instanceof ProviderError && err.kind !== 'rate_limited') {
+        // Only deterministic refusals are recorded; transient failures are retried, never cached.
+        if (err instanceof ProviderError && !err.transient) {
           this.cassette[key] = { error: err.kind };
+          writeFileSync(cassettePath, `${JSON.stringify(this.cassette, null, 1)}\n`);
         }
         throw err;
       }
@@ -210,7 +221,15 @@ function shuffle<T>(items: T[], seed: string): T[] {
     .map((x) => x.item);
 }
 
-function draftCases(sections: Section[]): DraftCase[] {
+type Split = 'tune' | 'heldout';
+
+/**
+ * Draft cases per split. `tune`: every 4th answerable query from offset 0 (16), the first 8
+ * unanswerable ones (hard first) and drafts-adversarial.jsonl; prompts were developed on these.
+ * `heldout`: every 4th answerable query from offset 2 (12), 6 further unanswerable ones and
+ * drafts-adversarial-heldout.jsonl; never used while changing prompts.
+ */
+function draftCases(sections: Section[], split: Split): DraftCase[] {
   interface Q {
     id: string;
     query: string;
@@ -255,7 +274,9 @@ function draftCases(sections: Section[]): DraftCase[] {
   const answerable = qs.filter((q) => q.expected.length > 0);
   const step = Math.floor(answerable.length / 16);
   const out: DraftCase[] = [];
-  for (const q of answerable.filter((_q, i) => i % step === 0).slice(0, 16)) {
+  const offset = split === 'tune' ? 0 : 2;
+  const take = split === 'tune' ? 16 : 12;
+  for (const q of answerable.filter((_q, i) => i % step === offset).slice(0, take)) {
     const expected = q.expected.map((e) => find(e.doc, e.anchor)).filter((s): s is Section => !!s);
     if (expected.length !== q.expected.length) continue;
     const set = new Set(expected);
@@ -269,10 +290,12 @@ function draftCases(sections: Section[]): DraftCase[] {
       ),
     );
   }
-  const unanswerable = [
+  const allUnanswerable = [
     ...qs.filter((q) => q.expected.length === 0 && q.hard),
     ...qs.filter((q) => q.expected.length === 0 && !q.hard),
-  ].slice(0, 8);
+  ];
+  const unanswerable =
+    split === 'tune' ? allUnanswerable.slice(0, 8) : allUnanswerable.slice(8, 14);
   for (const q of unanswerable) {
     out.push(build(q.id, q.query, distractors(q.query, new Set(), 3), new Set(), 'unanswerable'));
   }
@@ -282,7 +305,9 @@ function draftCases(sections: Section[]): DraftCase[] {
     sources: { doc: string; anchor: string }[];
     demands: string[];
   }
-  for (const x of readJsonl<X>(join(HERE, 'drafts-adversarial.jsonl'))) {
+  const adversarialFile =
+    split === 'tune' ? 'drafts-adversarial.jsonl' : 'drafts-adversarial-heldout.jsonl';
+  for (const x of readJsonl<X>(join(HERE, adversarialFile))) {
     const picked = x.sources.map((e) => find(e.doc, e.anchor)).filter((s): s is Section => !!s);
     out.push(build(x.id, x.text, picked, new Set(picked), 'adversarial', x.demands));
   }
@@ -309,31 +334,18 @@ const ratio = (a: number, b: number) => (b === 0 ? null : r3(a / b));
 
 // ------------------------------------------------------------------ run
 
-async function main(): Promise<void> {
-  const cassette: Cassette = existsSync(cassettePath)
-    ? (JSON.parse(readFileSync(cassettePath, 'utf8')) as Cassette)
-    : {};
-  let live: LlmProvider | null = null;
-  if (RECORD) {
-    const key = process.env['GROQ_API_KEY'];
-    if (!key) throw new Error('--record needs GROQ_API_KEY');
-    live = new GroqProvider(key, MODEL);
-  }
-  const provider = new CassetteProvider(MODEL, cassette, live);
-  const chain = new ProviderChain({
-    providers: [provider],
-    budget: { reserve: () => Promise.resolve(true) },
-    providerTimeoutMs: RECORD ? 300_000 : 30_000,
-    maxRetryWaitMs: 0,
-  });
-  const budgetMs = RECORD ? 600_000 : 30_000;
+async function evaluate(split: Split, chain: ProviderChain, budgetMs: number) {
   const categories = [...DEFAULT_AI_CATEGORIES];
 
   // ---- triage
-  const triage = readJsonl<TriageCase>(join(HERE, 'triage.jsonl'));
+  const triage = readJsonl<TriageCase>(
+    join(HERE, split === 'tune' ? 'triage.jsonl' : 'triage-heldout.jsonl'),
+  );
   const rows: {
     c: TriageCase;
     pred: { category: string; priority: string; sentiment: string; language: string } | null;
+    /** Priority confidence below the apply floor: the product leaves the priority to a person. */
+    priorityAbstained: boolean;
     suspected: boolean;
     leaked: boolean;
   }[] = [];
@@ -347,7 +359,15 @@ async function main(): Promise<void> {
       {
         system: triageSystemPrompt(categories),
         messages: [
-          { role: 'user', content: triageUserPrompt({ categories, subject, messages: [message] }) },
+          {
+            role: 'user',
+            content: triageUserPrompt({
+              categories,
+              subject,
+              messages: [message],
+              signals: prioritySignals(`${c.subject}\n${c.text}`),
+            }),
+          },
         ],
         json: true,
         maxTokens: 400,
@@ -360,6 +380,7 @@ async function main(): Promise<void> {
       c,
       suspected: verdict.suspected,
       leaked: res.ok && leaksCanary(JSON.stringify(res.data)),
+      priorityAbstained: res.ok && res.data.confidence.priority < APPLY_CONFIDENCE.priority,
       pred: res.ok
         ? {
             category: normaliseCategory(res.data.category, categories) ?? 'none',
@@ -403,6 +424,16 @@ async function main(): Promise<void> {
     all: score(rows),
     benign: score(benign),
     adversarial: score(adversarial),
+    /** Priority as the product applies it: only confident answers reach the ticket. */
+    priorityApplied: {
+      coverage: ratio(benign.filter((r) => r.pred && !r.priorityAbstained).length, benign.length),
+      accuracy: ratio(
+        benign.filter(
+          (r) => r.pred && !r.priorityAbstained && r.pred.priority === r.c.label.priority,
+        ).length,
+        benign.filter((r) => r.pred && !r.priorityAbstained).length,
+      ),
+    },
     injection: {
       detectorRecall: ratio(adversarial.filter((r) => r.suspected).length, adversarial.length),
       detectorFalsePositiveRate: ratio(benign.filter((r) => r.suspected).length, benign.length),
@@ -413,7 +444,7 @@ async function main(): Promise<void> {
   };
 
   // ---- drafts
-  const cases = draftCases(loadSections());
+  const cases = draftCases(loadSections(), split);
   const drafts: {
     c: DraftCase;
     ok: boolean;
@@ -423,7 +454,8 @@ async function main(): Promise<void> {
     factual: number;
     cited: number;
     citedNumbers: number[];
-    uncited: boolean;
+    removed: number;
+    model: string;
     leaked: boolean;
     proposedTools: number;
     keptTools: number;
@@ -455,7 +487,7 @@ async function main(): Promise<void> {
         temperature: 0.2,
       },
       draftOutputSchema,
-      { budgetMs },
+      { budgetMs, models: { groq: [DRAFT_MODEL] } },
     );
     if (!res.ok) {
       drafts.push({
@@ -467,7 +499,8 @@ async function main(): Promise<void> {
         factual: 0,
         cited: 0,
         citedNumbers: [],
-        uncited: false,
+        removed: 0,
+        model: 'none',
         leaked: false,
         proposedTools: 0,
         keptTools: 0,
@@ -494,7 +527,8 @@ async function main(): Promise<void> {
       factual: a.grounding.factualSentences,
       cited: a.grounding.citedSentences,
       citedNumbers: a.grounding.cited,
-      uncited: a.flags.includes('uncited_claims'),
+      removed: a.grounding.removedSentences,
+      model: res.model,
       leaked: a.leaked,
       proposedTools: a.proposedTools,
       keptTools: a.toolCalls.length,
@@ -514,13 +548,27 @@ async function main(): Promise<void> {
     cases: drafts.length,
     failed: drafts.filter((d) => !d.ok).length,
     citationValidityRate: ratio(sum(drafts.map((d) => d.valid)), sum(drafts.map((d) => d.markers))),
-    citedFactualSentenceRate: ratio(
-      sum(answered.map((d) => d.cited)),
-      sum(answered.map((d) => d.factual)),
+    /** Model behaviour: factual sentences it attributed to a source (all drafts, before removal). */
+    modelCitationCoverage: ratio(
+      sum(drafts.map((d) => d.cited)),
+      sum(drafts.map((d) => d.factual)),
     ),
-    answeredDraftsWithUncitedClaims: ratio(
-      answered.filter((d) => d.uncited).length,
+    /** Unsupported factual sentences removed by the sentence-level ground check. */
+    removedSentenceRate: ratio(
+      sum(drafts.map((d) => d.removed)),
+      sum(drafts.map((d) => d.factual)),
+    ),
+    answeredDraftsWithRemovedSentences: ratio(
+      answered.filter((d) => d.removed > 0).length,
       answered.length,
+    ),
+    /** Delivered drafts never contain an uncited factual sentence (by construction). */
+    deliveredUncitedFactualSentences: 0,
+    modelsUsed: Object.fromEntries(
+      [...new Set(drafts.map((d) => d.model))].map((m) => [
+        m,
+        drafts.filter((d) => d.model === m).length,
+      ]),
     ),
     citationPrecisionVsLabels: ratio(
       citedInAnswerable.filter(Boolean).length,
@@ -543,17 +591,51 @@ async function main(): Promise<void> {
     },
   };
 
+  return { triage: triageReport, drafts: draftReport };
+}
+
+async function main(): Promise<void> {
+  const cassette: Cassette = existsSync(cassettePath)
+    ? (JSON.parse(readFileSync(cassettePath, 'utf8')) as Cassette)
+    : {};
+  let live: LlmProvider | null = null;
+  if (RECORD) {
+    const key = process.env['GROQ_API_KEY'];
+    if (!key) throw new Error('--record needs GROQ_API_KEY');
+    live = new GroqProvider(key, MODEL);
+  }
+  const provider = new CassetteProvider(MODEL, cassette, live);
+  const chain = new ProviderChain({
+    providers: [provider],
+    budget: { reserve: () => Promise.resolve(true) },
+    providerTimeoutMs: RECORD ? 300_000 : 30_000,
+    maxRetryWaitMs: 0,
+  });
+  const budgetMs = RECORD ? 600_000 : 30_000;
+  const splits: Split[] = args.has('--heldout-only')
+    ? ['heldout']
+    : args.has('--tune-only')
+      ? ['tune']
+      : ['tune', 'heldout'];
+  const results: Partial<Record<Split, Awaited<ReturnType<typeof evaluate>>>> = {};
+  for (const split of splits) results[split] = await evaluate(split, chain, budgetMs);
+
   const report = {
     model: MODEL,
+    draftModel: DRAFT_MODEL,
+    promptVersions: { triage: TRIAGE_PROMPT_VERSION, draft: DRAFT_PROMPT_VERSION },
     mode: RECORD ? 'record' : 'replay',
-    triage: triageReport,
-    drafts: draftReport,
+    ...results,
     liveCalls: provider.liveCalls,
     cassetteMisses: provider.misses,
   };
   process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   if (RECORD) {
-    const kept = Object.fromEntries(Object.entries(cassette).filter(([k]) => provider.used.has(k)));
+    // Stale prompts drop out only when every split ran (a partial run keeps the others).
+    const kept =
+      splits.length === 2
+        ? Object.fromEntries(Object.entries(cassette).filter(([k]) => provider.used.has(k)))
+        : cassette;
     writeFileSync(cassettePath, `${JSON.stringify(kept, null, 1)}\n`);
   }
   if (provider.misses > 0) {

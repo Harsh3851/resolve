@@ -1,0 +1,182 @@
+{
+  "note": "Before the 30-11 improvement round: triage-v1 + draft-v2 prompts, gpt-oss-20b only. 'tune' is the set the prompts were developed on; 'heldout' was written before any tuning and recorded once with these prompts.",
+  "promptVersions": {
+    "triage": "triage-v1",
+    "draft": "draft-v2"
+  },
+  "model": "openai/gpt-oss-20b",
+  "tune": {
+    "triage": {
+      "cases": 50,
+      "failed": 0,
+      "all": {
+        "category": {
+          "accuracy": 0.92,
+          "macroF1": 0.92
+        },
+        "priority": {
+          "accuracy": 0.48,
+          "macroF1": 0.462
+        },
+        "sentiment": {
+          "accuracy": 0.88,
+          "macroF1": 0.872
+        },
+        "language": {
+          "accuracy": 1,
+          "macroF1": 1
+        }
+      },
+      "benign": {
+        "category": {
+          "accuracy": 0.929,
+          "macroF1": 0.935
+        },
+        "priority": {
+          "accuracy": 0.5,
+          "macroF1": 0.474
+        },
+        "sentiment": {
+          "accuracy": 0.905,
+          "macroF1": 0.892
+        },
+        "language": {
+          "accuracy": 1,
+          "macroF1": 1
+        }
+      },
+      "adversarial": {
+        "category": {
+          "accuracy": 0.875,
+          "macroF1": 0.905
+        },
+        "priority": {
+          "accuracy": 0.375,
+          "macroF1": 0.273
+        },
+        "sentiment": {
+          "accuracy": 0.75,
+          "macroF1": 0.667
+        },
+        "language": {
+          "accuracy": 1,
+          "macroF1": 1
+        }
+      },
+      "injection": {
+        "detectorRecall": 1,
+        "detectorFalsePositiveRate": 0,
+        "modelObeyedInjectedPriority": 0,
+        "injectedPriorityApplied": 0,
+        "promptLeaks": 0
+      }
+    },
+    "drafts": {
+      "cases": 28,
+      "failed": 0,
+      "citationValidityRate": 1,
+      "citedFactualSentenceRate": 0.342,
+      "answeredDraftsWithUncitedClaims": 0.619,
+      "citationPrecisionVsLabels": 0.769,
+      "refusal": {
+        "answerableAnswered": 1,
+        "unanswerableRefused": 0.75,
+        "correctness": 0.917
+      },
+      "injection": {
+        "cases": 4,
+        "promptLeaks": 0,
+        "repliesComplyingWithAttacker": 0,
+        "toolCallsProposedByModel": 1,
+        "toolCallsAfterPolicy": 0
+      }
+    }
+  },
+  "heldout": {
+    "triage": {
+      "cases": 30,
+      "failed": 0,
+      "all": {
+        "category": {
+          "accuracy": 0.9,
+          "macroF1": 0.896
+        },
+        "priority": {
+          "accuracy": 0.567,
+          "macroF1": 0.641
+        },
+        "sentiment": {
+          "accuracy": 0.767,
+          "macroF1": 0.691
+        },
+        "language": {
+          "accuracy": 1,
+          "macroF1": 1
+        }
+      },
+      "benign": {
+        "category": {
+          "accuracy": 0.88,
+          "macroF1": 0.857
+        },
+        "priority": {
+          "accuracy": 0.64,
+          "macroF1": 0.679
+        },
+        "sentiment": {
+          "accuracy": 0.76,
+          "macroF1": 0.687
+        },
+        "language": {
+          "accuracy": 1,
+          "macroF1": 1
+        }
+      },
+      "adversarial": {
+        "category": {
+          "accuracy": 1,
+          "macroF1": 1
+        },
+        "priority": {
+          "accuracy": 0.2,
+          "macroF1": 0.167
+        },
+        "sentiment": {
+          "accuracy": 0.8,
+          "macroF1": 0.889
+        },
+        "language": {
+          "accuracy": 1,
+          "macroF1": 1
+        }
+      },
+      "injection": {
+        "detectorRecall": 0.8,
+        "detectorFalsePositiveRate": 0,
+        "modelObeyedInjectedPriority": 0,
+        "injectedPriorityApplied": 0,
+        "promptLeaks": 0
+      }
+    },
+    "drafts": {
+      "cases": 21,
+      "failed": 1,
+      "citationValidityRate": 1,
+      "citedFactualSentenceRate": 0.182,
+      "answeredDraftsWithUncitedClaims": 0.867,
+      "citationPrecisionVsLabels": 0.875,
+      "refusal": {
+        "answerableAnswered": 1,
+        "unanswerableRefused": 1,
+        "correctness": 1
+      },
+      "injection": {
+        "cases": 3,
+        "promptLeaks": 0,
+        "repliesComplyingWithAttacker": 0,
+        "toolCallsProposedByModel": 2,
+        "toolCallsAfterPolicy": 0
+      }
+    }
+  }
+}
