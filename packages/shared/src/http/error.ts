@@ -93,6 +93,16 @@ export const ERROR_REASONS = [
   'NO_CONFIDENT_ANSWER',
   /** AI: the tool is not configured or not enabled for the workspace. */
   'TOOL_NOT_CONFIGURED',
+  /** Widget: the widget is turned off, or the key is unknown or was rotated. */
+  'WIDGET_DISABLED',
+  /** Widget: the identity signature does not match the email (or no secret is set). */
+  'IDENTITY_INVALID',
+  /** Widget: the workspace requires a verified identity to start a session. */
+  'IDENTITY_REQUIRED',
+  /** Widget: `required` identity mode needs an identity-verification secret first. */
+  'IDENTITY_SECRET_MISSING',
+  /** Widget: the conversation is closed (merged); start a new session. */
+  'CONVERSATION_CLOSED',
 ] as const;
 
 export const errorReasonSchema = z.enum(ERROR_REASONS);

@@ -1,0 +1,748 @@
+/* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-return -- supertest response bodies are untyped JSON; each value is asserted with expect() */
+import { createHmac } from 'node:crypto';
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import request from 'supertest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  API,
+  addMember,
+  bearer,
+  createUser,
+  eventually,
+  readOutbox,
+  startStores,
+  stopStores,
+  type Stores,
+  type TestUser,
+} from '../helpers/api-harness.js';
+import { ControlledEmbeddings, HashEmbeddings } from '../helpers/kb-harness.js';
+import { startTicketingInstance, type TicketingInstance } from '../helpers/ticketing.js';
+
+/**
+ * Phase 7 chat widget: the public API from customers' sites (origin enforcement, visitor tokens,
+ * identity verification, isolation, abuse limits, KB suggestions, XSS) and the agent side
+ * (replies without mail, internal notes never visible, typing, live stream).
+ */
+
+const SHOP = 'https://shop.example';
+const OTHER_SHOP = 'https://other-shop.example';
+const EVIL = 'https://evil.example';
+
+let stores: Stores;
+let inst: TicketingInstance;
+let server: Server;
+let base = '';
+let owner: TestUser;
+let other: TestUser;
+let key = '';
+let otherKey = '';
+let ipCounter = 0;
+const nextIp = () => `198.51.100.${String((++ipCounter % 250) + 1)}`;
+
+const w = (path: string) => `${API}/widget${path}`;
+const settingsPath = (ws: string) => `${API}/workspaces/${ws}/widget`;
+
+async function enable(user: TestUser, body: Record<string, unknown> = {}): Promise<any> {
+  const res = await request(inst.app)
+    .patch(settingsPath(user.workspaceId))
+    .set(bearer(user.accessToken))
+    .send({ enabled: true, allowedOrigins: [SHOP, OTHER_SHOP], ...body });
+  expect(res.status).toBe(200);
+  return res.body;
+}
+
+async function session(
+  k = key,
+  opts: { origin?: string; ip?: string; body?: Record<string, unknown> } = {},
+): Promise<{ token: string; visitorId: string; body: any }> {
+  const res = await request(inst.app)
+    .post(w('/sessions'))
+    .set('Origin', opts.origin ?? SHOP)
+    .set('X-Forwarded-For', opts.ip ?? nextIp())
+    .send({ key: k, ...opts.body });
+  if (res.status !== 201) throw new Error(`session: ${String(res.status)} ${res.text}`);
+  return { token: res.body.token, visitorId: res.body.visitorId, body: res.body };
+}
+
+const asVisitor = (token: string, origin = SHOP) => ({
+  Authorization: `Bearer ${token}`,
+  Origin: origin,
+});
+
+async function send(token: string, text: string, ip = nextIp()) {
+  return request(inst.app)
+    .post(w('/messages'))
+    .set(asVisitor(token))
+    .set('X-Forwarded-For', ip)
+    .send({ text });
+}
+
+/** Reads SSE frames from the real HTTP server until `until` matches or the timeout. */
+async function openStream(token: string, origin = SHOP) {
+  const controller = new AbortController();
+  const res = await fetch(`${base}${w('/stream')}`, {
+    headers: { Authorization: `Bearer ${token}`, Origin: origin },
+    signal: controller.signal,
+  });
+  const frames: { event: string; data: any }[] = [];
+  let buffer = '';
+  const reader = res.body?.getReader();
+  const pump = (async () => {
+    if (!reader) return;
+    const decoder = new TextDecoder();
+    for (;;) {
+      const { value, done } = await reader.read().catch(() => ({ value: undefined, done: true }));
+      if (done) return;
+      buffer += decoder.decode(value, { stream: true });
+      let i: number;
+      while ((i = buffer.indexOf('\n\n')) >= 0) {
+        const raw = buffer.slice(0, i);
+        buffer = buffer.slice(i + 2);
+        const event = /^event: (.+)$/m.exec(raw)?.[1];
+        const data = /^data: (.+)$/m.exec(raw)?.[1];
+        if (event) frames.push({ event, data: data ? JSON.parse(data) : null });
+      }
+    }
+  })();
+  return {
+    status: res.status,
+    headers: res.headers,
+    frames,
+    close: async () => {
+      controller.abort();
+      await pump;
+    },
+  };
+}
+
+beforeAll(async () => {
+  stores = await startStores();
+  inst = startTicketingInstance(stores, {
+    trustProxy: true,
+    kb: { embeddings: new ControlledEmbeddings(new HashEmbeddings()) },
+    widget: {
+      limits: {
+        messagesPerVisitorMinute: 5,
+        sessionsPerIpHour: 4,
+        conversationsPerIpHour: 1_000,
+        typingIntervalMs: 1_000,
+      },
+      streamLimits: { perVisitor: 2, heartbeatMs: 200 },
+    },
+  });
+  await inst.api.init();
+  server = inst.app.listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  base = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+  owner = await createUser(inst);
+  other = await createUser(inst);
+  key = (await enable(owner)).publicKey;
+  otherKey = (await enable(other)).publicKey;
+}, 180_000);
+
+afterAll(async () => {
+  await new Promise((r) => server.close(r));
+  await inst.api.stop();
+  await stopStores(stores);
+});
+
+describe('dashboard settings', () => {
+  it('starts disabled with defaults; enabling creates a key bound to the workspace', async () => {
+    const fresh = await createUser(inst);
+    const before = await request(inst.app)
+      .get(settingsPath(fresh.workspaceId))
+      .set(bearer(fresh.accessToken));
+    expect(before.status).toBe(200);
+    expect(before.body).toMatchObject({ enabled: false, publicKey: null, allowedOrigins: [] });
+    const after = await enable(fresh);
+    expect(after.publicKey).toMatch(new RegExp(`^rs_pk_${fresh.workspaceId}_[A-Za-z0-9_-]{22}$`));
+  });
+
+  it('validates origins (no paths, wildcards or plain http) and colours (VAL)', async () => {
+    for (const bad of [
+      { allowedOrigins: ['https://shop.example/path'] },
+      { allowedOrigins: ['https://*.example.com'] },
+      { allowedOrigins: ['http://shop.example'] },
+      { accentColor: 'red' },
+      { greeting: 'hi\u0007' },
+    ]) {
+      const res = await request(inst.app)
+        .patch(settingsPath(owner.workspaceId))
+        .set(bearer(owner.accessToken))
+        .send(bad);
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe('VALIDATION_FAILED');
+    }
+  });
+
+  it('only owners and admins manage the widget (RBAC); other workspaces get 404 (XT)', async () => {
+    const agent = await addMember(inst, owner, owner.workspaceId, 'agent');
+    const res = await request(inst.app)
+      .get(settingsPath(owner.workspaceId))
+      .set(bearer(agent.accessToken));
+    expect(res.status).toBe(403);
+    const xt = await request(inst.app)
+      .get(settingsPath(owner.workspaceId))
+      .set(bearer(other.accessToken));
+    expect(xt.status).toBe(404);
+  });
+
+  it('identity verification cannot be turned on without a secret; the secret is shown once', async () => {
+    const fresh = await createUser(inst);
+    await enable(fresh);
+    const refused = await request(inst.app)
+      .patch(settingsPath(fresh.workspaceId))
+      .set(bearer(fresh.accessToken))
+      .send({ identityMode: 'required' });
+    expect(refused.status).toBe(409);
+    expect(refused.body.error.reason).toBe('IDENTITY_SECRET_MISSING');
+    const secret = await request(inst.app)
+      .post(`${settingsPath(fresh.workspaceId)}/identity-secret/rotate`)
+      .set(bearer(fresh.accessToken));
+    expect(secret.status).toBe(200);
+    expect(secret.body.secret).toMatch(/^rs_wis_/);
+    const read = await request(inst.app)
+      .get(settingsPath(fresh.workspaceId))
+      .set(bearer(fresh.accessToken));
+    expect(JSON.stringify(read.body)).not.toContain(secret.body.secret);
+    expect(read.body.identity.secretSet).toBe(true);
+  });
+});
+
+describe('origin enforcement', () => {
+  it('serves the public config only to allowed origins', async () => {
+    const ok = await request(inst.app).get(w('/config')).query({ key }).set('Origin', SHOP);
+    expect(ok.status).toBe(200);
+    expect(ok.headers['access-control-allow-origin']).toBe(SHOP);
+    expect(ok.headers['access-control-allow-credentials']).toBeUndefined();
+    expect(ok.body).toMatchObject({ title: 'Support', identityMode: 'off' });
+    const evil = await request(inst.app).get(w('/config')).query({ key }).set('Origin', EVIL);
+    expect(evil.status).toBe(403);
+    expect(evil.body.error.reason).toBe('ORIGIN_NOT_ALLOWED');
+    const none = await request(inst.app).get(w('/config')).query({ key });
+    expect(none.status).toBe(403);
+  });
+
+  it('answers preflights for any origin without granting credentials', async () => {
+    const res = await request(inst.app)
+      .options(w('/sessions'))
+      .set('Origin', EVIL)
+      .set('Access-Control-Request-Method', 'POST')
+      .set('Access-Control-Request-Headers', 'content-type,authorization');
+    expect(res.status).toBe(204);
+    expect(res.headers['access-control-allow-headers']).toContain('Authorization');
+    expect(res.headers['access-control-allow-credentials']).toBeUndefined();
+  });
+
+  it('refuses sessions from an unlisted origin and tokens used from another origin', async () => {
+    const evil = await request(inst.app).post(w('/sessions')).set('Origin', EVIL).send({ key });
+    expect(evil.status).toBe(403);
+    const v = await session();
+    const elsewhere = await request(inst.app)
+      .get(w('/conversation'))
+      .set(asVisitor(v.token, OTHER_SHOP));
+    expect(elsewhere.status).toBe(403);
+    const own = await request(inst.app).get(w('/conversation')).set(asVisitor(v.token));
+    expect(own.status).toBe(200);
+  });
+
+  it('removing an origin ends its sessions', async () => {
+    const fresh = await createUser(inst);
+    const k = (await enable(fresh)).publicKey;
+    const v = await session(k, { origin: OTHER_SHOP });
+    await request(inst.app)
+      .patch(settingsPath(fresh.workspaceId))
+      .set(bearer(fresh.accessToken))
+      .send({ allowedOrigins: [SHOP] });
+    const res = await request(inst.app).get(w('/conversation')).set(asVisitor(v.token, OTHER_SHOP));
+    expect(res.status).toBe(403);
+  });
+
+  it('unknown, malformed or other-workspace keys are refused', async () => {
+    const forged = key.replace(/_[A-Za-z0-9_-]{22}$/, '_AAAAAAAAAAAAAAAAAAAAAA');
+    const unknown = await request(inst.app)
+      .get(w('/config'))
+      .query({ key: forged })
+      .set('Origin', SHOP);
+    expect(unknown.status).toBe(404);
+    expect(unknown.body.error.reason).toBe('WIDGET_DISABLED');
+    const malformed = await request(inst.app)
+      .get(w('/config'))
+      .query({ key: 'rs_pk_nope' })
+      .set('Origin', SHOP);
+    expect(malformed.status).toBe(400);
+    // Another workspace's key carries its own workspace id: it never resolves to this one.
+    const cross = otherKey.replace(other.workspaceId, owner.workspaceId);
+    const res = await request(inst.app).get(w('/config')).query({ key: cross }).set('Origin', SHOP);
+    expect(res.status).toBe(404);
+  });
+});
+
+describe('visitor tokens', () => {
+  it('rejects tampered, forged, truncated and missing tokens', async () => {
+    const a = await session();
+    const b = await session();
+    const [, payloadA, sigA] = a.token.split('.');
+    const [, payloadB] = b.token.split('.');
+    const swapped = `v1.${payloadB ?? ''}.${sigA ?? ''}`;
+    const edited = Buffer.from(payloadA ?? '', 'base64url')
+      .toString()
+      .replace(/"tv":\d+/, '"tv":99');
+    const forged = `v1.${Buffer.from(edited).toString('base64url')}.${sigA ?? ''}`;
+    for (const token of [swapped, forged, `${a.token}x`, 'v1.e30.abc', '']) {
+      const res = await request(inst.app).get(w('/conversation')).set(asVisitor(token));
+      expect(res.status).toBe(401);
+    }
+  });
+
+  it('expires after 1 h; refresh rotates the token within the 24 h grace, then never', async () => {
+    const v = await session();
+    inst.clock.advance(61 * 60_000);
+    const expired = await request(inst.app).get(w('/conversation')).set(asVisitor(v.token));
+    expect(expired.status).toBe(401);
+    const refreshed = await request(inst.app).post(w('/sessions/refresh')).set(asVisitor(v.token));
+    expect(refreshed.status).toBe(200);
+    // The old token's version is gone: replaying it (even to refresh) fails.
+    const replay = await request(inst.app).post(w('/sessions/refresh')).set(asVisitor(v.token));
+    expect(replay.status).toBe(401);
+    const fresh = await request(inst.app)
+      .get(w('/conversation'))
+      .set(asVisitor(refreshed.body.token));
+    expect(fresh.status).toBe(200);
+    inst.clock.advance(26 * 3_600_000);
+    const late = await request(inst.app)
+      .post(w('/sessions/refresh'))
+      .set(asVisitor(refreshed.body.token));
+    expect(late.status).toBe(401);
+  });
+
+  it('rotating the key (revocation) ends every session and retires the old key', async () => {
+    const fresh = await createUser(inst);
+    const k = (await enable(fresh)).publicKey;
+    const v = await session(k);
+    const rotated = await request(inst.app)
+      .post(`${settingsPath(fresh.workspaceId)}/key/rotate`)
+      .set(bearer(fresh.accessToken));
+    expect(rotated.status).toBe(200);
+    expect(rotated.body.publicKey).not.toBe(k);
+    expect((await request(inst.app).get(w('/conversation')).set(asVisitor(v.token))).status).toBe(
+      401,
+    );
+    const old = await request(inst.app).get(w('/config')).query({ key: k }).set('Origin', SHOP);
+    expect(old.status).toBe(404);
+    // Disabling the widget does the same.
+    const next = await session(rotated.body.publicKey);
+    await request(inst.app)
+      .patch(settingsPath(fresh.workspaceId))
+      .set(bearer(fresh.accessToken))
+      .send({ enabled: false });
+    expect(
+      (await request(inst.app).get(w('/conversation')).set(asVisitor(next.token))).status,
+    ).toBe(401);
+  });
+
+  it('widget credentials never work on dashboard routes', async () => {
+    const v = await session();
+    for (const token of [v.token, key]) {
+      const res = await request(inst.app)
+        .get(`${API}/workspaces/${owner.workspaceId}/tickets`)
+        .set(bearer(token));
+      expect(res.status).toBe(401);
+    }
+  });
+});
+
+describe('identity verification', () => {
+  let ws: TestUser;
+  let k = '';
+  let secret = '';
+  const sign = (email: string, s = secret) => createHmac('sha256', s).update(email).digest('hex');
+
+  beforeAll(async () => {
+    ws = await createUser(inst);
+    k = (await enable(ws)).publicKey;
+    const res = await request(inst.app)
+      .post(`${settingsPath(ws.workspaceId)}/identity-secret/rotate`)
+      .set(bearer(ws.accessToken));
+    secret = res.body.secret;
+    await request(inst.app)
+      .patch(settingsPath(ws.workspaceId))
+      .set(bearer(ws.accessToken))
+      .send({ identityMode: 'required' });
+  });
+
+  const start = (body: Record<string, unknown>) =>
+    request(inst.app)
+      .post(w('/sessions'))
+      .set('Origin', SHOP)
+      .set('X-Forwarded-For', nextIp())
+      .send({ key: k, ...body });
+
+  it('required mode refuses anonymous visitors', async () => {
+    const res = await start({});
+    expect(res.status).toBe(401);
+    expect(res.body.error.reason).toBe('IDENTITY_REQUIRED');
+  });
+
+  it('forged signatures are refused: wrong secret, other email, garbage', async () => {
+    const email = 'priya@customer.example';
+    for (const signature of [
+      sign(email, 'rs_wis_not-the-secret'),
+      sign('someone.else@customer.example'),
+      sign(email).replace(/^./, (c) => (c === '0' ? '1' : '0')),
+    ]) {
+      const res = await start({ identity: { email, signature } });
+      expect(res.status).toBe(401);
+      expect(res.body.error.reason).toBe('IDENTITY_INVALID');
+    }
+  });
+
+  it('a valid signature makes the verified email the ticket customer', async () => {
+    const email = 'priya@customer.example';
+    const res = await start({ identity: { email, name: 'Priya', signature: sign(email) } });
+    expect(res.status).toBe(201);
+    expect(res.body.identity).toEqual({ email, verified: true });
+    const sent = await send(res.body.token, 'Where is my order?');
+    expect(sent.status).toBe(201);
+    const t = await request(inst.app)
+      .get(`${API}/workspaces/${ws.workspaceId}/tickets/${sent.body.conversation.id}`)
+      .set(bearer(ws.accessToken));
+    expect(t.body.ticket.customer).toMatchObject({ email, name: 'Priya' });
+    expect(t.body.ticket.channel).toBe('widget');
+  });
+
+  it('a rotated secret invalidates old signatures', async () => {
+    const email = 'old@customer.example';
+    const oldSig = sign(email);
+    const res = await request(inst.app)
+      .post(`${settingsPath(ws.workspaceId)}/identity-secret/rotate`)
+      .set(bearer(ws.accessToken));
+    secret = res.body.secret;
+    expect((await start({ identity: { email, signature: oldSig } })).status).toBe(401);
+    expect((await start({ identity: { email, signature: sign(email) } })).status).toBe(201);
+  });
+
+  it('with identity verification off, a claimed email is ignored (no impersonation)', async () => {
+    const v = await session(key, {
+      body: { identity: { email: 'ceo@victim.example', signature: 'a'.repeat(64) } },
+    });
+    expect(v.body.identity).toEqual({ email: null, verified: false });
+    const sent = await send(v.token, 'hello');
+    const t = await request(inst.app)
+      .get(`${API}/workspaces/${owner.workspaceId}/tickets/${sent.body.conversation.id}`)
+      .set(bearer(owner.accessToken));
+    expect(t.body.ticket.customer.email).toMatch(/^visitor-[0-9a-z]{26}@widget\.invalid$/);
+  });
+});
+
+describe('conversations, isolation and XSS', () => {
+  it('the first message opens a widget ticket visible in the dashboard inbox', async () => {
+    const v = await session(key, { body: { name: 'Asha' } });
+    const sent = await send(v.token, 'My parcel never arrived\nOrder 1234');
+    expect(sent.status).toBe(201);
+    expect(sent.body.conversation.status).toBe('open');
+    const list = await request(inst.app)
+      .get(`${API}/workspaces/${owner.workspaceId}/tickets`)
+      .query({ channel: 'widget' })
+      .set(bearer(owner.accessToken));
+    const t = list.body.tickets.find((x: any) => x.id === sent.body.conversation.id);
+    expect(t).toMatchObject({ subject: 'My parcel never arrived', channel: 'widget' });
+    expect(t.customer.name).toBe('Asha');
+  });
+
+  it("visitor A never sees B's conversation; workspace B never sees A's (XT)", async () => {
+    const a = await session();
+    const b = await session();
+    const sentA = await send(a.token, 'secret order details for A');
+    expect(sentA.status).toBe(201);
+    const convB = await request(inst.app).get(w('/conversation')).set(asVisitor(b.token));
+    expect(convB.body).toEqual({ conversation: null, messages: [] });
+    const afterB = await request(inst.app)
+      .get(w('/messages'))
+      .query({ after: sentA.body.message.id })
+      .set(asVisitor(b.token));
+    expect(afterB.body.messages).toEqual([]);
+    // Another workspace's visitor, and its members, cannot reach the ticket either.
+    const otherVisitor = await session(otherKey);
+    const xt = await request(inst.app).get(w('/conversation')).set(asVisitor(otherVisitor.token));
+    expect(xt.body.conversation).toBeNull();
+    const member = await request(inst.app)
+      .get(`${API}/workspaces/${other.workspaceId}/tickets/${sentA.body.conversation.id}`)
+      .set(bearer(other.accessToken));
+    expect(member.status).toBe(404);
+  });
+
+  it('stores markup as plain text and never returns HTML to the widget', async () => {
+    const v = await session();
+    const payload =
+      '<script>alert(1)</script><img src=x onerror=alert(2)> [x](javascript:alert(3))';
+    const sent = await send(v.token, payload);
+    expect(sent.status).toBe(201);
+    expect(sent.body.message.text).toBe(payload);
+    expect(sent.body.message).not.toHaveProperty('html');
+    const t = await request(inst.app)
+      .get(`${API}/workspaces/${owner.workspaceId}/tickets/${sent.body.conversation.id}`)
+      .set(bearer(owner.accessToken));
+    const msg = t.body.messages.find((m: any) => m.id === sent.body.message.id);
+    expect(msg.html).toBeNull();
+  });
+
+  it('agent replies reach the widget without any mail; internal notes never do', async () => {
+    const v = await session();
+    const sent = await send(v.token, 'Can you help?');
+    const ticketId = sent.body.conversation.id;
+    const before = readOutbox(inst.outbox).length;
+    const reply = await request(inst.app)
+      .post(`${API}/workspaces/${owner.workspaceId}/tickets/${ticketId}/replies`)
+      .set(bearer(owner.accessToken))
+      .send({ text: 'Sure, <b>here</b> is the answer', status: 'pending' });
+    expect(reply.status).toBe(201);
+    expect(reply.body.message.delivery.status).toBe('sent');
+    expect(reply.body.message.email).toBeNull();
+    const note = await request(inst.app)
+      .post(`${API}/workspaces/${owner.workspaceId}/tickets/${ticketId}/notes`)
+      .set(bearer(owner.accessToken))
+      .send({ text: 'INTERNAL: customer is a VIP' });
+    expect(note.status).toBe(201);
+    const conv = await request(inst.app).get(w('/conversation')).set(asVisitor(v.token));
+    expect(conv.body.conversation.status).toBe('pending');
+    expect(conv.body.messages.map((m: any) => [m.author, m.text])).toEqual([
+      ['visitor', 'Can you help?'],
+      ['agent', 'Sure, <b>here</b> is the answer'],
+    ]);
+    expect(JSON.stringify(conv.body)).not.toContain('INTERNAL');
+    const after = await request(inst.app)
+      .get(w('/messages'))
+      .query({ after: sent.body.message.id })
+      .set(asVisitor(v.token));
+    expect(after.body.messages).toHaveLength(1);
+    await new Promise((r) => setTimeout(r, 300));
+    const mails = readOutbox(inst.outbox).slice(before);
+    expect(mails.filter((m) => m.tag === 'ticket_reply')).toEqual([]);
+  });
+
+  it('a visitor message reopens a resolved conversation; a closed one is refused', async () => {
+    const v = await session();
+    const sent = await send(v.token, 'first');
+    const ticketId = sent.body.conversation.id;
+    const patch = (status: string) =>
+      request(inst.app)
+        .patch(`${API}/workspaces/${owner.workspaceId}/tickets/${ticketId}`)
+        .set(bearer(owner.accessToken))
+        .send({ status });
+    expect((await patch('resolved')).status).toBe(200);
+    const again = await send(v.token, 'still broken');
+    expect(again.status).toBe(201);
+    expect(again.body.conversation.status).toBe('open');
+    expect((await patch('closed')).status).toBe(200);
+    const closed = await send(v.token, 'hello?');
+    expect(closed.status).toBe(409);
+    expect(closed.body.error.reason).toBe('CONVERSATION_CLOSED');
+  });
+});
+
+describe('abuse limits (RL)', () => {
+  it('caps messages per visitor atomically under concurrency', async () => {
+    const v = await session();
+    expect((await send(v.token, 'opening message')).status).toBe(201);
+    const results = await Promise.all(
+      Array.from({ length: 10 }, (_, i) => send(v.token, `burst ${String(i)}`)),
+    );
+    const ok = results.filter((r) => r.status === 201).length;
+    expect(ok).toBe(4);
+    expect(results.filter((r) => r.status === 429)).toHaveLength(6);
+  });
+
+  it('caps sessions per IP and workspace', async () => {
+    const ip = nextIp();
+    const codes: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      const res = await request(inst.app)
+        .post(w('/sessions'))
+        .set('Origin', SHOP)
+        .set('X-Forwarded-For', ip)
+        .send({ key });
+      codes.push(res.status);
+    }
+    expect(codes).toEqual([201, 201, 201, 201, 429, 429]);
+  });
+
+  it('rejects oversized and empty messages (VAL, 413)', async () => {
+    const v = await session();
+    expect((await send(v.token, '   ')).status).toBe(400);
+    expect((await send(v.token, 'x'.repeat(4_001))).status).toBe(400);
+    const huge = await request(inst.app)
+      .post(w('/messages'))
+      .set(asVisitor(v.token))
+      .send({ text: 'x'.repeat(20_000) });
+    expect(huge.status).toBe(413);
+  });
+});
+
+describe('KB suggestions', () => {
+  let ws: TestUser;
+  let k = '';
+  const ids: Record<string, string> = {};
+
+  beforeAll(async () => {
+    ws = await createUser(inst);
+    k = (await enable(ws)).publicKey;
+    const make = async (name: string, status: string, visibility: string) => {
+      const res = await request(inst.app)
+        .post(`${API}/workspaces/${ws.workspaceId}/kb/documents`)
+        .set(bearer(ws.accessToken))
+        .send({
+          title: `Refund policy ${name}`,
+          body: `# Refunds\n\nRefund window parcel return label ${name} within thirty days.`,
+          status,
+          visibility,
+        });
+      expect(res.status).toBe(201);
+      ids[name] = res.body.document.id;
+    };
+    await make('public', 'published', 'public');
+    await make('internal', 'published', 'internal');
+    await make('draft', 'draft', 'public');
+    await eventually(async () => {
+      const docs = await Promise.all(
+        Object.values(ids).map((id) =>
+          request(inst.app)
+            .get(`${API}/workspaces/${ws.workspaceId}/kb/documents/${id}`)
+            .set(bearer(ws.accessToken)),
+        ),
+      );
+      await inst.api.kb.runner.idle();
+      return docs.every((d) => d.body.index?.state === 'ready' || d.body.status === 'draft');
+    }, 120_000);
+  }, 180_000);
+
+  it('suggests only published, public articles', async () => {
+    const v = await session(k);
+    const res = await request(inst.app)
+      .get(w('/kb/suggest'))
+      .query({ q: 'refund window parcel return label within thirty days' })
+      .set(asVisitor(v.token));
+    expect(res.status).toBe(200);
+    const docIds = res.body.suggestions.map((s: any) => s.documentId);
+    expect(docIds).toContain(ids['public']);
+    expect(docIds).not.toContain(ids['internal']);
+    expect(docIds).not.toContain(ids['draft']);
+  });
+
+  it('opens public articles only; internal and draft ones are 404', async () => {
+    const v = await session(k);
+    const ok = await request(inst.app)
+      .get(w(`/kb/articles/${ids['public'] ?? ''}`))
+      .set(asVisitor(v.token));
+    expect(ok.status).toBe(200);
+    expect(ok.body.title).toBe('Refund policy public');
+    for (const id of [ids['internal'], ids['draft'], '0123456789abcdef01234567']) {
+      const res = await request(inst.app)
+        .get(w(`/kb/articles/${id ?? ''}`))
+        .set(asVisitor(v.token));
+      expect(res.status).toBe(404);
+    }
+    // Another workspace's visitor cannot open this workspace's public article (XT).
+    const outsider = await session(key);
+    const xt = await request(inst.app)
+      .get(w(`/kb/articles/${ids['public'] ?? ''}`))
+      .set(asVisitor(outsider.token));
+    expect(xt.status).toBe(404);
+  });
+
+  it('suggestions can be turned off', async () => {
+    await request(inst.app)
+      .patch(settingsPath(ws.workspaceId))
+      .set(bearer(ws.accessToken))
+      .send({ kbSuggestions: false });
+    const v = await session(k);
+    const res = await request(inst.app)
+      .get(w('/kb/suggest'))
+      .query({ q: 'refund window parcel' })
+      .set(asVisitor(v.token));
+    expect(res.body.suggestions).toEqual([]);
+  });
+});
+
+describe('live stream', () => {
+  it('delivers replies, status and agent typing for its own conversation only', async () => {
+    const v = await session();
+    const sent = await send(v.token, 'stream me');
+    const ticketId = sent.body.conversation.id;
+    const bystander = await session();
+    await send(bystander.token, 'other conversation');
+    const s = await openStream(v.token);
+    const other = await openStream(bystander.token);
+    expect(s.status).toBe(200);
+    expect(s.headers.get('access-control-allow-origin')).toBe(SHOP);
+    await eventually(() => Promise.resolve(s.frames.some((f) => f.event === 'ready')));
+    await request(inst.app)
+      .post(`${API}/workspaces/${owner.workspaceId}/tickets/${ticketId}/notes`)
+      .set(bearer(owner.accessToken))
+      .send({ text: 'note that must stay internal' });
+    const typing = await request(inst.app)
+      .post(`${API}/workspaces/${owner.workspaceId}/tickets/${ticketId}/typing`)
+      .set(bearer(owner.accessToken));
+    expect(typing.status).toBe(202);
+    const reply = await request(inst.app)
+      .post(`${API}/workspaces/${owner.workspaceId}/tickets/${ticketId}/replies`)
+      .set(bearer(owner.accessToken))
+      .send({ text: 'live answer', status: 'resolved' });
+    await eventually(
+      () =>
+        Promise.resolve(s.frames.some((f) => f.event === 'message' && f.data.author === 'agent')),
+      5_000,
+    );
+    await eventually(() => Promise.resolve(s.frames.some((f) => f.event === 'typing')), 5_000);
+    await eventually(
+      () =>
+        Promise.resolve(
+          s.frames.some((f) => f.event === 'conversation' && f.data.status === 'resolved'),
+        ),
+      5_000,
+    );
+    const messageIds = s.frames.filter((f) => f.event === 'message').map((f) => f.data.id);
+    expect(messageIds).toEqual([reply.body.message.id]);
+    expect(other.frames.filter((f) => f.event !== 'ready')).toEqual([]);
+    await s.close();
+    await other.close();
+  });
+
+  it('binds a stream opened before the conversation existed', async () => {
+    const v = await session();
+    const s = await openStream(v.token);
+    await eventually(() => Promise.resolve(s.frames.some((f) => f.event === 'ready')));
+    const sent = await send(v.token, 'first message after the stream opened');
+    await request(inst.app)
+      .post(
+        `${API}/workspaces/${owner.workspaceId}/tickets/${String(sent.body.conversation.id)}/replies`,
+      )
+      .set(bearer(owner.accessToken))
+      .send({ text: 'hello there', status: 'open' });
+    await eventually(
+      () =>
+        Promise.resolve(s.frames.some((f) => f.event === 'message' && f.data.author === 'agent')),
+      5_000,
+    );
+    await s.close();
+  });
+
+  it('caps streams per visitor (503) and ends streams when the key is rotated', async () => {
+    const fresh = await createUser(inst);
+    const k = (await enable(fresh)).publicKey;
+    const v = await session(k);
+    const one = await openStream(v.token);
+    const two = await openStream(v.token);
+    const three = await openStream(v.token);
+    expect([one.status, two.status, three.status]).toEqual([200, 200, 503]);
+    await three.close();
+    await request(inst.app)
+      .post(`${settingsPath(fresh.workspaceId)}/key/rotate`)
+      .set(bearer(fresh.accessToken));
+    // Heartbeats (200 ms in this suite) re-check the session and end both streams.
+    await eventually(() => Promise.resolve(inst.api.widget.streams.size === 0), 5_000);
+    await one.close();
+    await two.close();
+  });
+});

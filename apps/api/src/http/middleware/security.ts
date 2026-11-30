@@ -21,7 +21,7 @@ export function securityHeaders(): RequestHandler {
  */
 export function corsAllowlist(origins: readonly string[]): RequestHandler {
   const allowed = new Set(origins);
-  return cors({
+  const dashboard = cors({
     origin: (origin, callback) => {
       callback(null, origin === undefined || allowed.has(origin));
     },
@@ -37,4 +37,13 @@ export function corsAllowlist(origins: readonly string[]): RequestHandler {
     exposedHeaders: ['X-Request-Id', 'RateLimit', 'RateLimit-Policy', 'Retry-After'],
     maxAge: 600,
   });
+  // The public chat-widget API (Phase 7) is called from customers' sites: it answers CORS itself,
+  // per workspace and without credentials (modules/widget/router.ts).
+  return (req, res, next) => {
+    if (req.path.startsWith('/api/v1/widget/')) {
+      next();
+      return;
+    }
+    dashboard(req, res, next);
+  };
 }

@@ -32,6 +32,7 @@ export const SSE_EVENT_TYPES = [
   'ai.triage.completed',
   'ai.draft.changed',
   'ai.action.changed',
+  'conversation.typing',
 ] as const;
 export const sseEventTypeSchema = z.enum(SSE_EVENT_TYPES);
 export type SseEventType = z.infer<typeof sseEventTypeSchema>;
@@ -50,6 +51,7 @@ export const SSE_EVENT_PERMISSIONS: Readonly<Record<SseEventType, Permission>> =
   'ai.triage.completed': 'tickets.read',
   'ai.draft.changed': 'drafts.read',
   'ai.action.changed': 'drafts.read',
+  'conversation.typing': 'tickets.read',
 };
 
 export const SSE_EVENT_DATA = {
@@ -98,6 +100,12 @@ export const SSE_EVENT_DATA = {
   'ai.draft.changed': aiDraftEventSchema,
   /** A tool action was proposed, decided or executed (Phase 5). */
   'ai.action.changed': aiActionEventSchema,
+  /** Someone is typing in a widget conversation (Phase 7); ephemeral, throttled to 1 per 3 s. */
+  'conversation.typing': z.object({
+    ticketId: objectIdSchema,
+    author: z.enum(['visitor', 'agent']),
+    userId: z.string().nullable(),
+  }),
 } as const satisfies Record<SseEventType, z.ZodType>;
 
 export type SseEventData<T extends SseEventType> = z.infer<(typeof SSE_EVENT_DATA)[T]>;

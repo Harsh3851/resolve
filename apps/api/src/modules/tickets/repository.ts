@@ -211,6 +211,43 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
         .exec();
     },
 
+    /**
+     * Customer messages and replies of one ticket (never internal notes), oldest first: the
+     * newest `limit`, or the first `limit` after `afterId` (by createdAt, then id). Widget only.
+     */
+    async listPublicMessages(
+      ticketId: ObjectId,
+      o: { afterId?: ObjectId; limit: number },
+    ): Promise<MessageDoc[]> {
+      const base = { ...ws, ticketId, direction: op({ $in: ['in', 'out'] }) };
+      if (!o.afterId) {
+        const newest = await m.messages
+          .find(base)
+          .sort({ createdAt: -1, _id: -1 })
+          .limit(o.limit)
+          .lean<MessageDoc[]>()
+          .exec();
+        return newest.reverse();
+      }
+      const anchor = await m.messages
+        .findOne({ ...ws, ticketId, _id: o.afterId })
+        .lean<MessageDoc>()
+        .exec();
+      if (!anchor) return [];
+      return m.messages
+        .find({
+          ...base,
+          $or: op([
+            { createdAt: op({ $gt: anchor.createdAt }) },
+            { createdAt: anchor.createdAt, _id: op({ $gt: anchor._id }) },
+          ]),
+        })
+        .sort({ createdAt: 1, _id: 1 })
+        .limit(o.limit)
+        .lean<MessageDoc[]>()
+        .exec();
+    },
+
     findMessage(
       ticketId: ObjectId,
       messageId: ObjectId,

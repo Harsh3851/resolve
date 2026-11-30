@@ -53,15 +53,19 @@ describe('API contracts', () => {
   it('mounts exactly one route per contract, with the contract method and path', () => {
     const contracts = Object.values(CONTRACTS) as ApiContract[];
     expect([...api.boundOperations].sort()).toEqual(contracts.map((c) => c.operationId).sort());
-    // JSON routes plus the raw-body routes mounted under /api/v1 before the JSON parser.
-    const routers = [...api.routes, ...api.rawRoutes.filter((r) => r.path === '/api/v1')].map(
-      (r) => r.router as unknown as { stack: Layer[] },
-    );
+    // JSON routes plus the routers mounted under /api/v1 before the JSON parser (raw-body
+    // webhooks at /api/v1, the public widget API at /api/v1/widget).
+    const routers = [
+      ...api.routes.map((r) => ({ prefix: '/api/v1', router: r.router })),
+      ...api.rawRoutes
+        .filter((r) => r.path === '/api/v1' || r.path.startsWith('/api/v1/'))
+        .map((r) => ({ prefix: r.path, router: r.router })),
+    ].map((r) => ({ prefix: r.prefix, stack: (r.router as unknown as { stack: Layer[] }).stack }));
     const mounted = routers
-      .flatMap((router) => router.stack)
-      .filter((l) => l.route)
-      .flatMap((l) =>
-        Object.keys(l.route?.methods ?? {}).map((m) => `${m} /api/v1${l.route?.path ?? ''}`),
+      .flatMap(({ prefix, stack }) => stack.map((l) => ({ prefix, l })))
+      .filter(({ l }) => l.route)
+      .flatMap(({ prefix, l }) =>
+        Object.keys(l.route?.methods ?? {}).map((m) => `${m} ${prefix}${l.route?.path ?? ''}`),
       )
       .sort();
     expect(mounted).toEqual(contracts.map((c) => `${c.method} ${c.path}`).sort());

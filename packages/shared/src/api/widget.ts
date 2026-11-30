@@ -1,0 +1,463 @@
+import * as z from 'zod';
+import {
+  acceptedResponseSchema,
+  emailSchema,
+  isoDateTimeSchema,
+  labelSchema,
+  ulidSchema,
+} from '../common/primitives.js';
+import { workspaceParamsSchema } from '../workspaces/workspaces.schemas.js';
+import type { ApiContract } from './contracts.js';
+import { objectIdSchema, ticketStatusSchema } from './tickets.js';
+
+/*
+ * Phase 7: the embeddable chat widget. Two surfaces:
+ * - Dashboard settings under /workspaces/:workspaceId/widget (members, `channels.manage`).
+ * - The public widget API under /api/v1/widget, called cross-origin from customers' sites. It
+ *   authenticates with the workspace's publishable key (config, session start) or a signed
+ *   visitor token (everything else), only from the workspace's allowed origins. Widget
+ *   credentials never work on any dashboard route.
+ */
+
+/** Publishable widget key: `rs_pk_<workspace ULID>_<128-bit random, base64url>`. Not a secret. */
+export const WIDGET_KEY_PREFIX = 'rs_pk_';
+export const widgetPublicKeySchema = z
+  .string()
+  .regex(/^rs_pk_[0-9A-HJKMNP-TV-Z]{26}_[A-Za-z0-9_-]{22}$/, 'must be a widget key')
+  .meta({ example: 'rs_pk_01JDZ8Q6V3C2M4X7Y9B0N1P2R3_q3ZbV9k2T1nX0aPpLmR4sQ' });
+
+/** Visitor token: `v1.<payload base64url>.<HMAC-SHA256 base64url>` (opaque to clients). */
+export const widgetVisitorTokenSchema = z.string().min(20).max(1024);
+
+export const WIDGET_MAX_ORIGINS = 20;
+export const WIDGET_MESSAGE_MAX_CHARS = 4_000;
+
+/**
+ * An allowed origin: `scheme://host[:port]` only (no path, query or wildcard). https, or http
+ * for localhost / 127.0.0.1 during development. Normalised to the URL's `origin`.
+ */
+export const widgetOriginSchema = z
+  .string()
+  .trim()
+  .max(255)
+  .transform((value, ctx) => {
+    let url: URL;
+    try {
+      url = new URL(value);
+    } catch {
+      ctx.addIssue({ code: 'custom', message: 'must be an origin such as https://example.com' });
+      return z.NEVER;
+    }
+    const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1';
+    if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) {
+      ctx.addIssue({ code: 'custom', message: 'must use https (http only for localhost)' });
+      return z.NEVER;
+    }
+    if (url.username || url.password || (url.pathname !== '/' && url.pathname !== '')) {
+      ctx.addIssue({ code: 'custom', message: 'must not contain a path or credentials' });
+      return z.NEVER;
+    }
+    if (url.search || url.hash || value.includes('*')) {
+      ctx.addIssue({ code: 'custom', message: 'must not contain a query, fragment or wildcard' });
+      return z.NEVER;
+    }
+    return url.origin;
+  });
+
+export const WIDGET_IDENTITY_MODES = ['off', 'optional', 'required'] as const;
+export const widgetIdentityModeSchema = z.enum(WIDGET_IDENTITY_MODES);
+export type WidgetIdentityMode = z.infer<typeof widgetIdentityModeSchema>;
+
+export const widgetAccentSchema = z
+  .string()
+  .regex(/^#[0-9a-fA-F]{6}$/, 'must be a #rrggbb colour')
+  .transform((v) => v.toLowerCase());
+export const widgetLocaleSchema = z
+  .string()
+  .regex(/^[a-z]{2}(-[A-Z]{2})?$/, 'must be a language tag such as en or en-IN');
+export const widgetPositionSchema = z.enum(['right', 'left']);
+
+/** Free text shown in the widget (greeting): NFC, no control characters except newlines. */
+const widgetTextSchema = (max: number) =>
+  z
+    .string()
+    .trim()
+    .transform((v) => v.normalize('NFC'))
+    .pipe(
+      z
+        .string()
+        .max(max)
+        .refine(
+          (v) => !/[\p{Cc}\u202A-\u202E\u2066-\u2069]/u.test(v.replace(/\n/g, '')),
+          'must not contain control characters',
+        ),
+    );
+
+// ------------------------------------------------------------------ dashboard settings
+
+export const widgetSettingsSchema = z.object({
+  enabled: z.boolean(),
+  /** Paste into the snippet; null until the widget is first enabled. Public by design. */
+  publicKey: z.string().nullable(),
+  allowedOrigins: z.array(z.string()),
+  title: z.string(),
+  greeting: z.string(),
+  accentColor: z.string(),
+  position: widgetPositionSchema,
+  locale: z.string(),
+  /** Suggest public, published KB articles before a chat starts (Phase 4 search). */
+  kbSuggestions: z.boolean(),
+  identity: z.object({
+    mode: widgetIdentityModeSchema,
+    /** Whether an identity-verification secret exists (the secret itself is shown once). */
+    secretSet: z.boolean(),
+    secretRotatedAt: isoDateTimeSchema.nullable(),
+  }),
+  updatedAt: isoDateTimeSchema.nullable(),
+});
+export type WidgetSettings = z.infer<typeof widgetSettingsSchema>;
+
+export const updateWidgetSettingsRequestSchema = z
+  .object({
+    enabled: z.boolean(),
+    allowedOrigins: z
+      .array(widgetOriginSchema)
+      .max(WIDGET_MAX_ORIGINS)
+      .transform((list) => [...new Set(list)]),
+    title: labelSchema(60),
+    greeting: widgetTextSchema(280),
+    accentColor: widgetAccentSchema,
+    position: widgetPositionSchema,
+    locale: widgetLocaleSchema,
+    kbSuggestions: z.boolean(),
+    identityMode: widgetIdentityModeSchema,
+  })
+  .partial()
+  .refine((v) => Object.keys(v).length > 0, 'nothing to update');
+export type UpdateWidgetSettingsRequest = z.infer<typeof updateWidgetSettingsRequestSchema>;
+
+/** The identity-verification secret is returned exactly once; only ciphertext is stored. */
+export const widgetIdentitySecretResponseSchema = z.object({
+  secret: z.string(),
+  settings: widgetSettingsSchema,
+});
+
+export const widgetTicketTypingParamsSchema = z.object({
+  workspaceId: ulidSchema,
+  ticketId: objectIdSchema,
+});
+
+// ------------------------------------------------------------------ public widget API
+
+export const widgetKeyQuerySchema = z.object({ key: widgetPublicKeySchema });
+
+export const widgetPublicConfigSchema = z.object({
+  title: z.string(),
+  greeting: z.string(),
+  accentColor: z.string(),
+  position: widgetPositionSchema,
+  locale: z.string(),
+  kbSuggestions: z.boolean(),
+  identityMode: widgetIdentityModeSchema,
+});
+export type WidgetPublicConfig = z.infer<typeof widgetPublicConfigSchema>;
+
+/**
+ * Identity verification: the company's backend computes
+ * `hex(HMAC-SHA256(identitySecret, email))` for its signed-in user and passes it to the page.
+ */
+export const widgetIdentitySchema = z.object({
+  email: emailSchema,
+  name: labelSchema(80).optional(),
+  signature: z.string().regex(/^[a-f0-9]{64}$/i, 'must be a hex HMAC-SHA256'),
+});
+
+export const createWidgetSessionRequestSchema = z.object({
+  key: widgetPublicKeySchema,
+  /** Optional display name an anonymous visitor typed. */
+  name: labelSchema(80).optional(),
+  identity: widgetIdentitySchema.optional(),
+});
+export type CreateWidgetSessionRequest = z.infer<typeof createWidgetSessionRequestSchema>;
+
+export const widgetConversationSchema = z.object({
+  id: objectIdSchema,
+  status: ticketStatusSchema,
+  createdAt: isoDateTimeSchema,
+});
+export type WidgetConversation = z.infer<typeof widgetConversationSchema>;
+
+export const widgetSessionResponseSchema = z.object({
+  token: widgetVisitorTokenSchema,
+  expiresAt: isoDateTimeSchema,
+  visitorId: z.string(),
+  identity: z.object({ email: z.string().nullable(), verified: z.boolean() }),
+});
+export type WidgetSessionResponse = z.infer<typeof widgetSessionResponseSchema>;
+
+export const widgetMessageSchema = z.object({
+  id: objectIdSchema,
+  /** `visitor`: the end customer; `agent`: a reply from the support team (human or approved AI). */
+  author: z.enum(['visitor', 'agent']),
+  /** Plain text; render as text (or the widget's safe markdown subset), never as HTML. */
+  text: z.string(),
+  createdAt: isoDateTimeSchema,
+});
+export type WidgetMessage = z.infer<typeof widgetMessageSchema>;
+
+export const widgetConversationResponseSchema = z.object({
+  conversation: widgetConversationSchema.nullable(),
+  messages: z.array(widgetMessageSchema),
+});
+export type WidgetConversationResponse = z.infer<typeof widgetConversationResponseSchema>;
+
+export const widgetMessagesQuerySchema = z.object({ after: objectIdSchema.optional() });
+export const widgetMessagesResponseSchema = z.object({ messages: z.array(widgetMessageSchema) });
+
+export const sendWidgetMessageRequestSchema = z.object({
+  text: z
+    .string()
+    .transform((v) => v.normalize('NFC').trim())
+    .pipe(z.string().min(1, 'must not be empty').max(WIDGET_MESSAGE_MAX_CHARS)),
+});
+export const sendWidgetMessageResponseSchema = z.object({
+  conversation: widgetConversationSchema,
+  message: widgetMessageSchema,
+});
+
+export const widgetSuggestQuerySchema = z.object({
+  q: z.string().trim().min(3).max(300),
+});
+export const widgetArticleSuggestionSchema = z.object({
+  documentId: z.string(),
+  title: z.string(),
+  snippet: z.string(),
+  anchor: z.string().nullable(),
+});
+export const widgetSuggestResponseSchema = z.object({
+  suggestions: z.array(widgetArticleSuggestionSchema),
+});
+export type WidgetArticleSuggestion = z.infer<typeof widgetArticleSuggestionSchema>;
+
+export const widgetArticleParamsSchema = z.object({
+  documentId: z.string().regex(/^[a-f0-9]{24}$/, 'must be a document id'),
+});
+export const widgetArticleSchema = z.object({
+  documentId: z.string(),
+  title: z.string(),
+  /** Sanitised markdown (Phase 4); render with the widget's safe subset, never as HTML. */
+  body: z.string(),
+  updatedAt: isoDateTimeSchema,
+});
+
+/**
+ * Frames on the visitor's stream (`GET /widget/stream`): `ready`, `message` (a new message in the
+ * visitor's conversation: fetch `/widget/messages?after=`), `typing` (an agent is typing) and
+ * `conversation` (status change). Heartbeat comments every 25 s.
+ */
+export const widgetStreamMessageSchema = z.object({
+  id: objectIdSchema,
+  author: z.enum(['visitor', 'agent']),
+  createdAt: isoDateTimeSchema,
+});
+export const widgetStreamTypingSchema = z.object({ author: z.literal('agent') });
+export const widgetStreamConversationSchema = z.object({ status: ticketStatusSchema });
+
+// ------------------------------------------------------------------ contracts
+
+function contract<const C extends ApiContract>(c: C): C {
+  return c;
+}
+
+const V1 = '/api/v1';
+const WS = `${V1}/workspaces/:workspaceId`;
+const wsParams = workspaceParamsSchema;
+
+export const WIDGET_CONTRACTS = {
+  getWidgetSettings: contract({
+    operationId: 'getWidgetSettings',
+    method: 'get',
+    path: `${WS}/widget`,
+    summary: 'Widget settings: key, allowed origins, theme, greeting and identity verification.',
+    tag: 'widget',
+    auth: 'bearer',
+    permission: 'channels.manage',
+    params: wsParams,
+    responses: { 200: widgetSettingsSchema },
+  }),
+  updateWidgetSettings: contract({
+    operationId: 'updateWidgetSettings',
+    method: 'patch',
+    path: `${WS}/widget`,
+    summary:
+      'Update widget settings. Enabling the widget the first time creates its publishable key; `required` identity mode needs a secret first.',
+    tag: 'widget',
+    auth: 'bearer',
+    permission: 'channels.manage',
+    params: wsParams,
+    body: updateWidgetSettingsRequestSchema,
+    responses: { 200: widgetSettingsSchema },
+    errors: [409],
+  }),
+  rotateWidgetKey: contract({
+    operationId: 'rotateWidgetKey',
+    method: 'post',
+    path: `${WS}/widget/key/rotate`,
+    summary:
+      'Replace the publishable key. The old key stops working and every visitor session it started ends (within the 10 s settings cache).',
+    tag: 'widget',
+    auth: 'bearer',
+    permission: 'channels.manage',
+    params: wsParams,
+    responses: { 200: widgetSettingsSchema },
+  }),
+  rotateWidgetIdentitySecret: contract({
+    operationId: 'rotateWidgetIdentitySecret',
+    method: 'post',
+    path: `${WS}/widget/identity-secret/rotate`,
+    summary:
+      'Create or replace the identity-verification secret. Returned once; signatures made with the old secret stop verifying.',
+    tag: 'widget',
+    auth: 'bearer',
+    permission: 'channels.manage',
+    params: wsParams,
+    responses: { 200: widgetIdentitySecretResponseSchema },
+    errors: [503],
+  }),
+  deleteWidgetIdentitySecret: contract({
+    operationId: 'deleteWidgetIdentitySecret',
+    method: 'delete',
+    path: `${WS}/widget/identity-secret`,
+    summary: 'Remove the identity-verification secret (identity mode returns to `off`).',
+    tag: 'widget',
+    auth: 'bearer',
+    permission: 'channels.manage',
+    params: wsParams,
+    responses: { 200: widgetSettingsSchema },
+  }),
+  sendTicketTyping: contract({
+    operationId: 'sendTicketTyping',
+    method: 'post',
+    path: `${WS}/tickets/:ticketId/typing`,
+    summary:
+      'Tell the widget visitor of a widget ticket that an agent is typing (at most one signal per 3 s per ticket and member; other channels are ignored).',
+    tag: 'widget',
+    auth: 'bearer',
+    permission: 'messages.reply',
+    params: widgetTicketTypingParamsSchema,
+    responses: { 202: acceptedResponseSchema },
+  }),
+  widgetConfig: contract({
+    operationId: 'widgetConfig',
+    method: 'get',
+    path: `${V1}/widget/config`,
+    summary:
+      'Public widget configuration for a publishable key. Only from an allowed origin (CORS per workspace).',
+    tag: 'widget',
+    auth: 'widgetKey',
+    query: widgetKeyQuerySchema,
+    responses: { 200: widgetPublicConfigSchema },
+    errors: [403, 404],
+  }),
+  createWidgetSession: contract({
+    operationId: 'createWidgetSession',
+    method: 'post',
+    path: `${V1}/widget/sessions`,
+    summary:
+      'Start an anonymous (or identity-verified) visitor session; returns a signed visitor token valid for 1 h.',
+    tag: 'widget',
+    auth: 'widgetKey',
+    body: createWidgetSessionRequestSchema,
+    responses: { 201: widgetSessionResponseSchema },
+    errors: [401, 403, 404],
+  }),
+  refreshWidgetSession: contract({
+    operationId: 'refreshWidgetSession',
+    method: 'post',
+    path: `${V1}/widget/sessions/refresh`,
+    summary:
+      'Rotate the visitor token (the presented one stops working). Accepted up to 24 h after expiry.',
+    tag: 'widget',
+    auth: 'widgetVisitor',
+    responses: { 200: widgetSessionResponseSchema },
+    errors: [403],
+  }),
+  getWidgetConversation: contract({
+    operationId: 'getWidgetConversation',
+    method: 'get',
+    path: `${V1}/widget/conversation`,
+    summary:
+      "The visitor's conversation and its public messages (never internal notes), newest 200.",
+    tag: 'widget',
+    auth: 'widgetVisitor',
+    responses: { 200: widgetConversationResponseSchema },
+    errors: [403],
+  }),
+  listWidgetMessages: contract({
+    operationId: 'listWidgetMessages',
+    method: 'get',
+    path: `${V1}/widget/messages`,
+    summary: "Public messages of the visitor's conversation after a message id (catch-up).",
+    tag: 'widget',
+    auth: 'widgetVisitor',
+    query: widgetMessagesQuerySchema,
+    responses: { 200: widgetMessagesResponseSchema },
+    errors: [403],
+  }),
+  sendWidgetMessage: contract({
+    operationId: 'sendWidgetMessage',
+    method: 'post',
+    path: `${V1}/widget/messages`,
+    summary:
+      'Send a visitor message. The first one opens the conversation (a ticket on the widget channel).',
+    tag: 'widget',
+    auth: 'widgetVisitor',
+    body: sendWidgetMessageRequestSchema,
+    responses: { 201: sendWidgetMessageResponseSchema },
+    errors: [403, 409],
+  }),
+  sendWidgetTyping: contract({
+    operationId: 'sendWidgetTyping',
+    method: 'post',
+    path: `${V1}/widget/typing`,
+    summary: 'Tell the agents the visitor is typing (throttled; ignored before a conversation).',
+    tag: 'widget',
+    auth: 'widgetVisitor',
+    responses: { 202: acceptedResponseSchema },
+    errors: [403],
+  }),
+  widgetStream: contract({
+    operationId: 'widgetStream',
+    method: 'get',
+    path: `${V1}/widget/stream`,
+    summary:
+      "Live updates for the visitor's conversation (fetch-based SSE with the visitor token; no replay, catch up with listWidgetMessages).",
+    tag: 'widget',
+    auth: 'widgetVisitor',
+    responses: { 200: null },
+    stream: 'text/event-stream',
+    errors: [403, 503],
+  }),
+  suggestWidgetArticles: contract({
+    operationId: 'suggestWidgetArticles',
+    method: 'get',
+    path: `${V1}/widget/kb/suggest`,
+    summary: 'Public, published knowledge base articles matching what the visitor typed.',
+    tag: 'widget',
+    auth: 'widgetVisitor',
+    query: widgetSuggestQuerySchema,
+    responses: { 200: widgetSuggestResponseSchema },
+    errors: [403],
+  }),
+  getWidgetArticle: contract({
+    operationId: 'getWidgetArticle',
+    method: 'get',
+    path: `${V1}/widget/kb/articles/:documentId`,
+    summary: 'One public, published article (sanitised markdown).',
+    tag: 'widget',
+    auth: 'widgetVisitor',
+    params: widgetArticleParamsSchema,
+    responses: { 200: widgetArticleSchema },
+    errors: [403, 404],
+  }),
+} as const satisfies Record<string, ApiContract>;

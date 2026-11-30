@@ -362,6 +362,20 @@ export class KbService {
     return toDocument(await this.visibleDocument(ctx, id));
   }
 
+  /**
+   * A document end customers may read (chat widget, Phase 7): published AND public only; any
+   * other document, or a malformed id, is reported as missing.
+   */
+  async publicArticle(
+    workspaceId: WorkspaceId,
+    id: string,
+  ): Promise<{ id: string; title: string; body: string; updatedAt: Date } | null> {
+    if (!/^[a-f0-9]{24}$/.test(id)) return null;
+    const doc = await this.repo.findDocument(workspaceId, id);
+    if (doc?.status !== 'published' || doc.visibility !== 'public') return null;
+    return { id: String(doc._id), title: doc.title, body: doc.body, updatedAt: doc.updatedAt };
+  }
+
   private async createDocument(
     ctx: TenantContext,
     input: {

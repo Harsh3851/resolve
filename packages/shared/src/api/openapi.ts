@@ -49,6 +49,10 @@ function security(auth: ApiContract['auth']): JsonObject[] {
       return [{ bearerAuth: [] }, { apiKeyAuth: [] }];
     case 'refreshCookie':
       return [{ refreshCookie: [], csrfHeader: [] }];
+    case 'widgetKey':
+      return [];
+    case 'widgetVisitor':
+      return [{ widgetVisitor: [] }];
   }
 }
 
@@ -160,6 +164,7 @@ export function buildOpenApiDocument(
       { name: 'realtime' },
       { name: 'inbound' },
       { name: 'ai' },
+      { name: 'widget' },
     ],
     paths,
     components: {
@@ -177,6 +182,12 @@ export function buildOpenApiDocument(
           description: 'Workspace API key `rs_sk_...`, limited to its scopes.',
         },
         refreshCookie: { type: 'apiKey', in: 'cookie', name: '__Secure-rs_rt' },
+        widgetVisitor: {
+          type: 'http',
+          scheme: 'bearer',
+          description:
+            'Signed widget visitor token (1 h, rotating) from createWidgetSession; only from its Origin.',
+        },
         csrfHeader: {
           type: 'apiKey',
           in: 'header',

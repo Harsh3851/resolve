@@ -55,6 +55,11 @@ import {
   type TicketingComposeOptions,
   type TicketingModule,
 } from './modules/tickets/compose.js';
+import {
+  composeWidget,
+  type WidgetComposeOptions,
+  type WidgetModule,
+} from './modules/widget/compose.js';
 
 export interface ComposeOptions {
   config: Pick<Config, 'env' | 'corsOrigins' | 'appBaseUrl' | 'auth' | 'mail'> & {
@@ -81,6 +86,8 @@ export interface ComposeOptions {
   ticketing?: TicketingComposeOptions;
   /** AI providers, triage, drafts and agent tools (Phase 5). */
   ai?: AiComposeOptions;
+  /** Chat widget limits (Phase 7; tests). */
+  widget?: WidgetComposeOptions;
 }
 
 export interface ComposedApi {
@@ -101,6 +108,7 @@ export interface ComposedApi {
   kb: KbModule;
   ticketing: TicketingModule;
   ai: AiModule;
+  widget: WidgetModule;
   /**
    * Creates every module's Mongo collections and indexes (unique/idempotency indexes included).
    * Await it after Mongo has connected and before `start` and listening; it rejects on failure.
@@ -265,7 +273,25 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
   });
   ai.register(bind);
 
-  const rawRoutes: RawRoute[] = [...ticketing.rawRoutes];
+  const widget = composeWidget({
+    mongo: opts.mongo,
+    logger,
+    audit,
+    workspaces,
+    ticketing,
+    kb,
+    quotas,
+    encryptionKeys: opts.ticketing?.encryptionKeys ?? [],
+    tokenSecrets: [
+      config.auth.accessTokenSecret,
+      ...(config.auth.accessTokenPreviousSecret ? [config.auth.accessTokenPreviousSecret] : []),
+    ],
+    bound,
+    ...(opts.widget ? { options: opts.widget } : {}),
+  });
+  widget.register(bind);
+
+  const rawRoutes: RawRoute[] = [...ticketing.rawRoutes, ...widget.rawRoutes];
   if (config.env !== 'production') {
     // Development aid only: the committed apps/api/openapi.json is the published contract.
     const docs = Router();
@@ -285,20 +311,31 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     events,
     background,
     kb,
-    ticketing,
+    // Draining also ends the widget's visitor streams (main.ts drains through ticketing).
+    ticketing: {
+      ...ticketing,
+      beginDrain: () => {
+        ticketing.beginDrain();
+        widget.beginDrain();
+      },
+    },
     ai,
+    widget,
     init: async () => {
       await ticketing.ready();
       await kb.ready();
       await ai.repo.ensureIndexes();
+      await widget.ready();
     },
     start: () => {
       events.start();
       kb.start();
       ai.start();
       ticketing.start();
+      widget.start();
     },
     stop: async () => {
+      widget.stop();
       await ticketing.stop();
       await events.stop();
       await kb.stop();

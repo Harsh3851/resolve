@@ -23,7 +23,7 @@ import {
 } from '../../infra/mongo/event-stream.js';
 import { ensureIndexes } from '../../infra/mongo/indexes.js';
 import { ticketingModels } from '../../infra/mongo/models/ticketing.js';
-import { counterModel, eventModel } from '../../infra/mongo/outbox.js';
+import { counterModel, eventModel, type EventDoc } from '../../infra/mongo/outbox.js';
 import type { SystemEventBus } from '../../infra/mongo/system-events.js';
 import type { Database } from '../../infra/mysql/db.js';
 import { SecretBox, type EncryptionKey } from '../../infra/security/encryption.js';
@@ -104,6 +104,11 @@ export interface TicketingModule {
   queue: JobQueue;
   runner: JobRunner;
   eventStream: EventStream;
+  /**
+   * Also receive every committed event (and stream gaps) from this instance's change stream
+   * (the widget's visitor streams, Phase 7). Listeners must not throw or block.
+   */
+  tapEvents(listener: { onEvent: (e: EventDoc) => void; onGap: () => void }): void;
   /** Realtime sink for the knowledge base (`kb.document.changed`, outbox-backed). */
   kbEvents: KbEventSink;
   clock: Clock;
@@ -236,14 +241,17 @@ export function composeTicketing(deps: {
   deps.systemEvents.subscribe((e) => {
     hub.onSystemEvent(e);
   });
+  const taps: { onEvent: (e: EventDoc) => void; onGap: () => void }[] = [];
   const eventStream = createEventStream({
     connection: deps.mongo,
     logger,
     onEvent: (e) => {
       hub.dispatch(e);
+      for (const t of taps) t.onEvent(e);
     },
     onGap: () => {
       hub.closeAll('stream_gap');
+      for (const t of taps) t.onGap();
     },
     ...(opts.watch ? { watch: opts.watch } : {}),
   });
@@ -342,6 +350,9 @@ export function composeTicketing(deps: {
     queue,
     runner,
     eventStream,
+    tapEvents: (listener) => {
+      taps.push(listener);
+    },
     kbEvents: {
       publish: (workspaceId, event, session) =>
         runInTenant({ workspaceId }, () =>

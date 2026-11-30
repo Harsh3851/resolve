@@ -129,6 +129,38 @@ function actorFromContext(ctx: TenantContext): Actor {
 }
 
 const SYSTEM: Actor = { sse: SYSTEM_ACTOR, audit: { type: 'system' }, userId: null, ctx: null };
+/** An end customer in the chat widget (Phase 7): not a member, audited as anonymous. */
+const WIDGET_VISITOR: Actor = {
+  sse: SYSTEM_ACTOR,
+  audit: { type: 'anonymous' },
+  userId: null,
+  ctx: null,
+};
+
+/** A widget conversation as the widget module sees it (Phase 7). */
+export interface WidgetConversationState {
+  id: string;
+  status: TicketStatus;
+  createdAt: Date;
+  merged: boolean;
+}
+
+/** A public message of a widget conversation (internal notes never appear). */
+export interface WidgetThreadMessage {
+  id: string;
+  direction: 'in' | 'out';
+  text: string;
+  createdAt: Date;
+}
+
+function toWidgetThreadMessage(m: MessageDoc): WidgetThreadMessage {
+  return {
+    id: String(m._id),
+    direction: m.direction === 'out' ? 'out' : 'in',
+    text: m.text,
+    createdAt: m.createdAt,
+  };
+}
 
 class DuplicateInbound extends Error {}
 
@@ -553,20 +585,23 @@ export class TicketsService {
   ): Promise<MessageResult> {
     const actor = actorFromContext(ctx);
     const ws = ctx.workspaceId;
+    const id = this.parseId(ticketId);
+    const pre = this.requireOpenForChange(await this.repo(ws).findTicket(id));
+    // Widget conversations are answered in the widget (Phase 7): no mail leaves the platform.
+    const viaWidget = pre.channel === 'widget';
     // Outbound mail leaves through the platform's address: only verified people may send it
     // (review H2). A member needs a verified email; an API key needs a verified owner.
     const verified =
-      ctx.principal.kind === 'user'
+      viaWidget ||
+      (ctx.principal.kind === 'user'
         ? ctx.principal.emailVerified
-        : (await this.deps.workspaces.outboundProfile(ws))?.verifiedOwner === true;
+        : (await this.deps.workspaces.outboundProfile(ws))?.verifiedOwner === true);
     if (!verified) {
       throw AppError.forbidden(
         'Verify your email address before emailing customers',
         'EMAIL_NOT_VERIFIED',
       );
     }
-    const id = this.parseId(ticketId);
-    const pre = this.requireOpenForChange(await this.repo(ws).findTicket(id));
     const reopenTargets =
       pre.status === 'resolved' || pre.status === 'closed'
         ? await this.targets(ws, pre.priority)
@@ -589,18 +624,23 @@ export class TicketsService {
           authorId: actor.userId ?? (ctx.principal.kind === 'apiKey' ? ctx.principal.keyId : null),
           text: input.text,
           htmlSanitized: input.htmlSanitized,
-          email: {
-            messageId: emailMessageId,
-            inReplyTo: thread.lastInbound,
-            references: thread.references,
-            from: fromAddress,
-            to: [t.customer.email],
-            cc: [],
-            subject: `${subject} [#${String(t.number)}]`,
-          },
+          email: viaWidget
+            ? null
+            : {
+                messageId: emailMessageId,
+                inReplyTo: thread.lastInbound,
+                references: thread.references,
+                from: fromAddress,
+                to: [t.customer.email],
+                cc: [],
+                subject: `${subject} [#${String(t.number)}]`,
+              },
           attachments: [],
           attachmentsOmitted: 0,
-          delivery: { status: 'queued', attempts: 0, lastError: null, sentAt: null },
+          // A widget reply is delivered when it commits: the visitor's stream picks it up.
+          delivery: viaWidget
+            ? { status: 'sent', attempts: 0, lastError: null, sentAt: now }
+            : { status: 'queued', attempts: 0, lastError: null, sentAt: null },
           createdAt: now,
         },
         tx.session,
@@ -629,14 +669,16 @@ export class TicketsService {
         tx.session,
       );
       if (!updated) throw notFound();
-      tx.enqueue({
-        type: MAIL_SEND_JOB,
-        workspaceId: ws,
-        payload: { messageId: String(messageObjectId) },
-        idempotencyKey: `mail:${String(messageObjectId)}`,
-        maxAttempts: this.deps.mailMaxAttempts,
-        ...(ctx.meta.requestId ? { requestId: ctx.meta.requestId } : {}),
-      });
+      if (!viaWidget) {
+        tx.enqueue({
+          type: MAIL_SEND_JOB,
+          workspaceId: ws,
+          payload: { messageId: String(messageObjectId) },
+          idempotencyKey: `mail:${String(messageObjectId)}`,
+          maxAttempts: this.deps.mailMaxAttempts,
+          ...(ctx.meta.requestId ? { requestId: ctx.meta.requestId } : {}),
+        });
+      }
       if (patch.reopened) this.enqueueAll(tx, slaJobs(ws, String(t._id), state));
       const result = { message: toMessage(message), ticket: toTicket(updated) };
       tx.emit(
@@ -1483,5 +1525,238 @@ export class TicketsService {
       }
       throw err;
     }
+  }
+
+  // ---------------------------------------------------------------- widget conversations (Phase 7)
+
+  /** The widget's view of its ticket; null when it does not exist or is not a widget ticket. */
+  async widgetConversation(
+    workspaceId: WorkspaceId,
+    ticketId: string,
+  ): Promise<WidgetConversationState | null> {
+    const t = await this.repo(workspaceId).findTicket(this.parseId(ticketId));
+    if (t?.channel !== 'widget') return null;
+    return {
+      id: String(t._id),
+      status: t.status,
+      createdAt: t.createdAt,
+      merged: t.mergedIntoId !== null,
+    };
+  }
+
+  /**
+   * Public messages of a widget conversation (customer messages and replies, never internal
+   * notes), oldest first: the newest `limit`, or those after `afterId`.
+   */
+  async widgetThread(
+    workspaceId: WorkspaceId,
+    ticketId: string,
+    opts: { afterId?: string; limit: number },
+  ): Promise<WidgetThreadMessage[]> {
+    const repo = this.repo(workspaceId);
+    const rows = await repo.listPublicMessages(this.parseId(ticketId), {
+      ...(opts.afterId ? { afterId: this.parseId(opts.afterId) } : {}),
+      limit: opts.limit,
+    });
+    return rows.map(toWidgetThreadMessage);
+  }
+
+  /**
+   * A visitor's message. Without `ticketId` it opens the conversation: a ticket on the widget
+   * channel with the visitor as customer (a verified email, or a synthetic `.invalid` address
+   * for anonymous visitors, so no mail can ever be sent to it). With `ticketId` it continues the
+   * conversation and reopens a resolved one; a closed or merged conversation is refused.
+   */
+  async widgetCustomerMessage(
+    workspaceId: WorkspaceId,
+    input: {
+      ticketId: string | null;
+      /** Pre-assigned id for a new conversation (the widget claims it on the visitor first). */
+      newTicketId?: string;
+      customer: { email: string; name: string | null };
+      text: string;
+      visitorId: string;
+    },
+  ): Promise<{ conversation: WidgetConversationState; message: WidgetThreadMessage }> {
+    const ws = workspaceId;
+    const existing = input.ticketId
+      ? await this.repo(ws).findTicket(this.parseId(input.ticketId))
+      : null;
+    if (input.ticketId && existing?.channel !== 'widget') throw notFound();
+    if (existing && (existing.mergedIntoId || existing.status === 'closed')) {
+      throw AppError.withReason(
+        409,
+        'CONFLICT',
+        'CONVERSATION_CLOSED',
+        'This conversation is closed; start a new one',
+      );
+    }
+    const targets = existing
+      ? existing.status === 'resolved'
+        ? await this.targets(ws, existing.priority)
+        : null
+      : await this.targets(ws, 'normal');
+    return this.tx(async (tx) => {
+      const r = this.repo(ws);
+      const now = this.now();
+      const customer = await r.upsertCustomer(
+        input.customer.email,
+        input.customer.name,
+        now,
+        !existing,
+        tx.session,
+      );
+      const messageId = new mongoose.Types.ObjectId();
+      const ticketId =
+        existing?._id ??
+        (input.newTicketId ? this.parseId(input.newTicketId) : new mongoose.Types.ObjectId());
+      const message = await r.insertMessage(
+        {
+          _id: messageId,
+          ticketId,
+          direction: 'in',
+          authorType: 'customer',
+          authorId: String(customer._id),
+          text: input.text,
+          htmlSanitized: null,
+          email: null,
+          attachments: [],
+          attachmentsOmitted: 0,
+          delivery: null,
+          createdAt: now,
+        },
+        tx.session,
+      );
+      let ticket: TicketDoc;
+      if (existing) {
+        const fresh = this.requireOpenForChange(await r.findTicket(existing._id, tx.session));
+        if (fresh.status === 'closed') {
+          throw AppError.withReason(
+            409,
+            'CONFLICT',
+            'CONVERSATION_CLOSED',
+            'This conversation is closed; start a new one',
+          );
+        }
+        const patch = statusPatch(fresh, 'open', now);
+        const sla = patch.reopened ? reopenSla(fresh.sla, targets, now) : fresh.sla;
+        const state = {
+          sla,
+          status: 'open' as const,
+          firstResponseAt: fresh.firstResponseAt,
+          createdAt: fresh.createdAt,
+        };
+        const updated = await r.updateTicket(
+          fresh._id,
+          {
+            $set: { ...patch.set, sla, ...slaSummary(state), lastMessageAt: now, updatedAt: now },
+            $inc: { 'counts.inbound': 1 },
+          },
+          tx.session,
+        );
+        if (!updated) throw notFound();
+        ticket = updated;
+        if (patch.reopened) this.enqueueAll(tx, slaJobs(ws, String(ticket._id), state));
+        tx.emit(
+          'message.created',
+          { ticketId: String(ticket._id), message: toMessageSummary(message) },
+          SYSTEM_ACTOR,
+        );
+        tx.emit(
+          'ticket.updated',
+          {
+            ticket: toTicket(ticket),
+            changes: ['lastMessageAt', ...(fresh.status !== 'open' ? ['status'] : [])],
+          },
+          SYSTEM_ACTOR,
+        );
+      } else {
+        const sla = initialSla(targets, now);
+        const state = { sla, status: 'open' as const, firstResponseAt: null, createdAt: now };
+        const firstLine = input.text.split('\n', 1)[0]?.trim() ?? '';
+        ticket = await r.insertTicket(
+          {
+            _id: ticketId,
+            number: await r.nextTicketNumber(tx.session),
+            subject: (firstLine.length > 80 ? `${firstLine.slice(0, 79)}…` : firstLine) || 'Chat',
+            status: 'open',
+            priority: 'normal',
+            category: null,
+            sentiment: null,
+            aiStatus: null,
+            channel: 'widget',
+            channelId: null,
+            customer: { id: customer._id, email: customer.email, name: customer.name },
+            assigneeId: null,
+            tags: [],
+            sla,
+            ...slaSummary(state),
+            firstResponseAt: null,
+            resolvedAt: null,
+            closedAt: null,
+            lastMessageAt: now,
+            counts: { inbound: 1, outbound: 0, notes: 0 },
+            mergedIntoId: null,
+            replyToken: replyToken(),
+            unverifiedSender: false,
+            createdAt: now,
+            updatedAt: now,
+          },
+          tx.session,
+        );
+        const dto = toTicket(ticket);
+        tx.emit('ticket.created', { ticket: dto }, SYSTEM_ACTOR);
+        tx.emit(
+          'message.created',
+          { ticketId: dto.id, message: toMessageSummary(message) },
+          SYSTEM_ACTOR,
+        );
+        this.enqueueAll(tx, slaJobs(ws, dto.id, state));
+        this.audit(tx, ws, WIDGET_VISITOR, 'ticket.created', dto.id, {
+          number: ticket.number,
+          source: 'widget',
+          visitorId: input.visitorId,
+        });
+      }
+      this.deps.onCustomerMessage?.(tx, {
+        workspaceId: ws,
+        ticketId: String(ticket._id),
+        messageId: String(messageId),
+        created: !existing,
+      });
+      return {
+        conversation: {
+          id: String(ticket._id),
+          status: ticket.status,
+          createdAt: ticket.createdAt,
+          merged: false,
+        },
+        message: toWidgetThreadMessage(message),
+      };
+    });
+  }
+
+  /**
+   * Ephemeral "is typing" signal on a widget conversation (Phase 7). Goes through the outbox so
+   * every instance's streams see it; callers throttle it. Returns false for other tickets.
+   */
+  async widgetTyping(
+    workspaceId: WorkspaceId,
+    ticketId: string,
+    author: 'visitor' | 'agent',
+    userId: string | null,
+  ): Promise<boolean> {
+    if (!/^[a-f0-9]{24}$/.test(ticketId)) return false;
+    const t = await this.repo(workspaceId).findTicket(this.parseId(ticketId));
+    if (t?.channel !== 'widget' || t.mergedIntoId) return false;
+    await this.tx((tx) => {
+      tx.emit(
+        'conversation.typing',
+        { ticketId, author, userId },
+        userId ? { type: 'user', id: userId } : SYSTEM_ACTOR,
+      );
+      return Promise.resolve();
+    });
+    return true;
   }
 }

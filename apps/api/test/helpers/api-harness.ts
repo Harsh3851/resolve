@@ -12,6 +12,7 @@ import type { AuthLimits } from '../../src/http/middleware/auth-limits.js';
 import type { AiComposeOptions } from '../../src/modules/ai/compose.js';
 import type { KbComposeOptions } from '../../src/modules/kb/compose.js';
 import type { TicketingComposeOptions } from '../../src/modules/tickets/compose.js';
+import type { WidgetComposeOptions } from '../../src/modules/widget/compose.js';
 import type { MailLimits } from '../../src/infra/mail/guarded-mailer.js';
 import type { QuotaStore } from '../../src/infra/quota/quota-store.js';
 import type { InviteLimits } from '../../src/modules/workspaces/invites.service.js';
@@ -138,6 +139,8 @@ export function startInstance(
     ticketing?: TicketingComposeOptions;
     /** Phase 5 wiring (stub providers, outbound client, encryption keys). */
     ai?: AiComposeOptions;
+    /** Phase 7 widget limits and token lifetime. */
+    widget?: WidgetComposeOptions;
   } = {},
 ): Instance {
   const outbox = join(s.outboxDir, `outbox-${String(++instanceCounter)}.jsonl`);
@@ -163,6 +166,7 @@ export function startInstance(
     ...(opts.kb ? { kb: opts.kb } : {}),
     ...(opts.ticketing ? { ticketing: opts.ticketing } : {}),
     ...(opts.ai ? { ai: opts.ai } : {}),
+    ...(opts.widget ? { widget: opts.widget } : {}),
     ...(opts.quotas ? { quotas: opts.quotas } : {}),
     // Production per-recipient caps; a large global budget so suites never share it by accident.
     // No reply reserve unless a suite asks for one: budget tests use tiny daily budgets.

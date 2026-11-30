@@ -17,6 +17,7 @@ import { KB_CONTRACTS } from './knowledge.js';
 import { auditLogQuerySchema, auditLogResponseSchema } from '../audit/audit.schemas.js';
 import { acceptedResponseSchema, listPageQuerySchema } from '../common/primitives.js';
 import { TICKETING_CONTRACTS } from './ticket-contracts.js';
+import { WIDGET_CONTRACTS } from './widget.js';
 import {
   apiKeyListResponseSchema,
   apiKeyParamsSchema,
@@ -52,8 +53,11 @@ import {
  * - `bearerOrApiKey`: access JWT, or a workspace API key (`Bearer rs_sk_...`) whose scopes
  *   include the route permission.
  * - `refreshCookie`: `__Secure-rs_rt` cookie + `X-CSRF-Token` header + allowlisted `Origin`.
+ * - `widgetKey`: public widget route; publishable key `rs_pk_...` + an allowed `Origin`.
+ * - `widgetVisitor`: public widget route; `Authorization: Bearer <visitor token>` + its `Origin`.
  */
-export type AuthMode = 'none' | 'bearer' | 'bearerOrApiKey' | 'refreshCookie';
+export type AuthMode =
+  'none' | 'bearer' | 'bearerOrApiKey' | 'refreshCookie' | 'widgetKey' | 'widgetVisitor';
 export type HttpMethod = 'get' | 'post' | 'put' | 'patch' | 'delete';
 
 export interface ApiContract {
@@ -75,7 +79,8 @@ export interface ApiContract {
     | 'channels'
     | 'realtime'
     | 'inbound'
-    | 'ai';
+    | 'ai'
+    | 'widget';
   readonly auth: AuthMode;
   /** Workspace permission required (workspace-scoped routes only). */
   readonly permission?: Permission;
@@ -489,6 +494,7 @@ export const CONTRACTS = {
   ...KB_CONTRACTS,
   ...TICKETING_CONTRACTS,
   ...AI_CONTRACTS,
+  ...WIDGET_CONTRACTS,
 } as const satisfies Record<string, ApiContract>;
 
 export type ContractName = keyof typeof CONTRACTS;
