@@ -7,7 +7,8 @@ const hex = (i: number): string => i.toString(16).padStart(24, '0');
 export function makeTicket(overrides: Partial<Ticket> = {}): Ticket {
   n++;
   const at = overrides.updatedAt ?? '2026-11-30T10:00:00.000Z';
-  const ticket: Ticket = {
+  // Loose on purpose: fits contract versions that add fields (built before the cast).
+  const ticket = {
     id: hex(n),
     number: n,
     subject: `Ticket ${n}`,
@@ -34,11 +35,12 @@ export function makeTicket(overrides: Partial<Ticket> = {}): Ticket {
     lastMessageAt: at,
     counts: { inbound: 1, outbound: 0, notes: 0 },
     mergedIntoId: null,
+    possibleDuplicateOfId: null,
     unverifiedSender: false,
     createdAt: '2026-11-30T09:00:00.000Z',
     updatedAt: at,
   };
-  return { ...ticket, ...overrides };
+  return { ...ticket, ...overrides } as Ticket;
 }
 
 export function makeMessage(overrides: Partial<Message> = {}): Message {

@@ -9,15 +9,15 @@
       <h2 id="audit-title">Activity</h2>
       <p>Times are shown in your time zone.</p>
     </div>
-    <label class="filter">
-      <span class="rs-visually-hidden">Filter by action</span>
-      <select class="native-select" (change)="setFilter($event)">
-        <option value="" [selected]="filter() === ''">All actions</option>
-        @for (a of actions; track a) {
-          <option [value]="a" [selected]="filter() === a">{{ actionLabel(a) }}</option>
-        }
-      </select>
-    </label>
+    <rs-commit-select
+      class="filter"
+      ariaLabel="Filter by action"
+      size="md"
+      testId="audit-filter"
+      [options]="actionOptions"
+      [value]="filter()"
+      (commit)="setFilter($event)"
+    />
   </div>
   @let list = entries();
   @if (loadError(); as error) {

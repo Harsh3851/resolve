@@ -97,6 +97,16 @@
       margin: 0 0 var(--rs-space-2);
     }
 
+    .mail-link-host {
+      color: var(--rs-text-muted);
+      font: var(--rs-text-caption);
+    }
+
+    .mail-link-mismatch {
+      color: var(--rs-danger-fg);
+      font-weight: 600;
+    }
+
     .mail-img-blocked {
       color: var(--rs-text-subtle);
       font: var(--rs-text-caption);

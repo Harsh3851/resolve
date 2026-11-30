@@ -3,6 +3,9 @@ import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
+  ElementRef,
+  Injector,
+  afterNextRender,
   computed,
   effect,
   inject,
@@ -19,6 +22,7 @@ import { EMPTY, firstValueFrom, switchMap } from 'rxjs';
 import { type AppError, toAppError } from '../../core/api/app-error';
 import { AuthService } from '../../core/identity/auth.service';
 import { NetworkStatusService } from '../../core/network/network-status.service';
+import { BadgeComponent } from '../../ui/badge/badge.component';
 import {
   StatusBadgeComponent,
   PriorityBadgeComponent,
@@ -31,9 +35,10 @@ import { ErrorStateComponent } from '../../ui/error-state/error-state.component'
 import { IconComponent } from '../../ui/icon/icon.component';
 import { SkeletonComponent } from '../../ui/skeleton/skeleton.component';
 import { ToastService } from '../../ui/toast/toast.service';
-import { PatchSet, type TicketChanges, isNewer } from './data/live-list';
+import { PatchSet, type TicketChanges, isNewer, mergeMessages } from './data/live-list';
 import { MembersDirectory } from './data/members-directory';
 import { SlaClock } from './data/sla';
+import { domainOf, senderLabel, senderRisk } from './data/sender-risk';
 import { TicketApi } from './data/ticket-api';
 import { type LiveEvent, WorkspaceEvents } from './data/workspace-events';
 import { LiveIndicatorComponent } from './live-indicator.component';
@@ -52,6 +57,7 @@ const OBJECT_ID = /^[a-f0-9]{24}$/;
   selector: 'rs-ticket-detail-page',
   imports: [
     RouterLink,
+    BadgeComponent,
     ButtonDirective,
     CalloutComponent,
     EmptyStateComponent,
@@ -131,6 +137,31 @@ export class TicketDetailPageComponent {
     return t?.unverifiedSender ?? false;
   });
 
+  /** The workspace's own domains (members' addresses): look-alikes of these are flagged. */
+  private readonly trustedDomains = computed(() => [
+    ...this.directory.members().map((m) => domainOf(m.email)),
+    domainOf(this.auth.user()?.email ?? ''),
+  ]);
+
+  protected readonly risk = computed(() => {
+    const t = this.ticket();
+    return t ? senderRisk(t.customer.email, this.trustedDomains()) : null;
+  });
+
+  protected readonly riskText = computed(() => {
+    const r = this.risk();
+    if (!r) return null;
+    if (r.lookalikeOf) return `Look-alike of ${r.lookalikeOf}`;
+    if (r.punycode) return 'Internationalised (punycode) domain';
+    if (r.nonAscii) return 'Domain uses non-Latin letters';
+    return null;
+  });
+
+  protected readonly customerLabel = computed(() => {
+    const t = this.ticket();
+    return t ? senderLabel(t.customer.name, t.customer.email) : '';
+  });
+
   /** Closed and merged tickets are read-only; replying needs them reopened. */
   protected readonly readOnly = computed(() => {
     const t = this.ticket();
@@ -138,6 +169,10 @@ export class TicketDetailPageComponent {
   });
 
   private loadSeq = 0;
+  /** Seq of the last ticket event applied: orders same-millisecond versions. */
+  private lastSeq = 0;
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly injector = inject(Injector);
   private threadRefresh: ReturnType<typeof setTimeout> | null = null;
 
   protected readonly sendDraft = (draft: ComposerDraft): Promise<string | null> =>
@@ -195,10 +230,18 @@ export class TicketDetailPageComponent {
     try {
       const res = await firstValueFrom(this.api.get(workspaceId, id));
       if (seq !== this.loadSeq) return;
-      this.base.set(res.ticket);
-      this.messages.set(res.messages);
+      if (quiet) {
+        // A refetch may have started before a reply or a change landed: newer wins, and
+        // messages merge by id so nothing shown is dropped (review M2).
+        this.applyServer(res.ticket);
+        this.messages.update((list) => mergeMessages(list, res.messages));
+      } else {
+        this.base.set(res.ticket);
+        this.messages.set(res.messages);
+        void this.loadCustomerTickets(workspaceId, res.ticket);
+        this.focusHeading();
+      }
       this.hasMore.set(res.hasMoreMessages);
-      if (!quiet) void this.loadCustomerTickets(workspaceId, res.ticket);
     } catch (err: unknown) {
       if (seq !== this.loadSeq) return;
       const error = toAppError(err);
@@ -235,7 +278,11 @@ export class TicketDetailPageComponent {
     switch (event.type) {
       case 'ticket.created':
       case 'ticket.updated':
-        if (event.data.ticket.id === current.id) this.applyServer(event.data.ticket);
+        if (event.data.ticket.id === current.id) {
+          const tieWins = event.seq > this.lastSeq;
+          this.lastSeq = Math.max(this.lastSeq, event.seq);
+          this.applyServer(event.data.ticket, tieWins);
+        }
         break;
       case 'message.created':
         // Events carry a compact summary, never the body (review H3): fetch the thread
@@ -281,9 +328,21 @@ export class TicketDetailPageComponent {
     }
   }
 
-  private applyServer(ticket: Ticket): void {
+  /** Moves focus to the ticket heading after it opens, unless the person is already elsewhere. */
+  private focusHeading(): void {
+    afterNextRender(
+      () => {
+        const active = document.activeElement;
+        const idle = !active || active === document.body || active.id === 'main-content';
+        if (idle) this.host.nativeElement.querySelector<HTMLElement>('h1')?.focus();
+      },
+      { injector: this.injector },
+    );
+  }
+
+  private applyServer(ticket: Ticket, tieWins = false): void {
     const current = this.base();
-    if (current?.id === ticket.id && !isNewer(ticket, current)) return;
+    if (current?.id === ticket.id && !isNewer(ticket, current, tieWins)) return;
     this.base.set(ticket);
     this.patches.update((s) => s.observe(ticket));
   }
@@ -332,7 +391,18 @@ export class TicketDetailPageComponent {
     }
   }
 
-  protected setStatus(status: TicketStatus): void {
+  protected async setStatus(status: TicketStatus): Promise<void> {
+    // Closed is read-only for everyone: make it a deliberate step.
+    if (status === 'closed') {
+      const ok = await this.confirm.ask({
+        title: `Close #${this.base()?.number ?? ''}?`,
+        message:
+          'Closed tickets are read-only. A new message from the customer opens a new ticket.',
+        confirmLabel: 'Close ticket',
+        tone: 'danger',
+      });
+      if (!ok) return;
+    }
     void this.change(
       { status },
       (ws, id) => firstValueFrom(this.api.update(ws, id, { status })),
@@ -415,7 +485,7 @@ export class TicketDetailPageComponent {
   }
 
   protected reopen(): void {
-    this.setStatus('open');
+    void this.setStatus('open');
   }
 
   protected async merge(numbers: readonly number[]): Promise<void> {
@@ -473,7 +543,10 @@ export class TicketDetailPageComponent {
     const t = this.ticket();
     switch (message.authorType) {
       case 'customer':
-        return t?.customer.name ?? t?.customer.email ?? 'Customer';
+        // The From header as received ("Name <address>"), else name and address together.
+        return (
+          message.email?.from ?? (t ? senderLabel(t.customer.name, t.customer.email) : 'Customer')
+        );
       case 'agent':
         if (message.authorId && message.authorId === this.meId()) return 'You';
         return this.directory.find(message.authorId) ?? 'API integration';

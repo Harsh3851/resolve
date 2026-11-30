@@ -35,6 +35,7 @@ import {
 import { PRIORITY_STYLES, STATUS_STYLES, TICKET_PRIORITIES } from '../../ui/badge/ticket-states';
 import { ButtonDirective } from '../../ui/button/button.directive';
 import { CalloutComponent } from '../../ui/callout/callout.component';
+import { ConfirmService } from '../../ui/dialog/confirm.service';
 import { EmptyStateComponent } from '../../ui/empty-state/empty-state.component';
 import { ErrorStateComponent } from '../../ui/error-state/error-state.component';
 import { IconComponent } from '../../ui/icon/icon.component';
@@ -48,10 +49,12 @@ import {
   PatchSet,
   type TicketChanges,
   appendPage,
+  mergeRefetch,
   removeTickets,
   upsertTicket,
 } from '../tickets/data/live-list';
 import { MembersDirectory } from '../tickets/data/members-directory';
+import { senderLabel } from '../tickets/data/sender-risk';
 import { SlaClock, slaSummary } from '../tickets/data/sla';
 import { TicketApi } from '../tickets/data/ticket-api';
 import {
@@ -66,8 +69,15 @@ import {
 } from '../tickets/data/ticket-filters';
 import { type LiveEvent, WorkspaceEvents } from '../tickets/data/workspace-events';
 import { CHANNEL_LABELS, InboxFiltersComponent } from './inbox-filters.component';
+import { InboxReturnState } from './inbox-return';
 
 const PAGE_SIZE = 25;
+/** Bulk changes over this many tickets ask first (closing always asks). */
+const BULK_CONFIRM_THRESHOLD = 10;
+/** Undo stays possible for this long after a change. */
+const UNDO_WINDOW_MS = 30_000;
+/** New-ticket announcements are batched over this window (never dropped). */
+const ANNOUNCE_BATCH_MS = 1500;
 /** If no server version arrives this long after a bulk change (stream down), refetch. */
 const SETTLE_FALLBACK_MS = 8_000;
 const VIEW_MODE_KEY = 'rs.inbox.mode';
@@ -174,7 +184,8 @@ export class InboxPageComponent {
   protected readonly loadingMore = signal(false);
   private readonly patches = signal(new PatchSet());
   protected readonly selected = signal<ReadonlySet<string>>(new Set());
-  protected readonly focusIndex = signal(0);
+  /** The row that holds keyboard focus; null until the person focuses one (review H2). */
+  protected readonly focusedId = signal<string | null>(null);
   protected readonly fresh = signal<ReadonlySet<string>>(new Set());
   protected readonly bulkBusy = signal(false);
   protected readonly bulkTag = signal<'add' | 'remove' | null>(null);
@@ -183,6 +194,9 @@ export class InboxPageComponent {
     this.store.get(VIEW_MODE_KEY) === 'board' ? 'board' : 'list',
   );
   private readonly customViews = signal<readonly StoredView[]>([]);
+
+  /** The one row link in the tab order: the focused row, else the first (roving tabindex). */
+  protected readonly rovingId = computed(() => this.focusedId() ?? this.page()?.tickets[0]?.id);
 
   protected readonly tickets = computed(() => {
     const set = this.patches();
@@ -256,7 +270,13 @@ export class InboxPageComponent {
 
   private loadSeq = 0;
   private freshTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private lastAnnounce = 0;
+  private readonly fallbackTimers = new Set<ReturnType<typeof setTimeout>>();
+  private announceTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingAnnounce: Ticket[] = [];
+  /** Last event seq applied per ticket: same-millisecond versions are ordered by seq. */
+  private readonly lastSeq = new Map<string, number>();
+  private readonly returnState = inject(InboxReturnState);
+  private readonly confirm = inject(ConfirmService);
 
   constructor() {
     // Load (and reload) for every filter or workspace change.
@@ -266,7 +286,7 @@ export class InboxPageComponent {
       untracked(() => {
         if (!id) return;
         this.selected.set(new Set());
-        this.focusIndex.set(0);
+        this.focusedId.set(null);
         void this.directory.load(id);
         this.loadCustomViews(id);
         void this.load(id, filter, false);
@@ -284,21 +304,39 @@ export class InboxPageComponent {
 
     this.destroyRef.onDestroy(() => {
       for (const t of this.freshTimers.values()) clearTimeout(t);
+      for (const t of this.fallbackTimers) clearTimeout(t);
+      if (this.announceTimer) clearTimeout(this.announceTimer);
     });
   }
 
+  /**
+   * First load, or a quiet refetch (reset, fallback). A refetch asks for as many rows as are
+   * loaded, so "Load more" pages survive it, and keeps any row the screen has in a newer
+   * version (review M2).
+   */
   protected async load(workspaceId: string, filter: TicketFilter, quiet: boolean): Promise<void> {
     const seq = ++this.loadSeq;
     this.loadError.set(null);
+    const want = quiet ? Math.max(PAGE_SIZE, this.page()?.tickets.length ?? 0) : PAGE_SIZE;
     if (quiet) this.refreshing.set(true);
     else this.page.set(null);
     try {
-      const res = await firstValueFrom(
-        this.api.list(workspaceId, { ...filterToQuery(filter), limit: String(PAGE_SIZE) }),
-      );
-      if (seq !== this.loadSeq) return;
-      this.page.set({ tickets: res.tickets, nextCursor: res.nextCursor });
-      this.clampFocus();
+      let page: LoadedPage = { tickets: [], nextCursor: null };
+      let cursor: string | undefined;
+      do {
+        const res = await firstValueFrom(
+          this.api.list(workspaceId, {
+            ...filterToQuery(filter),
+            limit: String(Math.min(100, want - page.tickets.length)),
+            ...(cursor ? { cursor } : {}),
+          }),
+        );
+        if (seq !== this.loadSeq) return;
+        page = appendPage(page, res);
+        cursor = res.nextCursor ?? undefined;
+      } while (cursor && page.tickets.length < want);
+      this.page.set(quiet ? mergeRefetch(this.page(), page) : page);
+      if (!quiet) this.restoreReturnPoint();
     } catch (err: unknown) {
       if (seq !== this.loadSeq) return;
       const error = toAppError(err);
@@ -354,6 +392,7 @@ export class InboxPageComponent {
         this.applyServer(
           event.data.ticket,
           event.type === 'ticket.created' && event.actor.id !== this.meId(),
+          event.seq,
         );
         break;
       case 'ticket.merged':
@@ -380,13 +419,14 @@ export class InboxPageComponent {
     }
   }
 
-  private applyServer(ticket: Ticket, announce = false): void {
+  private applyServer(ticket: Ticket, announce = false, seq: number | null = null): void {
     const current = this.page();
     if (!current) return;
-    const { page, outcome } = upsertTicket(current, ticket, this.filter(), this.meId());
+    const tieWins = seq !== null && seq > (this.lastSeq.get(ticket.id) ?? 0);
+    if (seq !== null) this.lastSeq.set(ticket.id, Math.max(seq, this.lastSeq.get(ticket.id) ?? 0));
+    const { page, outcome } = upsertTicket(current, ticket, this.filter(), this.meId(), tieWins);
     this.patches.update((set) => set.observe(ticket));
     if (outcome === 'ignored') return;
-    const focusedId = this.tickets()[this.focusIndex()]?.id;
     this.page.set(page);
     if (outcome === 'removed') {
       this.selected.update((s) => {
@@ -396,10 +436,7 @@ export class InboxPageComponent {
         return next;
       });
     }
-    // Keep the keyboard cursor on the same ticket when rows move around it.
-    const index = focusedId ? page.tickets.findIndex((t) => t.id === focusedId) : -1;
-    if (index >= 0) this.focusIndex.set(index);
-    this.clampFocus();
+    if (outcome === 'removed' && this.focusedId() === ticket.id) this.focusedId.set(null);
     if (outcome === 'inserted') {
       this.markFresh(ticket.id);
       if (announce) this.announceNew(ticket);
@@ -422,12 +459,22 @@ export class InboxPageComponent {
     );
   }
 
-  /** Polite, and at most one announcement every 3 s so a burst does not flood readers. */
+  /** Polite and batched: a burst becomes one "3 new tickets, latest #42: ..." (none dropped). */
   private announceNew(ticket: Ticket): void {
-    const now = Date.now();
-    if (now - this.lastAnnounce < 3000) return;
-    this.lastAnnounce = now;
-    void this.announcer.announce(`New ticket #${ticket.number}: ${ticket.subject}`, 'polite');
+    this.pendingAnnounce.push(ticket);
+    if (this.announceTimer) return;
+    this.announceTimer = setTimeout(() => {
+      this.announceTimer = null;
+      const batch = this.pendingAnnounce;
+      this.pendingAnnounce = [];
+      const latest = batch.at(-1);
+      if (!latest) return;
+      const text =
+        batch.length === 1
+          ? `New ticket #${latest.number}: ${latest.subject}`
+          : `${batch.length} new tickets, latest #${latest.number}: ${latest.subject}`;
+      void this.announcer.announce(text, 'polite');
+    }, ANNOUNCE_BATCH_MS);
   }
 
   // ------------------------------------------------------------------ filters and views
@@ -527,20 +574,16 @@ export class InboxPageComponent {
       return;
     }
     const [kind, value] = id.split(':') as [string, string];
-    const me = this.meId();
-    if (kind === 'status') {
-      void this.runBulk(
-        { type: 'status', status: value as TicketStatus },
-        { status: value as TicketStatus },
-      );
-    } else if (kind === 'priority') {
+    if (kind === 'status') void this.setStatus(value as TicketStatus, this.selectedTickets());
+    else if (kind === 'priority') {
       void this.runBulk(
         { type: 'priority', priority: value as TicketPriority },
         { priority: value as TicketPriority },
+        this.selectedTickets(),
+        `Priority set to ${PRIORITY_STYLES[value as TicketPriority].label}`,
       );
     } else if (kind === 'assign') {
-      const assigneeId = value === 'me' ? me : null;
-      void this.runBulk({ type: 'assign', assigneeId }, { assigneeId });
+      void this.assign(value === 'me' ? this.meId() : null, this.selectedTickets());
     }
   }
 
@@ -555,29 +598,68 @@ export class InboxPageComponent {
       (t) => ({
         tags: mode === 'add' ? [...new Set([...t.tags, tag])] : t.tags.filter((x) => x !== tag),
       }),
+      this.selectedTickets(),
+      mode === 'add' ? `Tag "${tag}" added` : `Tag "${tag}" removed`,
     );
   }
 
-  /** Applies a change to the given (default: selected) tickets optimistically, then saves it. */
+  private async setStatus(status: TicketStatus, targets: readonly Ticket[]): Promise<void> {
+    await this.runBulk(
+      { type: 'status', status },
+      { status },
+      targets,
+      status === 'resolved' ? 'Resolved' : `Marked ${STATUS_STYLES[status].label.toLowerCase()}`,
+    );
+  }
+
+  private async assign(assigneeId: string | null, targets: readonly Ticket[]): Promise<void> {
+    await this.runBulk(
+      { type: 'assign', assigneeId },
+      { assigneeId },
+      targets,
+      assigneeId === null ? 'Unassigned' : 'Assigned to you',
+    );
+  }
+
+  /**
+   * Applies one change to explicit targets: optimistic at once, saved through the bulk API,
+   * then an Undo toast (reverting each ticket to its previous value). Closing, or touching
+   * more than BULK_CONFIRM_THRESHOLD tickets, asks first (review H2).
+   */
   private async runBulk(
     action: BulkAction,
     changes: TicketChanges | ((t: Ticket) => TicketChanges),
-    targets: readonly Ticket[] = this.selectedTickets(),
+    targets: readonly Ticket[],
+    verb: string,
+    undoable = true,
   ): Promise<void> {
     const id = this.workspaceId();
     if (!id || !targets.length || this.bulkBusy()) return;
+    const count = targets.length;
+    const noun = `${count} ${count === 1 ? 'ticket' : 'tickets'}`;
+    const closing = action.type === 'status' && action.status === 'closed';
+    if (undoable && (closing || count > BULK_CONFIRM_THRESHOLD)) {
+      const ok = await this.confirm.ask({
+        title: closing ? `Close ${noun}?` : `Change ${noun}?`,
+        message: closing
+          ? 'Closed tickets are read-only; a new customer message opens a new ticket.'
+          : `${verb} on ${noun}, including rows that are not on screen.`,
+        confirmLabel: closing ? 'Close tickets' : 'Apply',
+        ...(closing ? { tone: 'danger' as const } : {}),
+      });
+      if (!ok) return;
+    }
     const base = new Map((this.page()?.tickets ?? []).map((t) => [t.id, t]));
+    const before = targets.map((t) => base.get(t.id) ?? t);
     const patchIds: number[] = [];
     let set = this.patches();
-    for (const t of targets) {
-      const server = base.get(t.id) ?? t;
+    for (const server of before) {
       const added = set.add(server, typeof changes === 'function' ? changes(server) : changes);
       set = added.set;
       patchIds.push(added.id);
     }
     this.patches.set(set);
     this.bulkBusy.set(true);
-    const count = targets.length;
     try {
       const res = await firstValueFrom(
         this.api.bulk(
@@ -586,20 +668,33 @@ export class InboxPageComponent {
           action,
         ),
       );
-      this.patches.update((s) => patchIds.reduce((acc, p) => acc.settle(p), s));
-      const missing = res.results.filter((r) => r.outcome === 'not_found').length;
-      this.toast.success(
-        `${count - missing} ${count - missing === 1 ? 'ticket' : 'tickets'} updated`,
-        missing ? { description: `${missing} no longer exist.` } : {},
+      // The live event may already have delivered the new versions: settle against them.
+      const now = new Map((this.page()?.tickets ?? []).map((t) => [t.id, t]));
+      this.patches.update((s) =>
+        patchIds.reduce((acc, p, i) => acc.settle(p, now.get(before[i]?.id ?? '')), s),
       );
+      const changed = res.results.filter((r) => r.outcome === 'updated').map((r) => r.id);
+      const missing = res.results.filter((r) => r.outcome === 'not_found').length;
       this.clearSelection();
-      setTimeout(() => {
-        // The stream normally delivers the new versions; if not, fetch them.
-        const stale = this.patches().patches.some((p) => patchIds.includes(p.id));
-        if (!stale) return;
-        this.patches.update((s) => patchIds.reduce((acc, p) => acc.drop(p), s));
-        this.reload();
-      }, SETTLE_FALLBACK_MS);
+      const doneAt = Date.now();
+      this.toast.success(`${verb}: ${noun}`, {
+        ...(missing ? { description: `${missing} no longer exist.` } : {}),
+        ...(undoable && changed.length
+          ? {
+              action: {
+                label: 'Undo',
+                run: () => {
+                  void this.undo(
+                    before.filter((t) => changed.includes(t.id)),
+                    action,
+                    doneAt,
+                  );
+                },
+              },
+            }
+          : {}),
+      });
+      this.scheduleFallback(patchIds);
     } catch (err: unknown) {
       this.patches.update((s) => patchIds.reduce((acc, p) => acc.drop(p), s));
       this.toast.error('Nothing was changed', { description: toAppError(err).message });
@@ -608,27 +703,128 @@ export class InboxPageComponent {
     }
   }
 
+  /** Normally the stream delivers the new versions; if it does not within 8 s, refetch. */
+  private scheduleFallback(patchIds: readonly number[]): void {
+    if (!this.patches().has(patchIds)) return;
+    const timer = setTimeout(() => {
+      this.fallbackTimers.delete(timer);
+      if (!this.patches().has(patchIds)) return;
+      this.patches.update((s) => patchIds.reduce((acc, p) => acc.drop(p), s));
+      this.reload();
+    }, SETTLE_FALLBACK_MS);
+    this.fallbackTimers.add(timer);
+  }
+
+  /** Puts each ticket back to its value before the change (one bulk call per old value). */
+  private async undo(
+    previous: readonly Ticket[],
+    action: BulkAction,
+    doneAt: number,
+  ): Promise<void> {
+    if (Date.now() - doneAt > UNDO_WINDOW_MS) {
+      this.toast.info('Too late to undo', { description: 'Change the tickets directly instead.' });
+      return;
+    }
+    const groups = new Map<string, Ticket[]>();
+    const keyOf = (t: Ticket): string => {
+      switch (action.type) {
+        case 'status':
+          return t.status;
+        case 'priority':
+          return t.priority;
+        case 'assign':
+          return t.assigneeId ?? '';
+        case 'addTags':
+          return action.tags.every((tag) => t.tags.includes(tag)) ? 'skip' : 'remove';
+        case 'removeTags':
+          return action.tags.some((tag) => t.tags.includes(tag)) ? 'add' : 'skip';
+      }
+    };
+    for (const t of previous) {
+      const key = keyOf(t);
+      if (key !== 'skip') groups.set(key, [...(groups.get(key) ?? []), t]);
+    }
+    for (const [key, tickets] of groups) {
+      const revert: BulkAction =
+        action.type === 'status'
+          ? { type: 'status', status: key as TicketStatus }
+          : action.type === 'priority'
+            ? { type: 'priority', priority: key as TicketPriority }
+            : action.type === 'assign'
+              ? { type: 'assign', assigneeId: key || null }
+              : key === 'remove'
+                ? { type: 'removeTags', tags: action.tags }
+                : { type: 'addTags', tags: action.type === 'removeTags' ? action.tags : [] };
+      const restore = (t: Ticket): TicketChanges =>
+        revert.type === 'status'
+          ? { status: t.status }
+          : revert.type === 'priority'
+            ? { priority: t.priority }
+            : revert.type === 'assign'
+              ? { assigneeId: t.assigneeId }
+              : { tags: t.tags };
+      await this.runBulk(revert, restore, tickets, 'Undone', false);
+    }
+  }
+
   // ------------------------------------------------------------------ keyboard
 
-  private clampFocus(): void {
-    const max = Math.max(0, this.tickets().length - 1);
-    if (this.focusIndex() > max) this.focusIndex.set(max);
+  /**
+   * Moves real focus now, not on a timer: the next key (a fast typist, or x right after k)
+   * must act on the row the person just moved to.
+   */
+  private focusRow(id: string): void {
+    this.focusedId.set(id);
+    this.host.nativeElement
+      .querySelector<HTMLElement>(`[data-ticket-id="${id}"] .subject-link`)
+      ?.focus();
   }
 
-  private focusRow(index: number): void {
-    this.focusIndex.set(index);
+  protected onRowFocus(id: string): void {
+    this.focusedId.set(id);
+  }
+
+  /** The ticket whose row contains the event target (real focus), if any. */
+  private rowTicket(target: EventTarget | null): Ticket | null {
+    const row = target instanceof Element ? target.closest<HTMLElement>('[data-ticket-id]') : null;
+    const id = row?.dataset['ticketId'];
+    return id ? (this.tickets().find((t) => t.id === id) ?? null) : null;
+  }
+
+  /** Explicit targets only: the selection, else the focused row; nothing otherwise. */
+  private shortcutTargets(target: EventTarget | null): readonly Ticket[] {
+    const selected = this.selectedTickets();
+    if (selected.length) return selected;
+    const row = this.rowTicket(target);
+    return row ? [row] : [];
+  }
+
+  /** Remembers the row and scroll position so Back returns here (review M5). */
+  protected rememberReturn(ticketId: string): void {
+    this.returnState.remember(this.router.url, ticketId, window.scrollY);
+  }
+
+  private restoreReturnPoint(): void {
+    const point = this.returnState.take(this.router.url);
+    if (!point) return;
+    // After the shell has focused the page heading (it runs after the first render).
     setTimeout(() => {
-      this.host.nativeElement
-        .querySelector<HTMLElement>(`[data-row-index="${index}"] .subject-link`)
-        ?.focus();
-    });
+      window.scrollTo({ top: point.scrollY });
+      const link = this.host.nativeElement.querySelector<HTMLElement>(
+        `[data-ticket-id="${point.ticketId}"] .subject-link`,
+      );
+      if (link) {
+        this.focusedId.set(point.ticketId);
+        link.focus({ preventScroll: true });
+      }
+    }, 50);
   }
 
-  protected onRowFocus(index: number): void {
-    this.focusIndex.set(index);
-  }
-
-  /** Single-key shortcuts; off with the shortcut toggle (WCAG 2.1.4) and while typing. */
+  /**
+   * Single-key shortcuts; off with the shortcut toggle (WCAG 2.1.4) and while typing.
+   * j/k move real focus between rows; x, e and a act only on an explicit target (the
+   * selection, or the row that has focus) and do nothing otherwise (review H2).
+   */
   protected onKeydown(event: KeyboardEvent): void {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
     if (this.mode() !== 'list' || !this.singleKey() || isTypingTarget(event.target)) return;
@@ -640,35 +836,38 @@ export class InboxPageComponent {
       return;
     const list = this.tickets();
     if (!list.length) return;
-    const index = Math.min(this.focusIndex(), list.length - 1);
-    const current = list[index];
+    const row = this.rowTicket(event.target);
+    const index = row ? list.findIndex((t) => t.id === row.id) : -1;
     switch (event.key) {
-      case 'j':
+      case 'j': {
         event.preventDefault();
-        this.focusRow(Math.min(list.length - 1, index + 1));
+        const next = list[index < 0 ? 0 : Math.min(list.length - 1, index + 1)];
+        if (next) this.focusRow(next.id);
         break;
-      case 'k':
+      }
+      case 'k': {
         event.preventDefault();
-        this.focusRow(Math.max(0, index - 1));
+        const prev = list[index < 0 ? 0 : Math.max(0, index - 1)];
+        if (prev) this.focusRow(prev.id);
         break;
+      }
       case 'x':
-        if (!this.canUpdate() || !current) return;
+        if (!this.canUpdate() || !row) return;
         event.preventDefault();
-        this.toggle(current.id);
+        this.toggle(row.id);
         break;
       case 'e': {
-        if (!this.canUpdate() || !current) return;
+        const targets = this.shortcutTargets(event.target);
+        if (!this.canUpdate() || !targets.length) return;
         event.preventDefault();
-        const targets = this.selectedTickets().length ? this.selectedTickets() : [current];
-        void this.runBulk({ type: 'status', status: 'resolved' }, { status: 'resolved' }, targets);
+        void this.setStatus('resolved', targets);
         break;
       }
       case 'a': {
-        if (!this.canAssign() || !current) return;
+        const targets = this.shortcutTargets(event.target);
+        if (!this.canAssign() || !targets.length) return;
         event.preventDefault();
-        const me = this.meId();
-        const targets = this.selectedTickets().length ? this.selectedTickets() : [current];
-        void this.runBulk({ type: 'assign', assigneeId: me }, { assigneeId: me }, targets);
+        void this.assign(this.meId(), targets);
         break;
       }
       case 'Escape':
@@ -693,8 +892,9 @@ export class InboxPageComponent {
     return this.directory.name(ticket.assigneeId);
   }
 
+  /** Display names are chosen by the sender: the address is always shown too (review M3). */
   protected customerName(ticket: Ticket): string {
-    return ticket.customer.name ?? ticket.customer.email;
+    return senderLabel(ticket.customer.name, ticket.customer.email);
   }
 
   /** Opened by mail that failed sender checks (SPF/DKIM/DMARC). */

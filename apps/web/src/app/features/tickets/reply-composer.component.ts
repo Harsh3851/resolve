@@ -5,6 +5,7 @@ import {
   computed,
   effect,
   input,
+  untracked,
   signal,
   viewChild,
 } from '@angular/core';
@@ -26,6 +27,35 @@ export interface ComposerDraft {
 export type ComposerSend = (draft: ComposerDraft) => Promise<string | null>;
 
 const MAX_LENGTH = 50_000;
+const DRAFT_PREFIX = 'rs.draft.';
+
+function draftStorage(): Storage | null {
+  try {
+    return globalThis.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+function readDraft(key: string | null, mode: ComposerMode): string {
+  if (!key) return '';
+  try {
+    return draftStorage()?.getItem(`${DRAFT_PREFIX}${key}.${mode}`) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function writeDraft(key: string | null, mode: ComposerMode, value: string): void {
+  if (!key) return;
+  try {
+    const storage = draftStorage();
+    if (value) storage?.setItem(`${DRAFT_PREFIX}${key}.${mode}`, value);
+    else storage?.removeItem(`${DRAFT_PREFIX}${key}.${mode}`);
+  } catch {
+    // Storage full or blocked: the draft lives in memory for this page only.
+  }
+}
 
 /**
  * Reply and internal-note composer. Replies are queued by the API (the thread shows
@@ -64,7 +94,7 @@ const MAX_LENGTH = 50_000;
           </button>
         }
       </div>
-      <label class="label" for="composer-text">
+      <label class="label" for="composer-text" data-testid="composer-label">
         @if (mode() === 'reply') {
           Reply to {{ recipient() }}
         } @else {
@@ -95,6 +125,7 @@ const MAX_LENGTH = 50_000;
           <label class="status">
             <span>Then set status to</span>
             <select
+              data-local-state
               class="rs-input rs-input--sm"
               [value]="status()"
               (change)="status.set($any($event.target).value)"
@@ -113,7 +144,7 @@ const MAX_LENGTH = 50_000;
           rsButton
           variant="primary"
           [loading]="sending()"
-          [disabled]="!canSend()"
+          [disabled]="!sending() && !canSend()"
           data-testid="composer-send"
         >
           {{ error() ? 'Try again' : mode() === 'reply' ? 'Send reply' : 'Add note' }}
@@ -129,11 +160,18 @@ export class ReplyComposerComponent {
   readonly canNote = input(true);
   readonly recipient = input('the customer');
   readonly send = input.required<ComposerSend>();
+  /**
+   * Scope for drafts (workspace + ticket). Drafts are kept per ticket and per mode in
+   * sessionStorage, so leaving the page or a reload does not lose them, and note text can
+   * never become reply text by switching modes (review M4). Never holds tokens.
+   */
+  readonly draftKey = input<string | null>(null);
 
   private readonly box = viewChild<ElementRef<HTMLTextAreaElement>>('box');
   protected readonly maxLength = MAX_LENGTH;
   protected readonly mode = signal<ComposerMode>('reply');
-  protected readonly text = signal('');
+  private readonly drafts = signal<Record<ComposerMode, string>>({ reply: '', note: '' });
+  protected readonly text = computed(() => this.drafts()[this.mode()]);
   protected readonly status = signal<ReplyStatus>('pending');
   protected readonly sending = signal(false);
   protected readonly error = signal<string | null>(null);
@@ -143,6 +181,13 @@ export class ReplyComposerComponent {
   );
 
   constructor() {
+    effect(() => {
+      const key = this.draftKey();
+      untracked(() => {
+        this.drafts.set({ reply: readDraft(key, 'reply'), note: readDraft(key, 'note') });
+        this.error.set(null);
+      });
+    });
     // A role that cannot reply starts in (and stays in) note mode.
     effect(() => {
       if (!this.canReply() && this.mode() === 'reply') this.mode.set('note');
@@ -166,7 +211,12 @@ export class ReplyComposerComponent {
   }
 
   protected onInput(value: string): void {
-    this.text.set(value);
+    this.setDraft(this.mode(), value);
+  }
+
+  private setDraft(mode: ComposerMode, value: string): void {
+    this.drafts.update((d) => ({ ...d, [mode]: value }));
+    writeDraft(this.draftKey(), mode, value);
   }
 
   protected onKeydown(event: KeyboardEvent): void {
@@ -182,16 +232,13 @@ export class ReplyComposerComponent {
     if (!this.canSend()) return;
     this.sending.set(true);
     this.error.set(null);
+    const mode = this.mode();
     try {
-      const failure = await this.send()({
-        mode: this.mode(),
-        text: this.text(),
-        status: this.status(),
-      });
+      const failure = await this.send()({ mode, text: this.text(), status: this.status() });
       if (failure) {
         this.error.set(failure);
       } else {
-        this.text.set('');
+        this.setDraft(mode, '');
         this.status.set('pending');
       }
     } finally {

@@ -6,17 +6,13 @@
       <dt><label for="prop-status">Status</label></dt>
       <dd>
         @if (canUpdate() && !locked()) {
-          <select
-            id="prop-status"
-            class="rs-input rs-input--sm"
+          <rs-commit-select
+            inputId="prop-status"
+            testId="prop-status"
+            [options]="statusOptions"
             [value]="t.status"
-            (change)="statusChange.emit($any($event.target).value)"
-            data-testid="prop-status"
-          >
-            @for (s of statuses; track s) {
-              <option [value]="s" [selected]="t.status === s">{{ statusStyles[s].label }}</option>
-            }
-          </select>
+            (commit)="statusChange.emit($any($event))"
+          />
         } @else {
           <rs-status-badge [value]="t.status" />
         }
@@ -26,19 +22,13 @@
       <dt><label for="prop-priority">Priority</label></dt>
       <dd>
         @if (canUpdate() && !locked()) {
-          <select
-            id="prop-priority"
-            class="rs-input rs-input--sm"
+          <rs-commit-select
+            inputId="prop-priority"
+            testId="prop-priority"
+            [options]="priorityOptions"
             [value]="t.priority"
-            (change)="priorityChange.emit($any($event.target).value)"
-            data-testid="prop-priority"
-          >
-            @for (p of priorities; track p) {
-              <option [value]="p" [selected]="t.priority === p">
-                {{ priorityStyles[p].label }}
-              </option>
-            }
-          </select>
+            (commit)="priorityChange.emit($any($event))"
+          />
         } @else {
           <rs-priority-badge [value]="t.priority" />
         }
@@ -48,23 +38,13 @@
       <dt><label for="prop-assignee">Assignee</label></dt>
       <dd>
         @if (canAssign() && !locked()) {
-          <select
-            id="prop-assignee"
-            class="rs-input rs-input--sm"
+          <rs-commit-select
+            inputId="prop-assignee"
+            testId="prop-assignee"
+            [options]="assigneeOptions()"
             [value]="t.assigneeId ?? ''"
-            (change)="assigneeChange.emit($any($event.target).value || null)"
-            data-testid="prop-assignee"
-          >
-            <option value="" [selected]="!t.assigneeId">Unassigned</option>
-            @for (m of members(); track m.userId) {
-              <option [value]="m.userId" [selected]="t.assigneeId === m.userId">
-                {{ m.displayName }}{{ m.userId === meId() ? ' (you)' : '' }}
-              </option>
-            }
-            @if (assigneeMissing()) {
-              <option [value]="t.assigneeId" selected>{{ assigneeName() }}</option>
-            }
-          </select>
+            (commit)="assigneeChange.emit($event || null)"
+          />
           @if (meId() && t.assigneeId !== meId()) {
             <button
               type="button"

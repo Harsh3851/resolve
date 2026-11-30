@@ -104,52 +104,38 @@
         }
       </fieldset>
       <div class="group selects">
-        <label class="field">
-          <span>Assignee</span>
-          <select
-            class="rs-input"
+        <div class="field">
+          <label for="filter-assignee">Assignee</label>
+          <rs-commit-select
+            inputId="filter-assignee"
+            testId="filter-assignee"
+            size="md"
+            [options]="assigneeOptions()"
             [value]="filter().assignee ?? ''"
-            (change)="setAssignee($any($event.target).value)"
-            data-testid="filter-assignee"
-          >
-            <option value="" [selected]="!filter().assignee">Anyone</option>
-            <option value="me" [selected]="filter().assignee === 'me'">Me</option>
-            <option value="none" [selected]="filter().assignee === 'none'">Unassigned</option>
-            @for (m of otherMembers(); track m.userId) {
-              <option [value]="m.userId" [selected]="filter().assignee === m.userId">
-                {{ m.displayName }}
-              </option>
-            }
-          </select>
-        </label>
-        <label class="field">
-          <span>Channel</span>
-          <select
-            class="rs-input"
+            (commit)="setAssignee($event)"
+          />
+        </div>
+        <div class="field">
+          <label for="filter-channel">Channel</label>
+          <rs-commit-select
+            inputId="filter-channel"
+            size="md"
+            [options]="channelOptions"
             [value]="filter().channel ?? ''"
-            (change)="setChannel($any($event.target).value)"
-          >
-            <option value="" [selected]="!filter().channel">Any channel</option>
-            @for (c of channels; track c) {
-              <option [value]="c" [selected]="filter().channel === c">
-                {{ channelLabels[c] }}
-              </option>
-            }
-          </select>
-        </label>
-        <label class="field">
-          <span>SLA</span>
-          <select
-            class="rs-input"
+            (commit)="setChannel($event)"
+          />
+        </div>
+        <div class="field">
+          <label for="filter-sla">SLA</label>
+          <rs-commit-select
+            inputId="filter-sla"
+            testId="filter-sla"
+            size="md"
+            [options]="slaOptions"
             [value]="filter().sla ?? ''"
-            (change)="setSla($any($event.target).value)"
-            data-testid="filter-sla"
-          >
-            <option value="" [selected]="!filter().sla">Any SLA state</option>
-            <option value="breached" [selected]="filter().sla === 'breached'">Breached</option>
-            <option value="ok" [selected]="filter().sla === 'ok'">Not breached</option>
-          </select>
-        </label>
+            (commit)="setSla($event)"
+          />
+        </div>
         <form class="field" (submit)="applyTag($event)">
           <label for="filter-tag">Tag</label>
           <span class="tag-row">
@@ -169,18 +155,16 @@
             <span class="error" id="tag-error">Use 1-40 letters, digits, spaces, - _ :</span>
           }
         </form>
-        <label class="field">
-          <span>Sort by</span>
+        <div class="field">
+          <label for="filter-sort">Sort by</label>
           <span class="tag-row">
-            <select
-              class="rs-input"
+            <rs-commit-select
+              inputId="filter-sort"
+              size="md"
+              [options]="sortOptions"
               [value]="filter().sort"
-              (change)="setSort($any($event.target).value)"
-            >
-              @for (s of sorts; track s) {
-                <option [value]="s" [selected]="filter().sort === s">{{ sortLabels[s] }}</option>
-              }
-            </select>
+              (commit)="setSort($event)"
+            />
             <button
               type="button"
               rsIconButton
@@ -196,7 +180,7 @@
               <rs-icon [name]="filter().order === 'asc' ? 'arrow-up' : 'arrow-down'" />
             </button>
           </span>
-        </label>
+        </div>
       </div>
     </div>
   </details>

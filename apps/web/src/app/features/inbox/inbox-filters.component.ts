@@ -19,6 +19,8 @@ import {
   type TicketStatus,
 } from '@resolve/shared';
 import { ButtonDirective, IconButtonDirective } from '../../ui/button/button.directive';
+import { CommitSelectComponent } from '../../ui/forms/commit-select.component';
+import { type SelectOption } from '../../ui/forms/select.component';
 import { IconComponent } from '../../ui/icon/icon.component';
 import {
   PRIORITY_STYLES,
@@ -59,7 +61,7 @@ interface Chip {
  */
 @Component({
   selector: 'rs-inbox-filters',
-  imports: [ButtonDirective, IconButtonDirective, IconComponent],
+  imports: [ButtonDirective, CommitSelectComponent, IconButtonDirective, IconComponent],
   templateUrl: './inbox-filters.component.html',
   styleUrl: './inbox-filters.component.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -83,6 +85,26 @@ export class InboxFiltersComponent {
   protected readonly channelLabels = CHANNEL_LABELS;
   protected readonly sortLabels = SORT_LABELS;
   protected readonly sorts = Object.keys(SORT_LABELS) as TicketSort[];
+
+  protected readonly channelOptions: readonly SelectOption[] = [
+    { value: '', label: 'Any channel' },
+    ...TICKET_CHANNELS.map((c) => ({ value: c, label: CHANNEL_LABELS[c] })),
+  ];
+  protected readonly slaOptions: readonly SelectOption[] = [
+    { value: '', label: 'Any SLA state' },
+    { value: 'breached', label: 'Breached' },
+    { value: 'ok', label: 'Not breached' },
+  ];
+  protected readonly sortOptions: readonly SelectOption[] = this.sorts.map((s) => ({
+    value: s,
+    label: SORT_LABELS[s],
+  }));
+  protected readonly assigneeOptions = computed<readonly SelectOption[]>(() => [
+    { value: '', label: 'Anyone' },
+    { value: 'me', label: 'Me' },
+    { value: 'none', label: 'Unassigned' },
+    ...this.otherMembers().map((m) => ({ value: m.userId, label: m.displayName })),
+  ]);
 
   protected readonly search = signal('');
   protected readonly tagDraft = signal('');

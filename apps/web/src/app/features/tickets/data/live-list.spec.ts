@@ -1,5 +1,12 @@
-import { makeTicket } from './fixtures.spec';
-import { PatchSet, appendPage, removeTickets, upsertTicket } from './live-list';
+import { makeMessage, makeTicket } from './fixtures.spec';
+import {
+  PatchSet,
+  appendPage,
+  mergeMessages,
+  mergeRefetch,
+  removeTickets,
+  upsertTicket,
+} from './live-list';
 import { DEFAULT_FILTER } from './ticket-filters';
 
 const at = (h: number): string => `2026-11-30T${String(h).padStart(2, '0')}:00:00.000Z`;
@@ -100,5 +107,42 @@ describe('live list', () => {
       const b = a.set.add(older, { status: 'pending' });
       expect(b.id).not.toBe(a.id);
     });
+  });
+  it('orders same-millisecond versions by event seq only (newer wins)', () => {
+    const same = { ...newer, subject: 'same time' };
+    const page = { tickets: [newer], nextCursor: null };
+    expect(upsertTicket(page, same, DEFAULT_FILTER, null).outcome).toBe('ignored');
+    expect(upsertTicket(page, same, DEFAULT_FILTER, null, true).outcome).toBe('updated');
+  });
+
+  it('a refetch never reverts a row the screen has in a newer version', () => {
+    const live = { ...older, status: 'pending' as const, updatedAt: at(15) };
+    const merged = mergeRefetch(
+      { tickets: [live], nextCursor: null },
+      { tickets: [older, newer], nextCursor: 'c' },
+    );
+    expect(merged.tickets.map((t) => t.status)).toEqual(['pending', 'open']);
+    expect(merged.nextCursor).toBe('c');
+  });
+
+  it('settle drops a patch at once when the event beat the HTTP response (no fallback)', () => {
+    const { set, id } = new PatchSet().add(newer, { status: 'resolved' });
+    const eventVersion = { ...newer, status: 'resolved' as const, updatedAt: at(16) };
+    // observe() ran first (the event), while the patch was not settled yet...
+    const afterEvent = set.observe(eventVersion);
+    expect(afterEvent.has([id])).toBeTrue();
+    // ...so settle() must see the newer base and finish the patch.
+    expect(afterEvent.settle(id, eventVersion).has([id])).toBeFalse();
+    expect(afterEvent.settle(id, newer).has([id])).toBeTrue();
+  });
+
+  it('merges a fetched thread by id, keeping identity and local-only messages', () => {
+    const a = makeMessage({ createdAt: at(1) });
+    const b = makeMessage({ createdAt: at(2) });
+    const local = makeMessage({ createdAt: at(3), direction: 'out' });
+    const merged = mergeMessages([a, b, local], [{ ...a }, { ...b, text: 'edited' }]);
+    expect(merged[0]).toBe(a);
+    expect(merged[1]).not.toBe(b);
+    expect(merged[2]).toBe(local);
   });
 });

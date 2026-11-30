@@ -52,6 +52,7 @@
           <div class="row-actions">
             @if (row.roleOptions.length > 1) {
               <select
+                data-local-state
                 class="native-select"
                 [attr.aria-label]="'Role for ' + row.member.displayName"
                 [disabled]="busy() === row.member.userId"

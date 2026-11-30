@@ -69,4 +69,28 @@ describe('ReplyComposerComponent', () => {
     const el = fixture.nativeElement as HTMLElement;
     expect(el.querySelector('[data-testid="mode-reply"]')).toBeNull();
   });
+  it('keeps separate drafts per mode and per ticket, and restores them (review M4)', async () => {
+    sessionStorage.clear();
+    const { fixture, el, box, type } = await setup(() => Promise.resolve(null));
+    fixture.componentRef.setInput('draftKey', 'ws.t1');
+    fixture.detectChanges();
+    type('Dear customer');
+    el.querySelector<HTMLButtonElement>('[data-testid="mode-note"]')?.click();
+    fixture.detectChanges();
+    expect(box.value).toBe('');
+    type('internal only');
+    el.querySelector<HTMLButtonElement>('[data-testid="mode-reply"]')?.click();
+    fixture.detectChanges();
+    expect(box.value).toBe('Dear customer');
+
+    // Another ticket starts empty; coming back restores both drafts.
+    fixture.componentRef.setInput('draftKey', 'ws.t2');
+    fixture.detectChanges();
+    expect(box.value).toBe('');
+    fixture.componentRef.setInput('draftKey', 'ws.t1');
+    fixture.detectChanges();
+    expect(box.value).toBe('Dear customer');
+    expect(sessionStorage.getItem('rs.draft.ws.t1.note')).toBe('internal only');
+    sessionStorage.clear();
+  });
 });

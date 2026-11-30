@@ -15,6 +15,8 @@ import {
   TICKET_STATUSES,
 } from '../../ui/badge/ticket-states';
 import { ButtonDirective } from '../../ui/button/button.directive';
+import { CommitSelectComponent } from '../../ui/forms/commit-select.component';
+import { type SelectOption } from '../../ui/forms/select.component';
 import { IconComponent } from '../../ui/icon/icon.component';
 import { CHANNEL_LABELS } from '../inbox/inbox-filters.component';
 import { normaliseTag } from './data/ticket-filters';
@@ -31,6 +33,7 @@ import { slaTimers } from './data/sla';
     RouterLink,
     AvatarComponent,
     ButtonDirective,
+    CommitSelectComponent,
     IconComponent,
     PriorityBadgeComponent,
     SlaBadgeComponent,
@@ -64,6 +67,27 @@ export class TicketPanelComponent {
   protected readonly channelLabels = CHANNEL_LABELS;
   protected readonly formatDateTime = formatDateTime;
   protected readonly formatRelative = formatRelative;
+
+  protected readonly statusOptions: readonly SelectOption[] = TICKET_STATUSES.map((s) => ({
+    value: s,
+    label: STATUS_STYLES[s].label,
+  }));
+  protected readonly priorityOptions: readonly SelectOption[] = TICKET_PRIORITIES.map((p) => ({
+    value: p,
+    label: PRIORITY_STYLES[p].label,
+  }));
+  protected readonly assigneeOptions = computed<readonly SelectOption[]>(() => {
+    const options: SelectOption[] = [{ value: '', label: 'Unassigned' }];
+    for (const m of this.members()) {
+      options.push({
+        value: m.userId,
+        label: m.userId === this.meId() ? `${m.displayName} (you)` : m.displayName,
+      });
+    }
+    const id = this.ticket().assigneeId;
+    if (id && this.assigneeMissing()) options.push({ value: id, label: this.assigneeName() ?? '' });
+    return options;
+  });
 
   protected readonly tagDraft = signal('');
   protected readonly tagError = signal<string | null>(null);

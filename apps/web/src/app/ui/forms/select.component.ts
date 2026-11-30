@@ -12,6 +12,8 @@ export interface SelectOption<V extends string = string> {
 /**
  * Native `<select>` with Resolve styling: keeps platform keyboard behaviour, mobile pickers
  * and screen reader support for free. Values are strings (map to domain types at the edge).
+ * It only edits form state (`data-local-state`); a submit button applies it. Anything that
+ * saves on choice uses `rs-commit-select`.
  */
 @Component({
   selector: 'rs-select',
@@ -33,6 +35,7 @@ export interface SelectOption<V extends string = string> {
         [class.rs-field__box--disabled]="isDisabled()"
       >
         <select
+          data-local-state
           class="rs-field__input"
           [id]="inputId"
           [disabled]="isDisabled()"

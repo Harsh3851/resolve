@@ -137,12 +137,21 @@
             <ul class="cards" role="list">
               @for (t of col.tickets; track t.id) {
                 <li class="card" [class.fresh]="fresh().has(t.id)">
-                  <a class="card-link" [routerLink]="['/tickets', t.id]">
-                    <span class="num">#{{ t.number }}</span> {{ t.subject }}
+                  <a
+                    class="card-link"
+                    [routerLink]="['/tickets', t.id]"
+                    (click)="rememberReturn(t.id)"
+                  >
+                    <span class="num">#{{ t.number }} </span>{{ t.subject }}
                   </a>
                   <span class="sub">{{ customerName(t) }}</span>
                   <span class="badges">
                     <rs-priority-badge [value]="t.priority" />
+                    @let cardAssignee = assigneeName(t);
+                    @if (cardAssignee) {
+                      <rs-avatar [name]="cardAssignee" [size]="20" [attr.title]="cardAssignee" />
+                      <span class="rs-visually-hidden">Assigned to {{ cardAssignee }}</span>
+                    }
                     @if (sla(t); as s) {
                       <rs-sla-badge [value]="s.state" [due]="s.text" />
                     }
@@ -169,14 +178,13 @@
         </label>
       }
       <ul class="rows" role="list" aria-label="Tickets" data-testid="ticket-list">
-        @for (t of tickets(); track t.id; let i = $index) {
+        @for (t of tickets(); track t.id) {
           @let assignee = assigneeName(t);
           <li
             class="row"
-            [class.focused]="i === focusIndex()"
             [class.selected]="selected().has(t.id)"
             [class.fresh]="fresh().has(t.id)"
-            [attr.data-row-index]="i"
+            [attr.data-ticket-id]="t.id"
             [attr.data-number]="t.number"
             [attr.aria-busy]="pending(t)"
             data-testid="ticket-row"
@@ -194,10 +202,11 @@
               <a
                 class="subject-link"
                 [routerLink]="['/tickets', t.id]"
-                [attr.tabindex]="i === focusIndex() ? 0 : -1"
-                (focus)="onRowFocus(i)"
+                [attr.tabindex]="t.id === rovingId() ? 0 : -1"
+                (focus)="onRowFocus(t.id)"
+                (click)="rememberReturn(t.id)"
               >
-                <span class="num">#{{ t.number }}</span>
+                <span class="num">#{{ t.number }} </span>
                 <span class="subject">{{ t.subject }}</span>
               </a>
               <span class="sub">
@@ -260,10 +269,10 @@
       <span><rs-kbd keys="Enter" /> open</span>
       @if (canUpdate()) {
         <span><rs-kbd keys="X" /> select</span>
-        <span><rs-kbd keys="E" /> resolve</span>
+        <span><rs-kbd keys="E" /> resolve focused or selected</span>
       }
       @if (canAssign()) {
-        <span><rs-kbd keys="A" /> assign to me</span>
+        <span><rs-kbd keys="A" /> assign focused or selected to me</span>
       }
     </p>
   }

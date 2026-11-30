@@ -1,4 +1,4 @@
-import { type Ticket } from '@resolve/shared';
+import { type Message, type Ticket } from '@resolve/shared';
 import { type TicketFilter, matchesFilter, ticketComparator } from './ticket-filters';
 
 export interface LoadedPage {
@@ -9,9 +9,15 @@ export interface LoadedPage {
 
 export type UpsertOutcome = 'inserted' | 'updated' | 'removed' | 'ignored';
 
-/** True when `incoming` is not older than `current` (replays and late responses lose). */
-export function isNewer(incoming: Ticket, current: Ticket): boolean {
-  return Date.parse(incoming.updatedAt) >= Date.parse(current.updatedAt);
+/**
+ * Newer wins: a strictly later `updatedAt`, or the same timestamp when the caller knows the
+ * incoming version is ordered later (`tieWins`: a live event whose seq is above the last one
+ * applied to this ticket). Replays, late responses and stale refetches lose.
+ */
+export function isNewer(incoming: Ticket, current: Ticket, tieWins = false): boolean {
+  const a = Date.parse(incoming.updatedAt);
+  const b = Date.parse(current.updatedAt);
+  return a > b || (tieWins && a === b);
 }
 
 /**
@@ -24,10 +30,11 @@ export function upsertTicket(
   ticket: Ticket,
   filter: TicketFilter,
   meId: string | null,
+  tieWins = false,
 ): { page: LoadedPage; outcome: UpsertOutcome } {
   const index = page.tickets.findIndex((t) => t.id === ticket.id);
   const current = index >= 0 ? page.tickets[index] : undefined;
-  if (current && !isNewer(ticket, current)) return { page, outcome: 'ignored' };
+  if (current && !isNewer(ticket, current, tieWins)) return { page, outcome: 'ignored' };
   const matches = matchesFilter(ticket, filter, meId);
   if (!matches) {
     if (!current) return { page, outcome: 'ignored' };
@@ -55,6 +62,22 @@ export function appendPage(page: LoadedPage, next: LoadedPage): LoadedPage {
   const seen = new Set(page.tickets.map((t) => t.id));
   return {
     tickets: [...page.tickets, ...next.tickets.filter((t) => !seen.has(t.id))],
+    nextCursor: next.nextCursor,
+  };
+}
+
+/**
+ * A refetch result merged with what is on screen: a row the screen already has in a newer
+ * version keeps that version (the refetch may have started before a live event).
+ */
+export function mergeRefetch(current: LoadedPage | null, next: LoadedPage): LoadedPage {
+  if (!current) return next;
+  const known = new Map(current.tickets.map((t) => [t.id, t]));
+  return {
+    tickets: next.tickets.map((t) => {
+      const mine = known.get(t.id);
+      return mine && isNewer(mine, t) ? mine : t;
+    }),
     nextCursor: next.nextCursor,
   };
 }
@@ -99,8 +122,23 @@ export class PatchSet {
     return { set: this.with([...this.patches, patch]), id };
   }
 
-  settle(id: number): PatchSet {
+  /**
+   * The request succeeded. If the server version on screen already moved past the patch's
+   * base (the live event beat the HTTP response), the patch is done at once; otherwise it
+   * waits for that newer version (`observe`).
+   */
+  settle(id: number, current?: Ticket): PatchSet {
+    const patch = this.patches.find((p) => p.id === id);
+    if (!patch) return this;
+    if (current && Date.parse(current.updatedAt) > Date.parse(patch.baseVersion)) {
+      return this.drop(id);
+    }
     return this.with(this.patches.map((p) => (p.id === id ? { ...p, settled: true } : p)));
+  }
+
+  /** True while any of these patches still waits for its server version. */
+  has(ids: readonly number[]): boolean {
+    return this.patches.some((p) => ids.includes(p.id));
   }
 
   drop(id: number): PatchSet {
@@ -132,4 +170,24 @@ export class PatchSet {
     set.nextId = this.nextId;
     return set;
   }
+}
+
+/**
+ * Merges a fetched thread into the one on screen by id. Unchanged messages keep their object
+ * identity, so their sanitised HTML is not recomputed (review M1); messages only the screen
+ * has (a reply whose response arrived after the fetch started) are kept (review M2).
+ */
+export function mergeMessages(current: readonly Message[], fetched: readonly Message[]): Message[] {
+  const mine = new Map(current.map((m) => [m.id, m]));
+  const merged = fetched.map((m) => {
+    const known = mine.get(m.id);
+    mine.delete(m.id);
+    if (!known) return m;
+    const same =
+      known.delivery?.status === m.delivery?.status &&
+      known.delivery?.attempts === m.delivery?.attempts &&
+      known.text === m.text;
+    return same ? known : m;
+  });
+  return [...merged, ...mine.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }

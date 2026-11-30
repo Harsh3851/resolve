@@ -1,4 +1,11 @@
-import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  inject,
+  signal,
+} from '@angular/core';
 import { ButtonDirective } from '../../ui/button/button.directive';
 import { type LiveState, WorkspaceEvents } from './data/workspace-events';
 
@@ -18,8 +25,9 @@ const LABELS: Record<LiveState, string> = {
   template: `
     <span class="live" [attr.data-state]="state()" data-testid="live-indicator">
       <span class="dot" aria-hidden="true"></span>
-      <span role="status">{{ label() }}</span>
+      <span>{{ label() }}</span>
     </span>
+    <span class="rs-visually-hidden" role="status">{{ announcement() }}</span>
     @if (state() === 'stopped') {
       <button type="button" rsButton size="sm" variant="link" (click)="events.restart()">
         Reconnect
@@ -71,4 +79,23 @@ export class LiveIndicatorComponent {
   protected readonly events = inject(WorkspaceEvents);
   protected readonly state = this.events.state;
   protected readonly label = computed(() => LABELS[this.state()]);
+  /**
+   * Screen readers hear only degradation and recovery, not "Connecting, Live" on every page
+   * (review L5).
+   */
+  protected readonly announcement = signal('');
+
+  constructor() {
+    let degraded = false;
+    effect(() => {
+      const state = this.state();
+      if (state === 'reconnecting' || state === 'offline' || state === 'stopped') {
+        degraded = true;
+        this.announcement.set(LABELS[state]);
+      } else if (state === 'live' && degraded) {
+        degraded = false;
+        this.announcement.set('Live updates resumed');
+      }
+    });
+  }
 }

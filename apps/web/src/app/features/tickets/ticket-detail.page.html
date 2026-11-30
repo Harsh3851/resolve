@@ -32,19 +32,35 @@
       </div>
     } @else {
       <header class="head">
-        <h1 class="subject" data-testid="ticket-subject">
+        <h1 class="subject" tabindex="-1" data-testid="ticket-subject">
           <span class="num">#{{ t.number }}</span> {{ t.subject }}
         </h1>
         <div class="badges">
           <rs-status-badge [value]="t.status" data-testid="ticket-status" />
           <rs-priority-badge [value]="t.priority" />
-          <span class="muted">{{ t.customer.name ?? t.customer.email }}</span>
+          <span class="muted" data-testid="ticket-sender">{{ customerLabel() }}</span>
+          @if (riskText(); as warn) {
+            <rs-badge tone="danger" icon="triangle-alert" size="sm" data-testid="sender-risk">{{
+              warn
+            }}</rs-badge>
+          }
         </div>
       </header>
 
       @if (!online()) {
         <rs-callout tone="warning" icon="wifi-off" [live]="true">
           You are offline. Replies and changes cannot be sent until you reconnect.
+        </rs-callout>
+      }
+      @if (riskText(); as warn) {
+        <rs-callout
+          tone="danger"
+          icon="triangle-alert"
+          heading="Check the sender"
+          data-testid="sender-risk-callout"
+        >
+          {{ warn }}: the address {{ t.customer.email }} may imitate someone you trust. Do not act
+          on payment, password or account requests without checking another way.
         </rs-callout>
       }
       @if (unverifiedSender()) {
@@ -83,6 +99,7 @@
               <rs-thread-message
                 [message]="m"
                 [author]="author(m)"
+                [warning]="m.direction === 'in' ? riskText() : null"
                 [now]="now()"
                 [canRetry]="canReply()"
                 [retrying]="retrying() === m.id"
@@ -113,28 +130,17 @@
             }
           } @else if (canReply() || canUpdate()) {
             @if (replyNeedsVerification()) {
-              <rs-callout
-                tone="warning"
-                heading="Confirm your email to reply to customers"
-                data-testid="reply-unverified"
-              >
-                Replies are emailed from the shared support address, so they need a confirmed
-                account. You can still add internal notes.
-                <a
-                  rsCalloutActions
-                  rsButton
-                  size="sm"
-                  variant="secondary"
-                  routerLink="/settings/account"
-                  >Confirm email</a
-                >
-              </rs-callout>
+              <p class="muted" data-testid="reply-unverified">
+                Replies are emailed from the shared support address, so they need a confirmed email
+                (see the banner above). You can still add internal notes.
+              </p>
             }
             <rs-reply-composer
               [canReply]="canReply()"
               [canNote]="canUpdate()"
               [recipient]="t.customer.email"
               [send]="sendDraft"
+              [draftKey]="workspaceId() + '.' + t.id"
             />
           } @else {
             <rs-callout tone="neutral" icon="eye" data-testid="read-only-role">

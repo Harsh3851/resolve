@@ -47,6 +47,9 @@ function formatBytes(n: number): string {
           <span class="name">{{ author() }}</span>
           <span class="kind">{{ kindLabel() }}</span>
         </span>
+        @if (warning(); as warn) {
+          <rs-badge tone="danger" icon="triangle-alert" size="sm">{{ warn }}</rs-badge>
+        }
         @if (unverified()) {
           <rs-badge tone="warning" icon="triangle-alert" size="sm">Unverified sender</rs-badge>
         }
@@ -120,6 +123,8 @@ export class ThreadMessageComponent {
   readonly author = input.required<string>();
   readonly now = input(Date.now());
   readonly canRetry = input(false);
+  /** Phishing signal for inbound mail (look-alike domain), shown as a badge. */
+  readonly warning = input<string | null>(null);
   readonly retrying = input(false);
   readonly retry = output<Message>();
 

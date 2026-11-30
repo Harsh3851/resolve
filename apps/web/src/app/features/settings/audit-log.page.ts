@@ -7,6 +7,8 @@ import { AuthService } from '../../core/identity/auth.service';
 import { WorkspaceApi } from '../../core/identity/workspace-api';
 import { BadgeComponent, type BadgeTone } from '../../ui/badge/badge.component';
 import { ButtonDirective } from '../../ui/button/button.directive';
+import { CommitSelectComponent } from '../../ui/forms/commit-select.component';
+import { type SelectOption } from '../../ui/forms/select.component';
 import { EmptyStateComponent } from '../../ui/empty-state/empty-state.component';
 import { ErrorStateComponent } from '../../ui/error-state/error-state.component';
 import { PageHeaderComponent } from '../../ui/page-header/page-header.component';
@@ -32,6 +34,7 @@ function actionTone(action: AuditAction): BadgeTone {
   imports: [
     BadgeComponent,
     ButtonDirective,
+    CommitSelectComponent,
     EmptyStateComponent,
     ErrorStateComponent,
     PageHeaderComponent,
@@ -48,6 +51,10 @@ export class AuditLogPageComponent implements OnInit {
 
   protected readonly actions = AUDIT_ACTIONS;
   protected readonly actionLabel = actionLabel;
+  protected readonly actionOptions: readonly SelectOption[] = [
+    { value: '', label: 'All actions' },
+    ...AUDIT_ACTIONS.map((a) => ({ value: a, label: actionLabel(a) })),
+  ];
   protected readonly actionTone = actionTone;
   protected readonly formatDateTime = formatDateTime;
 
@@ -80,8 +87,8 @@ export class AuditLogPageComponent implements OnInit {
     return name ? `${type}: ${name}` : type;
   }
 
-  protected setFilter(event: Event): void {
-    this.filter.set((event.target as HTMLSelectElement).value as AuditAction | '');
+  protected setFilter(value: string): void {
+    this.filter.set(value as AuditAction | '');
     void this.reload();
   }
 

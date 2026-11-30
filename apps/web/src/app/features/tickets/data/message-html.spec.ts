@@ -1,7 +1,13 @@
 import { SecurityContext } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { DomSanitizer } from '@angular/platform-browser';
-import { BLOCKED_IMAGE_CLASS, blockRemoteImages, hardenLinks } from './message-html';
+import {
+  BLOCKED_IMAGE_CLASS,
+  LINK_HOST_CLASS,
+  LINK_MISMATCH_CLASS,
+  blockRemoteImages,
+  hardenLinks,
+} from './message-html';
 
 describe('mail HTML rendering', () => {
   const clean = (html: string): string =>
@@ -35,5 +41,22 @@ describe('mail HTML rendering', () => {
     hardenLinks(root);
     expect(a.target).toBe('_blank');
     expect(a.rel).toBe('noopener noreferrer nofollow');
+  });
+  it('labels where links go and flags text that names another host', () => {
+    const root = document.createElement('div');
+    const honest = document.createElement('a');
+    honest.href = 'https://docs.example.com/guide';
+    honest.textContent = 'the guide';
+    const lying = document.createElement('a');
+    lying.href = 'https://evil.example/login';
+    lying.textContent = 'https://www.mybank.com';
+    root.append(honest, lying);
+    hardenLinks(root);
+    hardenLinks(root);
+    expect(root.querySelectorAll(`.${LINK_HOST_CLASS}`).length).toBe(2);
+    expect(honest.nextElementSibling?.textContent).toBe(' (docs.example.com)');
+    expect(lying.classList).toContain(LINK_MISMATCH_CLASS);
+    expect(lying.nextElementSibling?.textContent).toContain('goes to evil.example');
+    expect(lying.title).toBe('Opens evil.example');
   });
 });
