@@ -12,6 +12,7 @@ import {
   verifyEmailRequestSchema,
 } from '../auth/auth.schemas.js';
 import type { Permission } from '../auth/rbac.js';
+import { AI_CONTRACTS } from './ai.js';
 import { KB_CONTRACTS } from './knowledge.js';
 import { auditLogQuerySchema, auditLogResponseSchema } from '../audit/audit.schemas.js';
 import { acceptedResponseSchema, listPageQuerySchema } from '../common/primitives.js';
@@ -73,7 +74,8 @@ export interface ApiContract {
     | 'sla'
     | 'channels'
     | 'realtime'
-    | 'inbound';
+    | 'inbound'
+    | 'ai';
   readonly auth: AuthMode;
   /** Workspace permission required (workspace-scoped routes only). */
   readonly permission?: Permission;
@@ -486,6 +488,7 @@ export const CONTRACTS = {
   }),
   ...KB_CONTRACTS,
   ...TICKETING_CONTRACTS,
+  ...AI_CONTRACTS,
 } as const satisfies Record<string, ApiContract>;
 
 export type ContractName = keyof typeof CONTRACTS;

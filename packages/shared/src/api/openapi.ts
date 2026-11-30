@@ -159,6 +159,7 @@ export function buildOpenApiDocument(
       { name: 'channels' },
       { name: 'realtime' },
       { name: 'inbound' },
+      { name: 'ai' },
     ],
     paths,
     components: {

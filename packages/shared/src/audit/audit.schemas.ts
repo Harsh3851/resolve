@@ -54,6 +54,15 @@ export const AUDIT_ACTIONS = [
   'channel.created',
   'channel.rotated',
   'channel.deleted',
+  'ai.settings_updated',
+  'ai.consent_recorded',
+  'ai.tool_updated',
+  'ai.triage_overridden',
+  'ai.draft_approved',
+  'ai.draft_rejected',
+  'ai.action_approved',
+  'ai.action_rejected',
+  'ai.action_executed',
 ] as const;
 export const auditActionSchema = z.enum(AUDIT_ACTIONS);
 export type AuditAction = z.infer<typeof auditActionSchema>;

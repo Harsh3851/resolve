@@ -2,6 +2,7 @@ import * as z from 'zod';
 import type { Permission } from '../auth/rbac.js';
 import { isoDateTimeSchema } from '../common/primitives.js';
 import { kbIndexStateSchema } from '../kb/kb.schemas.js';
+import { aiActionEventSchema, aiDraftEventSchema, aiTriageEventSchema } from './ai.js';
 import {
   messageDeliverySchema,
   messageSummarySchema,
@@ -28,6 +29,9 @@ export const SSE_EVENT_TYPES = [
   'sla_policy.changed',
   'channel.changed',
   'kb.document.changed',
+  'ai.triage.completed',
+  'ai.draft.changed',
+  'ai.action.changed',
 ] as const;
 export const sseEventTypeSchema = z.enum(SSE_EVENT_TYPES);
 export type SseEventType = z.infer<typeof sseEventTypeSchema>;
@@ -43,6 +47,9 @@ export const SSE_EVENT_PERMISSIONS: Readonly<Record<SseEventType, Permission>> =
   'sla_policy.changed': 'workspace.read',
   'channel.changed': 'channels.manage',
   'kb.document.changed': 'kb.read',
+  'ai.triage.completed': 'tickets.read',
+  'ai.draft.changed': 'drafts.read',
+  'ai.action.changed': 'drafts.read',
 };
 
 export const SSE_EVENT_DATA = {
@@ -85,6 +92,12 @@ export const SSE_EVENT_DATA = {
     version: z.number().int().nullable(),
     indexState: kbIndexStateSchema.nullable(),
   }),
+  /** AI triage finished for a ticket (Phase 5); the ticket itself arrives as `ticket.updated`. */
+  'ai.triage.completed': aiTriageEventSchema,
+  /** A draft was proposed, approved, sent or discarded (Phase 5). */
+  'ai.draft.changed': aiDraftEventSchema,
+  /** A tool action was proposed, decided or executed (Phase 5). */
+  'ai.action.changed': aiActionEventSchema,
 } as const satisfies Record<SseEventType, z.ZodType>;
 
 export type SseEventData<T extends SseEventType> = z.infer<(typeof SSE_EVENT_DATA)[T]>;

@@ -79,6 +79,20 @@ export const ERROR_REASONS = [
   'MERGE_NOT_ALLOWED',
   /** Tickets: only a reply whose delivery failed can be retried. */
   'DELIVERY_NOT_FAILED',
+  /** AI: AI is turned off for the workspace (an owner or admin enables it with consent). */
+  'AI_DISABLED',
+  /** AI: enabling AI needs the current consent version. */
+  'AI_CONSENT_REQUIRED',
+  /** AI: the draft was already approved, sent or discarded. */
+  'DRAFT_NOT_PENDING',
+  /** AI: the action was already decided. */
+  'ACTION_NOT_PENDING',
+  /** AI: the ticket's sender is unverified; repeat with an explicit confirmation. */
+  'UNVERIFIED_SENDER_CONFIRMATION_REQUIRED',
+  /** AI: the draft has no confident answer; write the reply text yourself. */
+  'NO_CONFIDENT_ANSWER',
+  /** AI: the tool is not configured or not enabled for the workspace. */
+  'TOOL_NOT_CONFIGURED',
 ] as const;
 
 export const errorReasonSchema = z.enum(ERROR_REASONS);
