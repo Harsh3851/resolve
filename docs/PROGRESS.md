@@ -408,3 +408,14 @@ Phase 3 open items:
 | Durable `mail.send` for sign-up/forgot mail (still in-process); mail bodies carry tokens, so payload scrubbing is needed                                                                                                  | Backend (identity)      | 9              |
 | 30 min SSE soak test (Realtime review gate), HTTP/2 multi-tab test through the Pages proxy                                                                                                                                | Backend (core) + DevOps | Gate / staging |
 | Ticket board/list/detail UI with live updates                                                                                                                                                                             | Frontend                | 3 (web)        |
+
+### Phase 3 backend follow-up (30-11-2026)
+
+- Customer replies own a slice of the daily mail budget: invites/notices are capped at
+  `MAIL_DAILY_BUDGET - MAIL_PRIORITY_RESERVE - MAIL_REPLY_RESERVE` (defaults 400 - 100 - 150),
+  replies may use the whole non-priority budget, at most `MAIL_REPLY_PER_WORKSPACE_DAY` (100) per
+  workspace and 20/h, 60/day per customer. Unit-tested in `test/unit/ticketing.test.ts`.
+- Already in the Phase 3 commits: migrations renamed to `202611291900`/`1901` (after Phase 2's
+  `1801`), `kb.ingest` retry policy on the shared queue, `kb.document.changed` wired to Phase 4's
+  `KbEventSink`, KB sharing the ticketing queue/runner, `runAsSystem(..., { routine: true })` for
+  queue polling (debug-level audit).
