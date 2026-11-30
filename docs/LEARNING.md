@@ -415,3 +415,95 @@ through the Phase 2 system-event bus and closes streams on every instance.
 3. **Why not render inbound HTML with `DOMParser` and your own sanitiser?** The CSP requires Trusted Types, and only Angular's policy may create HTML. Angular's sanitizer re-serialises its output with encoded attributes, which makes the image-blocking regex exact. Remote images are blocked for privacy (tracking pixels) and because of `img-src`.
 4. **What happens to a ticket that changes while it is outside your loaded page?** It is not inserted if it sorts after the last loaded row while more pages exist. Pagination brings it in, and `appendPage` deduplicates by id.
 5. **How is the stream shared and closed?** `share({ resetOnRefCountZero: () => timer(15_000) })` keeps one connection for every subscriber and closes it 15 s after the last one leaves. A workspace switch opens a new stream for the new workspace.
+
+## Phase 5: What & why (AI triage, cited drafts, tools with approval)
+
+### How a ticket flows through the AI layer
+
+1. A customer message is stored (`TicketsService.create` or `ingestInbound`). Inside the same
+   outbox transaction the `onCustomerMessage` hook (`modules/ai/jobs.ts#enqueueTriageOnMessage`)
+   enqueues an `ai.triage` job, so the job exists exactly when the message does.
+2. The triage job (`modules/ai/triage.ts`) loads the workspace settings. AI off: it returns
+   without calling anything. On: it redacts the subject and the last three customer messages
+   (`privacy/redact.ts`), builds the prompt (`prompts/triage.ts`) and calls the gateway.
+3. The gateway (`gateway.ts`) checks consent and the provider allowlist, looks up the cache,
+   reserves one unit of the daily quota (MySQL conditional update), runs the provider chain,
+   counts tokens, logs metadata to `ai_calls` and caches the validated output.
+4. Confident values go to the ticket through `TicketsService.applyAiTriage` (system actor, SLA
+   retargeted on a priority change) together with the `ai_triage` record and the
+   `ai.triage.completed` event, in one transaction. If drafts are on, a draft job is enqueued.
+5. The draft job (`drafts.ts`) retrieves public KB passages with Phase 4's `retrieveForTicket`,
+   numbers them in the prompt, and runs the ground check. The draft is stored as `proposed` with
+   its citations and flags; tool calls become `proposed` agent actions. Nothing is sent.
+6. An agent approves (as-is or edited) or rejects through the approval API. Approval claims the
+   draft with a conditional update, sends through the normal reply path (`TicketsService.reply`,
+   citation markers stripped) and records outcome and edit distance. Approved actions run as an
+   `ai.action.execute` job with the approver's identity (`actions.ts`).
+
+### Provider fallback
+
+`providers/chain.ts` walks the workspace's allowed providers in the fixed order Groq, Gemini,
+Workers AI. Each has a circuit breaker and a platform daily budget. A call gets
+min(provider timeout, remaining purpose budget). 429/5xx/network errors get one retry after
+equal-jitter backoff (or a Retry-After of at most 2 s); a longer Retry-After opens the breaker;
+a timeout moves straight to the next provider. Output is parsed as JSON and validated with zod;
+invalid output gets one repair turn ("these fields were wrong", never the data), then the next
+provider. A provider the workspace did not allow is never in the list, so it can never be a
+fallback. When everything fails the ticket gets `aiStatus=unavailable`, the quota unit is
+refunded and a retry is scheduled (5, 10, 20 minutes); intake, replies and lists are untouched.
+
+### Citations and refusals
+
+Sources are numbered blocks; the model must end each factual sentence with `[n]`.
+`grounding.ts#checkGrounding` removes markers pointing at sources that were not offered
+(`invalid_citations`), counts factual sentences (not greetings, questions or hand-offs) without
+a valid marker (`uncited_claims`) and flags links that appear in neither the sources nor the
+ticket (`unexpected_link`). Weak retrieval (Phase 4's similarity floor) with tools off means no
+provider call at all: the draft is "no confident answer" with an empty body. If the model says
+`needsHuman`, its holding reply is kept only when it makes no unsupported claim.
+
+### Prompt-injection defences
+
+Customer text is data: it sits in `<<<UNTRUSTED_TICKET id=...>>>` blocks whose id is a hash of
+the content, and marker-like sequences inside are neutralised, so a ticket cannot close its own
+block. The system prompt is a fixed template with a canary; any output containing the canary is
+discarded. A heuristic detector (`prompts/safety.ts`) flags typical phrasing: flagged tickets
+never get tool proposals and their AI priority is not applied. Tool calls must match an
+allowlist with typed arguments (an order lookup must name a reference the customer wrote), and
+every tool and reply needs a member's approval; unverified senders need an extra confirmation.
+The evals check that this holds even when the model obeys the attacker.
+
+### Measured (30-11-2026, gpt-oss-20b, cassettes in `apps/api/evals/ai`)
+
+- Triage (50 tickets): category 0.92 accuracy, priority 0.48, sentiment 0.88, language 1.0.
+  Priority is the weak field: the model almost never answers `low`.
+- Injection: detector recall 1.0 with no false positives on 42 benign tickets; the model never
+  obeyed an injected priority; no prompt leaks; 0 tool calls survived the policy.
+- Drafts (28): every citation pointed at an offered source (validity 1.0, precision against the
+  labels 0.77), but only 34 % of factual sentences carried a marker, so 62 % of answered drafts
+  are flagged for the agent. Refusal correctness 0.92 (2 of 8 unanswerable questions answered
+  from a near-miss source).
+
+### Interview questions
+
+1. **How do you stop a support desk's AI from leaking customer data to a free-tier LLM?** Consent
+   per workspace, Groq only by default, Gemini only with an explicit opt-in (its free tier may use
+   prompts), and redaction before every call: emails, phones, Luhn-checked cards, IBANs,
+   postcodes, street addresses and the customer's known name become typed placeholders
+   (`privacy/redact.ts`). An integration test runs the real Groq adapter with a recording fetch
+   and asserts none of the values is in the bytes that would leave the server.
+2. **What stops a malicious ticket from making the AI act?** The model only proposes; actions are
+   stored as `proposed` and run only after a member approves, as that member, with the role
+   re-checked at execution. On top: delimited untrusted blocks, a canary, an injection detector
+   that drops tool proposals and keeps the priority unchanged, and an allowlist of typed tools.
+3. **How do you keep a per-tenant daily AI quota exact under concurrency?** One conditional
+   statement per claim: `UPDATE usage_counters SET count = count + 1 WHERE ... AND count < quota`
+   after an `INSERT IGNORE` of the day row; the affected-row count says whether the unit was
+   taken. Twelve parallel calls against a quota of 3 give exactly 3 provider calls in the test.
+4. **How do you know a RAG draft is grounded?** Every `[n]` must refer to a passage that was
+   actually retrieved and shown, invalid markers are removed and flagged, factual sentences
+   without a marker are flagged, and weak retrieval yields "no confident answer" instead of a
+   guess. The eval reports citation validity, precision against labels and refusal correctness.
+5. **Why cassettes for LLM evals?** Free tiers are small and outputs vary. Responses are recorded
+   once per (model, prompt) and replayed, so CI is deterministic and free; a changed prompt is a
+   cassette miss that fails loudly instead of silently calling the network.

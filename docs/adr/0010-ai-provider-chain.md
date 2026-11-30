@@ -1,6 +1,7 @@
 # ADR-0010: AI provider chain with graceful degradation and data protection
 
-Status: Accepted; amended 28-11-2026 (Phase 0 review H5, L12; Phase 0 re-review N1).
+Status: Accepted; amended 28-11-2026 (Phase 0 review H5, L12; Phase 0 re-review N1) and
+30-11-2026 (Phase 5 implementation notes below).
 
 **Context.** We rely on free tiers (Groq gpt-oss models, Gemini Flash-Lite, Cloudflare Workers
 AI) whose limits are unverified and change without notice. AI must never block ticket intake.
@@ -44,3 +45,41 @@ API unpaid tier). For a B2B support desk this is a contractual and regulatory co
 providers gain resilience. Masking reduces draft fidelity slightly (placeholders); evals
 (ADR-0014) measure it per provider. Provider adapters are thin HTTP clients (no vendor SDK
 lock-in) and are tested with recorded responses.
+
+**Phase 5 implementation notes (30-11-2026).** Code: `apps/api/src/modules/ai/`.
+
+- Quotas: the per-workspace daily quota (`workspaces.ai_daily_quota`, plan-level, default 200
+  AI operations per UTC day) is an atomic reservation in MySQL `usage_counters`: `INSERT IGNORE`
+  of the day row, then `UPDATE ... SET count = count + 1 WHERE ... AND count < quota` (one
+  statement per claim, so concurrent callers never exceed it). A reservation is refunded when no
+  provider produced a usable answer; cache hits are free. Tokens in/out are counted in the same
+  table. In addition, a platform-wide daily request budget per provider
+  (`AI_DAILY_BUDGET_GROQ|GEMINI|WORKERS_AI`, defaults 900/450/1000, below the free tiers) is a
+  reservation in the durable Mongo `quota_counters` store; an exhausted provider is skipped like
+  an open circuit.
+- Chain: a transient failure (429, 5xx, network) gets one same-provider retry after equal-jitter
+  backoff or a Retry-After of at most 2 s; a longer Retry-After opens that provider's breaker for
+  its duration. A timeout is not retried on the same provider (it already used its slice of the
+  purpose budget). Invalid output gets one repair turn on the same provider (the zod issues, not
+  the data, are sent back), then the next allowed provider.
+- Cache: `ai_cache` documents are keyed by (workspace, SHA-256 of purpose + prompt version +
+  system + user prompt, provider model) and hold the validated, PII-masked output. An explicit
+  "regenerate" bypasses it.
+- Redaction (`modules/ai/privacy/redact.ts`) adds street addresses and the conversation's known
+  identifiers (customer name and email) to the Phase 4 minimiser, with one placeholder map per
+  prompt. Restoring placeholders in drafts re-inserts real values, except card numbers and IBANs,
+  which come back as "card ending 1234". Redaction can be turned off by an admin (audited, and
+  recorded on every call log entry).
+- Prompt-injection defences: untrusted text in content-addressed delimited blocks (the boundary
+  id is a hash of the content, marker-like sequences are neutralised), fixed system prompts with
+  a canary (output containing it is discarded), a heuristic detector (a suspected injection never
+  yields tool proposals and never changes the ticket priority), zod-validated outputs and an
+  allowlist of typed tool calls. Every reply and every tool execution needs a member's approval;
+  unverified senders need an explicit confirmation on top.
+- Call log: `ai_calls` entries carry a per-entry `expiresAt` from the workspace's retention
+  setting (1-90 days, default 30; shortening it prunes older entries at once) instead of a fixed
+  90-day TTL.
+- Outbound tool calls use the SafeHttpClient (`infra/http/safe-http-client.ts`) built on
+  node:http(s) with a pinned custom `lookup` (no undici dependency), per-family IP block lists,
+  allowlisted host, signed requests (`X-Resolve-Signature: t=..,v1=HMAC(secret,
+t.METHOD.path.sha256(body))`), no redirects, a deadline and a 64 KB response cap.

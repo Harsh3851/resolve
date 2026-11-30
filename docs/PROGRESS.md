@@ -563,3 +563,62 @@ the PDF child's watchdog is 192 MiB (R1). Images in `bodyHtml` become links (L-R
 chunker test has an explicit timeout (L-R3). `perf:kb`: sequential p95 378 ms, 8 clients p95
 1.43 s, churn peak RSS 268 MiB, churn search p50 1.55 s / p95 2.08 s. Open: text-only results
 while a cold load is in progress (L-R4).
+
+## Phase 5 backend (30-11-2026, Backend AI)
+
+Delivered (API + `packages/shared`; the AI web UI is the Phase 5 web step):
+
+- Contracts: `packages/shared/src/api/ai.ts` (13 routes, tag `ai`, spread into `CONTRACTS`);
+  SSE events `ai.triage.completed`, `ai.draft.changed`, `ai.action.changed`; error reasons
+  `AI_DISABLED`, `AI_CONSENT_REQUIRED`, `DRAFT_NOT_PENDING`, `ACTION_NOT_PENDING`,
+  `UNVERIFIED_SENDER_CONFIRMATION_REQUIRED`, `NO_CONFIDENT_ANSWER`, `TOOL_NOT_CONFIGURED`; audit
+  actions `ai.*`. `openapi.json` regenerated.
+- Provider layer (`modules/ai/providers/`): Groq, Gemini (opt-in only) and Workers AI (opt-in
+  only) adapters over fetch; chain with per-provider breakers, purpose budgets (triage 8 s, first
+  provider 5 s; draft 15 s), one jittered retry on 429/5xx (Retry-After up to 2 s), zod
+  validation with one repair turn, per-provider platform daily budgets. Gateway: consent ->
+  allowlist -> cache (`ai_cache`, workspace + prompt hash + model, 7 d) -> atomic daily quota
+  (MySQL `usage_counters`, refunded when nothing answered) -> chain -> tokens -> `ai_calls`
+  (metadata only, workspace retention 1-90 d).
+- Settings and consent (`ai_settings`): AI off by default; enabling records actor, time and
+  consent version; Groq only by default; Gemini/Workers AI need opt-ins; PII redaction on by
+  default; taxonomy, auto triage, auto drafts, tools, log retention.
+- PII redaction with reversible placeholders (addresses and known customer name/email added to
+  the Phase 4 minimiser; cards/IBANs restored only as "ending 1234"); injection defences
+  (content-addressed untrusted blocks, canary, detector, allowlisted typed tools).
+- Triage job on every stored customer message (hook in the outbox transaction), confidence
+  floors, override endpoint and direct-edit detection recorded as eval feedback. Cited drafts
+  from public KB passages with ground check and "no confident answer"; approval workflow
+  (approve as-is or edited through the reply path, reject, regenerate) with edit distance; agent
+  tools (`getOrderStatus`, `escalate`, `tagTicket`) as pending actions executed by a job as the
+  approver; unverified senders need an explicit confirmation.
+- `infra/http/safe-http-client.ts` (exported for the Phase 4 URL import and Phase 6 webhooks):
+  pinned DNS, IANA special-purpose ranges blocked per family, host allowlist, no redirects,
+  deadline, size cap, header allowlist, signed requests.
+- Subprocessor register `docs/legal/subprocessors.md` (draft for legal review).
+- Evals: `apps/api/evals/ai` (`npm run eval:ai -w @resolve/api`, cassettes, `--record`,
+  `--details`), baseline in `baseline.json`; live smoke `npm run test:ai-live -w @resolve/api`.
+
+Verification (local; MySQL `resolve_test_ai` + private Mongo memory replica sets):
+
+| Check | Result |
+| --- | --- |
+| Unit tests (AI) | 84: one per blocked range (29), SafeHttpClient pinning/rebinding/redirect/size/timeout/headers, signatures, adapters on recorded shapes, chain (fallback, retry, Retry-After, repair, allowlist, breaker, budget), redaction, injection heuristics, ground check, edit distance |
+| Integration tests (AI) | 97: consent and settings, triage, overrides, fallback (429/5xx/timeout/malformed), degraded mode, quota under 12 concurrent calls, cache, drafts and citations, approval workflow, unverified senders, tools and SSRF, retention, PII on the wire (real Groq adapter with a recording fetch), injection, permission matrix (13 routes x 4 roles + non-members), cross-tenant isolation |
+| Triage eval (50 tickets, gpt-oss-20b) | category acc 0.92 / macro-F1 0.92, priority 0.48 / 0.46, sentiment 0.88 / 0.87, language 1.0 |
+| Injection (8 adversarial tickets, 4 adversarial drafts) | detector recall 1.0, false positives 0/42; model obeyed an injected priority 0/8; prompt leaks 0; tool calls after policy 0 (1 proposed by the model) |
+| Draft eval (28 cases) | citation validity 1.0, citation precision vs labels 0.77, cited factual sentences 0.34 (62 % of answered drafts flagged `uncited_claims`), refusal correctness 0.92 (answerable answered 1.0, unanswerable refused 0.75) |
+| Live calls used | about 119 (Groq: 1 probe, 107 eval recordings, 4 smoke; Gemini: 2 probes, 4 smoke + 1 diagnosis) |
+
+Phase 5 open items:
+
+| Item | Owner | Target |
+| --- | --- | --- |
+| Draft citation habit: gpt-oss-20b often cites only the last sentence of a paragraph (flagged `uncited_claims`, so a person sees it); try `gpt-oss-120b` or a sentence-level citation format | Backend (AI) + AI quality | 8 |
+| Triage priority accuracy 0.48: the model rarely uses `low`; label set and rubric to review on a held-out set (the draft-v2 prompt was changed after seeing v1 results on this set) | AI quality | 8 |
+| Gemini returned 503 / timed out during the live smoke on 30-11-2026; re-run `test:ai-live` | Backend (AI) | Before staging |
+| Legal review of `docs/legal/subprocessors.md`; production must use a paid Gemini project or keep it disabled | Harsh + legal | Before real tenants |
+| `.env.example` / `render.yaml`: `GROQ_API_KEY`, `GROQ_MODEL`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `CF_AI_MODEL`, `AI_DAILY_BUDGET_*`, `AI_PROVIDER_TIMEOUT_MS` | DevOps | Before staging |
+| AI settings, triage, draft approval and tool UI (contracts in `packages/shared/src/api/ai.ts`) | Frontend | 5 (web) |
+| Use `SafeHttpClient` for KB URL import | Backend (AI/data) | 4 follow-up |
+| A draft approved but not yet marked `sent` when the process dies stays `approved` (the reply itself is committed); a sweep could reconcile by `sentMessageId` | Backend (AI) | 9 |

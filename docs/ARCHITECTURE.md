@@ -675,6 +675,45 @@ key; results are appended to the ticket as internal notes. Outbound replies foll
 pattern through `ai_drafts` (approve as-is, edit then approve, reject). Edit ratio
 (normalised Levenshtein) is recorded for analytics.
 
+### 9.3 Phase 5 implementation notes (30-11-2026)
+
+Code in `apps/api/src/modules/ai/`; walkthrough in docs/LEARNING.md (Phase 5); decisions in
+ADR-0010 (Phase 5 notes).
+
+- **Hook, not coupling.** `TicketsService` calls an `onCustomerMessage` hook inside the outbox
+  transaction that stores a customer message (API create, inbound mail, threaded reply); the AI
+  module's hook enqueues `ai.triage` there, so triage exists iff the message commits. The job
+  returns at once when AI is off (no provider call). AI writes to tickets only through
+  `TicketsService.applyAiTriage` (system actor, SLA retarget on a priority change, the caller's
+  own writes in the same transaction) and the normal `reply`/`update`/`note` paths with the
+  approving member's identity.
+- **Collections.** `ai_triage` (one per ticket: values, per-field confidence, what was applied,
+  overrides), `ai_drafts` (status `proposed|approved|edited|sent|discarded`, outcome
+  `accepted|edited|rejected|superseded`, edit distance/ratio, citations as offered), `agent_actions`
+  (`proposed|approved|rejected|executing|succeeded|failed`, unique idempotency key), `ai_cache`
+  (7 d TTL), `ai_calls` (per-entry `expiresAt`). MySQL: `ai_settings`, `tool_configs` (endpoint,
+  pinned host, encrypted signing secret), `usage_counters`.
+- **Triage application rule.** A value is written to the ticket only above a confidence floor
+  (category/priority 0.6, sentiment 0.5) and only while no person owns the field: an override
+  through `PUT .../ai/triage`, or a direct edit since the AI last wrote it (detected on the next
+  run and recorded as a `ticket_edit` override). A priority chosen at creation (not `normal`) is
+  respected, and a suspected injection never changes the priority.
+- **Drafts.** Retrieval uses `retrieveForTicket` with `audience: 'customer'` (public KB only).
+  Weak retrieval (Phase 4 `noConfidentMatch`) with tools disabled skips the provider call and
+  stores a "no confident answer" draft; otherwise the model sees numbered sources (none when weak)
+  and the ground check removes markers to sources that were not offered and flags uncited factual
+  sentences. Citation markers are stripped from the text the customer receives. A newer draft
+  supersedes a pending one.
+- **Approval API.** `GET .../tickets/:id/ai`; `POST .../ai/drafts` (regenerate, quota-checked,
+  202); `POST .../ai/drafts/:id/approve|reject`; `POST .../ai/actions/:id/approve|reject`;
+  `PUT|POST .../ai/triage`; `GET|PATCH /ai/settings`; `GET /ai/tools`, `PUT
+  /ai/tools/get-order-status`; `GET /ai/calls` (admins). Signed-in members only (no API keys).
+  Approval claims the draft/action with a conditional status update, so a double click or a
+  second agent gets `409 *_NOT_PENDING`. Approved actions run as an `ai.action.execute` job
+  enqueued in the same transaction; the approver's role is re-checked at execution.
+- **Realtime.** `ai.triage.completed` (tickets.read), `ai.draft.changed` and `ai.action.changed`
+  (drafts.read), plus `ticket.updated` for AI-written fields and `aiStatus`.
+
 ## 10. RAG pipeline
 
 ADR-0011 holds the rationale.
