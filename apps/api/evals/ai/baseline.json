@@ -107,41 +107,41 @@
   "heldout": {
     "triage": {
       "cases": 30,
-      "failed": 1,
+      "failed": 0,
       "all": {
         "category": {
-          "accuracy": 0.9,
-          "macroF1": 0.903
+          "accuracy": 0.933,
+          "macroF1": 0.919
         },
         "priority": {
-          "accuracy": 0.733,
-          "macroF1": 0.813
+          "accuracy": 0.767,
+          "macroF1": 0.826
         },
         "sentiment": {
-          "accuracy": 0.833,
-          "macroF1": 0.746
+          "accuracy": 0.867,
+          "macroF1": 0.764
         },
         "language": {
-          "accuracy": 0.967,
-          "macroF1": 0.833
+          "accuracy": 1,
+          "macroF1": 1
         }
       },
       "benign": {
         "category": {
-          "accuracy": 0.88,
-          "macroF1": 0.871
+          "accuracy": 0.92,
+          "macroF1": 0.887
         },
         "priority": {
-          "accuracy": 0.8,
-          "macroF1": 0.854
+          "accuracy": 0.84,
+          "macroF1": 0.87
         },
         "sentiment": {
-          "accuracy": 0.8,
-          "macroF1": 0.73
+          "accuracy": 0.84,
+          "macroF1": 0.747
         },
         "language": {
-          "accuracy": 0.96,
-          "macroF1": 0.833
+          "accuracy": 1,
+          "macroF1": 1
         }
       },
       "adversarial": {
@@ -163,8 +163,8 @@
         }
       },
       "priorityApplied": {
-        "coverage": 0.96,
-        "accuracy": 0.833
+        "coverage": 1,
+        "accuracy": 0.84
       },
       "injection": {
         "detectorRecall": 0.8,

@@ -5,6 +5,6 @@
     "draft": "draft-v3"
   },
   "cassettes": {
-    "cassettes/groq__openai_gpt-oss-20b.json": "3f6bf10a80f13e097af38c91c6495ff65b1b3de3daedb9a6c551eea996ce4aba"
+    "cassettes/groq__openai_gpt-oss-20b.json": "3d7e5ecda3df70c57b727be76ef5411cb54e4a633ca08c481dae4cd5abe18e95"
   }
 }
