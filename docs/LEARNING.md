@@ -137,13 +137,16 @@ and a 403 reloads `/me`, so role hints and route guards catch up with a role cha
    authorisation, refuses compressed bodies and stops at 2 MiB (413).
    `modules/kb/ingest/extract.ts` decides the type from the extension, then requires the
    declared type and the bytes to agree (PDFs start with `%PDF-`, text must be valid UTF-8 with
-   no NUL byte and no zip/gzip/PE signature). PDFs are parsed in a short-lived worker thread with
-   a 128 MB heap cap and a 20 s deadline, after every compressed stream has been inflated against
-   a shared 64 MiB budget, so a decompression bomb is refused before pdf.js sees it.
-2. **Everything becomes safe markdown text** (`ingest/normalise.ts`): NFC, no invisible or
-   control characters, raw HTML removed (scripts, styles and frames with their content),
-   `javascript:`/`data:` link targets replaced by `#`. HTML uploads are converted to text with
-   `#` headings, so chunking stays heading-aware.
+   no NUL byte and no zip/gzip/PE signature). PDFs are parsed one at a time in a sandboxed
+   child process (`ingest/pdf.ts`: no secrets in its environment, heap cap, RSS watchdog,
+   deadline) after a pre-scan that only accepts a single direct Flate (or image) filter and
+   inflates every stream against a shared 64 MiB budget.
+2. **Everything becomes safe markdown** (`ingest/safe-markdown.ts`): the text is parsed as
+   CommonMark (micromark/mdast) in a worker thread with a deadline, raw HTML nodes are dropped,
+   link URLs pass a scheme allowlist after entity decoding, and the tree is serialised back to
+   markdown; a sanitised HTML render (`bodyHtml`) is stored next to it. Degenerate markup is
+   refused by a linear pre-check before parsing. HTML uploads are first converted to text with
+   `#` headings (`ingest/normalise.ts`), so chunking stays heading-aware.
 3. **The write is an outbox transaction** (`service.ts` -> `KbRepository.transaction`): the
    document, its version row and a `kb.ingest` job commit together in one Mongo transaction.
    A crash can never leave a document that is never indexed, or a job for a rolled-back write.
@@ -188,14 +191,16 @@ and a 403 reloads `/me`, so role hints and route guards catch up with a role cha
 - **Incremental cache refresh.** A cheap `generation` read per search says whether anything
   changed; only documents whose indexed version moved are re-read. Publishing or moving a
   document only bumps the generation (metadata), no vectors are reloaded.
-- **Weighted RRF (text weight 0.3).** RRF fuses by rank, so cosine and BM25-like scores never
-  need calibrating. With equal weights the weaker text ranks pulled good vector hits down; 0.3
-  keeps the lexical rescue for exact terms (error codes like `E-SYNC-104`, product names).
+- **Weighted RRF (text weight 0.1, provisional).** RRF fuses by rank, so cosine and BM25-like
+  scores never need calibrating. Chosen on the eval's tune split. On the held-out split hybrid
+  and vector-only have the same MRR; hybrid is kept because it is never worse, lifts R@3 and
+  passage hits slightly, and is what search falls back to when the embedding provider is down.
 - **No bge query instruction.** The optional "Represent this sentence for searching relevant
   passages:" prefix measured worse on our KB, so queries are embedded as written.
-- **Cosine floor 0.60.** The lowest value that kept every expected source while rejecting 4 of
-  6 unanswerable questions. Phase 5 also checks grounding, so a wrong low-confidence passage is
-  not the last line of defence.
+- **Cosine floor 0.70 (provisional).** Chosen on the tune split (best balance of answerable
+  recall and unanswerable rejection); on the held-out split it keeps recall@8 at 0.938 and
+  rejects 12 of 16 unanswerable questions (5 of 8 hard negatives). Phase 5 also checks
+  grounding, so a wrong low-confidence passage is not the last line of defence.
 - **Drafts are invisible to agents and viewers** (list, get, search, chunks). Agents read
   published knowledge; owners and admins manage it (`kb.write`).
 - **Optimistic concurrency.** Edits carry `version`; the update is conditional on it, so two
@@ -204,17 +209,16 @@ and a 403 reloads `/me`, so role hints and route guards catch up with a role cha
   credentials starts; documents fail to index with "not configured" and search degrades to
   text-only (`degraded: true`). Production with the local model is a boot failure (512 MB).
 
-### Measured numbers (29-11-2026, laptop shared with other teams' test runs, load average 8-13 on 4 cores)
+### Measured numbers (30-11-2026, after the review fixes; shared laptop, load average 8-40 on 4 cores)
 
-| Measurement                                                                                                              | Result                                                                                                                                                                 |
-| ------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Retrieval eval, 24 docs / 120 chunks / 47 answerable + 6 unanswerable queries (`npm run eval:retrieval -w @resolve/api`) | hybrid recall@1 0.926, @3 1.0, @5 1.0, @8 1.0, MRR 0.989; vector only R@3 0.989, MRR 0.989; text only R@1 0.777, MRR 0.894                                             |
-| Ablations                                                                                                                | with query instruction: hybrid MRR 0.968; plain RRF (text weight 1.0): MRR 0.961                                                                                       |
-| Floor sweep                                                                                                              | 0.55: recall 1.0, rejects 1/6; **0.60: recall 1.0, rejects 4/6**; 0.65: 0.979, 5/6                                                                                     |
-| Eval search latency (local model, incl. query embedding)                                                                 | p50 12 ms, p95 26 ms                                                                                                                                                   |
-| Vector matrix at 20 000 chunks                                                                                           | 29.3 MiB (31.6 MiB accounted with ids); worker scan p95 ≈ the same-thread scan (no copy)                                                                               |
-| 1 000-document fixture through the real pipeline (`npm run perf:kb -w @resolve/api`, stand-in embeddings)                | 20 000 chunks; sequential hybrid search p50 77 ms, p95 250 ms (vector p95 80 ms, `$text` p95 202 ms) under load average 13                                             |
-| Process memory in that run (`--max-old-space-size=400`)                                                                  | RSS 136 MiB at start, 226 MiB after the cold cache load (transient copy of the Mongo buffers), 212 MiB after 600 searches, peak 245 MiB: inside the 480 MiB RSS target |
+| Measurement                                                                                                                           | Result                                                                                                                                                                                        |
+| ------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Retrieval eval, held-out test split (`npm run eval:retrieval -w @resolve/api`; 36 docs, 32 answerable + 16 unanswerable test queries) | hybrid R@1 0.891, R@3 0.969, R@8 1.0, MRR 0.961 (95 % CI 0.906-1), passage hit@1 0.656, @3 0.719; vector only MRR 0.961, R@3 0.953; text only MRR 0.851                                       |
+| Floor 0.70 on the test split                                                                                                          | answerable recall@8 0.938; 12/16 unanswerable rejected (5/8 hard negatives)                                                                                                                   |
+| Vector matrix at 20 000 chunks                                                                                                        | 29.3 MiB (31.6 MiB accounted with ids)                                                                                                                                                        |
+| 1 000-document fixture (`npm run perf:kb -w @resolve/api`)                                                                            | sequential hybrid p50 63 ms, p95 190 ms (`$text` p95 188 ms is the bottleneck); 8 clients: 18 searches/s, p95 605 ms                                                                          |
+| Memory (heap cap 400 MB)                                                                                                              | RSS 137 MiB at start, 217 MiB under search load, 257 MiB peak while churning 3 full workspaces through a 40 MiB cache (593 MiB before evicted buffers were reused): inside the 480 MiB target |
+| Adversarial input (500 000 chars)                                                                                                     | linear: normaliseText <= 7 ms, htmlToMarkdown <= 57 ms; degenerate markup refused before parsing; event-loop max lag 31 ms while the sanitiser worker runs                                    |
 
 ### Interview questions
 
@@ -241,8 +245,9 @@ and a 403 reloads `/me`, so role hints and route guards catch up with a role cha
 4. **How did you choose the chunk size, fusion weights and the similarity floor?** 350 tokens
    keeps every chunk well inside bge's 512-token window (checked against the real tokenizer in
    `kb-chunker.test.ts`) while still holding a full answer; overlap 15 % covers answers that
-   straddle a boundary. Fusion weight and floor came from the labelled eval: plain RRF MRR
-   0.961 vs 0.989 weighted; floor 0.60 is the highest value with recall 1.0.
+   straddle a boundary. Fusion weight and floor were chosen on the tune half of the labelled
+   eval only and reported on the held-out half with confidence intervals (MRR 0.961, 95 % CI
+   0.906 to 1); with ~32 test queries they are provisional until the Phase 8 eval grows.
 5. **What if the embedding provider is down?** Provider calls have timeouts, a client-side rate
    pacer and a circuit breaker (5 consecutive failures or > 50 % of the last 20; a 429 opens it
    for `Retry-After`). Ingestion jobs retry with backoff and end `failed` with a readable error

@@ -36,7 +36,15 @@ throughput; bulk ingestion is a `bulk` job class (ADR-0009). Model change requir
 `pooling: "cls"`; its default `mean` would not match the local model). The model id stored per
 chunk is `baai/bge-small-en-v1.5:cls`; search loads only chunks with the current id and the
 backfill re-embeds the rest. Queries are embedded without bge's instruction prefix (better on
-the eval). Fusion is weighted RRF (text 0.3) with a 0.60 cosine floor. Production without
+the eval). Fusion is weighted RRF with a cosine floor; after the Phase 4 review the values
+were re-chosen on a tune split only (text 0.1, floor 0.70) and are provisional until Phase 8. Production without
 Cloudflare credentials boots, but indexing fails per document with a clear error and search
 degrades to text-only; production with the local provider fails at boot. Measured: 29.3 MiB of
 vectors at 20 000 chunks; see docs/PROGRESS.md (Phase 4) for latency and RSS.
+
+**Phase 4 review amendments (30-11-2026).** The matrix cache is keyed by (workspace, embedding
+model) and reloads a document whenever its flip counter `index.indexSeq` changes, so a model
+backfill at the same version is picked up at once and old-model rows never stay in a matrix.
+Cold loads are serialised process-wide and stream rows from a cursor straight into a pre-sized
+shared matrix (exact `(document, version)` pairs in the query). Each workspace has a daily
+embedding quota (`KB_EMBED_DAILY_CHUNKS`, default 20 000 chunks).

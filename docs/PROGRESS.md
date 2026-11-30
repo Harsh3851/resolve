@@ -445,3 +445,43 @@ Phase 3 open items:
   `security_notice` mail naming the workspace and the number of revoked keys.
 - Open (Security, Phase 9): a proof-of-work or CAPTCHA step once the new-account slice passes 50 %,
   and alerting on the `mail refused: daily send budget exhausted` error log.
+
+## Phase 4 review fix round (30-11-2026, Backend AI/data)
+
+Fixes for docs/reviews/phase-4.md (2 Critical, 4 High, 8 Medium, lows); the Resolution section
+there maps each finding to its change and test. Summary:
+
+- C1 PDF bomb: extraction runs in a sandboxed child process (no secrets, heap cap, RSS watchdog,
+  deadline), one at a time; a pre-scan refuses filter chains and non-Flate decode filters and
+  budgets every inflate. The reviewer's 2 KB double-Flate PDF is refused before pdf.js runs.
+- C2/H1: markdown is sanitised on a CommonMark AST (micromark/mdast) in a worker with an 8 s
+  deadline, a linear guard against degenerate markup, a queue cap and a per-workspace limit;
+  raw HTML dropped, URL schemes allowlisted after entity decoding; `bodyHtml` (sanitised render)
+  added to KB documents (shared schema, additive).
+- H2 vector cache keyed by model + per-document flip counter; H3 linear chunker split; H4 bounded
+  PII patterns and input caps; M1 a failed flip never deletes live chunks; M2 lease fenced inside
+  the flip transaction; M6 floor semantics; M7 per-workspace daily embedding quota (shown in
+  `/kb/status`); M8 PDF and upload concurrency caps; M4 streaming cold loads with buffer reuse.
+- Found during the round: the job runner's pump inherited the enqueuing request's tenant scope
+  (AsyncLocalStorage); now detached.
+- Eval rebuilt with a tune/test split (36 docs, 65 answerable with section labels, 32
+  unanswerable incl. 21 hard negatives). Chosen on tune: text weight 0.1, no query instruction,
+  floor 0.70 (code defaults updated, provisional until Phase 8). Held-out test: hybrid R@1
+  0.891, R@3 0.969, MRR 0.961 (95 % CI 0.906-1), passage hit@1 0.656; vector-only MRR 0.961;
+  floor keeps recall@8 0.938 and rejects 12/16 unanswerable (5/8 hard).
+
+`npm run perf:kb` (30-11-2026, shared laptop, load average 8-40 on 4 cores, so noisy):
+
+| Measurement                                           | Result                                                                                                                                                                                                                                     |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Adversarial inputs (500 000 chars)                    | normaliseText <= 7 ms, htmlToMarkdown <= 57 ms, chunker 1 000 000 chars 0.24-0.71 s, PII 100 000 chars 54 ms; degenerate markup refused before parsing; event-loop max lag while the sanitiser works 31 ms                                 |
+| Vector scan, 20 000 chunks                            | matrix 29.3 MiB (31.6 accounted); worker p95 within 2x the same-thread scan                                                                                                                                                                |
+| Hybrid search, 1 000 docs / 20 000 chunks, sequential | p50 63 ms, p95 190 ms (vector 93 ms, `$text` 188 ms)                                                                                                                                                                                       |
+| 8 concurrent clients                                  | 18 searches/s, p95 605 ms                                                                                                                                                                                                                  |
+| Bottleneck                                            | Mongo `$text`: it scores every matching chunk before the limit. Applied: concurrent with the vector half, 500 ms `maxTimeMS`, minimal projection, small candidate pool. Next: Atlas Search/BM25 or a per-workspace lexical index (Phase 9) |
+| Memory (heap cap 400 MB)                              | RSS 137 MiB at start, 205 after a cold load, 217 after search load; churn across 3 full workspaces behind a 40 MiB cap: peak 257 MiB (was 593 MiB before buffer reuse); peak overall 257 MiB, inside the 480 MiB target                    |
+
+The 50 ms end-to-end p95 target is not met on this machine (provisional; Phase 9 re-measures on
+Render). Open items added: a cgroup/container memory limit for PDF extraction, a separate pacer
+lane for query embeddings, the Atlas M0 storage budget for KB data (ADR-0016), and an exact
+chunk-budget reservation (the per-document check can overshoot under concurrent ingestion).

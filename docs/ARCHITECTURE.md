@@ -646,10 +646,16 @@ pattern through `ai_drafts` (approve as-is, edit then approve, reject). Edit rat
 
 ADR-0011 holds the rationale.
 
-1. Ingest: markdown, HTML (sanitised to text with headings), plain text and PDF (worker thread
-   with heap cap, deadline and a 64 MiB inflate budget); URL import is deferred until the
-   SafeHttpClient lands (Phase 4 open item). Max 2 MiB per upload; extension, declared type and
-   magic bytes must agree. `contentHash` dedupes. Raw HTML never survives in stored content.
+1. Ingest: markdown, HTML (converted to text with headings), plain text and PDF. PDFs are
+   parsed one at a time in a sandboxed child process (minimal env, V8 heap cap, RSS watchdog,
+   deadline) after a pre-scan that accepts only single, direct `/FlateDecode` (or image)
+   filters and inflates every stream against a 64 MiB budget. All text is then sanitised on a
+   CommonMark AST (micromark/mdast) in a worker thread with a deadline: raw HTML nodes are
+   dropped, link/image URLs pass a scheme allowlist (http, https, mailto, tel) after entity
+   decoding; the safe source and a sanitised HTML render (`bodyHtml`, sanitize-html allowlist)
+   are stored. URL import is deferred until the SafeHttpClient is reused here. Max 2 MiB per
+   upload, at most 4 uploads in flight; extension, declared type and magic bytes must agree.
+   `contentHash` dedupes. Raw HTML never survives in stored content.
 2. Chunk: split on headings, then ~350 tokens (including the `Title > Heading` context line)
    with 15 % sentence overlap; keep `headingPath` and an anchor. Unchanged chunks keep their
    vectors (hash reuse); a (document, version) becomes searchable by an atomic, lease-fenced flip.
@@ -663,10 +669,15 @@ ADR-0011 holds the rationale.
    brute force in a worker thread over a `SharedArrayBuffer` (never on the event loop), from an
    in-process per-workspace cache (LRU with a byte cap: 64 MB in production, updated
    incrementally per document version); (b) Mongo text
-   search `{ workspaceId, $text }` (run concurrently); merge with weighted reciprocal rank
-   fusion (text weight 0.3); drop below cosine 0.60; one passage per document; top 8. Both
-   values and the decision to embed queries without bge's instruction come from the Phase 4
-   retrieval eval (`apps/api/evals/retrieval`). CLS pooling on both providers.
+   search `{ workspaceId, $text }` (run concurrently, 500 ms time budget, over-fetched when
+   filters apply); merge with weighted reciprocal rank fusion (text weight 0.1); drop below
+   cosine 0.70 (a candidate without a similarity never passes when a query vector exists);
+   one passage per document; top 8. The weight, the floor and the decision to embed queries
+   without bge's instruction were chosen on the tune split of the retrieval eval
+   (`apps/api/evals/retrieval`) and are provisional until Phase 8. CLS pooling on both
+   providers. Cache entries are keyed by workspace and embedding model; a document is reloaded
+   whenever its `index.indexSeq` (bumped by every flip, same-version backfills included)
+   changes. Interactive queries are PII-minimised too.
 5. Generate: numbered sources in the prompt; output `{ reply, citations: [sourceNumber], confidence }`.
 6. Ground-check: every citation must reference a retrieved chunk; uncited factual drafts or
    no sources above the floor produce a "needs human answer" draft rather than a guess.
