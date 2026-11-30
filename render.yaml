@@ -78,6 +78,35 @@ services:
         value: '150'
       - key: MAIL_REPLY_PER_WORKSPACE_DAY
         value: '100'
+      # Phase 5 AI layer (ADR-0010). Optional: without GROQ_API_KEY tickets are handled manually.
+      # Gemini stays off unless AI_GEMINI_ENABLED=true AND AI_GEMINI_PAID_TIER=true (paid project);
+      # production refuses to boot otherwise.
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-20b
+      - key: GROQ_DRAFT_MODEL
+        value: openai/gpt-oss-120b
+      - key: AI_GEMINI_ENABLED
+        value: 'false'
+      - key: AI_GEMINI_PAID_TIER
+        value: 'false'
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.1-flash-lite
+      - key: AI_WORKERS_AI_ENABLED
+        value: 'false'
+      - key: CF_AI_MODEL
+        value: '@cf/meta/llama-3.1-8b-instruct'
+      - key: AI_DAILY_BUDGET_GROQ
+        value: '900'
+      - key: AI_DAILY_BUDGET_GEMINI
+        value: '450'
+      - key: AI_DAILY_BUDGET_WORKERS_AI
+        value: '1000'
+      - key: AI_PROVIDER_TIMEOUT_MS
+        value: '12000'
       - key: ROLE
         value: all
       # Optional Brevo fallback relay: add SMTP_FALLBACK_HOST/PORT/SECURE/USER/PASSWORD in the
