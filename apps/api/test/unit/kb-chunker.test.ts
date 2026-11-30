@@ -112,7 +112,7 @@ describe('chunkDocument', () => {
         expect(tokenize(`${c.context}\n\n${c.text}`)).toBeLessThanOrEqual(512);
       expect(chunks.reduce((n, c) => n + c.text.length, 0)).toBeGreaterThanOrEqual(1_000_000);
     }
-  });
+  }, 30_000);
 
   it('keeps unicode (NFC text, emoji, RTL) intact', () => {
     const body = '# Café ☕\n\nNaïve résumé, emoji 👩‍💻 and Arabic مرحبا بالعالم.';

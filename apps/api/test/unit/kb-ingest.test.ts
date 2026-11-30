@@ -7,6 +7,7 @@ import {
 } from '../../src/modules/kb/ingest/extract.js';
 import { htmlToMarkdown, normaliseText } from '../../src/modules/kb/ingest/normalise.js';
 import { extractPdfText, PdfRejectedError } from '../../src/modules/kb/ingest/pdf.js';
+import { heavyJobs } from '../../src/modules/kb/ingest/sandbox.js';
 import {
   MarkdownBusyError,
   MarkdownSanitiser,
@@ -133,6 +134,12 @@ describe('markdown sanitiser (CommonMark AST, review H1)', () => {
     expect(out.html).toContain('<code>&lt;b&gt;x&lt;/b&gt;</code>');
   });
 
+  it('renders remote images as links, never as <img> (no tracking pixels, review L-R5)', async () => {
+    const html = await render('![Pixel](https://tracker.example/p.gif)');
+    expect(html).not.toContain('<img');
+    expect(html).toContain('<a href="https://tracker.example/p.gif">Pixel</a>');
+  });
+
   it('drops raw HTML tags but keeps the text between inline tags', async () => {
     expect(await clean('a <b onclick="x()">bold</b> c')).toBe('a bold c');
     expect(await render('safe <script>evil(); more text')).not.toContain('<script');
@@ -182,6 +189,40 @@ describe('markdown sanitiser (CommonMark AST, review H1)', () => {
     await expect(limited.sanitise('# Three', 'ws-a')).resolves.toBeTruthy();
     await limited.close();
   });
+
+  it("the reviewer's 1M-character link list never grows the API process (review R2)", async () => {
+    const line =
+      '- [Read the guide on configuring things](https://docs.example.com/guide/section)\n';
+    const list = line.repeat(Math.floor(1_000_000 / line.length));
+    expect(pathologicalMarkup(list)).toBe(false);
+    const rss = process.memoryUsage().rss;
+    let peak = rss;
+    const timer = setInterval(() => {
+      peak = Math.max(peak, process.memoryUsage().rss);
+    }, 20);
+    const outcome = await sanitiser.sanitise(list).then(
+      () => 'ok',
+      (e: unknown) => (e instanceof Error ? e.name : 'error'),
+    );
+    clearInterval(timer);
+    expect(['ok', 'MarkdownTooComplexError']).toContain(outcome);
+    // Parsing happens in a child process: the API grows only by the input and output strings.
+    expect(peak - rss).toBeLessThan(64 * 1024 * 1024);
+  }, 60_000);
+
+  it('PDF extraction and sanitising never run at the same time (one heavy job per instance)', async () => {
+    let max = 0;
+    const timer = setInterval(() => {
+      max = Math.max(max, heavyJobs.inFlight);
+    }, 2);
+    await Promise.all([
+      extractPdfText(makePdf([[{ text: 'Concurrent', size: 20 }, { text: 'body' }]])),
+      sanitiser.sanitise('# Concurrent\n\nbody'),
+      sanitiser.sanitise('# Second\n\nbody'),
+    ]);
+    clearInterval(timer);
+    expect(max).toBe(1);
+  }, 60_000);
 
   it('kills a run over its deadline and recovers for the next document', async () => {
     const slow = new MarkdownSanitiser({ timeoutMs: 1 });
@@ -379,6 +420,45 @@ describe('extractPdfText (child process sandbox, review C1)', () => {
     expect(['bomb', 'corrupt']).toContain((err as PdfRejectedError).code);
     expect(process.memoryUsage().rss - rss).toBeLessThan(64 * 1024 * 1024);
   }, 120_000);
+
+  it('the tokenising pre-scan sees /Filter after a NUL delimiter (review R1)', async () => {
+    const pdf = pdfWithContent(
+      deflateSync(deflateSync(Buffer.from('BT ET'))),
+      '[/FlateDecode /FlateDecode]',
+    );
+    const nul = Buffer.from(pdf.toString('latin1').replace('/Filter ', '/Filter\u0000'), 'latin1');
+    expect(nul.length).toBe(pdf.length);
+    expect(await codeOf(extractPdfText(nul))).toBe('filters');
+  });
+
+  it('a Flate stream cut short by "endstream" bytes is refused (review R1)', async () => {
+    const data = deflateSync(Buffer.alloc(4 * 1024 * 1024, 0x20));
+    const half = Math.floor(data.length / 2);
+    const body = Buffer.concat([
+      data.subarray(0, half),
+      Buffer.from('\nendstream\n'),
+      data.subarray(half),
+    ]);
+    // An indirect /Length that does not resolve forces the scan to the first "endstream".
+    const pdf = Buffer.from(
+      pdfWithContent(body, '/FlateDecode')
+        .toString('latin1')
+        .replace(/\/Length \d+/, '/Length 99 0 R'),
+      'latin1',
+    );
+    expect(['corrupt', 'filters']).toContain(await codeOf(extractPdfText(pdf)));
+  });
+
+  it('a declared /Length that does not end at "endstream" is refused', async () => {
+    const pdf = pdfWithContent(deflateSync(Buffer.from('BT ET')), '/FlateDecode');
+    const lying = Buffer.from(
+      pdf
+        .toString('latin1')
+        .replace(/\/Length (\d+)/, (_m, n: string) => `/Length ${String(Number(n) - 3)}`),
+      'latin1',
+    );
+    expect(await codeOf(extractPdfText(lying))).toBe('corrupt');
+  });
 
   it('rejects corrupt PDFs, too many objects and too many pages', async () => {
     expect(await codeOf(extractPdfText(Buffer.from('%PDF-1.7\nnot really')))).toBe('corrupt');

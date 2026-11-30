@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { Worker } from 'node:worker_threads';
+import { heavyJobs, runSandboxed } from './sandbox.js';
 
 /**
  * Markdown sanitisation on a real CommonMark AST (review H1, C2).
@@ -15,9 +15,10 @@ import { Worker } from 'node:worker_threads';
  * (micromark with HTML and dangerous protocols disabled, then a sanitize-html allowlist) is
  * stored next to it for any client (Phase 7 widget) that cannot run its own sanitiser.
  *
- * Parsing runs in a worker thread with a deadline, so no input, however adversarial, can block
- * the API's event loop; a run over the deadline is killed and the content is rejected as too
- * complex.
+ * Parsing runs in a sandboxed child process (96 MB heap, 160 MiB RSS watchdog, 8 s deadline;
+ * see sandbox.ts) that shares the per-instance heavy-job slot with PDF extraction, so no input,
+ * however adversarial, can block the API's event loop or grow its memory; a run that is killed
+ * rejects the content as too complex.
  */
 export interface SanitisedMarkdown {
   /** Safe markdown source (no raw HTML, only allowlisted URL schemes). */
@@ -102,36 +103,33 @@ const HTML_OPTIONS = {
   allowedAttributes: { a: ['href', 'title'], img: ['src', 'alt', 'title'], ol: ['start'], code: ['class'] },
   allowedClasses: { code: [/^language-[A-Za-z0-9_+-]{1,32}$/] },
   allowedSchemes: ['http', 'https', 'mailto', 'tel'],
-  allowedSchemesByTag: { img: ['http', 'https'] },
+  // Remote images become links (review L-R5): no tracking pixels or hot-linked content in
+  // public articles shown to end customers.
+  transformTags: {
+    img: (_tag, attribs) => ({ tagName: 'a', attribs: { href: attribs.src || '#' }, text: attribs.alt || 'image' }),
+  },
   allowProtocolRelative: false,
   disallowedTagsMode: 'discard',
 };
 `;
 
-const WORKER_SOURCE =
-  String.raw`
-const { parentPort, workerData } = require('node:worker_threads');
-` +
+const CHILD_SOURCE =
   CORE +
   String.raw`
 (async () => {
-  const { fromMarkdown } = await import(workerData.fromMarkdown);
-  const { toMarkdown } = await import(workerData.toMarkdown);
-  const { micromark } = await import(workerData.micromark);
-  const sanitizeHtml = require(workerData.sanitizeHtml);
-  parentPort.on('message', (msg) => {
-    try {
-      const tree = fromMarkdown(msg.src);
-      sanitiseTree(tree);
-      const markdown = toMarkdown(tree, { bullet: '-', fences: true, rule: '-' }).trim();
-      const html = sanitizeHtml(micromark(markdown), HTML_OPTIONS);
-      parentPort.postMessage({ id: msg.id, ok: true, markdown, html });
-    } catch (e) {
-      parentPort.postMessage({ id: msg.id, ok: false, error: String((e && e.message) || e) });
-    }
-  });
-  parentPort.postMessage({ ready: true });
-})().catch((e) => parentPort.postMessage({ fatal: String((e && e.message) || e) }));
+  const { src } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+  const { fromMarkdown } = await import(process.env.MD_FROM);
+  const { toMarkdown } = await import(process.env.MD_TO);
+  const { micromark } = await import(process.env.MD_RENDER);
+  const sanitizeHtml = require(process.env.MD_SANITIZE);
+  const tree = fromMarkdown(src);
+  sanitiseTree(tree);
+  const markdown = toMarkdown(tree, { bullet: '-', fences: true, rule: '-' }).trim();
+  const html = sanitizeHtml(micromark(markdown), HTML_OPTIONS);
+  process.stdout.write(JSON.stringify({ ok: true, markdown, html }));
+})().catch((e) => {
+  process.stdout.write(JSON.stringify({ ok: false, error: String((e && e.message) || e) }));
+});
 `;
 
 /** Entry file URL of an ESM-only package (vitest does not support import.meta.resolve). */
@@ -179,80 +177,52 @@ const require = createRequire(import.meta.url);
  * the worker (the next job starts a fresh one).
  */
 export class MarkdownSanitiser {
-  private worker: Worker | undefined;
-  private ready: Promise<void> | undefined;
-  private chain: Promise<unknown> = Promise.resolve();
   private queued = 0;
   /** Jobs per tenant key (queued or running): one workspace cannot fill the queue. */
   private readonly perKey = new Map<string, number>();
-  private seq = 0;
+  private moduleEnv: Record<string, string> | undefined;
 
   constructor(
-    private readonly opts: { timeoutMs?: number; maxQueue?: number; maxPerKey?: number } = {},
+    private readonly opts: {
+      timeoutMs?: number;
+      maxQueue?: number;
+      maxPerKey?: number;
+      maxRssBytes?: number;
+      heapMb?: number;
+    } = {},
   ) {}
 
-  private start(): Promise<void> {
-    const worker = new Worker(WORKER_SOURCE, {
-      eval: true,
-      workerData: {
-        fromMarkdown: packageEntryUrl('mdast-util-from-markdown'),
-        toMarkdown: packageEntryUrl('mdast-util-to-markdown'),
-        micromark: packageEntryUrl('micromark'),
-        sanitizeHtml: require.resolve('sanitize-html'),
-      },
-      resourceLimits: { maxOldGenerationSizeMb: 256 },
-    });
-    worker.unref();
-    this.worker = worker;
-    this.ready = new Promise<void>((resolve, reject) => {
-      const onMessage = (m: Reply) => {
-        if (m.ready) {
-          worker.off('message', onMessage);
-          resolve();
-        } else if (m.fatal) {
-          reject(new Error(`markdown sanitiser failed to start: ${m.fatal}`));
-        }
-      };
-      worker.on('message', onMessage);
-      worker.once('error', reject);
-      worker.once('exit', () => {
-        if (this.worker === worker) {
-          this.worker = undefined;
-          this.ready = undefined;
-        }
-        reject(new Error('markdown sanitiser exited'));
-      });
-    });
-    return this.ready;
+  private env(): Record<string, string> {
+    this.moduleEnv ??= {
+      MD_FROM: packageEntryUrl('mdast-util-from-markdown'),
+      MD_TO: packageEntryUrl('mdast-util-to-markdown'),
+      MD_RENDER: packageEntryUrl('micromark'),
+      MD_SANITIZE: require.resolve('sanitize-html'),
+    };
+    return this.moduleEnv;
   }
 
+  /**
+   * One sandboxed child per job (review R2): small heap, RSS watchdog, deadline, and it shares
+   * the per-instance heavy-job slot with PDF extraction, so the API's memory budget holds.
+   */
   private async run(src: string): Promise<SanitisedMarkdown> {
-    if (!this.worker || !this.ready) await this.start();
-    else await this.ready;
-    const worker = this.worker;
-    if (!worker) throw new Error('markdown sanitiser unavailable');
-    const id = ++this.seq;
-    return new Promise<SanitisedMarkdown>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        worker.off('message', onMessage);
-        this.worker = undefined;
-        this.ready = undefined;
-        void worker.terminate();
-        reject(new MarkdownTooComplexError());
-      }, this.opts.timeoutMs ?? 8_000);
-      const onMessage = (m: Reply) => {
-        if (m.id !== id) return;
-        clearTimeout(timer);
-        worker.off('message', onMessage);
-        if (m.ok && typeof m.markdown === 'string' && typeof m.html === 'string') {
-          resolve({ markdown: m.markdown, html: m.html });
-        } else {
-          reject(new Error(`markdown sanitiser error: ${m.error ?? 'unknown'}`));
-        }
-      };
-      worker.on('message', onMessage);
-      worker.postMessage({ id, src });
-    });
+    const run = await heavyJobs.run(() =>
+      runSandboxed({
+        source: CHILD_SOURCE,
+        env: this.env(),
+        input: JSON.stringify({ src }),
+        heapMb: this.opts.heapMb ?? 96,
+        maxRssBytes: this.opts.maxRssBytes ?? 160 * 1024 * 1024,
+        timeoutMs: this.opts.timeoutMs ?? 8_000,
+      }),
+    );
+    const out = run.output as Reply | null;
+    if (out?.ok && typeof out.markdown === 'string' && typeof out.html === 'string') {
+      return { markdown: out.markdown, html: out.html };
+    }
+    if (run.killedFor !== null || run.exitCode !== 0) throw new MarkdownTooComplexError();
+    throw new Error(`markdown sanitiser error: ${out?.error ?? 'unknown'}`);
   }
 
   /**
@@ -280,9 +250,7 @@ export class MarkdownSanitiser {
     }
     this.queued++;
     if (key !== undefined) this.perKey.set(key, perKey + 1);
-    const job = this.chain.then(() => this.run(src));
-    this.chain = job.catch(() => undefined);
-    return job.finally(() => {
+    return this.run(src).finally(() => {
       this.queued--;
       if (key !== undefined) {
         const n = (this.perKey.get(key) ?? 1) - 1;
@@ -292,11 +260,9 @@ export class MarkdownSanitiser {
     });
   }
 
-  async close(): Promise<void> {
-    const w = this.worker;
-    this.worker = undefined;
-    this.ready = undefined;
-    await w?.terminate();
+  /** Nothing is kept running between jobs. */
+  close(): Promise<void> {
+    return Promise.resolve();
   }
 }
 

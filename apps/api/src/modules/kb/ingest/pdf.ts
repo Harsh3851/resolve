@@ -1,8 +1,6 @@
-import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { Semaphore } from '../../../infra/security/semaphore.js';
+import { heavyJobs, runSandboxed } from './sandbox.js';
 
 /**
  * PDF text extraction in a sandboxed child PROCESS (review C1).
@@ -40,7 +38,7 @@ export interface PdfLimits {
   maxObjects?: number;
   /** Wall-clock budget (default 20 s). */
   timeoutMs?: number;
-  /** RSS of the child above which it is killed (default 256 MiB). */
+  /** RSS of the child above which it is killed (default 192 MiB, see sandbox.ts budget). */
   maxRssBytes?: number;
   /** Tests only: skip the pre-scan to prove the process limits hold on their own. */
   skipPrescan?: boolean;
@@ -54,61 +52,106 @@ const out = (o) => { process.stdout.write(JSON.stringify(o)); process.exit(0); }
 
 const IMAGE_FILTERS = new Set(['DCTDecode', 'DCT', 'JPXDecode', 'CCITTFaxDecode', 'CCF', 'JBIG2Decode']);
 const FLATE = new Set(['FlateDecode', 'Fl']);
+// PDF lexical classes (ISO 32000 7.2.2): NUL, tab, LF, FF, CR and space are white space.
+const WS = new Set([0, 9, 10, 12, 13, 32]);
+const DELIM = new Set([40, 41, 60, 62, 91, 93, 123, 125, 47, 37]); // ( ) < > [ ] { } / %
+const regular = (c) => c !== undefined && !WS.has(c) && !DELIM.has(c);
 const decodeName = (n) => n.replace(/#([0-9A-Fa-f]{2})/g, (_m, h) => String.fromCharCode(parseInt(h, 16)));
 
+/** Reads a name token at buf[i] === '/'; returns [decodedName, nextIndex]. */
+function readName(buf, i) {
+  let j = i + 1;
+  while (j < buf.length && regular(buf[j]) && j - i < 256) j++;
+  return [decodeName(buf.toString('latin1', i + 1, j)), j];
+}
+const skipWs = (buf, i) => { while (i < buf.length && WS.has(buf[i])) i++; return i; };
+function readInt(buf, i) {
+  let j = i;
+  while (j < buf.length && buf[j] >= 48 && buf[j] <= 57 && j - i < 12) j++;
+  return j > i ? [Number(buf.toString('latin1', i, j)), j] : [null, i];
+}
+
+/** The value after a key: a single filter name list, or a length (direct or indirect). */
+function filterNames(buf, i) {
+  i = skipWs(buf, i);
+  if (buf[i] === 47) return [readName(buf, i)[0]];
+  if (buf[i] !== 91) return null; // indirect reference or anything else: refused
+  const names = [];
+  let j = skipWs(buf, i + 1);
+  while (j < buf.length && buf[j] !== 93) {
+    if (buf[j] !== 47 || names.length > 4 || j - i > 512) return null;
+    const [n, k] = readName(buf, j);
+    names.push(n);
+    j = skipWs(buf, k);
+  }
+  return buf[j] === 93 ? names : null;
+}
+
 function prescan(buf) {
-  const s = buf.toString('latin1');
-  // Objects cap.
+  // Pass 1, tokenised: every /Filter key must hold exactly one direct Flate or image filter;
+  // remember each stream dictionary's /Filter and /Length on the way.
   let objects = 0;
-  for (let i = s.indexOf(' obj'); i >= 0; i = s.indexOf(' obj', i + 4)) {
-    if (++objects > LIMITS.maxObjects) return 'objects';
-  }
-  // Filters: every /Filter key (names may be #xx-escaped) must be a single direct Flate or image filter.
-  const NAME = /\/[^\s\/<>\[\]()%{}]{1,127}/g;
-  let m;
-  while ((m = NAME.exec(s))) {
-    if (decodeName(m[0]) !== '/Filter') continue;
-    let i = NAME.lastIndex;
-    while (i < s.length && /\s/.test(s[i])) i++;
-    let names;
-    if (s[i] === '/') {
-      const n = /^\/[^\s\/<>\[\]()%{}]{1,127}/.exec(s.slice(i, i + 130));
-      names = n ? [n[0]] : [];
-    } else if (s[i] === '[') {
-      const end = s.indexOf(']', i);
-      if (end < 0 || end - i > 512) return 'filters';
-      names = s.slice(i + 1, end).match(/\/[^\s\/<>\[\]()%{}]{1,127}/g) || [];
-      if (s.slice(i + 1, end).replace(/\/[^\s\/<>\[\]()%{}]{1,127}/g, '').trim() !== '') return 'filters';
-    } else {
-      return 'filters'; // indirect reference or malformed
+  let dict = { flate: false, length: null };
+  const streams = [];
+  for (let i = 0; i < buf.length; i++) {
+    const c = buf[i];
+    if (c === 47) {
+      const [name, next] = readName(buf, i);
+      if (name === 'Filter') {
+        const names = filterNames(buf, next);
+        if (!names || names.length !== 1) return 'filters';
+        if (FLATE.has(names[0])) dict.flate = true;
+        else if (!IMAGE_FILTERS.has(names[0])) return 'filters';
+      } else if (name === 'Length') {
+        let j = skipWs(buf, next);
+        const [n, k] = readInt(buf, j);
+        j = skipWs(buf, k);
+        const [g, k2] = readInt(buf, j);
+        const k3 = skipWs(buf, k2);
+        dict.length = n === null ? null : g !== null && buf[k3] === 82 ? { ref: n, gen: g } : n;
+      }
+      i = next - 1;
+    } else if (c === 111 && buf[i + 1] === 98 && buf[i + 2] === 106 && !regular(buf[i - 1] ?? 32) && !regular(buf[i + 3])) {
+      if (++objects > LIMITS.maxObjects) return 'objects'; // "obj"
+      dict = { flate: false, length: null };
+    } else if (c === 115 && buf.toString('latin1', i, i + 6) === 'stream' && !regular(buf[i - 1] ?? 32) && (buf[i + 6] === 13 || buf[i + 6] === 10)) {
+      let start = i + 6;
+      if (buf[start] === 13) start++;
+      if (buf[start] === 10) start++;
+      streams.push({ start, flate: dict.flate, length: dict.length });
+      // Skip the raw bytes: by /Length when direct, else to the next "endstream".
+      const end = typeof dict.length === 'number' ? start + dict.length : buf.indexOf('endstream', start, 'latin1');
+      if (end < 0) break;
+      i = end;
     }
-    if (names.length !== 1) return 'filters';
-    const name = decodeName(names[0]).slice(1);
-    if (!FLATE.has(name) && !IMAGE_FILTERS.has(name)) return 'filters';
   }
-  // Inflate every stream body against one shared budget.
+  // Pass 2: every Flate stream must inflate completely, against one shared output budget.
   let used = 0;
-  let pos = 0;
-  for (;;) {
-    let start = buf.indexOf('stream', pos, 'latin1');
-    if (start < 0) break;
-    if (start >= 3 && buf.toString('latin1', start - 3, start) === 'end') { pos = start + 6; continue; }
-    start += 6;
-    if (buf[start] === 0x0d) start++;
-    if (buf[start] === 0x0a) start++;
-    const end = buf.indexOf('endstream', start, 'latin1');
-    if (end < 0) break;
-    pos = end + 9;
-    const body = buf.subarray(start, end);
-    if (body.length < 2) continue;
-    let inflated;
-    try {
-      inflated = zlib.inflateSync(body, { maxOutputLength: Math.max(1, LIMITS.maxInflated - used), finishFlush: zlib.constants.Z_SYNC_FLUSH });
-    } catch (e) {
-      if (e && (e.code === 'ERR_BUFFER_TOO_LARGE' || e instanceof RangeError)) return 'bomb';
-      continue; // not a deflate stream (images)
+  for (const st of streams) {
+    if (!st.flate) continue;
+    let length = st.length;
+    if (length && typeof length === 'object') {
+      const key = length.ref + ' ' + length.gen + ' obj';
+      const at = buf.indexOf(key, 0, 'latin1');
+      const [n] = at < 0 ? [null] : readInt(buf, skipWs(buf, at + key.length));
+      length = n;
     }
-    used += inflated.length;
+    let end;
+    if (typeof length === 'number') {
+      end = st.start + length;
+      // Anomaly: the declared length does not end at "endstream".
+      if (buf.toString('latin1', skipWs(buf, end), skipWs(buf, end) + 9) !== 'endstream') return 'corrupt';
+    } else {
+      end = buf.indexOf('endstream', st.start, 'latin1');
+      if (end < 0) return 'corrupt';
+    }
+    try {
+      // Z_FINISH: a stream cut short (e.g. "endstream" bytes inside the compressed data) fails.
+      const out = zlib.inflateSync(buf.subarray(st.start, end), { maxOutputLength: Math.max(1, LIMITS.maxInflated - used) });
+      used += out.length;
+    } catch (e) {
+      return e && (e.code === 'ERR_BUFFER_TOO_LARGE' || e instanceof RangeError) ? 'bomb' : 'corrupt';
+    }
     if (used >= LIMITS.maxInflated) return 'bomb';
   }
   return null;
@@ -172,18 +215,6 @@ let pdfjsUrl: string | undefined;
 const pdfjs = () =>
   (pdfjsUrl ??= pathToFileURL(require.resolve('pdfjs-dist/legacy/build/pdf.mjs')).href);
 
-/** One PDF extraction at a time per process (review M8). */
-const pdfSlots = new Semaphore(1);
-
-function rssOf(pid: number): number {
-  try {
-    const m = /VmRSS:\s+(\d+)/.exec(readFileSync(`/proc/${String(pid)}/status`, 'utf8'));
-    return m?.[1] ? Number(m[1]) * 1024 : 0;
-  } catch {
-    return 0;
-  }
-}
-
 interface ChildResult {
   ok: boolean;
   code?: PdfRejectedError['code'];
@@ -206,21 +237,10 @@ export function extractPdfText(
   bytes: Buffer,
   limits: PdfLimits = {},
 ): Promise<{ text: string; title: string | null }> {
-  return pdfSlots.run(() => runChild(bytes, limits));
-}
-
-async function runChild(
-  bytes: Buffer,
-  limits: PdfLimits,
-): Promise<{ text: string; title: string | null }> {
-  const maxRss = limits.maxRssBytes ?? 256 * 1024 * 1024;
-  const child = spawn(
-    process.execPath,
-    ['--max-old-space-size=96', '--max-semi-space-size=8', '-e', CHILD_SOURCE],
-    {
-      stdio: ['pipe', 'pipe', 'ignore'],
+  return heavyJobs.run(async () => {
+    const run = await runSandboxed({
+      source: CHILD_SOURCE,
       env: {
-        PATH: process.env['PATH'] ?? '',
         PDFJS_URL: pdfjs(),
         PDF_LIMITS: JSON.stringify({
           maxChars: limits.maxChars ?? 1_000_000,
@@ -230,50 +250,26 @@ async function runChild(
           skipPrescan: limits.skipPrescan === true,
         }),
       },
-    },
-  );
-  const state: { killedFor: 'bomb' | 'corrupt' | null } = { killedFor: null };
-  const kill = (reason: 'bomb' | 'corrupt') => {
-    state.killedFor ??= reason;
-    child.kill('SIGKILL');
-  };
-  const watchdog = setInterval(() => {
-    if (child.pid !== undefined && rssOf(child.pid) > maxRss) kill('bomb');
-  }, 10);
-  const deadline = setTimeout(() => {
-    kill('corrupt');
-  }, limits.timeoutMs ?? 20_000);
-  const chunks: Buffer[] = [];
-  let size = 0;
-  child.stdout.on('data', (c: Buffer) => {
-    size += c.length;
-    if (size > 16 * 1024 * 1024) kill('corrupt');
-    else chunks.push(c);
-  });
-  child.stdin.on('error', () => undefined);
-  child.stdin.end(bytes);
-  const exit = await new Promise<number | null>((resolve) => {
-    child.once('close', (code) => {
-      resolve(code);
+      input: bytes,
+      heapMb: 96,
+      maxRssBytes: limits.maxRssBytes ?? 192 * 1024 * 1024,
+      timeoutMs: limits.timeoutMs ?? 20_000,
+      maxOutputBytes: 16 * 1024 * 1024,
     });
-    child.once('error', () => {
-      resolve(null);
-    });
-  });
-  clearInterval(watchdog);
-  clearTimeout(deadline);
-  const killedFor = state.killedFor;
-  let result: ChildResult = { ok: false, code: killedFor ?? (exit === 0 ? 'corrupt' : 'bomb') };
-  if (!killedFor && exit === 0) {
-    try {
-      result = JSON.parse(Buffer.concat(chunks).toString('utf8')) as ChildResult;
-    } catch {
-      result = { ok: false, code: 'corrupt' };
+    const result: ChildResult =
+      run.output && typeof run.output === 'object'
+        ? (run.output as ChildResult)
+        : {
+            ok: false,
+            code:
+              run.killedFor === 'memory' || (run.killedFor === null && run.exitCode !== 0)
+                ? 'bomb'
+                : 'corrupt',
+          };
+    if (!result.ok) {
+      const code = result.code ?? 'corrupt';
+      throw new PdfRejectedError(code, MESSAGES[code]);
     }
-  }
-  if (!result.ok) {
-    const code = result.code ?? 'corrupt';
-    throw new PdfRejectedError(code, MESSAGES[code]);
-  }
-  return { text: result.text ?? '', title: result.title ?? null };
+    return { text: result.text ?? '', title: result.title ?? null };
+  });
 }
