@@ -683,7 +683,8 @@ ADR-0011 holds the rationale.
    parsed one at a time in a sandboxed child process (minimal env, V8 heap cap, RSS watchdog,
    deadline) after a pre-scan that accepts only single, direct `/FlateDecode` (or image)
    filters and inflates every stream against a 64 MiB budget. All text is then sanitised on a
-   CommonMark AST (micromark/mdast) in a worker thread with a deadline: raw HTML nodes are
+   CommonMark AST (micromark/mdast) in a sandboxed child process (96 MB heap, RSS watchdog,
+   deadline) that shares one heavy-job slot per instance with PDF extraction: raw HTML nodes are
    dropped, link/image URLs pass a scheme allowlist (http, https, mailto, tel) after entity
    decoding; the safe source and a sanitised HTML render (`bodyHtml`, sanitize-html allowlist)
    are stored. URL import is deferred until the SafeHttpClient is reused here. Max 2 MiB per

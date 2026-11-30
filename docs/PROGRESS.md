@@ -552,3 +552,14 @@ view and re-import for quarantined mail (records are kept 30 days); KB PDF test 
 3. The bulk endpoint could return the updated tickets. When the stream is down, the client refetches after 8 s.
 4. Attachment download (metadata only today).
 5. A ticket count for the sidebar Inbox badge (`NavCounts` is ready).
+
+## Phase 4 re-review fixes (30-11-2026, Backend AI/data)
+
+docs/reviews/phase-4.md (re-review: approved with one condition, R2). The markdown sanitiser now
+runs in a sandboxed child process like PDF extraction (96 MB heap, 160 MiB RSS watchdog, 8 s
+deadline), and both share one heavy-job slot per instance, so the API plus one child stays near
+450 MiB at worst (R2). The PDF pre-scan is a real tokeniser that bounds streams by `/Length`;
+the PDF child's watchdog is 192 MiB (R1). Images in `bodyHtml` become links (L-R5); the 1M-char
+chunker test has an explicit timeout (L-R3). `perf:kb`: sequential p95 378 ms, 8 clients p95
+1.43 s, churn peak RSS 268 MiB, churn search p50 1.55 s / p95 2.08 s. Open: text-only results
+while a cold load is in progress (L-R4).

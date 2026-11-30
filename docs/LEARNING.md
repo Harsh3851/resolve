@@ -142,7 +142,9 @@ and a 403 reloads `/me`, so role hints and route guards catch up with a role cha
    deadline) after a pre-scan that only accepts a single direct Flate (or image) filter and
    inflates every stream against a shared 64 MiB budget.
 2. **Everything becomes safe markdown** (`ingest/safe-markdown.ts`): the text is parsed as
-   CommonMark (micromark/mdast) in a worker thread with a deadline, raw HTML nodes are dropped,
+   CommonMark (micromark/mdast) in a sandboxed child process (small heap, RSS watchdog,
+   deadline; one heavy job per instance, shared with PDF extraction, so the API's 512 MB budget
+   holds), raw HTML nodes are dropped,
    link URLs pass a scheme allowlist after entity decoding, and the tree is serialised back to
    markdown; a sanitised HTML render (`bodyHtml`) is stored next to it. Degenerate markup is
    refused by a linear pre-check before parsing. HTML uploads are first converted to text with
