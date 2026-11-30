@@ -507,3 +507,23 @@ The evals check that this holds even when the model obeys the attacker.
 5. **Why cassettes for LLM evals?** Free tiers are small and outputs vary. Responses are recorded
    once per (model, prompt) and replayed, so CI is deterministic and free; a changed prompt is a
    cassette miss that fails loudly instead of silently calling the network.
+
+### After the review: things a keyboard or a race can break
+
+- **A native select is not a confirm.** On Windows and Linux, arrow keys on a closed `<select>`
+  fire `change` on every press. A select that saves on `change` therefore lets a keyboard user
+  walk a ticket to Closed just by browsing the options. `rs-commit-select` stages arrow and
+  typeahead changes and applies only on Enter, Apply or a pointer choice. A static e2e guard
+  stops any new `<select>` that acts on `(change)`.
+- **Shortcuts need an explicit target.** A page-wide `e` with an invisible "current row" resolved
+  whatever was on top. Now keys act on the selection or the focused row only, and every
+  destructive change has an Undo.
+- **Events and responses race.** When the live event arrives before the HTTP response, the
+  optimistic patch has to finish then (`PatchSet.settle(id, current)`). Otherwise it waits for a
+  version that already came and the page falls back to a refetch. Ties on millisecond
+  timestamps are broken by the event seq; refetches merge with newer-wins instead of replacing.
+- **Phishing UX.** Display names are attacker-chosen, so always show the address, flag
+  look-alike domains, and show where links really go.
+- **Deterministic e2e.** Shared platform limits (here, 30 verification mails per hour) turn a
+  green suite red as it grows. Seed what the test is not about, and keep one test for the real
+  flow.

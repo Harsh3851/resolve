@@ -673,3 +673,27 @@ Phase 5 clean-archive verification (`git archive HEAD` at b881e97, 30-11-2026, M
 `resolve_test_ai`): lint (after `build:shared`), typecheck and build green; `npm test` 1078 of
 1079 passed. The one failure, `kb-ingestion` "noisy neighbour" fairness timing, fails the same way
 on d6e869b (before Phase 5) under load average 15-19, so it is load-sensitive, not a regression.
+## Phase 3 web review fix round (30-11-2026, Frontend)
+
+docs/reviews/phase-3-web.md (CHANGES REQUIRED: 2 high, 6 medium, 6 low). Its Resolution section
+maps every finding to a change and a test.
+
+- **H1 fixed.** One shared `rs-commit-select` applies a choice only on Enter, Apply, the pointer or a touch picker, never on arrow or typeahead keys. It is used for every select that saves, filters or navigates. Closing a ticket asks first. An e2e static guard fails any other acting select.
+- **H2 fixed.** Shortcuts act only on the selection or the focused row. Bulk and shortcut changes show a 30 s Undo. Bulk Close, and bulk changes over 10 tickets, ask first.
+- **M2 to M6 fixed.**
+  - M2: newer wins (`updatedAt`, ties broken by seq); refetch merges; settle-on-arrival; "Load more" survives.
+  - M3: sender address always shown; look-alike, punycode and link-destination warnings.
+  - M4: separate per-ticket Reply and Note drafts in sessionStorage.
+  - M5: heading focus, Back restores row and scroll, batched announcements.
+  - M6: accounts verified through a test-database fixture; controlled clock for the SLA countdown; hostile-HTML, reset and race tests.
+- **M1 fixed:** single-message fetch per `message.created` and identity-preserving merges. Paging for messages older than the latest 500 waits on an API query.
+- **Lows:** L1, L3, L5 fixed; L2 partly.
+- **New e2e dev dependency:** `mysql2` (deduped to the API's copy) for the test-database fixture.
+
+Open / next:
+
+- **Next web work** (contracts now committed): `ticket-counts` for the nav badges, server-side saved views, the merge cue, and a quarantine screen. "Load earlier messages" still needs an API paging query on the thread.
+- **L4 (backend):** stripped images leave no marker for agents.
+- **L6 (backend):** truncate inbound HTML before sanitising.
+- **Backend need:** a test-only `MAIL_NEW_ACCOUNT_VERIFY_HOUR`/`DAY` setting. The 30/h platform-wide verification cap is what made full e2e runs flaky.
+- **Board:** the board still follows the status filter (L2).
