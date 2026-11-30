@@ -18934,7 +18934,8 @@
                                       "unsupported_citation",
                                       "unsupported_commitment",
                                       "credential_request",
-                                      "unexpected_link"
+                                      "unexpected_link",
+                                      "injection_suspected"
                                     ]
                                   }
                                 }
@@ -20027,7 +20028,8 @@
                                     "unsupported_citation",
                                     "unsupported_commitment",
                                     "credential_request",
-                                    "unexpected_link"
+                                    "unexpected_link",
+                                    "injection_suspected"
                                   ]
                                 }
                               }
@@ -20805,6 +20807,16 @@
               }
             }
           },
+          "422": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Rate limited (`RATE_LIMITED`); honour `Retry-After`",
             "content": {
@@ -20978,7 +20990,8 @@
                                 "unsupported_citation",
                                 "unsupported_commitment",
                                 "credential_request",
-                                "unexpected_link"
+                                "unexpected_link",
+                                "injection_suspected"
                               ]
                             }
                           }
@@ -23117,6 +23130,11 @@
                       "signature": {
                         "type": "string",
                         "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "expires": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
                       }
                     },
                     "required": ["email", "signature"]

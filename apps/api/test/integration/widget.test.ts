@@ -18,6 +18,7 @@ import {
 } from '../helpers/api-harness.js';
 import { ControlledEmbeddings, HashEmbeddings } from '../helpers/kb-harness.js';
 import { startTicketingInstance, type TicketingInstance } from '../helpers/ticketing.js';
+import type { CustomerMessageEvent } from '../../src/modules/tickets/service.js';
 
 /**
  * Phase 7 chat widget: the public API from customers' sites (origin enforcement, visitor tokens,
@@ -38,6 +39,8 @@ let other: TestUser;
 let key = '';
 let otherKey = '';
 let ipCounter = 0;
+const embeddings = new ControlledEmbeddings(new HashEmbeddings());
+const triageCalls: CustomerMessageEvent[] = [];
 const nextIp = () => `198.51.100.${String((++ipCounter % 250) + 1)}`;
 
 const w = (path: string) => `${API}/widget${path}`;
@@ -120,12 +123,25 @@ beforeAll(async () => {
   stores = await startStores();
   inst = startTicketingInstance(stores, {
     trustProxy: true,
-    kb: { embeddings: new ControlledEmbeddings(new HashEmbeddings()) },
+    kb: { embeddings },
+    // Records the AI triage hook instead of enqueueing jobs (review H1 assertions).
+    ticketing: {
+      onCustomerMessage: (_tx, e) => {
+        triageCalls.push(e);
+      },
+    },
     widget: {
+      // Most suites come from one /24 (198.51.100.x); prefix and network caps are tested with
+      // a tight second instance below.
       limits: {
         messagesPerVisitorMinute: 5,
         sessionsPerIpHour: 4,
+        sessionsPerNetworkHour: 100_000,
         conversationsPerIpHour: 1_000,
+        conversationsPerNetworkHour: 100_000,
+        conversationsPerPrefixDay: 100_000,
+        messagesPerNetworkTenMinutes: 100_000,
+        messagesPerPrefixDay: 100_000,
         typingIntervalMs: 1_000,
       },
       streamLimits: { perVisitor: 2, heartbeatMs: 200 },
@@ -709,22 +725,14 @@ describe('live stream', () => {
     await other.close();
   });
 
-  it('binds a stream opened before the conversation existed', async () => {
+  it('opens live updates only once the visitor has a conversation (review M2)', async () => {
     const v = await session();
+    const early = await openStream(v.token);
+    expect(early.status).toBe(409);
+    await early.close();
+    await send(v.token, 'now there is a conversation');
     const s = await openStream(v.token);
-    await eventually(() => Promise.resolve(s.frames.some((f) => f.event === 'ready')));
-    const sent = await send(v.token, 'first message after the stream opened');
-    await request(inst.app)
-      .post(
-        `${API}/workspaces/${owner.workspaceId}/tickets/${String(sent.body.conversation.id)}/replies`,
-      )
-      .set(bearer(owner.accessToken))
-      .send({ text: 'hello there', status: 'open' });
-    await eventually(
-      () =>
-        Promise.resolve(s.frames.some((f) => f.event === 'message' && f.data.author === 'agent')),
-      5_000,
-    );
+    expect(s.status).toBe(200);
     await s.close();
   });
 
@@ -732,6 +740,7 @@ describe('live stream', () => {
     const fresh = await createUser(inst);
     const k = (await enable(fresh)).publicKey;
     const v = await session(k);
+    await send(v.token, 'hello');
     const one = await openStream(v.token);
     const two = await openStream(v.token);
     const three = await openStream(v.token);
@@ -744,5 +753,246 @@ describe('live stream', () => {
     await eventually(() => Promise.resolve(inst.api.widget.streams.size === 0), 5_000);
     await one.close();
     await two.close();
+  });
+});
+
+describe('review fixes (docs/reviews/phase-7.md)', () => {
+  it('H1: anonymous messages never trigger AI triage; an agent opening the ticket does, once', async () => {
+    const fresh = await createUser(inst);
+    const k = (await enable(fresh)).publicKey;
+    const before = triageCalls.length;
+    const tickets: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const v = await session(k);
+      for (let m = 0; m < 4; m++) {
+        const sent = await send(v.token, `anonymous message ${String(m)}`);
+        expect(sent.status).toBe(201);
+        if (m === 0) tickets.push(sent.body.conversation.id);
+      }
+    }
+    expect(triageCalls.length - before).toBe(0);
+    const open = () =>
+      request(inst.app)
+        .get(`${API}/workspaces/${fresh.workspaceId}/tickets/${tickets[0] ?? ''}`)
+        .set(bearer(fresh.accessToken));
+    expect((await open()).status).toBe(200);
+    await open();
+    const released = triageCalls.slice(before);
+    expect(released).toHaveLength(1);
+    expect(released[0]).toMatchObject({ ticketId: tickets[0], source: 'widget' });
+  });
+
+  it('H1: a verified visitor is triaged on the first message only, inside the widget slice', async () => {
+    const ws = await createUser(inst);
+    const k = (await enable(ws)).publicKey;
+    const secret = (
+      await request(inst.app)
+        .post(`${settingsPath(ws.workspaceId)}/identity-secret/rotate`)
+        .set(bearer(ws.accessToken))
+    ).body.secret as string;
+    await request(inst.app)
+      .patch(settingsPath(ws.workspaceId))
+      .set(bearer(ws.accessToken))
+      .send({ identityMode: 'optional' });
+    const email = 'verified@customer.example';
+    const signature = createHmac('sha256', secret).update(email).digest('hex');
+    const v = await session(k, { body: { identity: { email, signature } } });
+    const before = triageCalls.length;
+    for (let m = 0; m < 3; m++)
+      expect((await send(v.token, `verified ${String(m)}`)).status).toBe(201);
+    expect(triageCalls.length - before).toBe(1);
+  });
+
+  it('L1: expiring identity signatures are accepted only inside their window', async () => {
+    const ws = await createUser(inst);
+    const k = (await enable(ws)).publicKey;
+    const secret = (
+      await request(inst.app)
+        .post(`${settingsPath(ws.workspaceId)}/identity-secret/rotate`)
+        .set(bearer(ws.accessToken))
+    ).body.secret as string;
+    await request(inst.app)
+      .patch(settingsPath(ws.workspaceId))
+      .set(bearer(ws.accessToken))
+      .send({ identityMode: 'required' });
+    const email = 'exp@customer.example';
+    const nowSec = Math.floor(inst.clock.now().getTime() / 1000);
+    const sig = (e: number) =>
+      createHmac('sha256', secret)
+        .update(`${email}|${String(e)}`)
+        .digest('hex');
+    const start = (identity: Record<string, unknown>) =>
+      request(inst.app)
+        .post(w('/sessions'))
+        .set('Origin', SHOP)
+        .set('X-Forwarded-For', nextIp())
+        .send({ key: k, identity });
+    expect(
+      (await start({ email, expires: nowSec + 3_600, signature: sig(nowSec + 3_600) })).status,
+    ).toBe(201);
+    for (const bad of [
+      { email, expires: nowSec - 10, signature: sig(nowSec - 10) },
+      { email, expires: nowSec + 3 * 86_400, signature: sig(nowSec + 3 * 86_400) },
+      // The plain signature does not cover an expiry the visitor added.
+      {
+        email,
+        expires: nowSec + 3_600,
+        signature: createHmac('sha256', secret).update(email).digest('hex'),
+      },
+    ]) {
+      const res = await start(bad);
+      expect(res.status).toBe(401);
+      expect(res.body.error.reason).toBe('IDENTITY_INVALID');
+    }
+  });
+
+  it('M3: repeated suggestion queries reuse one embedding (normalised query cache)', async () => {
+    const v = await session();
+    const before = embeddings.calls;
+    for (const q of ['Where is my parcel?', 'where is my PARCEL', '  where   is my parcel!! ']) {
+      const res = await request(inst.app)
+        .get(w('/kb/suggest'))
+        .query({ q })
+        .set(asVisitor(v.token));
+      expect(res.status).toBe(200);
+    }
+    expect(embeddings.calls - before).toBe(1);
+  });
+
+  describe('H2 and M2 with tight limits', () => {
+    let tight: TicketingInstance;
+    let ws: TestUser;
+    let k = '';
+    beforeAll(async () => {
+      tight = startTicketingInstance(stores, {
+        trustProxy: true,
+        ticketing: { onCustomerMessage: () => undefined },
+        widget: {
+          limits: {
+            sessionsPerIpHour: 3,
+            sessionsPerNetworkHour: 6,
+            conversationsPerWorkspaceDay: 5,
+            anonymousShare: 0.6,
+            conversationsPerIpHour: 100,
+            conversationsPerNetworkHour: 100,
+            conversationsPerPrefixDay: 100,
+            slowModeAfterSessions: 1_000,
+          },
+          streamLimits: { perWorkspace: 1, heartbeatMs: 60_000 },
+        },
+      });
+      await tight.api.init();
+      ws = await createUser(tight);
+      const res = await request(tight.app)
+        .patch(settingsPath(ws.workspaceId))
+        .set(bearer(ws.accessToken))
+        .send({ enabled: true, allowedOrigins: [SHOP] });
+      k = res.body.publicKey;
+    }, 120_000);
+    afterAll(async () => {
+      await tight.api.stop();
+    });
+
+    const start = (ip: string, body: Record<string, unknown> = {}) =>
+      request(tight.app)
+        .post(w('/sessions'))
+        .set('Origin', SHOP)
+        .set('X-Forwarded-For', ip)
+        .send({ key: k, ...body });
+
+    it('rotating addresses inside one IPv6 /64 (and one /48) shares the caps', async () => {
+      const codes: number[] = [];
+      for (let i = 1; i <= 5; i++)
+        codes.push((await start(`2001:db8:aa:1::${i.toString(16)}`)).status);
+      expect(codes).toEqual([201, 201, 201, 429, 429]);
+      // Other /64s of the same /48 share the network cap (6 per hour).
+      const more: number[] = [];
+      for (let i = 2; i <= 6; i++)
+        more.push((await start(`2001:db8:aa:${i.toString(16)}::1`)).status);
+      expect(more.filter((c) => c === 201)).toHaveLength(3);
+      // IPv4: a different address is a different client.
+      expect((await start('203.0.113.7')).status).toBe(201);
+    });
+
+    it('anonymous traffic cannot take the whole daily capacity; verified visitors keep theirs', async () => {
+      const anon = async (n: number) => {
+        const s = await start(`192.0.2.${String(n)}`);
+        return request(tight.app)
+          .post(w('/messages'))
+          .set({ Authorization: `Bearer ${String(s.body.token)}`, Origin: SHOP })
+          .set('X-Forwarded-For', `192.0.2.${String(n)}`)
+          .send({ text: 'spam' });
+      };
+      const codes: number[] = [];
+      for (let n = 10; n < 15; n++) codes.push((await anon(n)).status);
+      // 60 % of 5 conversations a day for anonymous visitors.
+      expect(codes).toEqual([201, 201, 201, 429, 429]);
+      const secret = (
+        await request(tight.app)
+          .post(`${settingsPath(ws.workspaceId)}/identity-secret/rotate`)
+          .set(bearer(ws.accessToken))
+      ).body.secret as string;
+      await request(tight.app)
+        .patch(settingsPath(ws.workspaceId))
+        .set(bearer(ws.accessToken))
+        .send({ identityMode: 'optional' });
+      const email = 'real@customer.example';
+      const v = await start('192.0.2.200', {
+        identity: { email, signature: createHmac('sha256', secret).update(email).digest('hex') },
+      });
+      const sent = await request(tight.app)
+        .post(w('/messages'))
+        .set({ Authorization: `Bearer ${String(v.body.token)}`, Origin: SHOP })
+        .set('X-Forwarded-For', '192.0.2.200')
+        .send({ text: 'I really need help' });
+      expect(sent.status).toBe(201);
+    });
+
+    it('M2: one workspace gets only its fair share of the instance stream slots', async () => {
+      const tightServer = tight.app.listen(0, '127.0.0.1');
+      await new Promise((r) => tightServer.once('listening', r));
+      const url = `http://127.0.0.1:${String((tightServer.address() as AddressInfo).port)}`;
+      const workspaceKey = async () => {
+        const u = await createUser(tight);
+        const res = await request(tight.app)
+          .patch(settingsPath(u.workspaceId))
+          .set(bearer(u.accessToken))
+          .send({ enabled: true, allowedOrigins: [SHOP] });
+        return res.body.publicKey as string;
+      };
+      const open = async (pk: string, ip: string) => {
+        const s = await request(tight.app)
+          .post(w('/sessions'))
+          .set('Origin', SHOP)
+          .set('X-Forwarded-For', ip)
+          .send({ key: pk });
+        const token = String(s.body.token);
+        const sent = await request(tight.app)
+          .post(w('/messages'))
+          .set({ Authorization: `Bearer ${token}`, Origin: SHOP })
+          .set('X-Forwarded-For', ip)
+          .send({ text: 'hi' });
+        expect(sent.status).toBe(201);
+        const controller = new AbortController();
+        const res = await fetch(`${url}${w('/stream')}`, {
+          headers: { Authorization: `Bearer ${token}`, Origin: SHOP },
+          signal: controller.signal,
+        });
+        return {
+          status: res.status,
+          close: () => {
+            controller.abort();
+          },
+        };
+      };
+      const busy = await workspaceKey();
+      const quiet = await workspaceKey();
+      const a = await open(busy, '198.18.0.1');
+      const b = await open(busy, '198.18.0.2');
+      const c = await open(quiet, '198.18.0.3');
+      expect([a.status, b.status, c.status]).toEqual([200, 503, 200]);
+      for (const x of [a, b, c]) x.close();
+      await new Promise((r) => tightServer.close(r));
+    });
   });
 });

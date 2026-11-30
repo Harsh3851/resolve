@@ -273,6 +273,27 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
         .exec();
     },
 
+    /** Takes a deferred widget triage exactly once (concurrent openers: one wins). */
+    claimDeferredTriage(ticketId: ObjectId, session?: ClientSession): Promise<TicketDoc | null> {
+      return m.tickets
+        .findOneAndUpdate(
+          { ...ws, _id: ticketId, triageDeferred: true },
+          { $set: { triageDeferred: false } },
+          { new: true, ...opts(session) },
+        )
+        .lean<TicketDoc>()
+        .exec();
+    },
+
+    latestCustomerMessage(ticketId: ObjectId, session?: ClientSession): Promise<MessageDoc | null> {
+      return m.messages
+        .findOne({ ...ws, ticketId, direction: 'in' })
+        .sort({ createdAt: -1, _id: -1 })
+        .session(session ?? null)
+        .lean<MessageDoc>()
+        .exec();
+    },
+
     findMessage(
       ticketId: ObjectId,
       messageId: ObjectId,

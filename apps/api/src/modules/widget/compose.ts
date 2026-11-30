@@ -5,7 +5,6 @@ import type { Bind } from '../../http/contract-route.js';
 import { ensureIndexes } from '../../infra/mongo/indexes.js';
 import type { QuotaStore } from '../../infra/quota/quota-store.js';
 import { SecretBox, type EncryptionKey } from '../../infra/security/encryption.js';
-import { runInTenant, toWorkspaceId } from '../../infra/tenancy/context.js';
 import type { AuditService } from '../audit/service.js';
 import type { KbModule } from '../kb/compose.js';
 import type { TicketingModule } from '../tickets/compose.js';
@@ -69,10 +68,6 @@ export function composeWidget(deps: {
   const streams = new WidgetStreams(
     { ...DEFAULT_WIDGET_STREAM_LIMITS, ...opts.streamLimits },
     logger,
-    (workspaceId, visitorId) => {
-      const ws = toWorkspaceId(workspaceId);
-      return runInTenant({ workspaceId: ws }, () => service.ticketOf(ws, visitorId));
-    },
   );
   deps.ticketing.tapEvents({
     onEvent: (e) => {

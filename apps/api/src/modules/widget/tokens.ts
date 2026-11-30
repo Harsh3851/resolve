@@ -124,11 +124,18 @@ export class VisitorTokens {
 
 /**
  * Identity verification: the tenant's backend signs the (normalised) email with its widget secret,
- * `hex(HMAC-SHA256(secret, email))`. Constant-time comparison.
+ * `hex(HMAC-SHA256(secret, email))`, or the expiring form `hex(HMAC-SHA256(secret, email + "|" +
+ * expires))` with `expires` in Unix seconds (review L1). Constant-time comparison.
  */
-export function verifyIdentitySignature(secret: string, email: string, signature: string): boolean {
+export function verifyIdentitySignature(
+  secret: string,
+  email: string,
+  signature: string,
+  expires?: number,
+): boolean {
   if (!/^[a-f0-9]{64}$/i.test(signature)) return false;
-  const expected = createHmac('sha256', secret).update(email, 'utf8').digest();
+  const message = expires === undefined ? email : `${email}|${String(expires)}`;
+  const expected = createHmac('sha256', secret).update(message, 'utf8').digest();
   const presented = Buffer.from(signature.toLowerCase(), 'hex');
   return presented.length === expected.length && timingSafeEqual(expected, presented);
 }

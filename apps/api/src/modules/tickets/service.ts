@@ -99,6 +99,8 @@ export interface CustomerMessageEvent {
   ticketId: string;
   messageId: string;
   created: boolean;
+  /** Where the message came from; widget triage is gated by the widget (Phase 7 review H1). */
+  source?: 'email' | 'api' | 'widget';
 }
 
 /** Ticket fields the AI layer may set (Phase 5); priority changes retarget the SLA. */
@@ -145,6 +147,8 @@ export interface WidgetConversationState {
   status: TicketStatus;
   createdAt: Date;
   merged: boolean;
+  /** An agent has replied (the visitor is a real conversation partner, review H2). */
+  answered: boolean;
 }
 
 /** A public message of a widget conversation (internal notes never appear). */
@@ -337,7 +341,34 @@ export class TicketsService {
   }
 
   async get(ctx: TenantContext, ticketId: string): Promise<TicketDetailResponse> {
-    return this.getForWorkspace(ctx.workspaceId, ticketId);
+    const detail = await this.getForWorkspace(ctx.workspaceId, ticketId);
+    if (detail.ticket.channel === 'widget')
+      await this.releaseDeferredTriage(ctx.workspaceId, ticketId);
+    return detail;
+  }
+
+  /**
+   * An anonymous widget conversation is triaged only once a member opens it (Phase 7 review
+   * H1): anonymous traffic never spends the workspace's AI quota by itself.
+   */
+  private async releaseDeferredTriage(workspaceId: WorkspaceId, ticketId: string): Promise<void> {
+    const id = this.parseId(ticketId);
+    const pre = await this.repo(workspaceId).findTicket(id);
+    if (!pre?.triageDeferred || !this.deps.onCustomerMessage) return;
+    await this.tx(async (tx) => {
+      const r = this.repo(workspaceId);
+      const claimed = await r.claimDeferredTriage(id, tx.session);
+      if (!claimed) return;
+      const message = await r.latestCustomerMessage(id, tx.session);
+      if (!message) return;
+      this.deps.onCustomerMessage?.(tx, {
+        workspaceId,
+        ticketId,
+        messageId: String(message._id),
+        created: false,
+        source: 'widget',
+      });
+    });
   }
 
   /** A page of a ticket's thread (oldest first), older than `before` when given. */
@@ -1609,6 +1640,7 @@ export class TicketsService {
       status: t.status,
       createdAt: t.createdAt,
       merged: t.mergedIntoId !== null,
+      answered: t.counts.outbound > 0,
     };
   }
 
@@ -1644,6 +1676,12 @@ export class TicketsService {
       customer: { email: string; name: string | null };
       text: string;
       visitorId: string;
+      /**
+       * AI triage for this message (Phase 7 review H1): `now` (verified visitor, first message,
+       * inside the widget's AI slice), `defer` (anonymous: when a member opens the ticket) or
+       * `none` (later messages; a conversation is triaged once).
+       */
+      triage: 'now' | 'defer' | 'none';
     },
   ): Promise<{ conversation: WidgetConversationState; message: WidgetThreadMessage }> {
     const ws = workspaceId;
@@ -1767,6 +1805,7 @@ export class TicketsService {
             mergedIntoId: null,
             replyToken: replyToken(),
             unverifiedSender: false,
+            triageDeferred: input.triage === 'defer',
             createdAt: now,
             updatedAt: now,
           },
@@ -1786,18 +1825,22 @@ export class TicketsService {
           visitorId: input.visitorId,
         });
       }
-      this.deps.onCustomerMessage?.(tx, {
-        workspaceId: ws,
-        ticketId: String(ticket._id),
-        messageId: String(messageId),
-        created: !existing,
-      });
+      if (input.triage === 'now') {
+        this.deps.onCustomerMessage?.(tx, {
+          workspaceId: ws,
+          ticketId: String(ticket._id),
+          messageId: String(messageId),
+          created: !existing,
+          source: 'widget',
+        });
+      }
       return {
         conversation: {
           id: String(ticket._id),
           status: ticket.status,
           createdAt: ticket.createdAt,
           merged: false,
+          answered: ticket.counts.outbound > 0,
         },
         message: toWidgetThreadMessage(message),
       };

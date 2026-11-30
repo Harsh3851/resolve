@@ -1,4 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { isIPv4, isIPv6 } from 'node:net';
+import { ipKeyGenerator } from 'express-rate-limit';
 import type {
   CreateWidgetSessionRequest,
   UpdateWidgetSettingsRequest,
@@ -50,31 +52,64 @@ import { verifyIdentitySignature, type VisitorClaims, type VisitorTokens } from 
  */
 
 export interface WidgetLimits {
+  /** Per client prefix: IPv6 /64 (one subscriber), IPv4 /32. */
   sessionsPerIpHour: number;
+  /** Per network: IPv6 /48, IPv4 /24 (rotation inside a provider block, review H2). */
+  sessionsPerNetworkHour: number;
   sessionsPerWorkspaceHour: number;
   messagesPerVisitorMinute: number;
   messagesPerVisitorDay: number;
   messagesPerIpTenMinutes: number;
+  messagesPerNetworkTenMinutes: number;
+  /** Daily sub-cap per client prefix, so one actor cannot use a workspace's whole day. */
+  messagesPerPrefixDay: number;
   messagesPerWorkspaceDay: number;
   conversationsPerIpHour: number;
+  conversationsPerNetworkHour: number;
+  conversationsPerPrefixDay: number;
   conversationsPerWorkspaceDay: number;
+  /**
+   * Share of each daily workspace cap that anonymous, unanswered traffic may use; the rest is
+   * kept for verified visitors and conversations an agent has answered (review H2).
+   */
+  anonymousShare: number;
+  /** Anonymous sessions per workspace in 10 minutes beyond which slow mode starts. */
+  slowModeAfterSessions: number;
+  /** In slow mode: anonymous sessions per workspace per minute, and per client prefix per hour. */
+  slowModeSessionsPerMinute: number;
+  slowModeSessionsPerIpHour: number;
   suggestionsPerVisitorMinute: number;
   suggestionsPerWorkspaceHour: number;
+  /** Query embeddings (suggestion cache misses) per workspace per day (review M3). */
+  suggestionEmbeddingsPerWorkspaceDay: number;
+  /** AI triage for verified widget conversations per workspace per day (review H1). */
+  verifiedTriagePerWorkspaceDay: number;
   /** Minimum gap between two typing signals of one author on one conversation. */
   typingIntervalMs: number;
 }
 
 export const DEFAULT_WIDGET_LIMITS: WidgetLimits = {
   sessionsPerIpHour: 30,
+  sessionsPerNetworkHour: 120,
   sessionsPerWorkspaceHour: 5_000,
   messagesPerVisitorMinute: 20,
   messagesPerVisitorDay: 300,
   messagesPerIpTenMinutes: 120,
+  messagesPerNetworkTenMinutes: 400,
+  messagesPerPrefixDay: 500,
   messagesPerWorkspaceDay: 5_000,
   conversationsPerIpHour: 10,
+  conversationsPerNetworkHour: 40,
+  conversationsPerPrefixDay: 30,
   conversationsPerWorkspaceDay: 1_000,
+  anonymousShare: 0.6,
+  slowModeAfterSessions: 300,
+  slowModeSessionsPerMinute: 20,
+  slowModeSessionsPerIpHour: 3,
   suggestionsPerVisitorMinute: 30,
   suggestionsPerWorkspaceHour: 3_000,
+  suggestionEmbeddingsPerWorkspaceDay: 2_000,
+  verifiedTriagePerWorkspaceDay: 50,
   typingIntervalMs: 3_000,
 };
 
@@ -137,7 +172,42 @@ const sessionInvalid = () =>
 const rateLimited = () => new AppError(429, 'RATE_LIMITED', 'Too many requests, retry later');
 
 /** Quota keys never hold raw addresses (quota_counters rule): IPs are hashed. */
-const ipKey = (ip: string) => createHash('sha256').update(ip).digest('base64url').slice(0, 16);
+const hashKey = (v: string) => createHash('sha256').update(v).digest('base64url').slice(0, 16);
+
+/**
+ * Quota buckets for a client address (review H2): the client prefix (IPv6 /64, one subscriber;
+ * IPv4 /32) and its network (IPv6 /48, IPv4 /24). Rotating addresses inside a /64 stays in one
+ * bucket. Keys hold hashes, never addresses (quota_counters rule).
+ */
+export function ipBuckets(ip: string): { prefix: string; network: string } {
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip)?.[1];
+  const v4 = mapped ?? (isIPv4(ip) ? ip : null);
+  if (v4) {
+    return {
+      prefix: hashKey(`4:${v4}`),
+      network: hashKey(`4:${v4.split('.').slice(0, 3).join('.')}`),
+    };
+  }
+  if (isIPv6(ip)) {
+    return {
+      prefix: hashKey(`6:${ipKeyGenerator(ip, 64)}`),
+      network: hashKey(`6:${ipKeyGenerator(ip, 48)}`),
+    };
+  }
+  return { prefix: hashKey(`?:${ip}`), network: hashKey(`?:${ip}`) };
+}
+
+/** Suggestion queries are cached by this normal form (case, punctuation and spacing folded). */
+export function normaliseQuery(q: string): string {
+  return q
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+}
+
+const SUGGESTION_CACHE_MS = 5 * 60_000;
+const SUGGESTION_CACHE_MAX = 2_000;
 
 function sameString(a: string, b: string): boolean {
   const x = Buffer.from(a);
@@ -171,6 +241,11 @@ function toConversation(c: WidgetConversationState) {
 
 export class WidgetService {
   private readonly limits: WidgetLimits;
+  /** LRU of suggestion answers by (workspace, normalised query), review M3. */
+  private readonly suggestionCache = new Map<
+    string,
+    { value: WidgetArticleSuggestion[]; expires: number }
+  >();
   private readonly cache = new Map<
     string,
     { value: { config: WidgetConfigDoc | null; live: boolean }; expires: number }
@@ -444,33 +519,53 @@ export class WidgetService {
     let email: string | null = null;
     let name = input.name ?? null;
     if (config.identityMode !== 'off' && input.identity) {
+      const id = input.identity;
       const secret = config.identitySecretEnc
         ? this.deps.secrets.decrypt(config.identitySecretEnc, this.aad(workspaceId))
         : null;
+      const nowSec = Math.floor(this.now().getTime() / 1000);
+      // Optional expiring form (review L1): at most 24 h ahead, never in the past.
+      const expiryOk =
+        id.expires === undefined || (id.expires > nowSec && id.expires <= nowSec + 86_400);
       if (
         !secret ||
-        !verifyIdentitySignature(secret, input.identity.email, input.identity.signature)
+        !expiryOk ||
+        !verifyIdentitySignature(secret, id.email, id.signature, id.expires)
       ) {
         throw AppError.unauthenticated('The identity signature is not valid', 'IDENTITY_INVALID');
       }
-      email = input.identity.email;
-      name = input.identity.name ?? name;
+      email = id.email;
+      name = id.name ?? name;
     }
     if (config.identityMode === 'required' && !email) {
       throw AppError.unauthenticated('Sign in on the site to chat with us', 'IDENTITY_REQUIRED');
     }
-    await this.reserveAll([
-      {
-        key: `wsess:ip:${workspaceId}:${ipKey(ip)}`,
-        windowMs: HOUR,
-        limit: this.limits.sessionsPerIpHour,
-      },
-      {
-        key: `wsess:ws:${workspaceId}`,
-        windowMs: HOUR,
-        limit: this.limits.sessionsPerWorkspaceHour,
-      },
-    ]);
+    const ws = workspaceId;
+    const net = ipBuckets(ip);
+    const L = this.limits;
+    const entries = [{ key: `wsess:ws:${ws}`, windowMs: HOUR, limit: L.sessionsPerWorkspaceHour }];
+    if (email === null) {
+      // Anonymous sessions: per client prefix and network, plus slow mode during a burst.
+      // Verified visitors are vouched for by the company's signature and skip these.
+      entries.push(
+        { key: `wsess:ip:${ws}:${net.prefix}`, windowMs: HOUR, limit: L.sessionsPerIpHour },
+        { key: `wsess:net:${ws}:${net.network}`, windowMs: HOUR, limit: L.sessionsPerNetworkHour },
+      );
+      if (
+        (await this.deps.quotas.peek(`wsess:anon:${ws}`, 10 * MINUTE)) >= L.slowModeAfterSessions
+      ) {
+        entries.push(
+          { key: `wsess:slow:${ws}`, windowMs: MINUTE, limit: L.slowModeSessionsPerMinute },
+          {
+            key: `wsess:slowip:${ws}:${net.prefix}`,
+            windowMs: HOUR,
+            limit: L.slowModeSessionsPerIpHour,
+          },
+        );
+      }
+    }
+    await this.reserveAll(entries);
+    if (email === null) await this.deps.quotas.hit(`wsess:anon:${ws}`, 10 * MINUTE);
     const now = this.now();
     const visitor = await this.repo(workspaceId).insertVisitor({
       _id: ulid(now.getTime()),
@@ -579,32 +674,80 @@ export class WidgetService {
   }> {
     const ws = v.workspaceId;
     const vid = v.visitor._id;
-    const ip = ipKey(v.ip);
+    const net = ipBuckets(v.ip);
+    const L = this.limits;
+    const verified = v.visitor.email !== null;
     const opening = v.visitor.ticketId === null;
-    const refund = await this.reserveAll([
-      { key: `wmsg:v:${ws}:${vid}`, windowMs: MINUTE, limit: this.limits.messagesPerVisitorMinute },
-      { key: `wmsg:vd:${ws}:${vid}`, windowMs: DAY, limit: this.limits.messagesPerVisitorDay },
-      {
-        key: `wmsg:ip:${ws}:${ip}`,
-        windowMs: 10 * MINUTE,
-        limit: this.limits.messagesPerIpTenMinutes,
-      },
-      { key: `wmsg:ws:${ws}`, windowMs: DAY, limit: this.limits.messagesPerWorkspaceDay },
-      ...(opening
-        ? [
-            {
-              key: `wconv:ip:${ws}:${ip}`,
-              windowMs: HOUR,
-              limit: this.limits.conversationsPerIpHour,
-            },
-            {
-              key: `wconv:ws:${ws}`,
-              windowMs: DAY,
-              limit: this.limits.conversationsPerWorkspaceDay,
-            },
-          ]
-        : []),
-    ]);
+    const state = v.visitor.ticketId
+      ? await this.deps.tickets.widgetConversation(ws, v.visitor.ticketId)
+      : null;
+    // Verified visitors and conversations an agent has answered are real conversations: they
+    // never draw from the anonymous share or the per-prefix sub-caps (review H2).
+    const priority = verified || state?.answered === true;
+    const anonShare = (n: number) => Math.max(1, Math.floor(n * L.anonymousShare));
+    const entries: { key: string; windowMs: number; limit: number }[] = [
+      { key: `wmsg:v:${ws}:${vid}`, windowMs: MINUTE, limit: L.messagesPerVisitorMinute },
+      { key: `wmsg:vd:${ws}:${vid}`, windowMs: DAY, limit: L.messagesPerVisitorDay },
+      { key: `wmsg:ws:${ws}`, windowMs: DAY, limit: L.messagesPerWorkspaceDay },
+    ];
+    if (!priority) {
+      entries.push(
+        {
+          key: `wmsg:ip:${ws}:${net.prefix}`,
+          windowMs: 10 * MINUTE,
+          limit: L.messagesPerIpTenMinutes,
+        },
+        {
+          key: `wmsg:net:${ws}:${net.network}`,
+          windowMs: 10 * MINUTE,
+          limit: L.messagesPerNetworkTenMinutes,
+        },
+        { key: `wmsg:pd:${ws}:${net.prefix}`, windowMs: DAY, limit: L.messagesPerPrefixDay },
+        { key: `wmsg:anon:${ws}`, windowMs: DAY, limit: anonShare(L.messagesPerWorkspaceDay) },
+      );
+    }
+    if (opening) {
+      entries.push({
+        key: `wconv:ws:${ws}`,
+        windowMs: DAY,
+        limit: L.conversationsPerWorkspaceDay,
+      });
+      if (!verified) {
+        entries.push(
+          { key: `wconv:ip:${ws}:${net.prefix}`, windowMs: HOUR, limit: L.conversationsPerIpHour },
+          {
+            key: `wconv:net:${ws}:${net.network}`,
+            windowMs: HOUR,
+            limit: L.conversationsPerNetworkHour,
+          },
+          {
+            key: `wconv:pd:${ws}:${net.prefix}`,
+            windowMs: DAY,
+            limit: L.conversationsPerPrefixDay,
+          },
+          {
+            key: `wconv:anon:${ws}`,
+            windowMs: DAY,
+            limit: anonShare(L.conversationsPerWorkspaceDay),
+          },
+        );
+      }
+    }
+    const refundQuotas = await this.reserveAll(entries);
+    // AI triage once per conversation (review H1): verified visitors on their first message,
+    // inside a small daily widget slice; anonymous conversations wait until an agent opens them.
+    let triage: 'now' | 'defer' | 'none' = 'none';
+    const aiKey = `wai:ws:${ws}`;
+    if (opening) {
+      triage =
+        verified && (await this.deps.quotas.reserve(aiKey, DAY, L.verifiedTriagePerWorkspaceDay))
+          ? 'now'
+          : 'defer';
+    }
+    const refund = async () => {
+      await refundQuotas();
+      if (triage === 'now') await this.deps.quotas.refund(aiKey, DAY);
+    };
     const customer = {
       email: v.visitor.email ?? `visitor-${vid.toLowerCase()}@widget.invalid`,
       name: v.visitor.name ?? (v.visitor.email ? null : 'Website visitor'),
@@ -629,6 +772,7 @@ export class WidgetService {
         customer,
         text,
         visitorId: vid,
+        triage,
       });
       return {
         conversation: toConversation(result.conversation),
@@ -663,10 +807,28 @@ export class WidgetService {
         limit: this.limits.suggestionsPerWorkspaceHour,
       },
     ]);
+    const norm = normaliseQuery(q);
+    if (norm.length < 3) return [];
+    // Review M3: identical (normalised) questions within 5 minutes reuse the answer, and only
+    // cache misses spend the workspace's daily query-embedding budget (refused: no suggestions).
+    const cacheKey = `${v.workspaceId}\u0000${norm}`;
+    const now = Date.now();
+    const hit = this.suggestionCache.get(cacheKey);
+    if (hit && hit.expires > now) {
+      this.suggestionCache.delete(cacheKey);
+      this.suggestionCache.set(cacheKey, hit);
+      return hit.value;
+    }
+    const budget = await this.deps.quotas.reserve(
+      `wkb:emb:${v.workspaceId}`,
+      DAY,
+      this.limits.suggestionEmbeddingsPerWorkspaceDay,
+    );
+    if (!budget) return [];
     // Published AND public documents only (audience `customer`), PII-minimised query.
     const found = await this.deps.kb.search.retrieveForTicket(
       v.workspaceId,
-      { text: q },
+      { text: norm },
       { audience: 'customer', k: 6, maxPerDocument: 1 },
     );
     const seen = new Set<string>();
@@ -676,6 +838,13 @@ export class WidgetService {
       seen.add(c.documentId);
       out.push({ documentId: c.documentId, title: c.title, snippet: c.snippet, anchor: c.anchor });
       if (out.length === 3) break;
+    }
+    if (!found.degraded) {
+      if (this.suggestionCache.size >= SUGGESTION_CACHE_MAX) {
+        const oldest = this.suggestionCache.keys().next().value;
+        if (oldest !== undefined) this.suggestionCache.delete(oldest);
+      }
+      this.suggestionCache.set(cacheKey, { value: out, expires: now + SUGGESTION_CACHE_MS });
     }
     return out;
   }
@@ -694,10 +863,5 @@ export class WidgetService {
       body: doc.body,
       updatedAt: doc.updatedAt.toISOString(),
     };
-  }
-
-  /** The visitor's conversation id now (streams bind to a conversation opened later). */
-  async ticketOf(workspaceId: WorkspaceId, visitorId: string): Promise<string | null> {
-    return (await this.repo(workspaceId).findVisitor(visitorId))?.ticketId ?? null;
   }
 }

@@ -13,7 +13,7 @@ import { createRateLimiter } from '../../http/middleware/rate-limit.js';
 import { route, type RouteInput } from '../../http/middleware/validate.js';
 import { runInTenant } from '../../infra/tenancy/context.js';
 import type { VisitorContext, WidgetService } from './service.js';
-import { workspaceOfKey } from './service.js';
+import { ipBuckets, workspaceOfKey } from './service.js';
 import type { WidgetStreams } from './stream.js';
 
 /** Dashboard routes (members with `channels.manage`; typing needs `messages.reply`). */
@@ -209,9 +209,7 @@ export function widgetPublicRouter(deps: WidgetRouterDeps): Router {
     [visitor()],
     scoped(async ({ body }, _req, res) => {
       const v = visitorOf(res);
-      const result = await widget.send(v, body.text);
-      streams.bindTicket(v.visitor._id, result.conversation.id);
-      res.status(201).json(result);
+      res.status(201).json(await widget.send(v, body.text));
     }),
   );
 
@@ -242,7 +240,14 @@ export function widgetPublicRouter(deps: WidgetRouterDeps): Router {
 
   mount(CONTRACTS.widgetStream, [visitor()], async (_input, req, res) => {
     const v = visitorOf(res);
-    const refusal = streams.canOpen(v.workspaceId, v.visitor._id);
+    const ticketId = v.visitor.ticketId;
+    if (!ticketId) {
+      // Live updates start with the conversation (review M2); before that there is nothing to
+      // stream, and an idle stream would only hold a slot.
+      throw new AppError(409, 'CONFLICT', 'Start the conversation before opening live updates');
+    }
+    const prefix = ipBuckets(v.ip).prefix;
+    const refusal = streams.canOpen(v.workspaceId, v.visitor._id, prefix);
     if (refusal) {
       res.set('Retry-After', refusal === 'draining' ? '1' : '10');
       throw new AppError(503, 'SERVICE_UNAVAILABLE', 'Live updates are busy; retry shortly');
@@ -259,7 +264,8 @@ export function widgetPublicRouter(deps: WidgetRouterDeps): Router {
     const stream = streams.register({
       workspaceId: v.workspaceId,
       visitorId: v.visitor._id,
-      ticketId: v.visitor.ticketId,
+      prefix,
+      ticketId,
       res,
       expiresAt: claims.exp * 1000,
       stillValid: () =>
@@ -269,7 +275,7 @@ export function widgetPublicRouter(deps: WidgetRouterDeps): Router {
       stream.close('client');
     });
     stream.write(`retry: ${String(RETRY_MS)}\n\n`);
-    stream.send('ready', { conversation: v.visitor.ticketId !== null });
+    stream.send('ready', { conversation: true });
     return Promise.resolve();
   });
 

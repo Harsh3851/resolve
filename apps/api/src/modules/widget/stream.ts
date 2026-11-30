@@ -9,15 +9,19 @@ import type { EventDoc } from '../../infra/mongo/outbox.js';
  * its own conversation: public messages (customer and replies, never internal notes, by
  * direction), status changes, merges and agent typing. Frames are notifications; the widget
  * fetches the message bodies with its visitor token, so the stream needs no replay: after a
- * reconnect the client catches up from its last message id. Caps mirror the dashboard SSE limits
- * (per visitor, per workspace, per instance; 503 beyond), heartbeats every 25 s re-check that the
+ * reconnect the client catches up from its last message id. A stream opens only once the visitor
+ * has a conversation (before that the widget needs no live updates). Caps: per visitor, per
+ * client prefix, a per-workspace fair share of the instance and per instance (503 beyond), heartbeats every 25 s re-check that the
  * session is still valid (key rotated, widget disabled, origin removed) and streams end when the
  * visitor token expires.
  */
 
 export interface WidgetStreamLimits {
   perVisitor: number;
+  /** One workspace's fair share of the instance (review M2). */
   perWorkspace: number;
+  /** Per client prefix (IPv6 /64, IPv4 /32). */
+  perPrefix: number;
   perInstance: number;
   heartbeatMs: number;
   /** Bytes queued for a client that stopped reading before it is cut off. */
@@ -26,18 +30,22 @@ export interface WidgetStreamLimits {
 
 export const DEFAULT_WIDGET_STREAM_LIMITS: WidgetStreamLimits = {
   perVisitor: 2,
-  perWorkspace: 500,
+  perWorkspace: 100,
+  perPrefix: 20,
   perInstance: 1_000,
   heartbeatMs: 25_000,
   maxBufferedBytes: 256 * 1024,
 };
 
-export type StreamRefusal = 'visitor' | 'workspace' | 'instance' | 'draining';
+export type StreamRefusal = 'visitor' | 'prefix' | 'workspace' | 'instance' | 'draining';
 
 interface StreamInit {
   workspaceId: string;
   visitorId: string;
-  ticketId: string | null;
+  /** Client prefix bucket (counted per instance, review M2). */
+  prefix: string;
+  /** The visitor's conversation: a stream opens only once one exists (review M2). */
+  ticketId: string;
   res: ServerResponse;
   expiresAt: number;
   /** Re-checks the session on heartbeats; false ends the stream. */
@@ -45,7 +53,7 @@ interface StreamInit {
 }
 
 export class VisitorStream {
-  ticketId: string | null;
+  readonly ticketId: string;
   private closed = false;
   private bufferedBytes = 0;
   private blocked = false;
@@ -112,6 +120,7 @@ export class VisitorStream {
 export class WidgetStreams {
   private readonly byWorkspace = new Map<string, Set<VisitorStream>>();
   private readonly byVisitor = new Map<string, Set<VisitorStream>>();
+  private readonly byPrefix = new Map<string, number>();
   private total = 0;
   private draining = false;
   private heartbeat: NodeJS.Timeout | undefined;
@@ -120,8 +129,6 @@ export class WidgetStreams {
   constructor(
     private readonly limits: WidgetStreamLimits,
     logger: Logger,
-    /** Resolves the conversation a visitor opened since its stream started (cross-instance). */
-    private readonly ticketOf: (workspaceId: string, visitorId: string) => Promise<string | null>,
   ) {
     this.log = logger.child({ component: 'widget-sse' });
   }
@@ -130,12 +137,13 @@ export class WidgetStreams {
     return this.total;
   }
 
-  canOpen(workspaceId: string, visitorId: string): StreamRefusal | null {
+  canOpen(workspaceId: string, visitorId: string, prefix: string): StreamRefusal | null {
     if (this.draining) return 'draining';
     if (this.total >= this.limits.perInstance) return 'instance';
     if ((this.byWorkspace.get(workspaceId)?.size ?? 0) >= this.limits.perWorkspace) {
       return 'workspace';
     }
+    if ((this.byPrefix.get(prefix) ?? 0) >= this.limits.perPrefix) return 'prefix';
     if ((this.byVisitor.get(visitorId)?.size ?? 0) >= this.limits.perVisitor) return 'visitor';
     return null;
   }
@@ -148,6 +156,7 @@ export class WidgetStreams {
     let v = this.byVisitor.get(init.visitorId);
     if (!v) this.byVisitor.set(init.visitorId, (v = new Set()));
     v.add(s);
+    this.byPrefix.set(init.prefix, (this.byPrefix.get(init.prefix) ?? 0) + 1);
     this.total++;
     return s;
   }
@@ -159,16 +168,11 @@ export class WidgetStreams {
       if (ws.size === 0) this.byWorkspace.delete(s.init.workspaceId);
     }
     const v = this.byVisitor.get(s.init.visitorId);
-    if (v?.delete(s) && v.size === 0) this.byVisitor.delete(s.init.visitorId);
-  }
-
-  /** The conversation was opened by a request on this instance: bind the visitor's streams now. */
-  bindTicket(visitorId: string, ticketId: string): void {
-    for (const s of this.byVisitor.get(visitorId) ?? []) {
-      if (!s.ticketId) {
-        s.ticketId = ticketId;
-        s.send('conversation', { status: 'open' });
-      }
+    if (v?.delete(s)) {
+      if (v.size === 0) this.byVisitor.delete(s.init.visitorId);
+      const n = (this.byPrefix.get(s.init.prefix) ?? 1) - 1;
+      if (n <= 0) this.byPrefix.delete(s.init.prefix);
+      else this.byPrefix.set(s.init.prefix, n);
     }
   }
 
@@ -211,23 +215,6 @@ export class WidgetStreams {
         const d = e.data as SseEventData<'conversation.typing'>;
         if (d.author !== 'agent') return;
         for (const s of set) if (s.ticketId === d.ticketId) s.send('typing', { author: 'agent' });
-        return;
-      }
-      case 'ticket.created': {
-        // A visitor of this instance may have opened its conversation through another instance.
-        const unbound = [...set].filter((s) => !s.ticketId);
-        for (const s of unbound) {
-          this.ticketOf(s.init.workspaceId, s.init.visitorId)
-            .then((ticketId) => {
-              if (ticketId && !s.ticketId && !s.isClosed) {
-                s.ticketId = ticketId;
-                s.send('conversation', { status: 'open' });
-              }
-            })
-            .catch((err: unknown) => {
-              this.log.warn({ err }, 'widget stream could not bind its conversation');
-            });
-        }
         return;
       }
       default:

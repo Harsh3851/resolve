@@ -58,6 +58,8 @@ export interface TicketDoc {
   unverifiedSender: boolean;
   /** Merge cue: the existing conversation this ticket's first mail referenced (RL2). */
   possibleDuplicateOfId?: ObjectId | null;
+  /** Widget (Phase 7): AI triage waits until an agent opens this anonymous conversation. */
+  triageDeferred?: boolean;
   /** Customer satisfaction rating from the CSAT link (Phase 6), one per ticket. */
   csat?: { score: number; comment: string | null; at: Date } | null;
   /** The outstanding CSAT survey: its single-use nonce and expiry (Phase 6). */
@@ -106,6 +108,7 @@ const ticketSchema = new Schema<TicketDoc>(
     replyToken: { type: String, required: true },
     unverifiedSender: { type: Boolean, default: false },
     possibleDuplicateOfId: { type: Schema.Types.ObjectId, default: null },
+    triageDeferred: { type: Boolean, default: false },
     csat: {
       type: new Schema(
         {
