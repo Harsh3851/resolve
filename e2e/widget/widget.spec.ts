@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, request as playwrightRequest, test, type Page } from '@playwright/test';
 import { accessToken, createAccount, randomIp, signIn } from '../tests/support/identity.js';
@@ -123,4 +124,73 @@ test('an origin that is not allowed gets no widget', async ({ browser }) => {
   // The config request is refused (403 ORIGIN_NOT_ALLOWED), so no launcher is rendered.
   await host.waitForLoadState('networkidle');
   await expect(host.locator('resolve-chat-widget').getByRole('button')).toHaveCount(0);
+});
+
+test('a signed-in customer keeps one conversation across navigations with re-signed identities (FC7-M1)', async ({
+  browser,
+}) => {
+  const origin = new URL(DEMO_URL).origin;
+  const owner = await createAccount({ displayName: 'Ida Owner', workspaceName: 'Identity Desk' });
+  const api = await playwrightRequest.newContext({
+    baseURL: API_URL,
+    extraHTTPHeaders: { 'X-Forwarded-For': randomIp() },
+  });
+  const token = await accessToken(api, owner);
+  const auth = { Authorization: `Bearer ${token}` };
+  const me = await api.get('/api/v1/auth/me', { headers: auth });
+  const ws = ((await me.json()) as { workspaces: { id: string }[] }).workspaces[0]?.id ?? '';
+  const enabled = await api.patch(`/api/v1/workspaces/${ws}/widget`, {
+    headers: auth,
+    data: { enabled: true, allowedOrigins: [origin], title: 'Acme help' },
+  });
+  const key = ((await enabled.json()) as { publicKey: string }).publicKey;
+  const secret = (
+    (await (
+      await api.post(`/api/v1/workspaces/${ws}/widget/identity-secret/rotate`, { headers: auth })
+    ).json()) as {
+      secret: string;
+    }
+  ).secret;
+  await api.patch(`/api/v1/workspaces/${ws}/widget`, {
+    headers: auth,
+    data: { identityMode: 'optional' },
+  });
+
+  const email = `nav-${Date.now().toString(36)}@customer.example`;
+  // What the company's backend does on every page render: a fresh expiring signature.
+  const signedUrl = (offset: number) => {
+    const expires = Math.floor(Date.now() / 1000) + 3_600 + offset;
+    const signature = createHmac('sha256', secret)
+      .update(`${email}|${String(expires)}`)
+      .digest('hex');
+    return `${demoUrl(key)}&email=${encodeURIComponent(email)}&expires=${String(expires)}&signature=${signature}`;
+  };
+
+  const host = await (await browser.newContext()).newPage();
+  const widget = host.locator('resolve-chat-widget');
+  const first = `Where is order 9921 (${Date.now().toString(36)})`;
+  await host.goto(signedUrl(0));
+  await widget.getByRole('button', { name: 'Open support chat' }).click();
+  await widget.getByRole('textbox', { name: 'How can we help?' }).fill(first);
+  await widget.getByRole('button', { name: 'Send' }).click();
+  await expect(widget.getByRole('log', { name: 'Acme help' })).toContainText(first);
+
+  // Two more page views, each with a newly minted signature: the conversation stays.
+  for (const offset of [7, 13]) {
+    await host.goto(signedUrl(offset));
+    await widget.getByRole('button', { name: 'Open support chat' }).click();
+    await expect(widget.getByRole('log', { name: 'Acme help' })).toContainText(first);
+  }
+  await widget.getByRole('textbox', { name: 'Message' }).fill('Still waiting');
+  await widget.getByRole('button', { name: 'Send' }).click();
+  await expect(widget.getByRole('log', { name: 'Acme help' })).toContainText('Still waiting');
+
+  // Exactly one ticket for that customer.
+  const list = await api.get(`/api/v1/workspaces/${ws}/tickets`, {
+    headers: auth,
+    params: { customerEmail: email },
+  });
+  const tickets = ((await list.json()) as { tickets: { id: string }[] }).tickets;
+  expect(tickets).toHaveLength(1);
+  await api.dispose();
 });

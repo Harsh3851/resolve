@@ -117,10 +117,23 @@ describe('widget transport', () => {
     const a = { email: 'a@shop.example', signature: 'a'.repeat(64) };
     const stored = { ...session('tA', 60), identity: identityKey(a) };
     storage.setItem(`resolve-widget:${KEY}`, JSON.stringify(stored));
-    // Same signed-in user: the session is kept.
+    // Same signed-in user: the session is kept, also when the host re-signed with a new expiry
+    // on this page view (final check FC7-M1).
     const same = new WidgetApi('https://api.example', KEY, storage);
     expect(same.setIdentity(a)).toBe(false);
     expect(same.hasSession).toBe(true);
+    const resigned = {
+      ...a,
+      signature: 'c'.repeat(64),
+      expires: Math.floor(Date.now() / 1000) + 3_600,
+    };
+    expect(same.setIdentity(resigned)).toBe(false);
+    expect(same.hasSession).toBe(true);
+    // An expired signature is no identity: the verified session is not reused under it.
+    const expired = { ...a, expires: Math.floor(Date.now() / 1000) - 10 };
+    expect(same.setIdentity(expired)).toBe(true);
+    expect(same.hasSession).toBe(false);
+    storage.setItem(`resolve-widget:${KEY}`, JSON.stringify(stored));
     // Another user signed in, or the user signed out: the stored session is discarded.
     for (const next of [{ email: 'b@shop.example', signature: 'b'.repeat(64) }, undefined]) {
       storage.setItem(`resolve-widget:${KEY}`, JSON.stringify(stored));

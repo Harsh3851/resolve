@@ -22,11 +22,22 @@ export interface Identity {
   expires?: number | undefined;
 }
 
-/** Which identity a stored session belongs to (`anonymous` or the signed values). */
+/**
+ * Which identity a stored session belongs to: the signed-in email (or `anonymous`). Not the
+ * signature: hosts re-sign (expiring signatures) on every page view, and the same person must
+ * keep their conversation across navigations (final check FC7-M1).
+ */
 export function identityKey(identity: Identity | undefined): string {
-  return identity
-    ? `id:${identity.email}|${identity.signature}|${String(identity.expires ?? '')}`
-    : 'anonymous';
+  return identity ? `id:${identity.email}` : 'anonymous';
+}
+
+/** An expiring signature that has already expired is no identity at all. */
+export function freshIdentity(
+  identity: Identity | undefined,
+  nowMs = Date.now(),
+): Identity | undefined {
+  if (identity?.expires !== undefined && identity.expires * 1000 <= nowMs) return undefined;
+  return identity;
 }
 
 export class ApiError extends Error {
@@ -128,7 +139,8 @@ export class WidgetApi {
    * identity (someone else signed in on this device, or signed out) is discarded, so nobody sees
    * the previous person's conversation (review M1). Returns true when a session was discarded.
    */
-  setIdentity(identity: Identity | undefined): boolean {
+  setIdentity(raw: Identity | undefined): boolean {
+    const identity = freshIdentity(raw);
     this.identity = identity;
     if (this.session && this.session.identity !== identityKey(identity)) {
       this.save(null);
@@ -171,10 +183,13 @@ export class WidgetApi {
     )) as WidgetPublicConfig;
   }
 
-  private async createSession(): Promise<StoredSession> {
+  private async createSession(previousToken?: string): Promise<StoredSession> {
     const body: Record<string, unknown> = { key: this.key };
     if (this.visitorName) body['name'] = this.visitorName;
-    if (this.identity) body['identity'] = this.identity;
+    const identity = freshIdentity(this.identity);
+    if (identity) body['identity'] = identity;
+    // A returning visitor keeps priority while the workspace is in slow mode (FC7-M2).
+    if (previousToken) body['previousToken'] = previousToken;
     const res = (await this.fetchJson('POST', '/widget/sessions', {
       body,
     })) as WidgetSessionResponse;
@@ -195,7 +210,7 @@ export class WidgetApi {
       // Expired beyond the grace period, rotated key, or tampered storage: start over.
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
         this.save(null);
-        const fresh = await this.createSession();
+        const fresh = await this.createSession(current.token);
         this.onSessionReset();
         return fresh;
       }

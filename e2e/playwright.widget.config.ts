@@ -65,6 +65,8 @@ export default defineConfig({
           process.env['MONGO_URI'] ??
           `mongodb://127.0.0.1:${MONGO_PORT}/resolve_e2e_widget?replicaSet=rs0&directConnection=true`,
         CORS_ORIGINS: WEB_URL,
+        // Test-only AES key: identity-verification secrets are stored encrypted (FC7-M1 e2e).
+        ENCRYPTION_KEYS: `e2e:${Buffer.alloc(32, 9).toString('base64')}`,
       },
     },
     {

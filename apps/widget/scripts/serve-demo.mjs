@@ -1,5 +1,5 @@
 // Static server for the demo host page (a different origin than the API, like a customer site).
-// GET /?key=rs_pk_...&api=http://127.0.0.1:3310[&e2e=1][&email=&name=&signature=]
+// GET /?key=rs_pk_...&api=http://127.0.0.1:3310[&e2e=1][&email=&name=&signature=&expires=]
 // DEMO_PORT (default 4320), WIDGET_API_URL (default API origin when `api` is not given).
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -46,7 +46,7 @@ async function page(url) {
       'data-api': api,
       ...(url.searchParams.get('e2e') === '1' ? { 'data-test-open-shadow': '1' } : {}),
     };
-    for (const name of ['email', 'name', 'signature']) {
+    for (const name of ['email', 'name', 'signature', 'expires']) {
       const value = url.searchParams.get(name);
       if (value) attrs[`data-user-${name}`] = value;
     }
