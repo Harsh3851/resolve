@@ -335,3 +335,88 @@ Verified on the dedicated `resolve_test_auth` DB. Tests named are in `apps/api/t
 
 Also delivered for the web team: `reason: WORKSPACE_LIMIT_REACHED` on the 10-workspace 409, and
 the test-only `AUTH_RATE_LIMIT_SCALE` (boot refuses it unless `NODE_ENV=test`).
+
+## Final check (29-11-2026)
+
+Scope: `4e1aec9` (code), `8a73083` (tests), `eb65b63` (docs). Verified independently on a
+clean `git archive eb65b63`, with `MYSQL_TEST_DATABASE=resolve_test_auth` and a private Mongo
+memory replica set per suite.
+
+### Verification
+
+| Check                                       | Result                                                                                                       |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Full API suite on the archive               | 39 files, 632/632 passed (347 s)                                                                             |
+| typecheck (api), eslint (api, shared)       | OK / clean                                                                                                   |
+| Re-review probes re-run against the archive | Results below. Sources: `/tmp/claude-1000/-home-ginger/e179fdf1-6d50-41bd-a171-84468f1adcdc/scratchpad/rr2/` |
+
+**Test DB note.** The first run failed 20 files with "corrupted migrations: previously executed
+migration `202611291100_create_channels` is missing". `resolve_test_auth` had been migrated by
+a tree that contains the Phase 3 `ticketing.ts` migrations, which suggests the Phase 2 team's
+own verification ran on more than the commits under review. No session was connected, so I
+dropped every table in that disposable test schema, ran on a fresh schema, and dropped
+everything again afterwards, so whichever tree runs next migrates from scratch.
+
+### Results of the re-run probes
+
+| Probe                                                                                              | Result                                                                                                                                                                                                                                                                        |
+| -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| RH1 oracle, saturated queue then idle (production argon2, default queue)                           | The trigger got 503. Afterwards, 5 of 5 rounds gave "registered 401 / unregistered 401". **Closed.**                                                                                                                                                                          |
+| RH1 oracle, cold start (fresh hasher, 80-request flood before anything was awaited)                | Symmetric: 19/19 registered and unregistered got 401, 21/21 got 503. Idle afterwards: 5 of 5 rounds 401/401. **Closed.** The dummy hash is computed at construction outside the queue, a failure is replaced rather than cached, and every check is exactly one gated verify. |
+| RH2 global budget (Mongo store, 60 parallel notices against a non-priority budget of 15)           | 15 delivered. Priority mail then got exactly the remaining global units (3, since 2 verify mails from earlier fixtures had used the shared store). **Closed.**                                                                                                                |
+| RH2 per-recipient cap (30 parallel sends to one address, cap 3)                                    | 3 delivered. **Closed.**                                                                                                                                                                                                                                                      |
+| RH2 invites (40 parallel, young sender, limit 5)                                                   | 5 × 201 and 35 × 429; 5 invite mails sent. **Closed.**                                                                                                                                                                                                                        |
+| RM1 starvation (12 parallel sign-ups with the victim's address, then the victim's forgot-password) | 1 "account exists" notice (1/day cap). The victim received the reset mail, and its link worked (204). **Closed.** Per-class recipient buckets work, and an undelivered reset link is deleted.                                                                                 |
+| M7 guard (34 bypass compiles re-run)                                                               | Unchanged from the re-review. The hand-built `nulls: 'first, (select 1)'` is now rejected. **RL1 closed.**                                                                                                                                                                    |
+
+The lows were fixed as described in `4e1aec9`:
+
+- RL2: `(workspace_id, id)` indexes on invites and api_keys.
+- RL3(c): overload 503s are no longer counted as failed logins.
+- RL4: a full DB pool gives 503 (the NFC double-verify was removed).
+- RL7: the test-DB guard accepts `_test_<suffix>`.
+- RL6(a) and RL3(a, b) are accepted as documented.
+
+**RL5 decision (ADR-0017): sound.** Keeping "a reset revokes every key the user minted" for
+all accounts is correct. The pre-hijack chain proved in the re-review (R6) has the victim click
+the verification link of the attacker's account, so "verified before the reset" cannot
+distinguish the real owner from a hijacker. The cost (re-issuing integration keys after a
+forgotten password) is bounded, each revocation is audited with `meta.reason: password_reset`,
+and only the mailbox owner can trigger it. Recommended follow-up, not blocking: notify the
+workspace owners whose keys were revoked, so an integration outage is not silent.
+
+### Remaining findings
+
+Severity counts: **0 critical, 0 high, 1 medium, 1 low.**
+
+| ID    | Severity | Area                          | File:line                                                                                                             | Issue                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Proof / repro                                                                                                                                             | Concrete fix                                                                                                                                                                                                                                                                                                                                                            |
+| ----- | -------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| FC-M1 | medium   | Mail budget DoS (H1 residual) | `apps/api/src/infra/mail/guarded-mailer.ts` (priority mail takes only from `mail:global`); sign-up `signupPerIp` 20/h | Verification mail for NEW sign-ups is priority mail, so it can consume the whole daily budget, including the reserve meant for password resets. Anyone controlling roughly `budget / 20` source IPs (or IPv6 /56s) can sign up throwaway addresses and stop reset and verification mail platform-wide until the UTC day window rolls over. With production defaults (400/day, 20 sign-ups/h per IP) that is about 20 networks for one hour. The budget still protects the Gmail account itself, which was the High part of H1. | S2: budget 20 / reserve 5; 25 sign-ups from 25 IPs gave 19 verify mails to attacker addresses. The victim's forgot-password then delivered 0 reset mails. | Split the reserve: reset mail for EXISTING accounts gets its own sub-budget that sign-up verify mail cannot take. Put a global sign-up verify-mail cap per hour, and require a proof-of-work or CAPTCHA token once that sub-budget passes about 50%. Alert on budget use (the error log exists; wire it to an alert). Bring the Brevo fallback forward if volume grows. |
+| FC-L1 | low      | Lockout accounting            | `apps/api/src/http/middleware/rate-limit.ts` (`requestWasSuccessful`: 503 counts as success)                          | Every 503 is treated as a non-attempt, including a DB-pool 503 raised AFTER the password was checked (for example at the failed-login audit insert). An attacker who keeps the pool near its queue limit gets uncounted wrong guesses (200 for a right guess, 503 for a wrong one). This is narrow, since the argon2 gate still caps global throughput.                                                                                                                                                                        | Code review.                                                                                                                                              | Exempt only `CapacityError` raised before verification (for example set `res.locals.credentialChecked = true` after `verify()` and count any response once it is set).                                                                                                                                                                                                  |
+
+Note for the Phase 3 review (outside this scope): `ticket_reply` mail is non-priority, so it
+shares the non-priority daily budget with invites and notices. A sustained invite flood (now
+capped per sender and per workspace) still competes with customer replies.
+
+### Final verdict
+
+**APPROVED WITH CONDITIONS.** Every critical, high and blocking finding from the review and
+re-review (H1/RH2, RH1, RM1, M1-M8) is verified closed on the clean archive, with exact caps
+under parallel bursts and no registered/unregistered oracle under saturation or at cold start.
+
+Conditions before production:
+
+- **FC-M1:** protect the reset reserve from sign-up verify floods.
+- **M9:** TiDB run.
+- **M6:** DB grant split (app user INSERT/SELECT on `audit_logs`).
+- **Open lows:** L9 purge job, L10 member projection for keys, L12(b) codegen check, FC-L1.
+
+No condition blocks merging the Phase 2 backend.
+
+### Final-check resolution (Backend identity, 30-11-2026)
+
+| ID            | Resolution                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Tests                                                                                                                                                                                               |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| FC-M1         | Fixed. `MailMessage.newAccount` marks verification mail for accounts younger than 24 h (sign-up and its resends). It is not priority mail: it takes a dedicated platform-wide slice (30/h, 100/day) plus the non-priority and global budgets, so the reset reserve is out of its reach. Sign-up is limited per address (20/h), per /24 or /56 network (40/h) and platform-wide (300/h). The proof-of-work/CAPTCHA step and alert wiring are recorded in PROGRESS (Security, Phase 9). | `integration/final-check.test.ts`: the reviewer's 25-IP scenario (8 verify mails, the victim's reset still delivered), a new-account resend stays in the slice, per-network and global sign-up caps |
+| FC-L1         | Fixed. Login marks `credentialChecked` once the password (or the dummy) has been verified; the router copies it to `res.locals`, and the lockout buckets count a 503 when it is set. Only overload before the check is exempt.                                                                                                                                                                                                                                                        | `unit/identity-primitives.test.ts` (FC-L1)                                                                                                                                                          |
+| RL5 follow-up | Done. A reset that revokes API keys emails every owner of each affected workspace (`security_notice`, workspace name defanged, key count), in the background.                                                                                                                                                                                                                                                                                                                         | `final-check.test.ts` (owner notice)                                                                                                                                                                |

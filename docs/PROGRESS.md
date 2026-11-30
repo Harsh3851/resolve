@@ -431,3 +431,17 @@ Phase 3 open items:
   session reason (`SESSION_REVOKED`, `CSRF_FAILED`, `ORIGIN_NOT_ALLOWED`); anything else is transient.
 - Note for Backend: renaming `202611291100/1101` to `1900/1901` breaks any schema that had already run
   the old names (`resolve_test_web` was recreated for this run); other copied schemas need the same.
+
+## Phase 2 final-check fixes (30-11-2026)
+
+- FC-M1: verification mail for accounts younger than 24 h (sign-up, or a resend for it) is budgeted
+  in its own slice (`newAccountVerifyHour` 30, `newAccountVerifyDay` 100) inside the non-priority
+  budget, so it can never take the reset reserve. Sign-up is also limited per IPv4 /24 or IPv6 /56
+  (40/h) and platform-wide (300/h), on top of 20/h per address. API change for the web team: a
+  new-account resend can now answer 503 `EMAIL_DELIVERY_FAILED` when that slice is used up.
+- FC-L1: a 503 after the password was checked (for example at the failed-login audit write) counts
+  toward the login lockout buckets; only overload before the check is exempt.
+- RL5 follow-up: when a password reset revokes API keys, each workspace owner gets a
+  `security_notice` mail naming the workspace and the number of revoked keys.
+- Open (Security, Phase 9): a proof-of-work or CAPTCHA step once the new-account slice passes 50 %,
+  and alerting on the `mail refused: daily send budget exhausted` error log.
