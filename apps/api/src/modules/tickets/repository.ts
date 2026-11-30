@@ -1,5 +1,5 @@
 import mongoose, { type ClientSession, type Connection, type UpdateQuery } from 'mongoose';
-import type { TicketListQuery } from '@resolve/shared';
+import type { TicketListQuery, TicketStatus } from '@resolve/shared';
 import {
   isMongoDuplicate,
   ticketingModels,
@@ -65,6 +65,28 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
   const m: TicketingModels = ticketingModels(connection);
   const ws = { workspaceId };
 
+  /** The list filters (without cursor and sort) as a tenant-scoped Mongo filter. */
+  const matchFilter = (
+    f: Omit<ListFilters, 'cursor' | 'sort' | 'order' | 'limit'>,
+  ): Record<string, unknown> => {
+    const filter: Record<string, unknown> = { ...ws };
+    if (f.status) filter['status'] = op({ $in: f.status });
+    if (f.priority) filter['priority'] = op({ $in: f.priority });
+    if (f.assignee === 'none') filter['assigneeId'] = null;
+    else if (f.assignee === 'me') filter['assigneeId'] = f.meUserId ?? '';
+    else if (f.assignee) filter['assigneeId'] = f.assignee;
+    if (f.tag) filter['tags'] = f.tag;
+    if (f.channel) filter['channel'] = f.channel;
+    if (f.customerEmail) filter['customer.email'] = f.customerEmail;
+    if (f.breached) filter['slaBreached'] = f.breached === 'true';
+    if (f.q) {
+      const number = /^#?(\d{1,9})$/.exec(f.q)?.[1];
+      if (number) filter['number'] = Number(number);
+      else filter['$text'] = op({ $search: f.q });
+    }
+    return filter;
+  };
+
   return {
     workspaceId,
 
@@ -117,21 +139,7 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
 
     async list(f: ListFilters, limit: number): Promise<TicketDoc[]> {
       const and: Record<string, unknown>[] = [];
-      const filter: Record<string, unknown> = { ...ws };
-      if (f.status) filter['status'] = op({ $in: f.status });
-      if (f.priority) filter['priority'] = op({ $in: f.priority });
-      if (f.assignee === 'none') filter['assigneeId'] = null;
-      else if (f.assignee === 'me') filter['assigneeId'] = f.meUserId ?? '';
-      else if (f.assignee) filter['assigneeId'] = f.assignee;
-      if (f.tag) filter['tags'] = f.tag;
-      if (f.channel) filter['channel'] = f.channel;
-      if (f.customerEmail) filter['customer.email'] = f.customerEmail;
-      if (f.breached) filter['slaBreached'] = f.breached === 'true';
-      if (f.q) {
-        const number = /^#?(\d{1,9})$/.exec(f.q)?.[1];
-        if (number) filter['number'] = Number(number);
-        else filter['$text'] = op({ $search: f.q });
-      }
+      const filter = matchFilter(f);
       const field = SORT_FIELD[f.sort];
       if (field === 'slaDueAt') and.push({ slaDueAt: op({ $ne: null }) });
       const dir = f.order === 'desc' ? -1 : 1;
@@ -151,6 +159,29 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
         .limit(limit)
         .lean<TicketDoc[]>()
         .exec();
+    },
+
+    /** Tickets matching list filters (saved-view badge counts). */
+    countMatching(f: Omit<ListFilters, 'cursor' | 'sort' | 'order' | 'limit'>): Promise<number> {
+      return m.tickets.countDocuments(matchFilter(f)).exec();
+    },
+
+    countTickets(f: {
+      status: readonly TicketStatus[];
+      assigneeId: string | null;
+    }): Promise<number> {
+      return m.tickets
+        .countDocuments({ ...ws, status: op({ $in: [...f.status] }), assigneeId: f.assigneeId })
+        .exec();
+    },
+
+    /** Ticket count per status (one index-backed aggregation). */
+    async countByStatus(): Promise<Partial<Record<TicketStatus, number>>> {
+      const rows = await m.tickets.aggregate<{ _id: TicketStatus; n: number }>([
+        { $match: { ...ws } },
+        { $group: { _id: '$status', n: { $sum: 1 } } },
+      ]);
+      return Object.fromEntries(rows.map((r) => [r._id, r.n]));
     },
 
     cursorFor(t: TicketDoc, sort: TicketListQuery['sort']): string {
@@ -251,9 +282,15 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
       return { references: ids.slice(-20), lastInbound };
     },
 
-    countRecentInbound(customerId: string, since: Date): Promise<number> {
+    /** Inbound messages of a customer since `since`; `verifiedOnly` counts authenticated ones (RM1). */
+    countRecentInbound(customerId: string, since: Date, verifiedOnly = false): Promise<number> {
       return m.messages
-        .countDocuments({ ...ws, authorId: customerId, createdAt: op({ $gte: since }) })
+        .countDocuments({
+          ...ws,
+          authorId: customerId,
+          createdAt: op({ $gte: since }),
+          ...(verifiedOnly ? { 'email.senderVerified': true } : {}),
+        })
         .exec();
     },
 
@@ -273,16 +310,27 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
           {
             // workspaceId and email come from the equality filter on insert (the guard forbids
             // setting workspaceId in an update document).
-            $setOnInsert: { createdAt: now, ...(flags.inbound ? {} : { firstInboundAt: null }) },
+            $setOnInsert: { createdAt: now, firstInboundAt: flags.inbound ? now : null },
             $set: { lastSeenAt: now, updatedAt: now, ...(name ? { name } : {}) },
-            // First mail FROM the customer (outbound to customers who never wrote is capped, H2).
-            ...(flags.inbound ? { $min: { firstInboundAt: now } } : {}),
             $inc: { ticketCount: newTicket ? 1 : 0 },
           },
           { upsert: true, new: true, ...opts(session) },
         )
         .lean<CustomerDoc>()
         .exec();
+      // First (authenticated) mail FROM a customer who already existed, e.g. created by an agent
+      // or by unverified mail: outbound to customers who never wrote is capped (H2, RH1). A
+      // separate update because `$min` keeps a stored null (null sorts before dates).
+      if (flags.inbound && !doc.firstInboundAt) {
+        await m.customers
+          .updateOne(
+            { ...ws, email, firstInboundAt: null },
+            { $set: { firstInboundAt: now } },
+            opts(session),
+          )
+          .exec();
+        return { ...doc, firstInboundAt: now };
+      }
       return doc;
     },
 
@@ -300,12 +348,24 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
       return m.receipts
         .countDocuments({
           ...ws,
-          ...(senderDomain ? { senderDomain } : {}),
-          // Mail already held back does not count against the caps (only what was ingested).
+          // A domain's cap counts unverified mail only: a spoofed From cannot fill the cap of the
+          // real domain's authenticated senders (re-review RM1).
+          ...(senderDomain ? { senderDomain, senderVerified: op({ $ne: true }) } : {}),
+          // Mail already held back, and mail of verified known customers (exempt), does not
+          // count against the caps.
           outcome: op({ $ne: 'throttled' }),
+          exempt: op({ $ne: true }),
           receivedAt: op({ $gte: since }),
         })
         .exec();
+    },
+
+    /** Removes the `throttled` receipt of a Message-ID, so an admin release can ingest it (RM1). */
+    async dropThrottledReceipt(providerMessageId: string): Promise<boolean> {
+      const r = await m.receipts
+        .deleteOne({ ...ws, providerMessageId, outcome: 'throttled' })
+        .exec();
+      return r.deletedCount > 0;
     },
 
     receiptExists(providerMessageId: string): Promise<boolean> {

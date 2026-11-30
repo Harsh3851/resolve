@@ -92,6 +92,85 @@ export const RESERVED_ADDRESS_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /** Channel names become the From display name on platform mail; these impersonate (L5). */
+/** Look-alike characters mapped to the Latin letter they imitate (Cyrillic, Greek, digits). */
+const CONFUSABLES: Readonly<Record<string, string>> = {
+  а: 'a',
+  в: 'b',
+  е: 'e',
+  ё: 'e',
+  к: 'k',
+  м: 'm',
+  н: 'h',
+  о: 'o',
+  р: 'p',
+  с: 'c',
+  т: 't',
+  у: 'y',
+  х: 'x',
+  і: 'i',
+  ї: 'i',
+  ј: 'j',
+  ѕ: 's',
+  ԁ: 'd',
+  ԛ: 'q',
+  ԝ: 'w',
+  ɡ: 'g',
+  ɑ: 'a',
+  α: 'a',
+  β: 'b',
+  ε: 'e',
+  η: 'n',
+  ι: 'i',
+  κ: 'k',
+  ν: 'v',
+  ο: 'o',
+  ρ: 'p',
+  τ: 't',
+  υ: 'u',
+  χ: 'x',
+  ω: 'w',
+  '0': 'o',
+  '1': 'l',
+  '3': 'e',
+  '4': 'a',
+  '5': 's',
+  '7': 't',
+  '@': 'a',
+  $: 's',
+  '|': 'l',
+  '!': 'i',
+};
+
+/**
+ * Skeleton of a name for the brand filter (re-review RL1): NFKC, lower case, accents removed,
+ * look-alikes mapped (Cyrillic "а" -> "a", "0" -> "o") and "rn" read as "m". Returns the words and
+ * the words joined, so "PаyPal", "P.a.y.P.a.l" and "rnicrosoft" all match.
+ */
+export function brandSkeleton(name: string): { words: string[]; compact: string } {
+  const base = name
+    .normalize('NFKC')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '');
+  let mapped = '';
+  for (const ch of base) mapped += CONFUSABLES[ch] ?? ch;
+  const words = mapped
+    .split(/[^a-z]+/)
+    .filter(Boolean)
+    .map((w) => w.replace(/rn/g, 'm'));
+  return { words, compact: words.join('').replace(/rn/g, 'm') };
+}
+
+/**
+ * True when `name` imitates a brand or a security sender. Long terms match anywhere in the
+ * compact skeleton (defeats separators); short ones (ups, irs, dhl, ...) only as whole words, so
+ * "Startup Support" stays allowed.
+ */
+export function impersonatesBrand(name: string): boolean {
+  const n = brandSkeleton(name);
+  return BRAND_SKELETONS.some((t) => (t.length >= 5 ? n.compact.includes(t) : n.words.includes(t)));
+}
+
 const BRAND_TERMS = [
   'paypal',
   'google',
@@ -119,6 +198,7 @@ const BRAND_TERMS = [
   'it helpdesk',
   'administrator',
 ];
+const BRAND_SKELETONS = BRAND_TERMS.map((t) => brandSkeleton(t).compact);
 
 export interface ChannelsServiceDeps {
   db: Kysely<Database>;
@@ -285,10 +365,22 @@ export class ChannelsService {
         });
       } else if (RESERVED_ADDRESS_KEYS.has(input.addressKey)) {
         issues.push({ path: 'body.addressKey', message: 'is a reserved address' });
+      } else {
+        // A slug another workspace published addresses under (before renaming) stays theirs:
+        // no look-alike `<oldslug>--billing` siblings (re-review RL1).
+        if (
+          await channelsSystemRepository.addressFamilyOwnedElsewhere(this.db, slug, ctx.workspaceId)
+        ) {
+          throw AppError.withReason(
+            409,
+            'CONFLICT',
+            'ADDRESS_KEY_TAKEN',
+            'Addresses under this name belong to another workspace',
+          );
+        }
       }
     }
-    const name = input.name.toLowerCase();
-    if (BRAND_TERMS.some((t) => name.includes(t))) {
+    if (impersonatesBrand(input.name)) {
       issues.push({
         path: 'body.name',
         message: 'must not impersonate a brand or a security sender',

@@ -23,6 +23,10 @@ export interface HubLimits {
   maxReplayBuffer?: number;
   /** Replays running at once per instance; further reconnects wait their turn. */
   maxConcurrentReplays?: number;
+  /** Reconnects that may wait for a replay slot; beyond it they get 503 (re-review RM3). */
+  maxReplayQueue?: number;
+  /** How long a reconnect waits for a replay slot before 503 (default 10 s). */
+  replaySlotTimeoutMs?: number;
 }
 
 export type OpenRefusal = 'user' | 'workspace' | 'instance' | 'draining';
@@ -54,6 +58,8 @@ export class Subscriber {
   private blocked = false;
   private closed = false;
   private expiry: NodeJS.Timeout | undefined;
+  /** Pending `drained()` waiters; close() resolves them (re-review RM3). */
+  private readonly drainWaiters = new Set<() => void>();
 
   constructor(
     readonly init: SubscriberInit,
@@ -121,17 +127,31 @@ export class Subscriber {
     return this.blocked;
   }
 
-  /** Resolves when the socket drains (or the stream closes): replay backpressure. */
-  drained(): Promise<void> {
-    if (!this.blocked || this.closed) return Promise.resolve();
+  /**
+   * Resolves when the socket drains, the stream closes (also by close(), which a socket whose
+   * client stopped reading never signals with 'close', re-review RM3), or after `timeoutMs`.
+   * Returns false on timeout.
+   */
+  drained(timeoutMs = 30_000): Promise<boolean> {
+    if (!this.blocked || this.closed) return Promise.resolve(true);
     return new Promise((resolve) => {
-      const done = () => {
+      const finish = (ok: boolean) => {
+        clearTimeout(timer);
         this.init.res.off('drain', done);
         this.init.res.off('close', done);
-        resolve();
+        this.drainWaiters.delete(done);
+        resolve(ok);
       };
+      const done = () => {
+        finish(true);
+      };
+      const timer = setTimeout(() => {
+        finish(false);
+      }, timeoutMs);
+      timer.unref();
       this.init.res.on('drain', done);
       this.init.res.on('close', done);
+      this.drainWaiters.add(done);
     });
   }
 
@@ -166,7 +186,10 @@ export class Subscriber {
     this.pending = [];
     this.hub.remove(this, reason);
     const res = this.init.res;
-    if (!res.writableEnded) {
+    if (this.blocked) {
+      // The client stopped reading: end() would wait on it forever and never emit 'close'.
+      res.destroy();
+    } else if (!res.writableEnded) {
       try {
         if (reason !== 'client') res.write(`: closing ${reason}\n\n`);
         res.end();
@@ -174,6 +197,7 @@ export class Subscriber {
         res.destroy();
       }
     }
+    for (const done of [...this.drainWaiters]) done();
   }
 }
 
@@ -200,12 +224,32 @@ export class RealtimeHub {
     this.replaySlots = deps.limits.maxConcurrentReplays ?? 8;
   }
 
-  /** Semaphore around replays (review H3): returns the release function. */
-  async acquireReplay(): Promise<() => void> {
+  /**
+   * Semaphore around replays (review H3): returns the release function, or null when no slot
+   * frees up within `timeoutMs` or too many reconnects already wait (re-review RM3: the caller
+   * answers 503 + Retry-After instead of queueing without bound).
+   */
+  async acquireReplay(
+    timeoutMs = this.deps.limits.replaySlotTimeoutMs ?? 10_000,
+  ): Promise<(() => void) | null> {
     if (this.replaySlots > 0) {
       this.replaySlots--;
     } else {
-      await new Promise<void>((resolve) => this.replayWaiters.push(resolve));
+      if (this.replayWaiters.length >= (this.deps.limits.maxReplayQueue ?? 32)) return null;
+      const got = await new Promise<boolean>((resolve) => {
+        const waiter = () => {
+          clearTimeout(timer);
+          resolve(true);
+        };
+        const timer = setTimeout(() => {
+          const i = this.replayWaiters.indexOf(waiter);
+          if (i >= 0) this.replayWaiters.splice(i, 1);
+          resolve(false);
+        }, timeoutMs);
+        timer.unref();
+        this.replayWaiters.push(waiter);
+      });
+      if (!got) return null;
     }
     let released = false;
     return () => {

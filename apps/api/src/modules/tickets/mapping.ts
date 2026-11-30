@@ -31,6 +31,7 @@ export function toTicket(t: TicketDoc): Ticket {
     lastMessageAt: t.lastMessageAt.toISOString(),
     counts: { inbound: t.counts.inbound, outbound: t.counts.outbound, notes: t.counts.notes },
     unverifiedSender: t.unverifiedSender,
+    possibleDuplicateOfId: t.possibleDuplicateOfId ? String(t.possibleDuplicateOfId) : null,
     mergedIntoId: t.mergedIntoId ? String(t.mergedIntoId) : null,
     createdAt: t.createdAt.toISOString(),
     updatedAt: t.updatedAt.toISOString(),

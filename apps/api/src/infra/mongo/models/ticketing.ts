@@ -56,6 +56,8 @@ export interface TicketDoc {
   replyToken: string;
   /** Opened by inbound mail whose sender failed authentication (SPF/DKIM/DMARC), review M1. */
   unverifiedSender: boolean;
+  /** Merge cue: the existing conversation this ticket's first mail referenced (RL2). */
+  possibleDuplicateOfId?: ObjectId | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -99,6 +101,7 @@ const ticketSchema = new Schema<TicketDoc>(
     mergedIntoId: { type: Schema.Types.ObjectId, default: null },
     replyToken: { type: String, required: true },
     unverifiedSender: { type: Boolean, default: false },
+    possibleDuplicateOfId: { type: Schema.Types.ObjectId, default: null },
     createdAt: { type: Date, required: true },
     updatedAt: { type: Date, required: true },
   },
@@ -268,6 +271,10 @@ export interface InboundReceiptDoc {
   reason: string | null;
   /** Lower-cased sender domain (flood caps per domain, review M2). */
   senderDomain: string | null;
+  /** The sender passed authentication (domain caps count unverified mail only, RM1). */
+  senderVerified?: boolean;
+  /** A verified known customer: exempt from, and not counted by, the workspace caps (RM1). */
+  exempt?: boolean;
   ticketId: ObjectId | null;
   receivedAt: Date;
 }
@@ -280,6 +287,8 @@ const receiptSchema = new Schema<InboundReceiptDoc>(
     outcome: { type: String, enum: ['ticket', 'ignored', 'throttled'], required: true },
     reason: { type: String, default: null },
     senderDomain: { type: String, default: null },
+    senderVerified: { type: Boolean, default: false },
+    exempt: { type: Boolean, default: false },
     ticketId: { type: Schema.Types.ObjectId, default: null },
     receivedAt: { type: Date, required: true },
   },
@@ -345,9 +354,14 @@ const imapCheckpointSchema = markSystemSchema(
 
 /**
  * Inbound mail that was not turned into a ticket because handling it failed (poison message) or a
- * flood cap was reached. The raw message (capped) is kept for inspection and later import, so a
- * single bad message can never block the shared inbox (review C1). System collection: poison mail
- * may not be routable to any workspace; `routedWorkspaceId` records it when known.
+ * flood cap was reached. A capped payload is kept for inspection and admin release, so a single
+ * bad message can never block the shared inbox (review C1). System collection: poison mail may
+ * not be routable to any workspace; `routedWorkspaceId` records it when known.
+ *
+ * Storage is budgeted (re-review RH3, `infra/mail/quarantine-store.ts`): only some records keep a
+ * payload (the raw MIME of poison mail, or the normalised mail of throttled mail for release), the
+ * rest keep metadata only, and beyond a record cap mail is only counted in hourly summary records.
+ * Everything expires after QUARANTINE_RETENTION_DAYS.
  */
 export interface InboundQuarantineDoc {
   _id: Types.ObjectId;
@@ -356,17 +370,37 @@ export interface InboundQuarantineDoc {
   mailbox: string | null;
   uid: number | null;
   routedWorkspaceId: string | null;
+  /** Channel the mail arrived on (release re-delivers through it). */
+  channelId: string | null;
+  /** Sender authentication verdict at arrival (kept on release). */
+  senderVerified: boolean;
   messageId: string | null;
   from: string | null;
   subject: string | null;
   error: string | null;
+  /** Size of the original message in bytes (when known). */
   size: number;
+  /** Raw MIME (poison mail only), capped at QUARANTINE_PAYLOAD_BYTES. */
   raw: Buffer | null;
+  /** Normalised mail as JSON (throttled mail; what an admin release ingests). */
+  email: string | null;
+  /** Bytes of `raw` + `email` stored (the storage budget counts these). */
+  storedBytes: number;
+  /** full | truncated (raw cut at the cap) | none (metadata only: over a budget or too large). */
+  payload: 'full' | 'truncated' | 'none';
+  /** Set on hourly summary records: how many messages were only counted, not stored. */
+  summaryKey: string | null;
+  count: number;
+  releasedAt: Date | null;
+  releasedTicketId: string | null;
   createdAt: Date;
+  expiresAt: Date;
 }
 
-/** Raw bytes kept per quarantined message. */
-export const QUARANTINE_RAW_BYTES = 1024 * 1024;
+/** Payload bytes kept per quarantined message. */
+export const QUARANTINE_PAYLOAD_BYTES = 512 * 1024;
+/** Every quarantine record (payload, metadata, summary) expires after this many days. */
+export const QUARANTINE_RETENTION_DAYS = 7;
 
 const quarantineSchema = markSystemSchema(
   new Schema<InboundQuarantineDoc>(
@@ -380,19 +414,65 @@ const quarantineSchema = markSystemSchema(
       mailbox: { type: String, default: null },
       uid: { type: Number, default: null },
       routedWorkspaceId: { type: String, default: null },
+      channelId: { type: String, default: null },
+      senderVerified: { type: Boolean, default: false },
       messageId: { type: String, default: null },
       from: { type: String, default: null },
       subject: { type: String, default: null },
       error: { type: String, default: null },
       size: { type: Number, default: 0 },
       raw: { type: Buffer, default: null },
+      email: { type: String, default: null },
+      storedBytes: { type: Number, default: 0 },
+      payload: { type: String, enum: ['full', 'truncated', 'none'], default: 'none' },
+      summaryKey: { type: String, default: null },
+      count: { type: Number, default: 1 },
+      releasedAt: { type: Date, default: null },
+      releasedTicketId: { type: String, default: null },
       createdAt: { type: Date, required: true },
+      expiresAt: { type: Date, required: true },
     },
     { collection: 'inbound_quarantine', versionKey: false },
   ),
 );
-quarantineSchema.index({ createdAt: 1 }, { expireAfterSeconds: 30 * 86_400 });
+quarantineSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+quarantineSchema.index({ createdAt: -1 }); // global hourly/daily budgets
 quarantineSchema.index({ routedWorkspaceId: 1, reason: 1, createdAt: -1 });
+quarantineSchema.index(
+  { summaryKey: 1 },
+  { unique: true, partialFilterExpression: { summaryKey: { $type: 'string' } } },
+);
+
+// ------------------------------------------------------------------ saved views (tenant)
+
+/** A saved inbox filter: personal (its owner only) or shared with the workspace. */
+export interface SavedViewDoc {
+  _id: Types.ObjectId;
+  workspaceId: string;
+  name: string;
+  scope: 'personal' | 'shared';
+  ownerId: string;
+  /** List query values as strings (what the web passes to listTickets). */
+  filters: Record<string, string>;
+  position: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const savedViewSchema = new Schema<SavedViewDoc>(
+  {
+    workspaceId: { type: String, required: true },
+    name: { type: String, required: true },
+    scope: { type: String, enum: ['personal', 'shared'], required: true },
+    ownerId: { type: String, required: true },
+    filters: { type: Schema.Types.Mixed, default: {} },
+    position: { type: Number, default: 0 },
+    createdAt: { type: Date, required: true },
+    updatedAt: { type: Date, required: true },
+  },
+  { collection: 'saved_views', versionKey: false, minimize: false },
+);
+savedViewSchema.index({ workspaceId: 1, scope: 1, ownerId: 1, position: 1 });
 
 // ------------------------------------------------------------------ registry
 
@@ -408,6 +488,7 @@ export interface TicketingModels {
   webhookTokens: Model<WebhookTokenDoc>;
   imapCheckpoints: Model<ImapCheckpointDoc>;
   quarantine: Model<InboundQuarantineDoc>;
+  savedViews: Model<SavedViewDoc>;
 }
 
 export function ticketingModels(connection: Connection): TicketingModels {
@@ -418,6 +499,7 @@ export function ticketingModels(connection: Connection): TicketingModels {
     receipts: model(connection, 'InboundReceipt', receiptSchema),
     webhookTokens: model(connection, 'InboundWebhookToken', webhookTokenSchema),
     imapCheckpoints: model(connection, 'ImapCheckpoint', imapCheckpointSchema),
+    savedViews: model(connection, 'SavedView', savedViewSchema),
     quarantine: model(connection, 'InboundQuarantine', quarantineSchema),
   };
 }

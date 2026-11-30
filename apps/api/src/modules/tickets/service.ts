@@ -10,13 +10,16 @@ import {
   type NoteRequest,
   type ReplyRequest,
   type SseActor,
+  type Message,
   type Ticket,
+  type TicketCountsResponse,
   type TicketDetailResponse,
   type TicketListQuery,
   type TicketListResponse,
   type TicketPriority,
   type TicketStatus,
   type UpdateTicketRequest,
+  ticketListQuerySchema,
 } from '@resolve/shared';
 import mongoose, { type Connection, type UpdateQuery } from 'mongoose';
 import type { Logger } from 'pino';
@@ -58,6 +61,8 @@ import {
 export const MAIL_SEND_JOB = 'mail.send';
 export const AUDIT_RECORD_JOB = 'audit.record';
 const THREAD_LIMIT = 500;
+/** Inbox badge counts are cached this long per workspace and caller. */
+const COUNTS_TTL_MS = 5_000;
 /** More than this many inbound mails from one customer in 10 minutes is treated as a loop. */
 const FLOOD_LIMIT = 30;
 const FLOOD_WINDOW_MS = 10 * 60_000;
@@ -178,6 +183,11 @@ const domainOf = (address: string | undefined): string | null =>
   address?.includes('@') ? address.slice(address.lastIndexOf('@') + 1).toLowerCase() : null;
 
 export class TicketsService {
+  private readonly countsCache = new Map<
+    string,
+    { value: TicketCountsResponse; expires: number }
+  >();
+
   constructor(private readonly deps: TicketsServiceDeps) {}
 
   private repo(workspaceId: string): TicketsRepository {
@@ -290,6 +300,56 @@ export class TicketsService {
 
   async get(ctx: TenantContext, ticketId: string): Promise<TicketDetailResponse> {
     return this.getForWorkspace(ctx.workspaceId, ticketId);
+  }
+
+  /** One message of a ticket, with full text/HTML (web: render a `message.created` event). */
+  async getMessage(ctx: TenantContext, ticketId: string, messageId: string): Promise<Message> {
+    const repo = this.repo(ctx.workspaceId);
+    const message = await repo.findMessageById(this.parseId(messageId));
+    if (!message || String(message.ticketId) !== ticketId) throw notFound();
+    return toMessage(message);
+  }
+
+  /**
+   * Inbox badge counts (status, mine, unassigned, saved views). Cached per workspace and caller
+   * for COUNTS_TTL_MS, so a badge refreshed on every event stays cheap; index-backed counts.
+   */
+  async counts(
+    ctx: TenantContext,
+    views: readonly { id: string; filters: Record<string, string> }[],
+  ): Promise<TicketCountsResponse> {
+    const ws = ctx.workspaceId;
+    const userId = ctx.principal.kind === 'user' ? ctx.principal.userId : null;
+    const key = `${ws}:${userId ?? '-'}:${views.map((v) => `${v.id}@${JSON.stringify(v.filters)}`).join('|')}`;
+    const now = Date.now();
+    const hit = this.countsCache.get(key);
+    if (hit && hit.expires > now) return hit.value;
+    const repo = this.repo(ws);
+    const active: TicketStatus[] = ['open', 'pending'];
+    const [byStatus, mine, unassigned] = await Promise.all([
+      repo.countByStatus(),
+      userId ? repo.countTickets({ status: active, assigneeId: userId }) : Promise.resolve(0),
+      repo.countTickets({ status: active, assigneeId: null }),
+    ]);
+    const viewCounts: Record<string, number> = {};
+    for (const v of views) {
+      const q = ticketListQuerySchema.safeParse(v.filters);
+      if (!q.success) continue;
+      viewCounts[v.id] = await repo.countMatching({
+        ...q.data,
+        ...(userId ? { meUserId: userId } : {}),
+      });
+    }
+    const value: TicketCountsResponse = {
+      status: { open: 0, pending: 0, resolved: 0, closed: 0, ...byStatus },
+      mine,
+      unassigned,
+      views: viewCounts,
+      countedAt: new Date(now).toISOString(),
+    };
+    if (this.countsCache.size > 1_000) this.countsCache.clear();
+    this.countsCache.set(key, { value, expires: now + COUNTS_TTL_MS });
+    return value;
   }
 
   /** Ticket and thread for background work in the workspace's tenant scope (AI jobs). */
@@ -840,11 +900,11 @@ export class TicketsService {
       for (const id of input.ticketIds) {
         const t = found.get(id);
         if (!t) {
-          results.push({ id, outcome: 'not_found' });
+          results.push({ id, outcome: 'not_found', ticket: null });
           continue;
         }
         if (t.mergedIntoId) {
-          results.push({ id, outcome: 'unchanged' });
+          results.push({ id, outcome: 'unchanged', ticket: toTicket(t) });
           continue;
         }
         let update: UpdateQuery<TicketDoc> | null = null;
@@ -898,19 +958,20 @@ export class TicketsService {
           }
         }
         if (!update) {
-          results.push({ id, outcome: 'unchanged' });
+          results.push({ id, outcome: 'unchanged', ticket: toTicket(t) });
           continue;
         }
         const updated = await repo.updateTicket(t._id, update, tx.session);
         if (!updated) {
-          results.push({ id, outcome: 'not_found' });
+          results.push({ id, outcome: 'not_found', ticket: null });
           continue;
         }
         if (action.type === 'status' || action.type === 'priority') {
           this.enqueueAll(tx, slaJobs(ws, id, state));
         }
-        tx.emit('ticket.updated', { ticket: toTicket(updated), changes }, actor.sse);
-        results.push({ id, outcome: 'updated' });
+        const mapped = toTicket(updated);
+        tx.emit('ticket.updated', { ticket: mapped, changes }, actor.sse);
+        results.push({ id, outcome: 'updated', ticket: mapped });
         updatedIds.push(id);
       }
       if (updatedIds.length > 0) {
@@ -1058,6 +1119,10 @@ export class TicketsService {
     /** The customer has written to this workspace (else the reply is unsolicited, H2). */
     customerContacted: boolean;
     workspaceCreatedAt: Date | null;
+    /** Charged for the reply: the agent, or the creator of the API key that sent it (RH1). */
+    senderUserId: string | null;
+    /** The account owning the workspace (per-account reply cap, RH1). */
+    accountId: string | null;
   } | null> {
     const repo = this.repo(workspaceId);
     const message = await repo.findMessageById(this.parseId(messageId));
@@ -1066,11 +1131,22 @@ export class TicketsService {
     if (!ticket) return null;
     const customer = await repo.findCustomerByEmail(ticket.customer.email);
     const profile = await this.deps.workspaces.outboundProfile(workspaceId);
+    const senderUserId =
+      message.authorType === 'agent'
+        ? message.authorId
+        : message.authorId
+          ? ((await this.deps.workspaces.apiKeyCreator(workspaceId, message.authorId)) ??
+            profile?.ownerUserId ??
+            null)
+          : null;
     return {
       message,
       ticket,
+      // Only mail from an authenticated sender makes a customer "contacted" (RH1).
       customerContacted: Boolean(customer?.firstInboundAt),
       workspaceCreatedAt: profile?.createdAt ?? null,
+      senderUserId,
+      accountId: profile?.ownerUserId ?? null,
     };
   }
 
@@ -1156,16 +1232,27 @@ export class TicketsService {
     repo: TicketsRepository,
     email: InboundEmail,
     customerId: string | null,
+    senderVerified: boolean,
   ): Promise<InboundOutcome['cap'] | null> {
     const l = { ...DEFAULT_INBOUND_LIMITS, ...this.deps.inboundLimits };
     const now = this.now().getTime();
     const hourAgo = new Date(now - 3_600_000);
     if (customerId) {
-      const recent = await repo.countRecentInbound(customerId, new Date(now - l.senderWindowMs));
+      // Loop protection per customer. A verified sender's window counts only verified mail, so
+      // spoofed mail in a customer's name cannot use up the real customer's window (RM1).
+      const since = new Date(now - l.senderWindowMs);
+      const recent = await repo.countRecentInbound(customerId, since, senderVerified);
       if (recent >= l.perSenderWindow) return 'sender';
+      // Authenticated mail from a known customer is exempt from the domain and workspace caps
+      // (re-review RM1): a flood cannot lock genuine customers out.
+      if (senderVerified) return null;
     }
     const domain = domainOf(email.from?.address);
-    if (domain && (await repo.countReceiptsSince(hourAgo, domain)) >= l.perDomainHour) {
+    if (
+      domain &&
+      !senderVerified &&
+      (await repo.countReceiptsSince(hourAgo, domain)) >= l.perDomainHour
+    ) {
       return 'domain';
     }
     if ((await repo.countReceiptsSince(hourAgo)) >= l.perWorkspaceHour) return 'workspace_hour';
@@ -1204,13 +1291,19 @@ export class TicketsService {
     email: InboundEmail,
     replyTokenValue: string | null,
     senderVerified = false,
+    /** Admin release from the quarantine (RM1): the caps were already applied once. */
+    opts: { release?: boolean } = {},
   ): Promise<InboundOutcome> {
     const repo = this.repo(workspaceId);
+    if (opts.release) await repo.dropThrottledReceipt(email.messageId);
     if (await repo.receiptExists(email.messageId)) return { status: 'duplicate' };
     const from = email.from;
     if (!from) return { status: await this.recordIgnored(workspaceId, email, 'no_sender') };
     const known = await repo.findCustomerByEmail(from.address);
-    const cap = await this.floodCap(repo, email, known ? String(known._id) : null);
+    const exempt = senderVerified && known !== null;
+    const cap = opts.release
+      ? null
+      : await this.floodCap(repo, email, known ? String(known._id) : null, senderVerified);
     if (cap) {
       const inserted = await repo.insertReceipt({
         provider: email.provider,
@@ -1218,6 +1311,8 @@ export class TicketsService {
         outcome: 'throttled',
         reason: cap,
         senderDomain: domainOf(from.address),
+        senderVerified,
+        exempt,
         ticketId: null,
         receivedAt: this.now(),
       });
@@ -1241,8 +1336,10 @@ export class TicketsService {
       return await this.tx(async (tx) => {
         const r = this.repo(workspaceId);
         const now = this.now();
+        // Only authenticated mail marks the customer as having written in: a spoofed From must
+        // not unlock the solicited reply allowance (re-review RH1).
         const customer = await r.upsertCustomer(from.address, from.name, now, !reply, tx.session, {
-          inbound: true,
+          inbound: senderVerified,
         });
         const messageId = new mongoose.Types.ObjectId();
         const ticketId = reply?._id ?? new mongoose.Types.ObjectId();
@@ -1251,8 +1348,10 @@ export class TicketsService {
             provider: email.provider,
             providerMessageId: email.messageId,
             outcome: 'ticket',
-            reason: null,
+            reason: opts.release ? 'released' : null,
             senderDomain: domainOf(from.address),
+            senderVerified,
+            exempt: exempt || opts.release === true,
             ticketId,
             receivedAt: now,
           },
@@ -1345,6 +1444,8 @@ export class TicketsService {
               mergedIntoId: null,
               replyToken: replyToken(),
               unverifiedSender,
+              // Referenced an existing conversation but was not threaded onto it (RL2).
+              possibleDuplicateOfId: target?._id ?? null,
               createdAt: now,
               updatedAt: now,
             },

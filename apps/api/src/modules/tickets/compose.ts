@@ -35,8 +35,12 @@ import { KB_INGEST_JOB, KB_INGEST_RETRY } from '../kb/ingest/pipeline.js';
 import { ChannelsService } from '../channels/service.js';
 import { ImapPoller } from '../inbound/imap-poller.js';
 import { InboundPipeline } from '../inbound/pipeline.js';
+import { QuarantineService, registerQuarantineRoutes } from '../inbound/quarantine.js';
 import { registerInboundWebhookRoutes } from '../inbound/webhooks/router.js';
+import type { QuarantineLimits } from '../../infra/mail/quarantine-store.js';
 import { RealtimeHub } from '../realtime/hub.js';
+import { registerSavedViewRoutes } from '../views/router.js';
+import { SavedViewsService } from '../views/service.js';
 import { RealtimePublisher, SYSTEM_ACTOR } from '../realtime/publisher.js';
 import { registerRealtimeRoutes } from '../realtime/router.js';
 import { registerSlaRoutes } from '../sla/router.js';
@@ -77,6 +81,8 @@ export interface TicketingComposeOptions {
   imapConnector?: MailboxConnector;
   /** Change-stream factory override (fault-injection tests). */
   watch?: WatchFn;
+  /** Quarantine storage budget overrides (tests use tiny ones). */
+  quarantineLimits?: Partial<QuarantineLimits>;
   inboundPerIpPerMinute?: number;
   inboundLimits?: Partial<InboundLimits>;
   /** SSE stream opens per user per minute (default 30). */
@@ -92,6 +98,8 @@ export interface TicketingModule {
   hub: RealtimeHub;
   publisher: RealtimePublisher;
   pipeline: InboundPipeline;
+  quarantine: QuarantineService;
+  views: SavedViewsService;
   poller: ImapPoller | null;
   queue: JobQueue;
   runner: JobRunner;
@@ -157,6 +165,7 @@ export function composeTicketing(deps: {
       models.webhookTokens,
       models.imapCheckpoints,
       models.quarantine,
+      models.savedViews,
       eventModel(deps.mongo),
       counterModel(deps.mongo),
       queue.model,
@@ -192,7 +201,12 @@ export function composeTicketing(deps: {
     ...(opts.inboundLimits ? { inboundLimits: opts.inboundLimits } : {}),
     ...(opts.onCustomerMessage ? { onCustomerMessage: opts.onCustomerMessage } : {}),
   });
-  const quarantine = inboundQuarantine(deps.mongo);
+  const quarantine = inboundQuarantine(deps.mongo, {
+    logger,
+    ...(opts.quarantineLimits ? { limits: opts.quarantineLimits } : {}),
+  });
+  const quarantineService = new QuarantineService({ store: quarantine, tickets, clock, logger });
+  const views = new SavedViewsService({ connection: deps.mongo, clock });
   const ownAddresses = [
     addressOf(deps.mailFrom),
     ...(config.inboundAddress ? [config.inboundAddress] : []),
@@ -322,6 +336,8 @@ export function composeTicketing(deps: {
     hub,
     publisher,
     pipeline,
+    quarantine: quarantineService,
+    views,
     poller,
     queue,
     runner,
@@ -348,6 +364,8 @@ export function composeTicketing(deps: {
       registerTicketRoutes(bind, tickets);
       registerSlaRoutes(bind, sla);
       registerChannelRoutes(bind, channels);
+      registerQuarantineRoutes(bind, quarantineService);
+      registerSavedViewRoutes(bind, views, tickets);
       registerRealtimeRoutes(bind, {
         hub,
         connection: deps.mongo,

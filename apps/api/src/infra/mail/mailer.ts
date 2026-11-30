@@ -32,8 +32,13 @@ export interface MailMessage {
   workspaceYoung?: boolean;
   /** The recipient never wrote to the workspace (capped unsolicited allowance, review H2). */
   unsolicited?: boolean;
-  /** Member who wrote the reply (per-member cap across workspaces, review H2). */
+  /**
+   * Member who wrote the reply, or the creator of the API key that sent it (per-member cap across
+   * workspaces, review H2 / re-review RH1).
+   */
   senderUserId?: string;
+  /** Account owning the workspace (per-account cap across all its workspaces, RH1). */
+  accountId?: string;
   /**
    * Verification mail for an account created in the last 24 h (sign-up, or a resend for it):
    * budgeted in its own capped slice, never in the reset reserve (final check FC-M1).

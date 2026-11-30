@@ -15,7 +15,10 @@ import {
  * workspace: `apiKeyHash` (api_keys.key_hash), `inviteTokenHash` (invites.token_hash),
  * `workspaceSlug` (workspaces.slug, live workspaces only), `channelRouteKeyHash`
  * (channels.route_key_hash: inbound webhooks) and `channelAddressKey` (channels.address_key:
- * IMAP plus-address routing); both channel keys match enabled channels only. The helper runs the
+ * IMAP plus-address routing); both channel keys match enabled channels only.
+ * `channelAddressFamily` (a slug) finds the FIRST workspace that ever used that slug for address
+ * keys (`<slug>` or `<slug>--*`, deleted channels included), so after a slug change nobody else can
+ * create look-alike sibling addresses under the old slug (Phase 3 re-review RL1). The helper runs the
  * lookup itself and returns ONLY the workspace id, so no caller code executes in system scope
  * (Phase 0 final check F3). New keys are added here, in reviewed infra code.
  */
@@ -25,6 +28,7 @@ export const WORKSPACE_LOOKUP_KEYS = [
   'workspaceSlug',
   'channelRouteKeyHash',
   'channelAddressKey',
+  'channelAddressFamily',
 ] as const;
 export type WorkspaceLookupKey = (typeof WORKSPACE_LOOKUP_KEYS)[number];
 
@@ -96,6 +100,22 @@ async function lookupWorkspaceId(
         .where('workspaces.deleted_at', 'is', null)
         .executeTakeFirst();
       break;
+    case 'channelAddressFamily':
+      if (typeof l.value !== 'string' || !/^[a-z0-9-]{1,48}$/.test(l.value))
+        throw new TenantScopeError('channelAddressFamily lookup needs a slug');
+      row = await db
+        .selectFrom('channels')
+        .select('channels.workspace_id')
+        .where((eb) =>
+          eb.or([
+            eb('channels.address_key', '=', l.value as string),
+            eb('channels.address_key', 'like', `${l.value as string}--%`),
+          ]),
+        )
+        .orderBy('channels.created_at', 'asc')
+        .orderBy('channels.id', 'asc')
+        .executeTakeFirst();
+      break;
   }
   return row?.workspace_id;
 }
@@ -128,4 +148,24 @@ export async function resolveThenEnterTenant<T>(
     },
     () => fn(workspaceId),
   ) as Awaited<Scoped<T>>;
+}
+
+/**
+ * True when a workspace OTHER than `workspaceId` first used `<slug>` / `<slug>--*` address keys
+ * (Phase 3 re-review RL1). Callable from a tenant scope: only the declarative lookup runs in an
+ * audited system scope and only a boolean comes back, never the other workspace's id.
+ */
+export async function addressFamilyOwnedElsewhere(
+  db: Kysely<Database>,
+  slug: string,
+  workspaceId: string,
+): Promise<boolean> {
+  const caller = callSite();
+  const lookup: WorkspaceLookup = {
+    by: 'channelAddressFamily',
+    value: slug,
+    reason: 'channel address key family check',
+  };
+  const owner = await runAsSystem(lookup.reason, () => lookupWorkspaceId(db, lookup), { caller });
+  return owner !== undefined && owner !== workspaceId;
 }

@@ -33,6 +33,13 @@ export interface MailLimits {
   /** Replies per sending member per day, across all their workspaces, H2. */
   replyPerUserDay?: number;
   /**
+   * Replies per day from ALL young workspaces together (re-review RH1): sybil workspaces share
+   * one small pool instead of multiplying `replyYoungWorkspaceDay`.
+   */
+  replyYoungPoolDay?: number;
+  /** Replies per day per owning account, across every workspace that account owns (RH1). */
+  replyPerAccountDay?: number;
+  /**
    * Platform-wide caps on verification mail for NEW accounts (FC-M1). That mail is outside the
    * priority reserve, so throwaway sign-ups can never stop password resets of existing accounts.
    */
@@ -51,6 +58,8 @@ export const DEFAULT_MAIL_LIMITS: MailLimits = {
   replyYoungWorkspaceDay: 20,
   replyUnsolicitedPerWorkspaceDay: 10,
   replyPerUserDay: 150,
+  replyYoungPoolDay: 40,
+  replyPerAccountDay: 100,
   newAccountVerifyHour: 30,
   newAccountVerifyDay: 100,
 };
@@ -131,28 +140,36 @@ export class GuardedMailer implements Mailer {
       this.logger.warn({ mailTag: message.tag }, 'mail refused: per-recipient cap reached');
       throw new MailQuotaError('recipient');
     }
-    // Slices of the daily budget: priority (verify/reset) mail may use all of it; everything else
-    // shares `nonPriority` (budget - priority reserve); within that, customer replies own
-    // `replyReserve`, so invites/notices are capped at nonPriority - replyReserve, and each
-    // workspace's replies are capped per day.
-    // Verification for a brand-new account is not "keep an existing account usable" mail: it gets
-    // its own hourly/daily slice inside the non-priority budget (FC-M1).
+    // Hard partitions of the daily budget (re-review RH1), each with its own counter:
+    // - priority (verify/reset of existing accounts) may use the whole budget;
+    // - verification of NEW accounts has its own hourly/daily slice (FC-M1) that no other mail
+    //   counts against;
+    // - replies and notices share what is left (`shared`); inside it, replies own `replyReserve`,
+    //   so notices are capped at shared - replyReserve.
+    // Replies can therefore never consume the new-account slice or the priority reserve.
     const isNewAccount = message.newAccount === true;
     const isPriority = PRIORITY_TAGS.has(message.tag) && !isNewAccount;
     const isReply = message.tag === 'ticket_reply';
     const nonPriority = this.limits.dailyBudget - this.limits.priorityReserve;
-    const noticeBudget = nonPriority - (this.limits.replyReserve ?? 0);
-    const budget = isPriority ? this.limits.dailyBudget : isReply ? nonPriority : noticeBudget;
+    const newAccountDay = Math.min(this.limits.newAccountVerifyDay ?? 0, nonPriority);
+    const shared = Math.max(0, nonPriority - newAccountDay);
+    const noticeBudget = Math.max(0, shared - (this.limits.replyReserve ?? 0));
+    const budget = isPriority
+      ? this.limits.dailyBudget
+      : isNewAccount
+        ? newAccountDay
+        : isReply
+          ? shared
+          : noticeBudget;
     const budgetOk =
-      (!isNewAccount ||
-        ((await take('mail:newacct:h', HOUR, this.limits.newAccountVerifyHour ?? nonPriority)) &&
-          (await take('mail:newacct:d', DAY, this.limits.newAccountVerifyDay ?? nonPriority)))) &&
-      (isPriority ||
-        isNewAccount ||
-        (isReply
-          ? await this.takeReplyCaps(message, take, nonPriority)
-          : await take('mail:global:notice', DAY, noticeBudget))) &&
-      (isPriority || (await take('mail:global:nonpriority', DAY, nonPriority))) &&
+      (isNewAccount
+        ? (await take('mail:newacct:h', HOUR, this.limits.newAccountVerifyHour ?? nonPriority)) &&
+          (await take('mail:newacct:d', DAY, this.limits.newAccountVerifyDay ?? nonPriority))
+        : isPriority ||
+          ((isReply
+            ? await this.takeReplyCaps(message, take, shared)
+            : await take('mail:global:notice', DAY, noticeBudget)) &&
+            (await take('mail:global:shared', DAY, shared)))) &&
       (await take('mail:global', DAY, this.limits.dailyBudget));
     if (!budgetOk) {
       await refundAll();
@@ -165,7 +182,7 @@ export class GuardedMailer implements Mailer {
     }
     if (isReply && message.workspaceId) {
       const used = await this.store.peek(`mail:reply:ws:${message.workspaceId}`, DAY, now);
-      if (used * 2 > nonPriority) {
+      if (used * 2 > shared) {
         // Alertable: one workspace is using more than half of the shared reply budget.
         this.logger.warn({ workspaceId: message.workspaceId, used }, 'workspace reply volume high');
       }
@@ -190,6 +207,22 @@ export class GuardedMailer implements Mailer {
       ? (this.limits.replyYoungWorkspaceDay ?? nonPriority)
       : (this.limits.replyPerWorkspaceDay ?? nonPriority);
     if (!(await take(`mail:reply:ws:${ws}`, DAY, wsCap))) return false;
+    if (
+      message.workspaceYoung &&
+      !(await take('mail:reply:young', DAY, this.limits.replyYoungPoolDay ?? nonPriority))
+    ) {
+      return false;
+    }
+    if (
+      message.accountId &&
+      !(await take(
+        `mail:reply:account:${message.accountId}`,
+        DAY,
+        this.limits.replyPerAccountDay ?? nonPriority,
+      ))
+    ) {
+      return false;
+    }
     if (
       message.unsolicited &&
       !(await take(

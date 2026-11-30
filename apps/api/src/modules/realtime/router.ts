@@ -13,6 +13,8 @@ export const REPLAY_LIMIT = 1_000;
 /** Bytes one reconnect may replay before the client is told to resync (review H3). */
 export const REPLAY_MAX_BYTES = 2 * 1024 * 1024;
 const RETRY_MS = 3_000;
+/** A replay that has not finished by then (client not reading) ends the stream (re-review RM3). */
+export const REPLAY_DEADLINE_MS = 30_000;
 
 /** `exp` of the (already verified) bearer JWT, so the stream ends when the token does. */
 function tokenExpiry(header: string | undefined): number {
@@ -90,6 +92,21 @@ export function registerRealtimeRoutes(
       );
     }
 
+    // A reconnect that may replay takes a replay slot BEFORE the stream starts, so a full
+    // instance answers 503 + Retry-After instead of queueing reconnects without bound (RM3).
+    let release: (() => void) | null = null;
+    if (lastEventId !== null) {
+      release = await deps.hub.acquireReplay();
+      if (!release) {
+        res.set('Retry-After', '5');
+        throw new AppError(503, 'SERVICE_UNAVAILABLE', 'Event replay is busy; retry shortly');
+      }
+    }
+    const releaseSlot = () => {
+      release?.();
+      release = null;
+    };
+
     res.status(200);
     res.set({
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -110,6 +127,7 @@ export function registerRealtimeRoutes(
     });
     req.on('close', () => {
       sub.close('client');
+      releaseSlot();
     });
     sub.write(`retry: ${String(RETRY_MS)}\n\n`);
 
@@ -132,9 +150,9 @@ export function registerRealtimeRoutes(
         // Streamed replay (review H3): events come from a cursor in small batches, writes wait
         // for the socket to drain, and the total is capped in events and bytes, so a paused or
         // slow client never makes the instance hold its whole backlog in memory.
-        const release = await deps.hub.acquireReplay();
         try {
           sub.lastSeq = lastEventId;
+          const deadline = Date.now() + REPLAY_DEADLINE_MS;
           let expected = lastEventId + 1;
           let bytes = 0;
           let outcome: 'complete' | 'retention' | 'replay_limit' = 'complete';
@@ -152,7 +170,13 @@ export function registerRealtimeRoutes(
                 outcome = 'replay_limit';
                 break;
               }
-              if (sub.isBlocked) await sub.drained();
+              if (sub.isBlocked) {
+                const left = deadline - Date.now();
+                if (left <= 0 || !(await sub.drained(left))) {
+                  sub.close('slow_consumer');
+                  break;
+                }
+              }
             }
           } finally {
             await cursor.close();
@@ -160,14 +184,17 @@ export function registerRealtimeRoutes(
           if (outcome === 'complete' && expected - 1 < head) outcome = 'retention';
           if (outcome !== 'complete') reset(outcome, Math.max(head, sub.lastSeq));
         } finally {
-          release();
+          releaseSlot();
         }
       }
+      releaseSlot();
+      if (sub.isClosed) return;
       sub.write(
         `id: ${String(sub.lastSeq)}\nevent: ready\ndata: ${JSON.stringify({ headSeq: sub.lastSeq })}\n\n`,
       );
       sub.goLive();
     } catch (err) {
+      releaseSlot();
       deps.logger.error({ err, workspaceId: ctx.workspaceId }, 'sse replay failed');
       sub.close('stream_gap');
     }

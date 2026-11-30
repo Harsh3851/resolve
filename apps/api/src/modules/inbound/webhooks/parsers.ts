@@ -135,7 +135,13 @@ export function parsePostmark(body: Buffer): InboundEmail {
   const parsed = postmarkSchema.safeParse(json);
   if (!parsed.success) throw new MalformedPayloadError('not a Postmark inbound payload');
   const p = parsed.data;
-  const headers = headerMap((p.Headers ?? []).map((h) => [h.Name, h.Value] as const));
+  const pairs = (p.Headers ?? []).map((h) => [h.Name, h.Value] as const);
+  // Postmark adds its own Received-SPF; a second one was written by the sender, and which one comes
+  // first depends on ordering, so the verdict is ambiguous and dropped (re-review RL1).
+  const spfCount = pairs.filter(([k]) => k.toLowerCase() === 'received-spf').length;
+  const headers = headerMap(
+    spfCount > 1 ? pairs.filter(([k]) => k.toLowerCase() !== 'received-spf') : pairs,
+  );
   const attachments: InboundAttachment[] = (p.Attachments ?? []).map((a) => {
     const content = a.Content ? Buffer.from(a.Content, 'base64') : Buffer.alloc(0);
     return {

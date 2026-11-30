@@ -137,7 +137,6 @@ export interface JobQueueOptions {
 }
 
 const DEFAULT_RETRY: RetryPolicy = { baseMs: 30_000, capMs: 6 * 3_600_000 };
-const NO_WORKSPACE = '\u0000system';
 
 function errorMessage(err: unknown): string {
   const raw = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
@@ -263,9 +262,9 @@ export class JobQueue {
   }
 
   /**
-   * Claims the next due job of the given classes: round-robin across workspaces with due work
-   * (ordered by their oldest due job), skipping workspaces already running `workspaceCap` jobs of
-   * that class, so one tenant's backlog cannot starve the others (ADR-0009).
+   * Claims the next due job of the given classes: system jobs first (their own lane), then
+   * round-robin across workspaces with due work, skipping workspaces already running
+   * `workspaceCap` jobs of that class, so one tenant's backlog cannot starve the others (ADR-0009).
    */
   async claim(
     workerId: string,
@@ -287,62 +286,80 @@ export class JobQueue {
     types: readonly string[] | undefined,
   ): Promise<JobDoc | null> {
     const now = this.clock.now();
-    const typeFilter = types ? { type: { $in: [...types] } } : {};
-    const groups = await this.model.aggregate<{ _id: string | null }>([
-      { $match: { status: 'queued', priorityClass: cls, runAt: { $lte: now }, ...typeFilter } },
-      // Bounded scan (review L3): only the oldest due jobs are grouped, so the cost of a claim
-      // does not grow with the backlog. The {status, priorityClass, runAt} index serves it.
-      { $sort: { runAt: 1 } },
-      { $limit: 1_000 },
-      { $group: { _id: '$workspaceId', first: { $min: '$runAt' } } },
-      { $sort: { first: 1 } },
-      { $limit: 200 },
-    ]);
-    if (groups.length === 0) return null;
-    const keys = groups.map((g) => g._id ?? NO_WORKSPACE).sort();
-    const last = this.lastServed.get(cls);
-    const next = last === undefined ? -1 : keys.findIndex((k) => k > last);
-    const ordered = next <= 0 ? keys : [...keys.slice(next), ...keys.slice(0, next)];
+    const due = {
+      priorityClass: cls,
+      status: 'queued',
+      runAt: op({ $lte: now }),
+      ...(types ? { type: op({ $in: [...types] }) } : {}),
+    };
+    // Reserved system lane (re-review RH2): platform jobs (IMAP polls, SLA scans, audit relay)
+    // carry no workspace and are claimed first, so no tenant backlog can hide them.
+    const system = await this.take(workerId, now, { ...due, workspaceId: null });
+    if (system) return system;
 
-    for (const key of ordered) {
-      const workspaceId = key === NO_WORKSPACE ? null : key;
-      if (workspaceId !== null) {
-        const busy = await this.model.countDocuments({
-          workspaceId,
+    // Workspaces already running `workspaceCap` jobs of this class are excluded BEFORE looking for
+    // work (RH2: a bounded scan of the oldest jobs found only the saturated tenant). Running jobs
+    // are bounded by the worker count, so this aggregation stays small.
+    const running = await this.model.aggregate<{ _id: string; n: number }>([
+      {
+        $match: {
           priorityClass: cls,
           status: 'running',
-          lockedUntil: op({ $gte: now }),
-        });
-        if (busy >= this.workspaceCap) continue;
+          lockedUntil: { $gte: now },
+          workspaceId: { $ne: null },
+        },
+      },
+      { $group: { _id: '$workspaceId', n: { $sum: 1 } } },
+    ]);
+    const skip = running.filter((r) => r.n >= this.workspaceCap).map((r) => r._id);
+
+    // Round-robin by workspace id: the next workspace after the last one served that has due
+    // work. The {workspaceId, priorityClass, status, runAt} index answers each probe with a seek,
+    // so the cost does not grow with any tenant's backlog (review L3).
+    let cursor = this.lastServed.get(cls) ?? '';
+    let wrapped = cursor === '';
+    for (let probes = 0; probes < 64; probes++) {
+      const next = await this.model
+        .findOne({ ...due, workspaceId: op({ $gt: cursor, $nin: skip }) })
+        .sort({ workspaceId: 1 })
+        .select({ workspaceId: 1 })
+        .lean<{ workspaceId: string }>();
+      if (!next) {
+        if (wrapped) return null;
+        wrapped = true;
+        cursor = '';
+        continue;
       }
-      const job = await this.model
-        .findOneAndUpdate(
-          {
-            workspaceId,
-            priorityClass: cls,
-            status: 'queued',
-            runAt: op({ $lte: now }),
-            ...(types ? { type: op({ $in: [...types] }) } : {}),
-          },
-          {
-            $set: {
-              status: 'running',
-              lockedBy: workerId,
-              leaseToken: randomUUID(),
-              lockedUntil: new Date(now.getTime() + this.leaseMs),
-              updatedAt: now,
-            },
-            $inc: { attempts: 1 },
-          },
-          { sort: { runAt: 1 }, new: true },
-        )
-        .lean<JobDoc>();
+      const job = await this.take(workerId, now, { ...due, workspaceId: next.workspaceId });
       if (job) {
-        this.lastServed.set(cls, key);
+        this.lastServed.set(cls, next.workspaceId);
         return job;
       }
+      // Lost a race for that workspace's last due job: move on.
+      skip.push(next.workspaceId);
+      cursor = next.workspaceId;
     }
     return null;
+  }
+
+  private take(workerId: string, now: Date, filter: object): Promise<JobDoc | null> {
+    return this.model
+      .findOneAndUpdate(
+        filter,
+        {
+          $set: {
+            status: 'running',
+            lockedBy: workerId,
+            leaseToken: randomUUID(),
+            lockedUntil: new Date(now.getTime() + this.leaseMs),
+            updatedAt: now,
+          },
+          $inc: { attempts: 1 },
+        },
+        { sort: { runAt: 1 }, new: true },
+      )
+      .lean<JobDoc>()
+      .exec();
   }
 
   private fence(job: JobDoc) {

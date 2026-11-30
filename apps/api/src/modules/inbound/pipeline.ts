@@ -1,9 +1,10 @@
 import type { Logger } from 'pino';
 import type { Clock } from '../../infra/clock.js';
-import type { QuarantineRecord } from '../../infra/mail/imap-client.js';
+import type { QuarantineRecord } from '../../infra/mail/quarantine-store.js';
+import { QUARANTINE_PAYLOAD_BYTES } from '../../infra/mongo/models/ticketing.js';
 import type { InboundChannel } from '../channels/service.js';
 import type { InboundOutcome, TicketsService } from '../tickets/service.js';
-import type { InboundEmail } from './email.js';
+import { serialiseInbound, type InboundEmail } from './email.js';
 import { classify, replyTokenIn } from './filters.js';
 import { isSenderVerified } from './sender-auth.js';
 
@@ -59,11 +60,15 @@ export class InboundPipeline {
         source: opts.source ?? (email.provider === 'imap' ? 'imap' : 'webhook'),
         reason: 'throttled',
         routedWorkspaceId: channel.workspaceId,
+        channelId: channel.id,
+        senderVerified,
         messageId: email.messageId,
         from: email.from?.address ?? null,
         subject: email.subject,
         error: `flood cap: ${outcome.cap ?? 'unknown'}`,
-        raw: opts.raw ?? null,
+        // The normalised mail (not the raw MIME) is what an admin release ingests (RM1, RH3).
+        email: serialiseInbound(email, QUARANTINE_PAYLOAD_BYTES),
+        ...(opts.raw ? { size: opts.raw.length } : {}),
         now: this.deps.clock.now(),
       });
       return outcome;

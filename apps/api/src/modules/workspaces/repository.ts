@@ -70,7 +70,7 @@ export const workspacesRepository = {
   async outboundProfile(
     db: Kysely<Database>,
     id: string,
-  ): Promise<{ createdAt: Date; verifiedOwner: boolean } | undefined> {
+  ): Promise<{ createdAt: Date; verifiedOwner: boolean; ownerUserId: string | null } | undefined> {
     const ws = await db
       .selectFrom('workspaces')
       .select('workspaces.created_at')
@@ -78,15 +78,36 @@ export const workspacesRepository = {
       .where('workspaces.deleted_at', 'is', null)
       .executeTakeFirst();
     if (!ws) return undefined;
-    const owner = await db
+    const owners = await db
       .selectFrom('memberships')
       .innerJoin('users', 'users.id', 'memberships.user_id')
-      .select('memberships.user_id')
+      .select(['memberships.user_id', 'users.email_verified_at'])
       .where('memberships.workspace_id', '=', id)
       .where('memberships.role', '=', 'owner')
-      .where('users.email_verified_at', 'is not', null)
+      .orderBy('memberships.user_id')
+      .execute();
+    const verified = owners.find((o) => o.email_verified_at !== null);
+    return {
+      createdAt: ws.created_at,
+      verifiedOwner: verified !== undefined,
+      // The account charged for the workspace's outbound mail (re-review RH1).
+      ownerUserId: (verified ?? owners[0])?.user_id ?? null,
+    };
+  },
+
+  /** Who created an API key of this workspace (replies sent with it are charged to them, RH1). */
+  async apiKeyCreator(
+    db: Kysely<Database>,
+    workspaceId: string,
+    keyId: string,
+  ): Promise<string | null> {
+    const row = await db
+      .selectFrom('api_keys')
+      .select('api_keys.created_by')
+      .where('api_keys.workspace_id', '=', workspaceId)
+      .where('api_keys.id', '=', keyId)
       .executeTakeFirst();
-    return { createdAt: ws.created_at, verifiedOwner: owner !== undefined };
+    return row?.created_by ?? null;
   },
 
   async workspaceIsLive(db: Kysely<Database>, id: string): Promise<boolean> {

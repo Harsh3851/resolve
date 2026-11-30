@@ -88,9 +88,8 @@ export function mailSendHandler(deps: TicketJobDeps): JobHandler {
         workspaceId: ws,
         workspaceYoung: young,
         unsolicited: !loaded.customerContacted,
-        ...(message.authorType === 'agent' && message.authorId
-          ? { senderUserId: message.authorId }
-          : {}),
+        ...(loaded.senderUserId ? { senderUserId: loaded.senderUserId } : {}),
+        ...(loaded.accountId ? { accountId: loaded.accountId } : {}),
         // Fixed pattern: tenant names never stand alone on platform mail (review L5).
         fromName: `${channel?.name ?? 'Support'} via Resolve`,
         threading: {

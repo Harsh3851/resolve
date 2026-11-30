@@ -1,6 +1,6 @@
 import { ImapFlow } from 'imapflow';
 import type { Connection } from 'mongoose';
-import { QUARANTINE_RAW_BYTES, ticketingModels } from '../mongo/models/ticketing.js';
+import { ticketingModels } from '../mongo/models/ticketing.js';
 
 /*
  * IMAP access for the shared support inbox (ADR-0016: Gmail over IMAPS with an app password).
@@ -189,40 +189,5 @@ export function imapCheckpoints(connection: Connection) {
   };
 }
 
-export interface QuarantineRecord {
-  source: 'imap' | 'webhook';
-  reason: 'poison' | 'transient_exhausted' | 'throttled';
-  mailbox?: string;
-  uid?: number;
-  routedWorkspaceId?: string;
-  messageId?: string | null;
-  from?: string | null;
-  subject?: string | null;
-  error?: string;
-  raw?: Buffer | null;
-  now: Date;
-}
-
-/** Stores a quarantined inbound message (system collection, 30-day TTL). */
-export function inboundQuarantine(connection: Connection) {
-  const model = ticketingModels(connection).quarantine;
-  return {
-    async add(r: QuarantineRecord): Promise<void> {
-      const raw = r.raw ?? null;
-      await model.create({
-        source: r.source,
-        reason: r.reason,
-        mailbox: r.mailbox ?? null,
-        uid: r.uid ?? null,
-        routedWorkspaceId: r.routedWorkspaceId ?? null,
-        messageId: r.messageId?.slice(0, 500) ?? null,
-        from: r.from?.slice(0, 254) ?? null,
-        subject: r.subject?.slice(0, 250) ?? null,
-        error: r.error?.slice(0, 1_000) ?? null,
-        size: raw?.length ?? 0,
-        raw: raw ? raw.subarray(0, QUARANTINE_RAW_BYTES) : null,
-        createdAt: r.now,
-      });
-    },
-  };
-}
+// The quarantine store lives in quarantine-store.ts (re-review RH3); re-exported for callers.
+export { inboundQuarantine, type QuarantineRecord } from './quarantine-store.js';

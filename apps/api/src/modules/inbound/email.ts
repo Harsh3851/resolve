@@ -382,3 +382,63 @@ export async function parseMime(
     date: mail.date ?? null,
   });
 }
+
+/** Headers kept when a normalised mail is stored for later release (RH3: small payloads). */
+const STORED_HEADERS = new Set([
+  'authentication-results',
+  'received-spf',
+  'auto-submitted',
+  'precedence',
+  'x-autoreply',
+  'x-resolve-mailer',
+  'list-id',
+]);
+
+/**
+ * Serialises a normalised mail for the quarantine (admin release, re-review RM1). Only the fields
+ * ingestion needs and a few headers are kept; the HTML part is dropped when the result would not
+ * fit `maxBytes`. Returns null when even the text alone is too large.
+ */
+export function serialiseInbound(email: InboundEmail, maxBytes: number): string | null {
+  const headers = [...email.headers].filter(([k]) => STORED_HEADERS.has(k));
+  const full = JSON.stringify({ ...email, headers });
+  if (Buffer.byteLength(full) <= maxBytes) return full;
+  const lean = JSON.stringify({ ...email, html: null, headers });
+  return Buffer.byteLength(lean) <= maxBytes ? lean : null;
+}
+
+/** Reverses serialiseInbound (the stored JSON was written by us, but is still validated). */
+export function deserialiseInbound(json: string): InboundEmail | null {
+  try {
+    const v = JSON.parse(json) as Partial<Omit<InboundEmail, 'headers'>> & {
+      headers?: unknown;
+    };
+    if (typeof v.messageId !== 'string' || typeof v.text !== 'string' || !v.provider) return null;
+    const headers = Array.isArray(v.headers)
+      ? new Map(
+          (v.headers as unknown[]).filter(
+            (h): h is [string, string] =>
+              Array.isArray(h) && typeof h[0] === 'string' && typeof h[1] === 'string',
+          ),
+        )
+      : new Map<string, string>();
+    return {
+      provider: v.provider,
+      messageId: v.messageId,
+      inReplyTo: v.inReplyTo ?? null,
+      references: v.references ?? [],
+      from: v.from ?? null,
+      to: v.to ?? [],
+      cc: v.cc ?? [],
+      deliveredTo: v.deliveredTo ?? [],
+      subject: v.subject ?? '',
+      text: v.text,
+      html: v.html ?? null,
+      attachments: v.attachments ?? [],
+      attachmentsOmitted: v.attachmentsOmitted ?? 0,
+      headers,
+    };
+  } catch {
+    return null;
+  }
+}

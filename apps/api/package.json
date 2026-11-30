@@ -44,6 +44,7 @@
     "pino-http": "^10.5.0",
     "postal-mime": "^4.2.1",
     "sanitize-html": "^2.18.2",
+    "tldts": "7.5.4",
     "zod": "^4.1.12"
   },
   "devDependencies": {

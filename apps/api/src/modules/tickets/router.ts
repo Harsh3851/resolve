@@ -44,6 +44,12 @@ export function registerTicketRoutes(bind: Bind, tickets: TicketsService): void 
     res.json(await tickets.bulk(tenantContext(res), body));
   });
 
+  bind(CONTRACTS.getTicketMessage, [], async ({ params }, _req, res) => {
+    res.json({
+      message: await tickets.getMessage(tenantContext(res), params.ticketId, params.messageId),
+    });
+  });
+
   bind(CONTRACTS.retryMessageDelivery, [], async ({ params }, _req, res) => {
     res.json(await tickets.retryDelivery(tenantContext(res), params.ticketId, params.messageId));
   });

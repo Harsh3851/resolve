@@ -1,7 +1,10 @@
 import type { Kysely } from 'kysely';
 import type { Database } from '../../infra/mysql/db.js';
 import type { Scoped, WorkspaceId } from '../../infra/tenancy/context.js';
-import { resolveThenEnterTenant } from '../../infra/tenancy/system-lookup.js';
+import {
+  addressFamilyOwnedElsewhere,
+  resolveThenEnterTenant,
+} from '../../infra/tenancy/system-lookup.js';
 
 /**
  * Pre-workspace channel lookups for inbound mail (ADR-0007): only the declarative lookup runs in
@@ -22,6 +25,15 @@ export const channelsSystemRepository = {
       fn,
       requestId ? { requestId } : {},
     );
+  },
+
+  /** Another workspace first used `<slug>` / `<slug>--*` address keys (RL1). */
+  addressFamilyOwnedElsewhere(
+    db: Kysely<Database>,
+    slug: string,
+    workspaceId: string,
+  ): Promise<boolean> {
+    return addressFamilyOwnedElsewhere(db, slug, workspaceId);
   },
 
   /** IMAP: the public plus-address key of the shared inbox. */

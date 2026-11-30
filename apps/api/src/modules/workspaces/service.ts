@@ -131,8 +131,12 @@ export class WorkspacesService {
   /** Creation time and verified-owner flag for outbound mail rules (tenant scope). */
   outboundProfile(
     workspaceId: string,
-  ): Promise<{ createdAt: Date; verifiedOwner: boolean } | undefined> {
+  ): Promise<{ createdAt: Date; verifiedOwner: boolean; ownerUserId: string | null } | undefined> {
     return repo.outboundProfile(this.db, workspaceId);
+  }
+
+  apiKeyCreator(workspaceId: string, keyId: string): Promise<string | null> {
+    return repo.apiKeyCreator(this.db, workspaceId, keyId);
   }
 
   workspaceIsLive(workspaceId: string): Promise<boolean> {
