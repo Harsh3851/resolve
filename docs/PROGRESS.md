@@ -954,3 +954,33 @@ still missing).
   - (Backend) record who opted in to a provider, and under which text (L1).
   - (Phase 9) disabled-button contrast in dark mode (L2).
 - **Next:** ticket-count badges, server saved views, the merge cue and the quarantine screen; then remove the M5 `fixme`s once the AI team reports.
+
+## Phase 9 DevOps: deployment prep (01-12-2026, Backend/DevOps)
+
+Nothing deployed. Runbook `docs/DEPLOY.md`; account setup for Harsh `docs/DEPLOY-SETUP.md`.
+
+| Item                | Result                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Secrets             | `scripts/gen-secrets.mjs`: access, CSRF, proxy, encryption keys and the operator token with its SHA-256, grouped by destination; nothing is written to disk                                                                                                                                                                                                                                               |
+| Config completeness | `ENV_KEYS` (all zod env schemas); `test/unit/env-completeness.test.ts` diffs it against `.env.example`, `render.yaml` (secrets only as `sync: false`; dev/test switches excluded with a reason), the compose API env (pass-through for optional keys) and the CI compose job's required variables. render.yaml now lists every production variable (region Singapore, Workers AI embeddings, pool size 5) |
+| TiDB                | Local TiDB v8.5.1 (`tidb-server --store=unistore`, user space): every MySQL migration plus the **full API integration suite: 40 files, 964 tests passed**. TLS `verify-identity` against TiDB Cloud is the one remaining check (DEPLOY.md section 6; `MYSQL_TEST_SSL=verify-identity` added to the test helper)                                                                                           |
+| Pages build         | `scripts/build-pages.mjs`: shared + Angular + widget, `widget.js` copied next to `index.html` (27.2 kB, 9.7 kB gzip), Pages Functions typecheck, `_headers` sync and a `/widget.js` 5-minute cache rule                                                                                                                                                                                                   |
+| Production start    | `scripts/rehearse-prod.mjs`: built API with `NODE_ENV=production` and a 400 MB heap behind the real Pages Function proxy (`scripts/pages-local.mjs`). Ready in 10-13 s (loaded laptop), **RSS 156 MB at ready, 159 MB after the smoke** (budget 480 MB)                                                                                                                                                   |
+| Smoke               | `scripts/smoke-prod.mjs --base <pages> --api <render>`: health, request-id echo, CSP/frame/nosniff/COOP, SPA fallback, widget.js, API headers, spoofed forwarding headers, CORS and validation guards, `/ready`, direct-call 403, login cookies and SSE through the proxy (with an account), widget origin rules. All pass in the rehearsal (login/SSE need a real account)                               |
+| Observability       | JSON logs (pino) with request ids end to end (proxy -> API -> error envelope); proxy secret and operator token now redacted; `ALERT_EMAIL`: one mail per 10 min on startup failure, uncaught exception, unhandled rejection (`observability/alerts.ts`); Render notifications; cron-job.org keep-warm (optional `.github/workflows/keep-warm.yml`)                                                        |
+
+Values Harsh must provide: Atlas `MONGO_URI`; TiDB host, user (with prefix) and password, plus
+`CREATE DATABASE resolve`; Cloudflare account id + Workers AI token; the Pages URL and Render URL
+(after creating them); the Gmail app password for resolve.support.demo@gmail.com (2FA, IMAP on);
+Groq (and Gemini) keys; `ALERT_EMAIL`; push approval for the GitHub repo. Generated: the
+`gen-secrets.mjs` output.
+
+Open items (Phase 9):
+
+| Item                                                                                                                                          | Owner                 | Target                 |
+| --------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- | ---------------------- |
+| Alerts on `daily send budget exhausted`, `workspace reply volume high`, AI budget/breaker, quarantine cap, webhook disabled (log lines today) | DevOps                | 9                      |
+| TiDB Cloud TLS check with the real cluster (DEPLOY.md section 6)                                                                              | Harsh + Backend       | Before first deploy    |
+| Backups (Atlas M0 has none): weekly mongodump + TiDB export runbook                                                                           | DevOps                | 9                      |
+| Atlas/TiDB open to 0.0.0.0/0 (no static IPs on Render free)                                                                                   | DevOps                | Revisit on a paid plan |
+| Staging deploy, then E2E against the Pages preview (`E2E_EXTERNAL=1`)                                                                         | Harsh (approval) + QA | Before 05-12           |
