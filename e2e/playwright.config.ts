@@ -73,6 +73,11 @@ export default defineConfig({
             APP_BASE_URL: WEB_URL,
             // Shared support inbox for plus-addressed channel addresses (IMAP stays off in e2e).
             INBOUND_ADDRESS: 'support@resolve-e2e.test',
+            // AI: recorded model output replayed by the API's test-only provider (no live calls).
+            // triage.json is a recorded triage; draft.json a recorded draft with its source
+            // numbers mapped to the e2e help article plus one unsupported promise, so the
+            // review gate always has something to check.
+            AI_REPLAY_CASSETTES: fileURLToPath(new URL('./fixtures/ai-replay', import.meta.url)),
             // Test-only AES key for encrypted secrets (tool signing secrets, Mailgun keys); the
             // bytes spell "e2e-test-only-key-not-a-secret!!". Never used outside e2e.
             ENCRYPTION_KEYS: 'e2e:ZTJlLXRlc3Qtb25seS1rZXktbm90LWEtc2VjcmV0ISE=',
