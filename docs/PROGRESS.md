@@ -668,3 +668,8 @@ Open items:
 | Web: badges from `ticket-counts`, server-side saved views, single-message fetch on `message.created`, merge cue, quarantine screen | Frontend         | 3 (web) |
 | Attachment storage and download (object-store decision, e.g. R2)                                                                   | Backend + DevOps | 9       |
 | Alerting on `inbound quarantine over its record cap` and `workspace reply volume high` logs                                        | DevOps           | 9       |
+
+Phase 5 clean-archive verification (`git archive HEAD` at b881e97, 30-11-2026, MySQL
+`resolve_test_ai`): lint (after `build:shared`), typecheck and build green; `npm test` 1078 of
+1079 passed. The one failure, `kb-ingestion` "noisy neighbour" fairness timing, fails the same way
+on d6e869b (before Phase 5) under load average 15-19, so it is load-sensitive, not a regression.
