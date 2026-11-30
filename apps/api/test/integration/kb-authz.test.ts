@@ -77,7 +77,7 @@ afterAll(async () => {
 
 describe('KB authorisation matrix', () => {
   it('covers every KB route, each with kb.read or kb.write', () => {
-    expect(contracts.length).toBe(20);
+    expect(contracts.length).toBe(21);
     for (const c of contracts) expect(['kb.read', 'kb.write']).toContain(c.permission);
   });
 
@@ -119,6 +119,34 @@ describe('KB authorisation matrix', () => {
     expect(write.status).toBe(403);
     const read = await probe(KB_CONTRACTS.listKbDocuments, owner.workspaceId, key);
     expect(read.status).toBe(200);
+  });
+
+  // The editor preview (c3f45bb) spelled out on its own, not just counted: owners and admins
+  // reach validation (an empty body is 400), agents and viewers are refused, API keys of any
+  // workspace are refused (member sessions only), other workspaces get 404, anonymous 401.
+  it.each([
+    { who: 'owner', expected: 400 },
+    { who: 'admin', expected: 400 },
+    { who: 'agent', expected: 403 },
+    { who: 'viewer', expected: 403 },
+    { who: 'own API key (all scopes)', expected: 401 },
+    { who: 'foreign API key', expected: 401 },
+    { who: 'member of another workspace', expected: 404 },
+    { who: 'anonymous', expected: 401 },
+  ])('previewKbMarkdown: $who gets $expected', async ({ who, expected }) => {
+    const token =
+      who === 'own API key (all scopes)'
+        ? ownKey
+        : who === 'foreign API key'
+          ? foreignKey
+          : who === 'member of another workspace'
+            ? outsider.accessToken
+            : who === 'anonymous'
+              ? undefined
+              : members[who as Role]?.accessToken;
+    const res = await probe(KB_CONTRACTS.previewKbMarkdown, owner.workspaceId, token);
+    expect(res.status).toBe(expected);
+    if (expected === 400) expect(res.body.error.details[0].path).toBe('body.markdown');
   });
 
   it.each(contracts)('$operationId rejects anonymous callers with 401', async (c) => {
