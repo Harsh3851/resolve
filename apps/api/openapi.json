@@ -17533,6 +17533,40 @@
                     "workersAiOptIn": {
                       "type": "boolean"
                     },
+                    "providerConsents": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "provider": {
+                            "type": "string",
+                            "enum": ["gemini", "workers-ai"]
+                          },
+                          "by": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+                                "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "at": {
+                            "type": "string",
+                            "format": "date-time",
+                            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                          },
+                          "version": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["provider", "by", "at", "version"],
+                        "additionalProperties": false
+                      }
+                    },
                     "autoTriage": {
                       "type": "boolean"
                     },
@@ -17617,6 +17651,7 @@
                     "providers",
                     "geminiOptIn",
                     "workersAiOptIn",
+                    "providerConsents",
                     "autoTriage",
                     "draftsEnabled",
                     "toolsEnabled",
@@ -17768,6 +17803,40 @@
                     "workersAiOptIn": {
                       "type": "boolean"
                     },
+                    "providerConsents": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "provider": {
+                            "type": "string",
+                            "enum": ["gemini", "workers-ai"]
+                          },
+                          "by": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+                                "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "at": {
+                            "type": "string",
+                            "format": "date-time",
+                            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                          },
+                          "version": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["provider", "by", "at", "version"],
+                        "additionalProperties": false
+                      }
+                    },
                     "autoTriage": {
                       "type": "boolean"
                     },
@@ -17852,6 +17921,7 @@
                     "providers",
                     "geminiOptIn",
                     "workersAiOptIn",
+                    "providerConsents",
                     "autoTriage",
                     "draftsEnabled",
                     "toolsEnabled",

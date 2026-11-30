@@ -14,6 +14,7 @@ import {
 } from './identity.js';
 import {
   addAiSettingsPriorityRubric,
+  addAiSettingsProviderConsents,
   createAiSettings,
   createToolConfigs,
   createUsageCounters,
@@ -46,4 +47,5 @@ export const migrations: Readonly<Record<string, Migration>> = {
   '202611302002_create_usage_counters': createUsageCounters,
   '202611302003_ai_settings_priority_rubric': addAiSettingsPriorityRubric,
   '202612010900_create_webhook_endpoints': createWebhookEndpoints,
+  '202612011200_ai_settings_provider_consents': addAiSettingsProviderConsents,
 };

@@ -58,6 +58,15 @@ export const aiSettingsSchema = z.object({
   providers: z.array(aiProviderSchema),
   geminiOptIn: z.boolean(),
   workersAiOptIn: z.boolean(),
+  /** Who opted into each extra provider, when, and under which consent text (current opt-ins). */
+  providerConsents: z.array(
+    z.object({
+      provider: z.enum(['gemini', 'workers-ai']),
+      by: ulidSchema.nullable(),
+      at: isoDateTimeSchema,
+      version: z.string(),
+    }),
+  ),
   /** Classify new tickets and customer replies automatically. */
   autoTriage: z.boolean(),
   /** Draft a cited reply automatically after triage (manual drafting works regardless). */

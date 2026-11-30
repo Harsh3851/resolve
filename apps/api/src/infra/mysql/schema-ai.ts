@@ -22,6 +22,8 @@ export interface AiSettingsTable {
   log_retention_days: ColumnType<number, number | undefined, number>;
   categories: JSONColumnType<string[]>;
   priority_rubric: ColumnType<string | null, string | null | undefined, string | null>;
+  /** JSON: [{ provider, by, at (ISO), version }] for the current opt-ins. */
+  provider_consents: ColumnType<unknown, string | null | undefined, string | null>;
   updated_by: ColumnType<string | null, string | null | undefined, string | null>;
   created_at: Timestamp;
   updated_at: Timestamp;

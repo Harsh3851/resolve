@@ -89,6 +89,16 @@ export const addAiSettingsPriorityRubric: Migration = {
   },
 };
 
+/** Who opted the workspace into each extra provider, when, and under which consent text. */
+export const addAiSettingsProviderConsents: Migration = {
+  async up(db: Kysely<unknown>) {
+    await sql`ALTER TABLE ai_settings ADD COLUMN provider_consents JSON NULL`.execute(db);
+  },
+  async down(db: Kysely<unknown>) {
+    await sql`ALTER TABLE ai_settings DROP COLUMN provider_consents`.execute(db);
+  },
+};
+
 /** Per-workspace daily counters (AI operations and tokens); reservations are conditional updates. */
 export const createUsageCounters = createTable(
   'usage_counters',

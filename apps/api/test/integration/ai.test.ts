@@ -161,6 +161,7 @@ describe('consent and settings', () => {
       consent: null,
       providers: ['groq'],
       geminiOptIn: false,
+      providerConsents: [],
       piiRedaction: true,
       currentConsentVersion: '2026-11-30',
     });
@@ -189,19 +190,41 @@ describe('consent and settings', () => {
       .set(bearer(owner.accessToken))
       .send({ providers: ['groq', 'gemini'], geminiOptIn: true });
     expect(optIn.body.providers).toEqual(['groq', 'gemini']);
+    // The opt-in records who, when and the consent text version, for "Gemini enabled by X on date".
+    expect(optIn.body.providerConsents).toEqual([
+      { provider: 'gemini', by: owner.userId, at: expect.any(String), version: '2026-11-30' },
+    ]);
+    const optedAt = optIn.body.providerConsents[0].at;
+    expect(Date.parse(optedAt)).toBeGreaterThan(Date.now() - 60_000);
+    // A later unrelated change keeps the original record.
+    const again = await request(inst.app)
+      .patch(base)
+      .set(bearer(owner.accessToken))
+      .send({ autoTriage: false, geminiOptIn: true });
+    expect(again.body.providerConsents).toEqual([
+      { provider: 'gemini', by: owner.userId, at: optedAt, version: '2026-11-30' },
+    ]);
     // Withdrawing the opt-in removes the provider at once.
     const out = await request(inst.app)
       .patch(base)
       .set(bearer(owner.accessToken))
       .send({ geminiOptIn: false });
     expect(out.body.providers).toEqual(['groq']);
+    expect(out.body.providerConsents).toEqual([]);
 
     await eventually(async () => {
       const audit = await request(inst.app)
         .get(`${ws(owner)}/audit-logs`)
         .query({ action: 'ai.consent_recorded' })
         .set(bearer(owner.accessToken));
-      return audit.body.entries?.[0]?.meta?.consentVersion === '2026-11-30';
+      const entries: { meta?: { consentVersion?: string; providerOptIn?: string; at?: string } }[] =
+        audit.body.entries ?? [];
+      const optInMeta = entries.find((e) => e.meta?.providerOptIn === 'gemini')?.meta;
+      return (
+        entries.some((e) => e.meta?.consentVersion === '2026-11-30') &&
+        optInMeta?.at === optedAt &&
+        optInMeta?.consentVersion === '2026-11-30'
+      );
     });
   });
 });

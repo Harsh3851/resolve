@@ -984,3 +984,20 @@ Open items (Phase 9):
 | Backups (Atlas M0 has none): weekly mongodump + TiDB export runbook                                                                           | DevOps                | 9                      |
 | Atlas/TiDB open to 0.0.0.0/0 (no static IPs on Render free)                                                                                   | DevOps                | Revisit on a paid plan |
 | Staging deploy, then E2E against the Pages preview (`E2E_EXTERNAL=1`)                                                                         | Harsh (approval) + QA | Before 05-12           |
+
+## AI provider opt-in records (01-12-2026, Backend AI)
+
+Each extra-provider opt-in now records who, when and under which consent text.
+
+### API changes for the web team (additive)
+
+- `GET/PATCH /workspaces/{id}/ai/settings` returns `providerConsents`:
+  `[{ provider: 'gemini' | 'workers-ai', by: userId | null, at: ISO date-time, version }]`, one
+  entry per current opt-in, for "Gemini enabled by X on date". `by` is null only for a non-user
+  principal. A later settings change keeps the original record; withdrawing the opt-in removes it.
+- Every opt-in (false to true) is audited as `ai.consent_recorded` with
+  `meta { providerOptIn, consentVersion, at }`, as before plus `at`.
+- Migration `202612011200_ai_settings_provider_consents` adds `ai_settings.provider_consents` (JSON
+  NULL). Workspaces that opted in before it have no record until they opt in again; the UI should
+  show "opted in (no record)" for an opt-in without an entry.
+- Covered in `ai.test.ts` (consent and settings).

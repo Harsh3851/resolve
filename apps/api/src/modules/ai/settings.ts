@@ -46,6 +46,8 @@ export interface EffectiveAiSettings {
   providers: AiProvider[];
   geminiOptIn: boolean;
   workersAiOptIn: boolean;
+  /** Who opted into each extra provider, when, and under which consent text (current opt-ins). */
+  providerConsents: ProviderConsent[];
   autoTriage: boolean;
   draftsEnabled: boolean;
   toolsEnabled: boolean;
@@ -57,6 +59,13 @@ export interface EffectiveAiSettings {
   updatedAt: Date | null;
 }
 
+export interface ProviderConsent {
+  provider: 'gemini' | 'workers-ai';
+  by: string | null;
+  at: string;
+  version: string;
+}
+
 const ORDER: readonly AiProvider[] = ['groq', 'gemini', 'workers-ai'];
 
 export const DEFAULT_SETTINGS: EffectiveAiSettings = {
@@ -65,6 +74,7 @@ export const DEFAULT_SETTINGS: EffectiveAiSettings = {
   providers: ['groq'],
   geminiOptIn: false,
   workersAiOptIn: false,
+  providerConsents: [],
   autoTriage: true,
   draftsEnabled: true,
   toolsEnabled: false,
@@ -93,8 +103,28 @@ const asList = (v: unknown): string[] => {
   return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
 };
 
+function asConsents(v: unknown): ProviderConsent[] {
+  const parsed: unknown = typeof v === 'string' ? JSON.parse(v) : v;
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter(
+    (c): c is ProviderConsent =>
+      typeof c === 'object' &&
+      c !== null &&
+      ((c as ProviderConsent).provider === 'gemini' ||
+        (c as ProviderConsent).provider === 'workers-ai') &&
+      typeof (c as ProviderConsent).at === 'string' &&
+      typeof (c as ProviderConsent).version === 'string',
+  );
+}
+
 function fromRow(row: AiSettingsRow | undefined): EffectiveAiSettings {
-  if (!row) return { ...DEFAULT_SETTINGS, categories: [...DEFAULT_SETTINGS.categories] };
+  if (!row) {
+    return {
+      ...DEFAULT_SETTINGS,
+      categories: [...DEFAULT_SETTINGS.categories],
+      providerConsents: [],
+    };
+  }
   const gemini = row.gemini_opt_in === 1;
   const workers = row.workers_ai_opt_in === 1;
   const categories = asList(row.categories);
@@ -108,6 +138,10 @@ function fromRow(row: AiSettingsRow | undefined): EffectiveAiSettings {
     providers: effectiveProviders(asList(row.allowed_providers), gemini, workers),
     geminiOptIn: gemini,
     workersAiOptIn: workers,
+    // Only current opt-ins carry a record; a withdrawn opt-in drops it.
+    providerConsents: asConsents(row.provider_consents).filter((c) =>
+      c.provider === 'gemini' ? gemini : workers,
+    ),
     autoTriage: row.auto_triage === 1,
     draftsEnabled: row.drafts_enabled === 1,
     toolsEnabled: row.tools_enabled === 1,
@@ -166,6 +200,7 @@ export class AiSettingsService {
       providers: s.providers,
       geminiOptIn: s.geminiOptIn,
       workersAiOptIn: s.workersAiOptIn,
+      providerConsents: s.providerConsents.map((c) => ({ ...c })),
       autoTriage: s.autoTriage,
       draftsEnabled: s.draftsEnabled,
       toolsEnabled: s.toolsEnabled,
@@ -218,6 +253,21 @@ export class AiSettingsService {
       ]);
     }
 
+    // Record who opted into each provider, when, and the consent text they accepted (L4).
+    const optIns = { gemini: geminiOptIn, 'workers-ai': workersAiOptIn } as const;
+    const was = { gemini: current.geminiOptIn, 'workers-ai': current.workersAiOptIn } as const;
+    const providerConsents: ProviderConsent[] = (['gemini', 'workers-ai'] as const).flatMap(
+      (provider) => {
+        if (!optIns[provider]) return [];
+        const kept = was[provider]
+          ? current.providerConsents.find((c) => c.provider === provider)
+          : undefined;
+        return [
+          kept ?? { provider, by: userId, at: now.toISOString(), version: AI_CONSENT_VERSION },
+        ];
+      },
+    );
+
     const enabling = input.enabled === true && !current.enabled;
     const disablingTools =
       (current.enabled && input.enabled === false) ||
@@ -236,6 +286,7 @@ export class AiSettingsService {
       allowed_providers: allowed,
       gemini_opt_in: flag(geminiOptIn),
       workers_ai_opt_in: flag(workersAiOptIn),
+      provider_consents: JSON.stringify(providerConsents),
       auto_triage: flag(input.autoTriage ?? current.autoTriage),
       drafts_enabled: flag(input.draftsEnabled ?? current.draftsEnabled),
       tools_enabled: flag(input.toolsEnabled ?? current.toolsEnabled),
@@ -298,7 +349,11 @@ export class AiSettingsService {
           workspaceId: ws,
           actor: actorOf(ctx.principal),
           target: { type: 'workspace', id: ws },
-          meta: { consentVersion: AI_CONSENT_VERSION, providerOptIn: provider },
+          meta: {
+            consentVersion: AI_CONSENT_VERSION,
+            providerOptIn: provider,
+            at: now.toISOString(),
+          },
           request,
         });
       }
