@@ -18,6 +18,15 @@ export interface Identity {
   email: string;
   name?: string | undefined;
   signature: string;
+  /** Unix seconds; the signature then covers `email + "|" + expires` (recommended). */
+  expires?: number | undefined;
+}
+
+/** Which identity a stored session belongs to (`anonymous` or the signed values). */
+export function identityKey(identity: Identity | undefined): string {
+  return identity
+    ? `id:${identity.email}|${identity.signature}|${String(identity.expires ?? '')}`
+    : 'anonymous';
 }
 
 export class ApiError extends Error {
@@ -35,6 +44,8 @@ export class ApiError extends Error {
 interface StoredSession {
   token: string;
   expiresAt: string;
+  /** identityKey() of the identity the session was created with (shared devices, review M1). */
+  identity: string;
 }
 
 const REFRESH_BEFORE_MS = 10 * 60_000;
@@ -84,8 +95,13 @@ export class WidgetApi {
       const raw = this.storage?.getItem(this.storageKey);
       if (!raw) return null;
       const v: unknown = JSON.parse(raw);
-      if (isObject(v) && typeof v['token'] === 'string' && typeof v['expiresAt'] === 'string') {
-        return { token: v['token'], expiresAt: v['expiresAt'] };
+      if (
+        isObject(v) &&
+        typeof v['token'] === 'string' &&
+        typeof v['expiresAt'] === 'string' &&
+        typeof v['identity'] === 'string'
+      ) {
+        return { token: v['token'], expiresAt: v['expiresAt'], identity: v['identity'] };
       }
     } catch {
       // storage blocked or corrupt: start without a session
@@ -107,8 +123,18 @@ export class WidgetApi {
     return this.session !== null;
   }
 
-  setIdentity(identity: Identity | undefined): void {
+  /**
+   * Sets the host page's signed-in identity. A stored or running session that belongs to another
+   * identity (someone else signed in on this device, or signed out) is discarded, so nobody sees
+   * the previous person's conversation (review M1). Returns true when a session was discarded.
+   */
+  setIdentity(identity: Identity | undefined): boolean {
     this.identity = identity;
+    if (this.session && this.session.identity !== identityKey(identity)) {
+      this.save(null);
+      return true;
+    }
+    return false;
   }
 
   /** Forgets the current session (the next call starts a new one, with the current identity). */
@@ -152,7 +178,7 @@ export class WidgetApi {
     const res = (await this.fetchJson('POST', '/widget/sessions', {
       body,
     })) as WidgetSessionResponse;
-    const s = { token: res.token, expiresAt: res.expiresAt };
+    const s = { token: res.token, expiresAt: res.expiresAt, identity: identityKey(this.identity) };
     this.save(s);
     return s;
   }
@@ -162,7 +188,7 @@ export class WidgetApi {
       const res = (await this.fetchJson('POST', '/widget/sessions/refresh', {
         token: current.token,
       })) as WidgetSessionResponse;
-      const s = { token: res.token, expiresAt: res.expiresAt };
+      const s = { token: res.token, expiresAt: res.expiresAt, identity: current.identity };
       this.save(s);
       return s;
     } catch (err) {

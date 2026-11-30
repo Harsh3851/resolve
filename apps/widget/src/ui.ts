@@ -315,14 +315,26 @@ export class ChatWidget {
     this.launcher.focus();
   }
 
-  /** `Resolve.identify()`: applies to the next session; a running conversation keeps its own. */
-  identify(identity: Identity): void {
-    this.opts.api.setIdentity(identity);
-    if (!this.conversation) {
-      this.opts.api.dropSession();
-      this.loaded = false;
-      if (this.isOpen) void this.load();
-    }
+  /**
+   * `Resolve.identify()`: a different identity never inherits the running conversation (shared
+   * devices, review M1); the next message starts a session for the new identity.
+   */
+  identify(identity: Identity | undefined): void {
+    if (this.opts.api.setIdentity(identity) || !this.conversation) this.restart();
+  }
+
+  /** `Resolve.reset()`: call it when the host page signs its user out. */
+  reset(): void {
+    this.opts.api.dropSession();
+    this.restart();
+  }
+
+  private restart(): void {
+    this.resetConversation();
+    this.firstInput.value = '';
+    this.composer.value = '';
+    this.loaded = false;
+    if (this.isOpen) void this.load();
   }
 
   private focusView(): void {

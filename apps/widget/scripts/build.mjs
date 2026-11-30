@@ -20,6 +20,8 @@ await build({
   sourcemap: 'linked',
   legalComments: 'none',
   logLevel: 'warning',
+  // The open-shadow-root test switch exists only in the end-to-end test bundle (review L2).
+  define: { __RESOLVE_E2E__: process.env.WIDGET_E2E === '1' ? 'true' : 'false' },
 });
 
 const code = readFileSync(outfile);

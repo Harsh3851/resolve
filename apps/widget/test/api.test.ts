@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, WidgetApi } from '../src/api.js';
+import { ApiError, identityKey, WidgetApi } from '../src/api.js';
 
 const KEY = 'rs_pk_01JDZ8Q6V3C2M4X7Y9B0N1P2R3_q3ZbV9k2T1nX0aPpLmR4sQ';
 
@@ -66,7 +66,10 @@ describe('widget transport', () => {
       return Promise.resolve(json(200, { messages: [] }));
     });
     const storage = memoryStorage();
-    storage.setItem(`resolve-widget:${KEY}`, JSON.stringify(session('old', 5)));
+    storage.setItem(
+      `resolve-widget:${KEY}`,
+      JSON.stringify({ ...session('old', 5), identity: 'anonymous' }),
+    );
     const api = new WidgetApi('https://api.example', KEY, storage);
     await api.messagesAfter(null);
     expect(seen).toEqual([
@@ -85,7 +88,10 @@ describe('widget transport', () => {
       return Promise.resolve(json(200, { messages: [] }));
     });
     const storage = memoryStorage();
-    storage.setItem(`resolve-widget:${KEY}`, JSON.stringify(session('old', 1)));
+    storage.setItem(
+      `resolve-widget:${KEY}`,
+      JSON.stringify({ ...session('old', 1), identity: 'anonymous' }),
+    );
     const api = new WidgetApi('https://api.example', KEY, storage);
     let resets = 0;
     api.onSessionReset = () => {
@@ -104,5 +110,27 @@ describe('widget transport', () => {
     const api = new WidgetApi('https://api.example', KEY, null);
     await expect(api.config()).rejects.toMatchObject({ status: 403, reason: 'WIDGET_DISABLED' });
     await expect(api.config()).rejects.toBeInstanceOf(ApiError);
+  });
+
+  it('never restores a session that belongs to another identity (shared devices, review M1)', () => {
+    const storage = memoryStorage();
+    const a = { email: 'a@shop.example', signature: 'a'.repeat(64) };
+    const stored = { ...session('tA', 60), identity: identityKey(a) };
+    storage.setItem(`resolve-widget:${KEY}`, JSON.stringify(stored));
+    // Same signed-in user: the session is kept.
+    const same = new WidgetApi('https://api.example', KEY, storage);
+    expect(same.setIdentity(a)).toBe(false);
+    expect(same.hasSession).toBe(true);
+    // Another user signed in, or the user signed out: the stored session is discarded.
+    for (const next of [{ email: 'b@shop.example', signature: 'b'.repeat(64) }, undefined]) {
+      storage.setItem(`resolve-widget:${KEY}`, JSON.stringify(stored));
+      const api = new WidgetApi('https://api.example', KEY, storage);
+      expect(api.setIdentity(next)).toBe(true);
+      expect(api.hasSession).toBe(false);
+      expect(storage.map.has(`resolve-widget:${KEY}`)).toBe(false);
+    }
+    // Sessions stored before identity binding existed are never restored either.
+    storage.setItem(`resolve-widget:${KEY}`, JSON.stringify(session('legacy', 60)));
+    expect(new WidgetApi('https://api.example', KEY, storage).hasSession).toBe(false);
   });
 });

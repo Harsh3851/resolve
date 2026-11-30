@@ -84,7 +84,8 @@ export default defineConfig({
       url: `${DEMO_URL}/`,
       reuseExistingServer: !CI,
       timeout: 60_000,
-      env: { DEMO_PORT: new URL(DEMO_URL).port, WIDGET_API_URL: API_URL },
+      // WIDGET_E2E=1 keeps the open-shadow-root test switch (stripped from production builds).
+      env: { DEMO_PORT: new URL(DEMO_URL).port, WIDGET_API_URL: API_URL, WIDGET_E2E: '1' },
     },
   ],
 });
