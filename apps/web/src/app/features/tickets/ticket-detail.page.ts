@@ -347,16 +347,31 @@ export class TicketDetailPageComponent {
     this.patches.update((s) => s.observe(ticket));
   }
 
+  /**
+   * Live events carry a summary only (review H3): fetch just that message (review M1). If the
+   * fetch fails, fall back to one coalesced thread refetch, merged by id.
+   */
   private onMessageCreated(messageId: string): void {
-    if (this.messages().some((m) => m.id === messageId) || this.threadRefresh) return;
-    // Coalesce bursts (a merge or several replies) into one fetch.
+    const ws = this.workspaceId();
+    const current = this.base();
+    if (!ws || !current || this.messages().some((m) => m.id === messageId)) return;
+    const ticketId = current.id;
+    firstValueFrom(this.api.message(ws, ticketId, messageId))
+      .then(({ message }) => {
+        if (this.base()?.id === ticketId) this.addMessage(message);
+      })
+      .catch(() => {
+        this.scheduleThreadRefresh();
+      });
+  }
+
+  private scheduleThreadRefresh(): void {
+    if (this.threadRefresh) return;
     this.threadRefresh = setTimeout(() => {
       this.threadRefresh = null;
       const ws = this.workspaceId();
       const current = this.base();
-      if (ws && current && !this.messages().some((m) => m.id === messageId)) {
-        void this.load(ws, current.id, true);
-      }
+      if (ws && current) void this.load(ws, current.id, true);
     }, 300);
   }
 

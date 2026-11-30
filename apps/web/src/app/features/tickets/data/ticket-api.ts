@@ -10,6 +10,7 @@ import {
   bulkTicketsResponseSchema,
   channelListResponseSchema,
   channelWithSecretsResponseSchema,
+  messageResponseSchema,
   messageResultSchema,
   slaPolicyListResponseSchema,
   slaPolicySchema,
@@ -36,6 +37,14 @@ export class TicketApi {
     return this.api.get(
       endpoint('getTicket', { workspaceId, ticketId }),
       ticketDetailResponseSchema,
+    );
+  }
+
+  /** One message (live events carry only a summary). */
+  message(workspaceId: string, ticketId: string, messageId: string) {
+    return this.api.get(
+      endpoint('getTicketMessage', { workspaceId, ticketId, messageId }),
+      messageResponseSchema,
     );
   }
 
