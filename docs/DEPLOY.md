@@ -146,7 +146,7 @@ node scripts/smoke-prod.mjs --base http://127.0.0.1:8788 --api http://127.0.0.1:
     well formed), the API logs and echoes it, and error envelopes carry it as `requestId`.
 - **Alerts**:
   - `ALERT_EMAIL` gets one mail per 10 minutes on startup failure, uncaught exception or
-    unhandled rejection.
+    unhandled rejection, and the operator alerts below (one per alert key per hour).
   - Render notifications cover failed deploys and an unhealthy service.
   - cron-job.org mails when the keep-warm ping fails (site down).
 - **Outbound-mail kill switch** (ADR-0018):
@@ -157,14 +157,34 @@ node scripts/smoke-prod.mjs --base http://127.0.0.1:8788 --api http://127.0.0.1:
   ```
 
   `scope` can also be `workspace` or `account`, with `targetId`. `DELETE .../mail-pauses/<id>`
-  lifts it. Replies wait; nothing is dropped.
+  lifts it. Replies wait; nothing is dropped. Without a valid token every `/api/v1/ops` request
+  is 404 (checked before anything else); the audit log records the operator's label.
+
+- **Operator alerts** (runbook, ADR-0018). Mailed to `ALERT_EMAIL` with the subject below.
+  - _Outbound mail: daily send budget exhausted_: a shared pool is empty, so customer replies
+    wait until the next UTC day.
+    1. Render logs: search `workspace reply volume high` and `mail refused` to find which
+       workspaces or accounts sent the most today.
+    2. If one tenant is abusing: pause it (`scope: workspace` or `account`, `targetId`); its
+       queued replies wait instead of failing.
+    3. If it is a broad spike (marketing blast, bug): a short `global` pause, then lift it.
+    4. Account mail (verification, password reset) keeps flowing unless the pause sets
+       `"includeAccountMail": true`; only do that for a confirmed compromise.
+  - _Outbound mail: one workspace is using more than half of the reply budget_: check the
+    workspace (Render logs, audit log); pause it if it is not legitimate. It repeats at most
+    hourly while the condition lasts.
+  - Lift with `DELETE`; deferred replies retry within 15 minutes.
+  - Issuing operator tokens: `node scripts/gen-secrets.mjs --operator=<name>` prints a token and
+    its `label:sha256`. Append the pair to `OPERATOR_TOKENS` on Render
+    (`harsh:<hash>,alice:<hash>`) and keep the token in your password manager. To revoke or
+    rotate, remove or replace the pair (saving restarts the service).
 
 - **Secret rotation**:
   - Access-token secret: put the old value in `ACCESS_TOKEN_PREVIOUS_SECRET`, set a new
     `ACCESS_TOKEN_SECRET`, and remove the previous one after 15 minutes.
   - Encryption keys: prepend `k2:...` to `ENCRYPTION_KEYS` and keep `k1` while old rows exist.
   - Proxy secret: change it on Render and Pages together (expect a minute of 403s).
-  - Operator token: generate a new one and replace the hash.
+  - Operator tokens: generate a new one per operator and replace its `label:sha256` pair.
 - **Incidents**:
   1. Check `/health` and `/ready` on the Render URL.
   2. Read the Render log for `fatal` lines; Atlas and TiDB status pages.

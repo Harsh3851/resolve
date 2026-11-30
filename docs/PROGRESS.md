@@ -1087,3 +1087,40 @@ limits, no persistence, RBAC/XT/API keys and the rate limit (6/6).
 
 - `GET/PATCH ai/settings` `usage` adds `widgetUsed` and `widgetDailyQuota`. `used` and
   `dailyQuota` remain the main slice.
+
+## Phase 6 review fixes and the FC-M1 final-check conditions (01-12-2026, Backend)
+
+Resolutions: `docs/reviews/phase-6.md` ("Resolution") and `docs/reviews/phase-3.md` ("FC-M1
+final check resolution").
+
+- **H1, queue churn:** a busy endpoint or workspace reschedules the same job (`DeferJobError`,
+  `queue.defer`); at most 2000 pending deliveries per endpoint (overflow is dead-lettered as
+  `backlog_full`, and the saturated endpoint is disabled with an owner email); finished jobs are
+  kept 1 day instead of 7.
+- **M1, rebuild:** one rebuild in flight per workspace (409), 3 an hour (429), 31-day chunks. Also
+  fixed: the analytics scheduler catches up after a pause in one run instead of replaying every
+  missed slot.
+- **Lows:** CSAT tokens redacted in logged paths (L1); the ops gate runs before validation and
+  limits, and operators are named (L2); CSAT links accept the previous access secret (L3); L4 is
+  a web-team rule (below).
+- **FC-M1 conditions:** ADR-0018 now carries the measured residuals; young-floor replies are
+  capped at 4 per account; the reputation bonus counts distinct customer domains (+2 each, up to
+  +30); budget and volume alerts are emailed to `ALERT_EMAIL`, with an operator runbook in
+  DEPLOY.md.
+
+### API changes for the web team
+
+- CSAT page (L4): read `token` and `rating` from the URL fragment, preselect the rating, and
+  call `POST /api/v1/csat/:token` **only on an explicit click** (mail scanners open links and
+  run scripts).
+- `POST /analytics/rebuild` can answer 409 (a rebuild is running) and 429 (3 an hour).
+- New webhook delivery outcome: `dead` with `lastError: 'backlog_full'` (redeliverable).
+
+### Breaking changes
+
+- `OPERATOR_TOKEN_SHA256` is replaced by `OPERATOR_TOKENS=label:sha256[,label:sha256]` (config,
+  render.yaml, compose, `.env.example`, `gen-secrets.mjs --operator=<name>`). Nothing was deployed.
+- `jobs` TTL for finished jobs is now 1 day. An existing local Mongo with the old index needs
+  `db.jobs.dropIndex('finishedAt_1')` once (fresh databases are unaffected).
+- `SenderReputation.verifiedDomains30d` (new field); `GuardedMailer` takes an optional `OpsAlert`
+  as its sixth argument.

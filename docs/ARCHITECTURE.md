@@ -704,14 +704,20 @@ cross-origin by nature. Code: `apps/widget` (embed) and `apps/api/src/modules/wi
   - Anonymous quotas are keyed by client prefix (IPv6 /64, IPv4 /32) and by network (IPv6 /48,
     IPv4 /24), with daily per-prefix sub-caps. Anonymous, unanswered traffic may use only 60 % of
     each daily workspace cap; verified visitors and answered conversations keep the rest.
-  - More than 300 anonymous sessions in 10 minutes switches the workspace to slow mode: 20 new
-    anonymous sessions per minute, 3 per prefix per hour. Verified visitors are exempt.
-  - Streams open only once a conversation exists. Caps per client prefix (20) and a workspace
-    fair share (100 of the instance's 1000).
+  - More than 300 anonymous sessions in 10 minutes switches the workspace to slow mode. New
+    anonymous sessions are then split by network (2 a minute per IPv6 /48 or IPv4 /24) and by
+    prefix (3 an hour), so attacker networks only use their own slots. Verified visitors, and
+    returning visitors who present their previous token, are exempt. The owners are told once
+    per 6 hours (final check FC7-M2).
+  - Streams open only once a conversation exists. Caps: per client prefix (20), per workspace
+    (100), per owner account across its workspaces (200), and above 80 % of the instance's 1000
+    an equal share per account (FC7-M3).
   - KB suggestions: answers are cached for 5 minutes per (workspace, normalised query), and
-    cache misses spend a daily per-workspace query-embedding budget (2000).
+    cache misses spend a daily per-workspace query-embedding budget (2000). Anonymous first-time
+    visitors may use 60 % of it, and 100 a day per prefix (FC7-L1).
   - Identity signatures may carry an expiry, `HMAC(secret, email|expires)`, at most 24 h ahead.
-  - The embed restores a session only for the same signed identity, and has `Resolve.reset()`.
+  - The embed restores a session only for the same verified email (re-signed expiring signatures
+    keep it; an expired signature is no identity), and has `Resolve.reset()` (FC7-M1).
   - The test-only open-shadow switch is compiled out of production bundles.
   - Embed and host-page threat model: `docs/widget-embed.md`.
 - Deferred: file upload (Phase 9 object store), CSAT prompt in the widget (Phase 6 owns CSAT),
@@ -722,13 +728,20 @@ cross-origin by nature. Code: `apps/widget` (embed) and `apps/api/src/modules/wi
 - The reply reserve holds a floor pool (80 for established workspaces, 20 for young ones); the
   rest of the reply/notice slice is a burst pool. A workspace with verified customers in the last
   30 days draws its first 5 replies a day (young: 2) from the floor, if its account is 30+ days
-  old (young floor: any age), at most 10 floor replies per account.
-- Burst: 30 per workspace a day, per account 30 plus 2 per verified customer (up to +70) for
-  accounts older than 30 days, halved above a 5 % failure rate; young workspaces share 40 a day
-  with at most 10 per account.
-- Operator kill switch: `/api/v1/ops/mail-pauses` (token SHA-256 in `OPERATOR_TOKEN_SHA256`,
-  404 without it, audited `mail.paused`/`mail.resumed`), global, per workspace or per account;
-  paused replies are deferred 15 minutes at a time, account mail continues unless included.
+  old (young floor: any age), at most 10 established-floor and 4 young-floor replies per account.
+- Burst: 30 per workspace a day, per account 30 plus 2 per distinct verified-customer domain (up
+  to +30, owner's domain excluded) for accounts older than 30 days, halved above a 5 % failure
+  rate; young workspaces share 40 a day with at most 10 per account.
+- Operator kill switch: `/api/v1/ops/mail-pauses`, named operators in `OPERATOR_TOKENS`
+  (`label:sha256`, label in the audit), a gate before validation and limits so a missing token is
+  always 404; global, per workspace or per account; paused replies are deferred 15 minutes at a
+  time, account mail continues unless included.
+- Alerts: budget exhaustion (a shared pool empty) and workspace reply volume are emailed to
+  `ALERT_EMAIL` (raw transport, once per key per hour); fatal errors too (once per 10 minutes).
+- CSAT survey page (web, Phase 6 review L4): the emailed link preselects the rating; the page must
+  submit only on an explicit click, because mail scanners open links and run scripts. Request
+  logs redact `/api/v1/csat/<token>`. Links verify with the current and the previous access-token
+  secret during a rotation.
 
 ## 8. Background jobs
 

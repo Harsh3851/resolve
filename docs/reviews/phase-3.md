@@ -286,3 +286,75 @@ Residual (documented in ADR-0018): ten or more verified sybil accounts with veri
 empty the young floor for a day, and aged (30+ day) accounts with verified customers can compete
 for the established floor; volume alerts and the kill switch cover both until per-tenant sending
 domains exist.
+
+## FC-M1 final check (01-12-2026)
+
+Scope: `c2bace9` (reply floors, reputation-scaled per-account caps, the operator kill switch at
+`/api/v1/ops/mail-pauses` with `OPERATOR_TOKEN_SHA256`) and ADR-0018. Reviewed on a clean
+`git archive HEAD` (`276167f`) with a fresh `resolve_test_p6review` and private Mongo; the sybil
+probes drive `GuardedMailer` with `DEFAULT_MAIL_LIMITS` directly. Probe sources and results:
+`/tmp/claude-1000/-home-ginger/e179fdf1-6d50-41bd-a171-84468f1adcdc/scratchpad/p6r/`
+(`fcm1.rr.ts`, `fcm1b.rr.ts`, `fcm1.json`, `fcm1b.json`). Kill-switch findings are in
+[phase-6.md](phase-6.md) (L2).
+
+### Sybil probe re-run
+
+Attackers send first in the day (the counters are daily, so this is the attacker's best case);
+each attacker workspace has verified customers. "Aged" means a 30+ day account with 35 verified
+customers (the attacker's own DKIM-signed domains are enough).
+
+| Scenario                                           | Attacker replies delivered | Legitimate tenant afterwards                                         |
+| -------------------------------------------------- | -------------------------- | -------------------------------------------------------------------- |
+| A: 3 aged accounts x 10 workspaces (the RH1 probe) | 130                        | Established tenant **5** (its floor); young tenant **2** (its floor) |
+| B: 10 young accounts x 10 workspaces               | 60                         | Established **10**; young **0**                                      |
+| Y: 1 / 2 / 3 young accounts x 5 workspaces         | 20 / 40 / 50               | Two young tenants get **5 and 5** each time                          |
+| Y: **4** young accounts x 5 workspaces             | 60                         | Two young tenants get **0 and 0**                                    |
+| E: 7 aged accounts x 2 workspaces                  | 170                        | Established **5**                                                    |
+| E: **8** aged accounts x 2 workspaces              | 180                        | Established **0**                                                    |
+| C / D: 10 / 20 aged accounts x 10 workspaces       | 180 / 180                  | Established **0**                                                    |
+
+### Assessment
+
+- **The documented guarantee holds.** Against the threat the final check described (two or three
+  aged accounts), every established tenant with verified customers keeps its 5 replies and every
+  young tenant its 2. The original drain (one or two accounts taking the whole reply pool) is
+  closed. The team's test "10 aged sybil accounts cannot take any established tenant's floor" is
+  true only for one workspace per account; with two or more workspaces each, 8 accounts are
+  enough, because 8 x 10 floor replies per account fill the 80-message pool.
+- **ADR-0018 understates the young-floor threshold.** It says ten or more verified sybil
+  accounts empty the young floor. In fact **2 young accounts** (5 workspaces each, 10 floor
+  replies per account) fill the 20-message young floor pool, and **4** also fill the 40-message
+  young burst pool, after which no young tenant can reply that day. A young account needs only a
+  verified email and one authenticated inbound message from a domain the attacker controls.
+- **Reputation is gameable.** "Verified customers" counts authenticated senders, which an
+  attacker can mint with its own domains, so the +2 per verified customer bonus (up to +70)
+  rewards the same sybils it is meant to limit. Bounce rate is the only signal an attacker does
+  not control.
+- **Alerts are logs, not pages.** `workspace reply volume high` and the other alerts are
+  `logger.warn` lines. The kill switch only helps if someone is told to use it.
+
+**Residual-risk acceptance.** Accepting the residual is reasonable for the free demo tier with a
+single shared Gmail sender, and the long-term fix (per-tenant sending domains) is the right
+answer. It is not reasonable to accept it on the ADR's current numbers.
+
+### FC-M1 final-check findings
+
+| ID     | Severity | Area                           | File:line                                                                                                                    | Issue                                                                                                                                                                                                                                                              | Proof / repro            | Concrete fix                                                                                                                                                                                                                                                                                                                                                              |
+| ------ | -------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| FC2-L1 | low      | ADR-0018 accuracy, young floor | `docs/adr/0018-outbound-mail-abuse-controls.md` ("What is not guaranteed"); `infra/mail/guarded-mailer.ts:89-96`, `:335-356` | The residual is stated as "ten or more" sybils for the young floor and "many" aged accounts for the established floor. The probe shows 2 young accounts fill the young floor pool, 4 block every young tenant, and 8 aged accounts block every established tenant. | Scenarios Y and E above. | Correct the ADR numbers. Cap young floor replies per account at the per-workspace floor or 4 (so 2 accounts cannot take the young pool), and count only verified customers whose domains are not shared with the account owner's own address or other workspaces of that account. Correct the team's test name to one workspace per account, or add a two-workspace case. |
+| FC2-L2 | low      | Alerting and runbook           | `infra/mail/guarded-mailer.ts:220`, `:234`, `:286` (alerts are `logger.warn`)                                                | The kill switch depends on a human noticing a drain, but the alerts only reach the log.                                                                                                                                                                            | Code reading.            | Route the three alerts to a pager or chat channel (log-based alert rule is enough), and add an operator runbook: how to read the alerts, which scope to pause, how to lift, and how to issue and rotate the operator token. Keep `mail-ops.test.ts` in CI.                                                                                                                |
+
+### FC-M1 final verdict
+
+**FC-M1 CLOSED, WITH CONDITIONS.** The floors, fair-share caps and kill switch work as designed
+and close the original instant drain; a few accounts can no longer starve other tenants'
+replies. The remaining risk is accepted in ADR-0018 for the free tier. Conditions: FC2-L1 (correct
+the ADR thresholds and tighten the young floor per account), FC2-L2 (alerts that page a human,
+plus a runbook), and phase-6 L2 (operator check before validation, per-operator tokens).
+
+## FC-M1 final check resolution (01-12-2026, Backend)
+
+| ID     | Fix                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Test                                                                                                                                                                          |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| FC2-L1 | ADR-0018 now states the measured residuals (2 young accounts filled the young floor and 4 blocked every young tenant with 10 per account; 8 aged accounts with two workspaces fill the established floor). Young-floor replies are capped at 4 per account, so emptying the young floor takes 5 accounts. The reputation bonus counts distinct verified-customer domains (owner's domain excluded), +2 each up to +30, instead of +2 per verified customer up to +70. | `mail-fairness.test.ts`: four young sybil accounts with five workspaces each leave a new tenant its young floor; the cap counts domains (35 customers on one domain give +2). |
+| FC2-L2 | `daily send budget exhausted` (only when a shared pool is empty) and `workspace reply volume high` are emailed to `ALERT_EMAIL` through the raw transport, once per key per hour, and logged each time. Operator runbook: DEPLOY.md "Operator alerts" (reading the alerts, choosing the scope, lifting, issuing and rotating named operator tokens). `mail-ops.test.ts` runs in CI.                                                                                   | `alerts.test.ts`: rate limit per key; the mail guard raises the budget alert only when a shared pool is empty.                                                                |

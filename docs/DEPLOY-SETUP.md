@@ -131,7 +131,7 @@ Values to enter on Render (all **secret** unless noted):
 | `ACCESS_TOKEN_SECRET`              | step 6                                                                    |
 | `CSRF_SECRET`                      | step 6                                                                    |
 | `ENCRYPTION_KEYS`                  | step 6                                                                    |
-| `OPERATOR_TOKEN_SHA256`            | step 6 (the hash, never the token)                                        |
+| `OPERATOR_TOKENS`                  | step 6 (`harsh:<sha256>`: the label and hash, never the token)            |
 | `ACCESS_TOKEN_PREVIOUS_SECRET`     | leave empty (used only during a rotation)                                 |
 | `MONGO_URI`                        | step 1                                                                    |
 | `MYSQL_HOST`                       | `TIDB_HOST`                                                               |
@@ -181,7 +181,8 @@ node scripts/gen-secrets.mjs
 ```
 
 It prints, grouped by destination: `ACCESS_TOKEN_SECRET`, `CSRF_SECRET`, `PROXY_SHARED_SECRET`
-(Render **and** Pages), `ENCRYPTION_KEYS`, `OPERATOR_TOKEN_SHA256` (Render) and the **operator
+(Render **and** Pages), `ENCRYPTION_KEYS`, `OPERATOR_TOKENS` (Render; `--operator=<name>` sets the
+label, default `harsh`) and the **operator
 token** itself (password manager only; it is what you send as `X-Resolve-Operator-Token` to
 pause outbound mail). Nothing is written to disk; clear the terminal afterwards.
 
