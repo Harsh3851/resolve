@@ -18,6 +18,9 @@ export const AI_ACTION_JOB = 'ai.action.execute';
 export const AI_RETRY_LIMIT = 3;
 export const aiRetryDelayMs = (attempt: number): number => 5 * 60_000 * 2 ** (attempt - 1);
 
+/** Counter the job is charged to; widget-originated work never uses the main quota. */
+const sliceSchema = z.enum(['main', 'widget']).default('main');
+
 export const triagePayloadSchema = z.object({
   ticketId: z.string().regex(/^[a-f0-9]{24}$/),
   messageId: z
@@ -28,6 +31,7 @@ export const triagePayloadSchema = z.object({
   /** Started by a customer message (a draft may follow), not by a person. */
   auto: z.boolean().default(true),
   attempt: z.number().int().min(1).default(1),
+  slice: sliceSchema,
 });
 export type TriagePayload = z.infer<typeof triagePayloadSchema>;
 
@@ -36,6 +40,7 @@ export const draftPayloadSchema = z.object({
   auto: z.boolean().default(true),
   bypassCache: z.boolean().default(false),
   attempt: z.number().int().min(1).default(1),
+  slice: sliceSchema,
 });
 export type DraftPayload = z.infer<typeof draftPayloadSchema>;
 
@@ -81,7 +86,14 @@ export function enqueueTriageOnMessage(tx: OutboxTx, e: CustomerMessageEvent): v
   tx.enqueue(
     triageJob(
       e.workspaceId,
-      { ticketId: e.ticketId, messageId: e.messageId, auto: true, attempt: 1 },
+      {
+        ticketId: e.ticketId,
+        messageId: e.messageId,
+        auto: true,
+        attempt: 1,
+        // Anonymous widget traffic is charged to its own slice (never the main quota).
+        slice: e.source === 'widget' ? 'widget' : 'main',
+      },
       `ai.triage:${e.messageId}`,
     ),
   );

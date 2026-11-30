@@ -80,7 +80,7 @@ export class TriageService {
         await this.deps.queue.enqueue(
           draftJob(
             ws,
-            { ticketId: p.ticketId, auto: true, bypassCache: false, attempt: 1 },
+            { ticketId: p.ticketId, auto: true, bypassCache: false, attempt: 1, slice: p.slice },
             `ai.draft:auto:${p.messageId ?? p.ticketId}`,
           ),
         );
@@ -120,6 +120,7 @@ export class TriageService {
       temperature: 0,
       settings,
       redaction: { applied: redactor.applied, counts: redactor.counts() },
+      slice: p.slice,
       requestId: requestId ?? null,
     });
 
@@ -258,7 +259,7 @@ export class TriageService {
           tx.enqueue(
             draftJob(
               ws,
-              { ticketId: p.ticketId, auto: true, bypassCache: false, attempt: 1 },
+              { ticketId: p.ticketId, auto: true, bypassCache: false, attempt: 1, slice: p.slice },
               `ai.draft:auto:${p.messageId ?? p.ticketId}:${String(p.attempt)}`,
             ),
           );

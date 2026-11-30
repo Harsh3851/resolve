@@ -87,6 +87,9 @@ export const aiSettingsSchema = z.object({
     dailyQuota: z.number().int(),
     tokensIn: z.number().int(),
     tokensOut: z.number().int(),
+    /** Widget-originated operations: their own counter and slice, never charged to `used`. */
+    widgetUsed: z.number().int(),
+    widgetDailyQuota: z.number().int(),
   }),
   /** Providers the server has credentials for; others are skipped even when allowed. */
   configuredProviders: z.array(aiProviderSchema),

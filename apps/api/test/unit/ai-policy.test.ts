@@ -211,4 +211,22 @@ describe('fair share of the provider budget (M1)', () => {
     // Refused shares gave their platform units back: 4 of 10 remain for other tenants.
     expect(await quotas.peek('ai:provider:groq', 86_400_000, 1_000)).toBe(6);
   });
+
+  it('gives widget traffic its own smaller slice that cannot drain the workspace share', async () => {
+    const quotas = new MemoryQuotaStore();
+    const budget = fairShareBudget(
+      quotas,
+      { dailyBudgets: { groq: 100, gemini: 10, 'workers-ai': 10 }, workspaceBudgetShare: 0.5 },
+      () => 1_000,
+    );
+    // Workspace share 50; widget slice 20 % of it = 10.
+    const widget = await Promise.all(
+      Array.from({ length: 15 }, () => budget.reserve('groq', 'ws-a', 'widget')),
+    );
+    expect(widget.filter(Boolean)).toHaveLength(10);
+    const main = await Promise.all(
+      Array.from({ length: 50 }, () => budget.reserve('groq', 'ws-a')),
+    );
+    expect(main.filter(Boolean)).toHaveLength(50);
+  });
 });

@@ -57,7 +57,7 @@ export type ChainResult<T> =
 /** Platform-wide daily request budget per provider (kept below the free tiers). */
 export interface ProviderBudget {
   /** One request of `provider` today, platform-wide AND within the workspace's fair share. */
-  reserve(provider: AiProvider, workspaceId?: string): Promise<boolean>;
+  reserve(provider: AiProvider, workspaceId?: string, slice?: 'main' | 'widget'): Promise<boolean>;
 }
 
 export interface ChainOptions {
@@ -86,6 +86,8 @@ export interface RunOptions {
   models?: Partial<Record<AiProvider, readonly string[]>>;
   /** Workspace whose fair share of the provider budget the attempts use. */
   workspaceId?: string;
+  /** Widget-originated work uses a separate, smaller slice of that share. */
+  slice?: 'main' | 'widget';
 }
 
 /** A client-side refusal (400/422, content block): not a dependency failure for the breaker. */
@@ -238,7 +240,7 @@ export class ProviderChain {
           record('circuit_open', started);
           break;
         }
-        if (!(await this.opts.budget.reserve(provider.id, opts.workspaceId))) {
+        if (!(await this.opts.budget.reserve(provider.id, opts.workspaceId, opts.slice))) {
           record('budget_exhausted', started);
           break;
         }

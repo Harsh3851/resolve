@@ -1066,3 +1066,24 @@ same sandboxed sanitiser (safe source plus `bodyHtml`) and stores nothing. It is
 article size (500 000 characters) and limited to 30 previews per member per minute, on top of
 the sanitiser's per-workspace queue. `kb-preview.test.ts` covers a 17-payload XSS corpus, size
 limits, no persistence, RBAC/XT/API keys and the rate limit (6/6).
+
+## Eval cassette fix and widget AI slice (01-12-2026, Backend AI)
+
+- `eval:ci` was red at HEAD with 1 cassette miss: a held-out triage call (French, mobile sync)
+  failed transiently during the triage-v3 re-record and was never cached. Recorded it with 1 live
+  Groq call, refreshed `evals/ci/cassette-fingerprints.json` and re-wrote `evals/ai/baseline.json`.
+  The old baseline scored that case as a failure, so held-out triage rises: category F1 0.903 to
+  0.919, priority F1 0.813 to 0.826, sentiment F1 0.746 to 0.764, language 0.967 to 1, priority
+  applied 0.833 (coverage 0.96) to 0.84 (coverage 1). Drafts, adversarial and tune metrics are
+  unchanged. `npm run eval:ci` passes locally.
+- Widget AI traffic has its own slice. A customer message with `source: 'widget'` queues triage
+  with `slice: 'widget'`, and the auto draft that follows inherits it. The widget slice uses its own
+  daily counter (`ai_ops_widget`) capped at 20 % of the workspace quota (at least 1 when the plan
+  has a quota), and its own provider fair-share key at 20 % of the workspace share. Widget work is
+  never charged to `ai_ops`, so anonymous traffic cannot use up agents' AI. Manual triage and
+  regenerate stay on the main slice. Combined spend can reach 1.2 times the plan quota.
+
+### API changes for the web team (additive)
+
+- `GET/PATCH ai/settings` `usage` adds `widgetUsed` and `widgetDailyQuota`. `used` and
+  `dailyQuota` remain the main slice.

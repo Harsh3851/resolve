@@ -381,6 +381,7 @@ export class DraftService {
       settings,
       redaction: { applied: redactor.applied, counts: redactor.counts() },
       bypassCache: p.bypassCache,
+      slice: p.slice,
       requestId: requestId ?? null,
     });
 

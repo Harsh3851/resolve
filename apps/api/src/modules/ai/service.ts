@@ -68,7 +68,7 @@ export class AiService {
     await this.deps.queue.enqueue({
       ...triageJob(
         ctx.workspaceId,
-        { ticketId, messageId: null, auto: false, attempt: 1 },
+        { ticketId, messageId: null, auto: false, attempt: 1, slice: 'main' },
         `ai.triage:manual:${ticketId}:${ulid()}`,
       ),
       ...(ctx.meta.requestId ? { requestId: ctx.meta.requestId } : {}),
@@ -91,7 +91,7 @@ export class AiService {
       // An explicit request is a "regenerate": it bypasses the response cache.
       ...draftJob(
         ctx.workspaceId,
-        { ticketId, auto: false, bypassCache: true, attempt: 1 },
+        { ticketId, auto: false, bypassCache: true, attempt: 1, slice: 'main' },
         `ai.draft:manual:${ticketId}:${ulid()}`,
       ),
       ...(ctx.meta.requestId ? { requestId: ctx.meta.requestId } : {}),

@@ -35,7 +35,7 @@ import type { FetchLike, LlmProvider } from './providers/types.js';
 import { AiRepository } from './repository.js';
 import { registerAiRoutes } from './router.js';
 import { AiService } from './service.js';
-import { AiSettingsRepository } from './settings-repository.js';
+import { AiSettingsRepository, WIDGET_SLICE_SHARE } from './settings-repository.js';
 import { AiSettingsService } from './settings.js';
 import { TriageService } from './triage.js';
 
@@ -103,13 +103,20 @@ export function fairShareBudget(
   now: () => number,
 ): ProviderBudget {
   return {
-    reserve: async (provider, workspaceId) => {
+    reserve: async (provider, workspaceId, slice = 'main') => {
       const at = now();
       const total = config.dailyBudgets[provider];
       if (!(await quotas.reserve(`ai:provider:${provider}`, DAY_MS, total, at))) return false;
       if (!workspaceId) return true;
       const share = Math.max(1, Math.floor(total * config.workspaceBudgetShare));
-      if (await quotas.reserve(`ai:provider:${provider}:${workspaceId}`, DAY_MS, share, at)) {
+      // Widget traffic has its own key and a smaller share, so it cannot drain the workspace's.
+      const key =
+        slice === 'widget'
+          ? `ai:provider:${provider}:${workspaceId}:widget`
+          : `ai:provider:${provider}:${workspaceId}`;
+      const limit =
+        slice === 'widget' ? Math.max(1, Math.floor(share * WIDGET_SLICE_SHARE)) : share;
+      if (await quotas.reserve(key, DAY_MS, limit, at)) {
         return true;
       }
       await quotas.refund(`ai:provider:${provider}`, DAY_MS, at);

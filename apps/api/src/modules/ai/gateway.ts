@@ -12,8 +12,11 @@ import {
   AI_OPS_METRIC,
   AI_TOKENS_IN_METRIC,
   AI_TOKENS_OUT_METRIC,
+  AI_WIDGET_OPS_METRIC,
   utcDay,
+  widgetQuota,
   type AiSettingsRepository,
+  type AiSlice,
 } from './settings-repository.js';
 
 /*
@@ -50,6 +53,8 @@ export interface GatewayRequest<T> {
   redaction: { applied: boolean; counts: Record<string, number> };
   /** Skip the cache lookup (an explicit "regenerate"). */
   bypassCache?: boolean;
+  /** Counter to charge (default main); widget traffic never uses the main quota. */
+  slice?: AiSlice;
   requestId?: string | null;
 }
 
@@ -81,6 +86,13 @@ export function cacheKey(hash: string, provider: AiProvider, model: string): str
   return createHash('sha256').update(`${hash}\u0000${provider}\u0000${model}`).digest('hex');
 }
 
+/** Counter and limit for a slice: widget work has its own counter and a fraction of the quota. */
+function sliceLimit(slice: AiSlice, quota: number): { metric: string; limit: number } {
+  return slice === 'widget'
+    ? { metric: AI_WIDGET_OPS_METRIC, limit: widgetQuota(quota) }
+    : { metric: AI_OPS_METRIC, limit: quota };
+}
+
 export class AiGateway {
   constructor(
     private readonly deps: {
@@ -104,13 +116,14 @@ export class AiGateway {
   }
 
   /** Whether the workspace has an AI operation left today (pre-check before queueing work). */
-  async hasQuota(ws: WorkspaceId): Promise<boolean> {
+  async hasQuota(ws: WorkspaceId, slice: AiSlice = 'main'): Promise<boolean> {
     const day = utcDay(this.deps.clock.now());
     const [quota, usage] = await Promise.all([
       this.deps.settings.dailyQuota(ws),
       this.deps.settings.usage(ws, day),
     ]);
-    return (usage[AI_OPS_METRIC] ?? 0) < quota;
+    const { metric, limit } = sliceLimit(slice, quota);
+    return (usage[metric] ?? 0) < limit;
   }
 
   async run<T>(req: GatewayRequest<T>): Promise<GatewayResult<T>> {
@@ -155,8 +168,9 @@ export class AiGateway {
     }
 
     const day = utcDay(this.deps.clock.now());
-    const quota = await this.deps.settings.dailyQuota(ws);
-    if (!(await this.deps.settings.reserve(ws, day, AI_OPS_METRIC, quota))) {
+    const slice = req.slice ?? 'main';
+    const { metric, limit } = sliceLimit(slice, await this.deps.settings.dailyQuota(ws));
+    if (!(await this.deps.settings.reserve(ws, day, metric, limit))) {
       const callId = await this.log(req, {
         outcome: 'quota_exceeded',
         provider: null,
@@ -185,13 +199,14 @@ export class AiGateway {
         ...(budget.firstMs ? { firstProviderMaxMs: budget.firstMs } : {}),
         ...(models ? { models } : {}),
         workspaceId: ws,
+        slice,
       },
     );
     await this.account(ws, day, result.tokensIn, result.tokensOut);
 
     if (!result.ok) {
       // No provider produced a usable answer: the operation did not happen, give the unit back.
-      await this.deps.settings.refund(ws, day, AI_OPS_METRIC);
+      await this.deps.settings.refund(ws, day, metric);
       const callId = await this.log(req, {
         outcome: result.reason,
         provider: null,

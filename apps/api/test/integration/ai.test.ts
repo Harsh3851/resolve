@@ -6,6 +6,7 @@ import mongoose from 'mongoose';
 import { ticketingModels } from '../../src/infra/mongo/models/ticketing.js';
 import { eventModel } from '../../src/infra/mongo/outbox.js';
 import { triageOutputSchema } from '../../src/modules/ai/prompts/triage.js';
+import { enqueueTriageOnMessage } from '../../src/modules/ai/jobs.js';
 import { runAsSystem, runInTenant, toWorkspaceId } from '../../src/infra/tenancy/context.js';
 import {
   addMember,
@@ -531,6 +532,67 @@ describe('quota and cache', () => {
       .get(`${ws(owner)}/ai/settings`)
       .set(bearer(owner.accessToken));
     expect(view.body.usage).toMatchObject({ used: 3, dailyQuota: 3 });
+  });
+
+  it('charges widget traffic to its own slice: it never uses the main quota', async () => {
+    const owner = await newWorkspace({ draftsEnabled: false });
+    await setDailyQuota(stores, owner.workspaceId, 10);
+    const wsId = toWorkspaceId(owner.workspaceId);
+    const settings = await runInTenant({ workspaceId: wsId }, () =>
+      inst.api.ai.settings.effective(wsId),
+    );
+    const call = (i: number, slice: 'main' | 'widget') =>
+      runInTenant({ workspaceId: wsId }, () =>
+        inst.api.ai.gateway.run({
+          workspaceId: wsId,
+          purpose: 'triage',
+          ticketId: null,
+          promptVersion: 'slice-test',
+          system: 'triage classifier test',
+          user: `widget ticket ${slice} ${String(i)}`,
+          schema: triageOutputSchema(),
+          maxTokens: 50,
+          temperature: 0,
+          settings,
+          redaction: { applied: true, counts: {} },
+          slice,
+        }),
+      );
+    // Widget slice = 20 % of 10 = 2 operations; the rest are refused.
+    const widget = await Promise.all(Array.from({ length: 5 }, (_, i) => call(i, 'widget')));
+    expect(widget.filter((r) => r.ok)).toHaveLength(2);
+    expect(widget.filter((r) => !r.ok && r.reason === 'quota_exceeded')).toHaveLength(3);
+    const hasQuota = (slice: 'main' | 'widget') =>
+      runInTenant({ workspaceId: wsId }, () => inst.api.ai.gateway.hasQuota(wsId, slice));
+    expect(await hasQuota('widget')).toBe(false);
+    // The main quota is untouched: agents' work still runs.
+    expect(await hasQuota('main')).toBe(true);
+    expect((await call(0, 'main')).ok).toBe(true);
+    const view = await request(inst.app)
+      .get(`${ws(owner)}/ai/settings`)
+      .set(bearer(owner.accessToken));
+    expect(view.body.usage).toMatchObject({
+      used: 1,
+      dailyQuota: 10,
+      widgetUsed: 2,
+      widgetDailyQuota: 2,
+    });
+  });
+
+  it('queues widget-originated triage on the widget slice', () => {
+    const jobs: { payload: unknown }[] = [];
+    const tx = { enqueue: (j: { payload: unknown }) => jobs.push(j) } as unknown as Parameters<
+      typeof enqueueTriageOnMessage
+    >[0];
+    const base = { workspaceId: 'w', ticketId: 't', messageId: 'm', created: true };
+    enqueueTriageOnMessage(tx, { ...base, source: 'widget' });
+    enqueueTriageOnMessage(tx, { ...base, source: 'email' });
+    enqueueTriageOnMessage(tx, base);
+    expect(jobs.map((j) => (j.payload as { slice: string }).slice)).toEqual([
+      'widget',
+      'main',
+      'main',
+    ]);
   });
 
   it('serves a repeated prompt from the workspace cache without a provider call', async () => {

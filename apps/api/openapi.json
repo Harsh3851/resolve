@@ -17743,9 +17743,27 @@
                           "type": "integer",
                           "minimum": -9007199254740991,
                           "maximum": 9007199254740991
+                        },
+                        "widgetUsed": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "widgetDailyQuota": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
                         }
                       },
-                      "required": ["day", "used", "dailyQuota", "tokensIn", "tokensOut"],
+                      "required": [
+                        "day",
+                        "used",
+                        "dailyQuota",
+                        "tokensIn",
+                        "tokensOut",
+                        "widgetUsed",
+                        "widgetDailyQuota"
+                      ],
                       "additionalProperties": false
                     },
                     "configuredProviders": {
@@ -18013,9 +18031,27 @@
                           "type": "integer",
                           "minimum": -9007199254740991,
                           "maximum": 9007199254740991
+                        },
+                        "widgetUsed": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "widgetDailyQuota": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
                         }
                       },
-                      "required": ["day", "used", "dailyQuota", "tokensIn", "tokensOut"],
+                      "required": [
+                        "day",
+                        "used",
+                        "dailyQuota",
+                        "tokensIn",
+                        "tokensOut",
+                        "widgetUsed",
+                        "widgetDailyQuota"
+                      ],
                       "additionalProperties": false
                     },
                     "configuredProviders": {

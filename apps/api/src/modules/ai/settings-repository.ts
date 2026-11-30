@@ -26,6 +26,17 @@ export type AiSettingsPatch = Omit<
 > & { allowed_providers?: string[]; categories?: string[] };
 
 export const AI_OPS_METRIC = 'ai_ops';
+/** Widget-originated AI operations: a separate counter, never charged to `ai_ops`. */
+export const AI_WIDGET_OPS_METRIC = 'ai_ops_widget';
+/** Share of the workspace's daily quota (and of its provider fair share) widget traffic may use. */
+export const WIDGET_SLICE_SHARE = 0.2;
+
+/** Which counter an AI operation is charged to: anonymous widget traffic has its own slice. */
+export type AiSlice = 'main' | 'widget';
+
+/** The widget slice's daily operations for a workspace quota (none when the plan has none). */
+export const widgetQuota = (quota: number): number =>
+  quota <= 0 ? 0 : Math.max(1, Math.floor(quota * WIDGET_SLICE_SHARE));
 export const AI_TOKENS_IN_METRIC = 'ai_tokens_in';
 export const AI_TOKENS_OUT_METRIC = 'ai_tokens_out';
 
