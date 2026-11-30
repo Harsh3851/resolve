@@ -419,3 +419,15 @@ Phase 3 open items:
   `1801`), `kb.ingest` retry policy on the shared queue, `kb.document.changed` wired to Phase 4's
   `KbEventSink`, KB sharing the ticketing queue/runner, `runAsSystem(..., { routine: true })` for
   queue polling (debug-level audit).
+
+## Phase 2 web final-check fix N1 (30-11-2026, Frontend)
+
+- Signing out during an outage now ends the reconnect loop at once: `SessionTokens.reset()` cancels
+  the retry timer and resolves waiters with `null`, and a refresh that settles after sign-out is
+  discarded (generation/epoch checks), so no token or proactive timer is revived.
+- A pending server sign-out (`rs.logoutPending`) is retried with backoff and on the browser `online`
+  event until it succeeds; a regression e2e covers outage, sign-out and the server coming back.
+- Hardening: a 400/403 from refresh ends the session only when it is the API error envelope with a
+  session reason (`SESSION_REVOKED`, `CSRF_FAILED`, `ORIGIN_NOT_ALLOWED`); anything else is transient.
+- Note for Backend: renaming `202611291100/1101` to `1900/1901` breaks any schema that had already run
+  the old names (`resolve_test_web` was recreated for this run); other copied schemas need the same.
