@@ -102,6 +102,29 @@ export const routes: Routes = [
           import('./features/knowledge/knowledge.page').then((m) => m.KnowledgePageComponent),
       },
       {
+        path: 'knowledge/debug',
+        title: 'Search debugger',
+        data: { permission: 'kb.write' },
+        canActivate: [permission],
+        loadComponent: () =>
+          import('./features/knowledge/kb-debug.page').then((m) => m.KbDebugPageComponent),
+      },
+      {
+        path: 'knowledge/new',
+        title: 'New article',
+        // Route data is bound to inputs too: the page creates when id is 'new'.
+        data: { permission: 'kb.write', id: 'new' },
+        canActivate: [permission],
+        loadComponent: () =>
+          import('./features/knowledge/kb-article.page').then((m) => m.KbArticlePageComponent),
+      },
+      {
+        path: 'knowledge/:id',
+        title: 'Knowledge document',
+        loadComponent: () =>
+          import('./features/knowledge/kb-article.page').then((m) => m.KbArticlePageComponent),
+      },
+      {
         path: 'analytics',
         title: 'Analytics',
         loadComponent: () =>

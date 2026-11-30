@@ -1,0 +1,328 @@
+<div class="page">
+  <nav class="crumbs" aria-label="Breadcrumb">
+    <a rsButton variant="ghost" size="sm" routerLink="/knowledge"
+      ><rs-icon name="arrow-left" /> Knowledge</a
+    >
+  </nav>
+
+  @let d = doc();
+  @let failure = loadError();
+  @if (notFound()) {
+    <rs-empty-state
+      icon="search-x"
+      [headingLevel]="1"
+      heading="Document not found"
+      description="It may have been deleted, or you do not have access to drafts."
+      data-testid="kb-not-found"
+    />
+  } @else if (failure) {
+    <rs-error-state [error]="failure" heading="Could not load this document" (retry)="retry()" />
+  } @else if (editing()) {
+    <form class="editor" (submit)="save($event)" data-testid="kb-editor">
+      <h1 class="h1">{{ creating() ? 'New article' : 'Edit article' }}</h1>
+      @if (conflict(); as latest) {
+        <rs-callout
+          tone="warning"
+          heading="Someone saved a newer version"
+          [live]="true"
+          data-testid="kb-conflict"
+        >
+          Version {{ latest.version }} was saved by someone else while you were editing ({{
+            formatDateTime(latest.updatedAt)
+          }}). Your text is still in the editor.
+          <span class="row">
+            <button
+              type="button"
+              rsButton
+              size="sm"
+              variant="primary"
+              (click)="overwrite()"
+              data-testid="kb-conflict-overwrite"
+            >
+              Save mine as the newest version
+            </button>
+            <button type="button" rsButton size="sm" variant="ghost" (click)="takeTheirs()">
+              Discard mine, show theirs
+            </button>
+          </span>
+        </rs-callout>
+      }
+      <label class="field">
+        <span>Title</span>
+        <input
+          class="rs-input"
+          maxlength="200"
+          [value]="title()"
+          (input)="title.set($any($event.target).value)"
+          data-testid="kb-title"
+        />
+      </label>
+      <div class="tabs" role="group" aria-label="Editor view">
+        <button type="button" [attr.aria-pressed]="tab() === 'write'" (click)="tab.set('write')">
+          Write (Markdown)
+        </button>
+        <button
+          type="button"
+          [attr.aria-pressed]="tab() === 'preview'"
+          (click)="tab.set('preview')"
+          data-testid="kb-preview-tab"
+        >
+          Preview
+        </button>
+      </div>
+      @if (tab() === 'write') {
+        <label class="rs-visually-hidden" for="kb-body">Article body (Markdown)</label>
+        <textarea
+          id="kb-body"
+          class="rs-input body-input"
+          rows="18"
+          [attr.maxlength]="maxBody"
+          [value]="body()"
+          (input)="body.set($any($event.target).value)"
+          placeholder="# Refund policy&#10;&#10;Annual plans can be refunded within 14 days…"
+          data-testid="kb-body"
+        ></textarea>
+      } @else {
+        <div class="preview">
+          <p class="muted">
+            The preview is the server's sanitised render of the last saved version (raw HTML is
+            removed)
+            @if (dirty()) {
+              <strong>; save to see your latest changes</strong>
+            }
+            .
+          </p>
+          @if (html()) {
+            <div class="kb-body" [innerHTML]="html()" data-testid="kb-preview"></div>
+          } @else {
+            <p class="muted">Nothing saved yet.</p>
+          }
+        </div>
+      }
+      <div class="meta-grid">
+        <label class="field">
+          <span>Tags (comma separated)</span>
+          <input
+            class="rs-input"
+            maxlength="900"
+            [value]="tags()"
+            (input)="tags.set($any($event.target).value)"
+          />
+        </label>
+        <label class="field">
+          <span>Visibility</span>
+          <select
+            data-local-state
+            class="rs-input"
+            (change)="visibility.set($any($event.target).value)"
+          >
+            <option value="internal" [selected]="visibility() === 'internal'">
+              Internal (team and AI only)
+            </option>
+            <option value="public" [selected]="visibility() === 'public'">
+              Public (may be shown to customers)
+            </option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Collection</span>
+          <select
+            data-local-state
+            class="rs-input"
+            (change)="collectionId.set($any($event.target).value)"
+          >
+            <option value="" [selected]="collectionId() === ''">None</option>
+            @for (c of collections(); track c.id) {
+              <option [value]="c.id" [selected]="collectionId() === c.id">{{ c.name }}</option>
+            }
+          </select>
+        </label>
+      </div>
+      @if (formError(); as e) {
+        <rs-callout tone="danger" [live]="true">{{ e }}</rs-callout>
+      }
+      <div class="row">
+        <button
+          type="submit"
+          rsButton
+          variant="primary"
+          [loading]="busy() === 'save'"
+          data-testid="kb-save"
+        >
+          {{ creating() ? 'Create draft' : 'Save' }}
+        </button>
+        <button type="button" rsButton variant="ghost" (click)="cancelEdit()">Cancel</button>
+      </div>
+    </form>
+  } @else if (!d) {
+    <rs-skeleton [lines]="6" />
+  } @else {
+    <header class="head">
+      <h1 class="h1" data-testid="kb-doc-title">{{ d.title }}</h1>
+      <div class="row">
+        <rs-badge
+          [tone]="d.status === 'published' ? 'success' : 'neutral'"
+          data-testid="kb-doc-status"
+          >{{ d.status === 'published' ? 'Published' : 'Draft' }}</rs-badge
+        >
+        <rs-badge>{{ d.visibility === 'public' ? 'Public' : 'Internal' }}</rs-badge>
+        <rs-badge [tone]="indexState[d.index.state].tone" data-testid="kb-doc-index">{{
+          indexLabel(d)
+        }}</rs-badge>
+        <span class="muted">v{{ d.version }} · updated {{ formatDateTime(d.updatedAt) }}</span>
+      </div>
+      @if (canWrite()) {
+        <div class="row actions">
+          @if (d.kind === 'article') {
+            <button type="button" rsButton size="sm" (click)="startEdit()" data-testid="kb-edit">
+              <rs-icon name="pencil" /> Edit
+            </button>
+          }
+          @if (d.status === 'draft') {
+            <button
+              type="button"
+              rsButton
+              size="sm"
+              variant="primary"
+              [loading]="busy() === 'publish'"
+              (click)="setPublished(true)"
+              data-testid="kb-publish"
+            >
+              Publish
+            </button>
+          } @else {
+            <button
+              type="button"
+              rsButton
+              size="sm"
+              [loading]="busy() === 'publish'"
+              (click)="setPublished(false)"
+              data-testid="kb-unpublish"
+            >
+              Unpublish
+            </button>
+          }
+          <button
+            type="button"
+            rsButton
+            size="sm"
+            variant="ghost"
+            [loading]="busy() === 'reindex'"
+            (click)="reindex()"
+            data-testid="kb-reindex"
+          >
+            <rs-icon name="refresh-cw" /> Re-index
+          </button>
+          <button type="button" rsButton size="sm" variant="ghost" (click)="remove()">
+            <rs-icon name="trash" /> Delete
+          </button>
+        </div>
+      }
+    </header>
+
+    @if (d.index.state === 'failed' && d.index.error) {
+      <rs-callout tone="danger" heading="Indexing failed" data-testid="kb-index-error">
+        {{ d.index.error }} ({{ d.index.attempts }} attempts). The AI cannot cite this document
+        until it is indexed.
+      </rs-callout>
+    } @else if (isStale(d)) {
+      <p class="muted">
+        The AI still uses version {{ d.index.indexedVersion }} until re-indexing finishes.
+      </p>
+    }
+
+    @if (cited(); as c) {
+      <aside
+        class="cited"
+        tabindex="-1"
+        aria-label="Passage cited by the AI"
+        data-testid="kb-cited"
+      >
+        <p class="cited-title"><rs-icon name="sparkles" [size]="14" /> Passage the AI cited</p>
+        @if (c.headingPath.length) {
+          <p class="muted">{{ c.headingPath.join(' › ') }}</p>
+        }
+        <p class="cited-text">{{ c.text }}</p>
+      </aside>
+    }
+
+    <div class="layout">
+      <article class="kb-body" [innerHTML]="html()" data-testid="kb-body-render"></article>
+      <div class="side">
+        @if (d.file) {
+          <section class="block">
+            <h2 class="block-title">File</h2>
+            <p>{{ d.file.name }} · {{ formatBytes(d.file.size) }}</p>
+          </section>
+        }
+        <section class="block" data-testid="kb-index-panel">
+          <h2 class="block-title">Search index</h2>
+          <p>
+            {{ indexLabel(d) }}
+            @if (d.index.indexedVersion) {
+              · version {{ d.index.indexedVersion }}
+            }
+            · {{ d.index.chunkCount }} passages
+          </p>
+          @if (d.index.embeddingModel) {
+            <p class="muted">{{ d.index.embeddingModel }}</p>
+          }
+          @if (chunks(); as list) {
+            <details>
+              <summary>Passages ({{ list.length }})</summary>
+              <ol class="chunks">
+                @for (c of list; track c.id) {
+                  <li [class.hit]="cited()?.id === c.id">
+                    @if (c.headingPath.length) {
+                      <strong>{{ c.headingPath.join(' › ') }}</strong>
+                    }
+                    <span class="muted">{{ c.tokenCount }} tokens</span>
+                    <p>{{ c.text }}</p>
+                  </li>
+                }
+              </ol>
+            </details>
+          }
+        </section>
+        @if (canWrite() && versions(); as vs) {
+          <section class="block" data-testid="kb-versions">
+            <h2 class="block-title">Versions</h2>
+            <ul class="versions" role="list">
+              @for (v of vs; track v.version) {
+                <li>
+                  <button type="button" class="link" (click)="viewVersion(v.version)">
+                    v{{ v.version }}
+                  </button>
+                  <span class="muted"
+                    >{{ formatDateTime(v.createdAt) }} · {{ formatBytes(v.size) }}</span
+                  >
+                </li>
+              }
+            </ul>
+          </section>
+        }
+      </div>
+    </div>
+
+    @if (viewing(); as v) {
+      <section
+        class="block version-view"
+        aria-labelledby="version-title"
+        data-testid="kb-version-view"
+      >
+        <h2 id="version-title" class="block-title">Version {{ v.version }}: {{ v.title }}</h2>
+        <pre class="source">{{ v.body }}</pre>
+        <div class="row">
+          @if (d.kind === 'article' && v.version !== d.version) {
+            <button type="button" rsButton size="sm" (click)="restore(v)">
+              Restore in the editor
+            </button>
+          }
+          <button type="button" rsButton size="sm" variant="ghost" (click)="viewing.set(null)">
+            Close
+          </button>
+        </div>
+      </section>
+    }
+  }
+</div>

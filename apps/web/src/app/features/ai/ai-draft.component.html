@@ -99,8 +99,8 @@
         <blockquote class="snippet">{{ c.snippet }}</blockquote>
         <a
           class="article-link"
-          routerLink="/knowledge"
-          [queryParams]="{ document: c.documentId, chunk: c.chunkId }"
+          [routerLink]="['/knowledge', c.documentId]"
+          [queryParams]="{ chunk: c.chunkId }"
           [fragment]="c.anchor ?? undefined"
           >Open the article <rs-icon name="external-link" [size]="12"
         /></a>

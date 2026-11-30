@@ -1,0 +1,261 @@
+<div class="page">
+  <header class="head">
+    <div>
+      <h1>Knowledge</h1>
+      <p class="lede">Articles and files the AI cites when it drafts replies.</p>
+    </div>
+    <span class="spacer"></span>
+    @if (canWrite()) {
+      <a rsButton variant="ghost" size="sm" routerLink="/knowledge/debug"
+        ><rs-icon name="search" /> Search debugger</a
+      >
+      <button
+        type="button"
+        rsButton
+        size="sm"
+        (click)="showUpload.set(!showUpload())"
+        data-testid="kb-upload-toggle"
+      >
+        <rs-icon name="paperclip" /> Upload
+      </button>
+      <a rsButton variant="primary" size="sm" routerLink="/knowledge/new" data-testid="kb-new"
+        ><rs-icon name="plus" /> New article</a
+      >
+    }
+  </header>
+
+  @if (kbStatus(); as s) {
+    <p class="status" data-testid="kb-status">
+      {{ s.documents.total }} documents · {{ s.chunks.total }} of {{ s.chunks.limit }} passages
+      @if (s.documents.byIndexState['failed']) {
+        · <span class="danger">{{ s.documents.byIndexState['failed'] }} failed</span>
+      }
+      @if (s.embeddings.circuit !== 'closed') {
+        · <span class="warn">Embeddings unavailable: search uses keywords only</span>
+      }
+    </p>
+  }
+
+  @if (showUpload() && canWrite()) {
+    <form
+      #uploadForm
+      class="upload"
+      (submit)="upload($event, file, uploadForm)"
+      data-testid="kb-upload"
+    >
+      <label class="field">
+        <span>File (.md, .txt, .html, .pdf; up to {{ formatBytes(maxBytes) }})</span>
+        <input #file type="file" name="file" [accept]="accept" data-testid="kb-upload-file" />
+      </label>
+      <label class="field">
+        <span>Title (optional)</span>
+        <input class="rs-input" name="title" maxlength="200" />
+      </label>
+      <label class="field">
+        <span>Tags (comma separated)</span>
+        <input class="rs-input" name="tags" maxlength="1000" />
+      </label>
+      <label class="rs-check"
+        ><input type="checkbox" name="publish" /> Publish now (the AI may cite it)</label
+      >
+      <label class="rs-check"
+        ><input type="checkbox" name="public" /> Public (may be shown to customers)</label
+      >
+      @if (uploadError(); as e) {
+        <rs-callout tone="danger" [live]="true" data-testid="kb-upload-error">{{ e }}</rs-callout>
+      }
+      <div class="row">
+        <button
+          type="submit"
+          rsButton
+          variant="primary"
+          size="sm"
+          [loading]="uploading()"
+          data-testid="kb-upload-submit"
+        >
+          Upload
+        </button>
+        <button type="button" rsButton variant="ghost" size="sm" (click)="showUpload.set(false)">
+          Cancel
+        </button>
+      </div>
+    </form>
+  }
+
+  <div class="layout">
+    <nav class="collections" aria-label="Collections">
+      <button
+        type="button"
+        class="coll"
+        [attr.aria-pressed]="collectionId() === ''"
+        (click)="collectionId.set('')"
+      >
+        All documents
+      </button>
+      @for (c of collections(); track c.id) {
+        <button
+          type="button"
+          class="coll"
+          [attr.aria-pressed]="collectionId() === c.id"
+          (click)="collectionId.set(c.id)"
+        >
+          {{ c.name }} <span class="count">{{ c.documentCount }}</span>
+        </button>
+      }
+      @if (canWrite()) {
+        <form class="row" (submit)="addCollection($event)">
+          <label class="rs-visually-hidden" for="kb-new-collection">New collection</label>
+          <input
+            id="kb-new-collection"
+            class="rs-input rs-input--sm"
+            maxlength="100"
+            placeholder="New collection"
+            [value]="newCollection()"
+            (input)="newCollection.set($any($event.target).value)"
+          />
+          <button type="submit" rsButton size="sm">Add</button>
+        </form>
+      }
+    </nav>
+
+    <section class="main" aria-label="Documents">
+      <div class="toolbar">
+        <form class="search" role="search" (submit)="search($event)">
+          <label class="rs-visually-hidden" for="kb-search">Search the knowledge base</label>
+          <input
+            id="kb-search"
+            class="rs-input"
+            type="search"
+            placeholder="Search content (as the AI would)"
+            maxlength="500"
+            [value]="query()"
+            (input)="query.set($any($event.target).value)"
+            data-testid="kb-search"
+          />
+          <button type="submit" rsButton size="sm" [loading]="searching()">Search</button>
+        </form>
+        <rs-commit-select
+          ariaLabel="Status"
+          size="md"
+          [options]="statusOptions"
+          [value]="status()"
+          (commit)="status.set($event)"
+        />
+        <rs-commit-select
+          ariaLabel="Visibility"
+          size="md"
+          [options]="visibilityOptions"
+          [value]="visibility()"
+          (commit)="visibility.set($event)"
+        />
+      </div>
+
+      @if (results(); as hits) {
+        <div class="results" data-testid="kb-results">
+          <p class="muted">
+            {{ hits.length }} {{ hits.length === 1 ? 'passage' : 'passages' }} for “{{ query() }}”
+            @if (searchDegraded()) {
+              (keyword search only: embeddings unavailable)
+            }
+            <button type="button" rsButton size="sm" variant="link" (click)="clearSearch()">
+              Clear
+            </button>
+          </p>
+          <ul class="rows" role="list">
+            @for (r of hits; track r.chunkId) {
+              <li class="row hit">
+                <a
+                  class="title"
+                  [routerLink]="['/knowledge', r.documentId]"
+                  [queryParams]="{ chunk: r.chunkId }"
+                  [fragment]="r.anchor ?? undefined"
+                  >{{ r.title }}</a
+                >
+                @if (r.headingPath.length) {
+                  <span class="muted">{{ r.headingPath.join(' › ') }}</span>
+                }
+                <span class="snippet">{{ r.snippet }}</span>
+                @if (r.similarity !== null) {
+                  <span class="muted">{{ (r.similarity * 100).toFixed(0) }}% match</span>
+                }
+              </li>
+            } @empty {
+              <li class="row muted">
+                Nothing relevant found. The AI would answer “no confident answer”.
+              </li>
+            }
+          </ul>
+        </div>
+      }
+
+      @let list = docs();
+      @if (loadError(); as error) {
+        <rs-error-state
+          [error]="error"
+          heading="Could not load the knowledge base"
+          (retry)="reload()"
+        />
+      } @else if (!list) {
+        <rs-skeleton [lines]="5" />
+      } @else if (list.length === 0) {
+        <rs-empty-state
+          icon="book-open"
+          heading="No documents yet"
+          [description]="
+            canWrite()
+              ? 'Write an article or upload a file; the AI cites published documents.'
+              : 'Ask an admin to add help articles.'
+          "
+        />
+      } @else {
+        <ul class="rows" role="list" data-testid="kb-documents">
+          @for (d of list; track d.id) {
+            <li class="row doc" data-testid="kb-doc-row" [attr.data-title]="d.title">
+              <rs-icon [name]="d.kind === 'file' ? 'paperclip' : 'file-text'" [size]="16" />
+              <div class="doc-main">
+                <a class="title" [routerLink]="['/knowledge', d.id]">{{ d.title }}</a>
+                <span class="muted">
+                  {{ d.sourceType }}
+                  @if (d.file) {
+                    · {{ formatBytes(d.file.size) }}
+                  }
+                  @if (d.collectionId && collectionName().get(d.collectionId); as name) {
+                    · {{ name }}
+                  }
+                  · updated {{ formatRelative(d.updatedAt) }} · v{{ d.version }}
+                </span>
+              </div>
+              <span class="badges">
+                <rs-badge size="sm" [tone]="d.status === 'published' ? 'success' : 'neutral'">{{
+                  d.status === 'published' ? 'Published' : 'Draft'
+                }}</rs-badge>
+                @if (d.visibility === 'public') {
+                  <rs-badge size="sm" tone="info">Public</rs-badge>
+                }
+                <rs-badge
+                  size="sm"
+                  [tone]="indexState[d.index.state].tone"
+                  data-testid="kb-index-state"
+                  >{{ indexLabel(d) }}</rs-badge
+                >
+              </span>
+            </li>
+          }
+        </ul>
+        @if (nextBefore()) {
+          <div class="more">
+            <button
+              type="button"
+              rsButton
+              variant="secondary"
+              [loading]="loadingMore()"
+              (click)="more()"
+            >
+              Load more
+            </button>
+          </div>
+        }
+      }
+    </section>
+  </div>
+</div>
