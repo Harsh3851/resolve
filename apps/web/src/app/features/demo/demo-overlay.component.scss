@@ -100,3 +100,34 @@
     width: auto;
   }
 }
+
+.meta {
+  margin-left: var(--rs-space-1);
+  color: var(--rs-text-muted);
+  font: var(--rs-text-caption);
+}
+
+.emails {
+  display: grid;
+  gap: var(--rs-space-2);
+  max-height: 16rem;
+  overflow-y: auto;
+  padding: var(--rs-space-3) var(--rs-gutter);
+  border-bottom: 1px solid var(--rs-border);
+  background: var(--rs-surface-raised);
+  font: var(--rs-text-body-sm);
+}
+
+.emails-note {
+  margin: 0;
+  color: var(--rs-text-muted);
+}
+
+.email {
+  display: grid;
+  gap: 2px;
+
+  .meta {
+    margin: 0;
+  }
+}

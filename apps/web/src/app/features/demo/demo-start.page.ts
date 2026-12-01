@@ -120,11 +120,18 @@ export class DemoStartPageComponent {
         this.state.set('unavailable');
         return;
       }
+      const wait = e.retryAfterSeconds;
+      const retry =
+        wait === null
+          ? 'Try again in a few minutes.'
+          : wait < 90
+            ? `Try again in ${String(Math.max(1, Math.ceil(wait)))} seconds.`
+            : `Try again in ${String(Math.ceil(wait / 60))} minutes.`;
       this.error.set(
         e.status === 429
-          ? `Too many demos were started from your network. ${e.message}`
+          ? `Too many demos were started from your network today. ${retry}`
           : e.status === 503
-            ? 'All demo workspaces are in use right now. Try again in a few minutes.'
+            ? `All demo workspaces are in use right now. ${retry}`
             : `The demo could not start. ${e.message}`,
       );
       this.state.set('ready');

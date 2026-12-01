@@ -1,8 +1,9 @@
 /**
- * The live demo needs the backend demo-session endpoint (proposed in PROGRESS "API asks":
- * POST /api/v1/demo/sessions). Until it ships the flag stays off: the landing CTA still leads
- * to /demo, which then explains that the demo is not available yet. For local work and e2e,
- * `localStorage['rs.flags.demo'] = '1'` turns it on in one browser.
+ * The live demo (`POST /api/v1/demo/sessions`, packages/shared/src/api/demo.ts) is built; the
+ * web flag stays off until the release security re-check says GO. Off: the landing CTA still
+ * leads to /demo, which explains the demo is not open yet (also when the API answers 404, i.e.
+ * DEMO_ENABLED is off server-side). `localStorage['rs.flags.demo'] = '1'` turns it on in one
+ * browser (local work, e2e).
  */
 export const DEMO_ENABLED_BY_DEFAULT = false as boolean;
 

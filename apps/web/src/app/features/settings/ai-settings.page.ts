@@ -257,7 +257,10 @@ export class AiSettingsPageComponent implements OnInit {
     const body: UpdateAiSettingsRequest = { providers };
     if (provider === 'gemini') body.geminiOptIn = on;
     if (provider === 'workers-ai') body.workersAiOptIn = on;
-    void this.save(`provider-${provider}`, body, 'Providers saved');
+    // A refused change (e.g. AI_PROVIDER_NOT_PERMITTED) leaves the binding unchanged: put the
+    // checkbox back by hand, like a cancelled confirmation.
+    const saved = await this.save(`provider-${provider}`, body, 'Providers saved');
+    if (!saved && box) box.checked = !on;
   }
 
   protected saveRetention(event: Event): void {

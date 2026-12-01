@@ -37,7 +37,7 @@ const CODE_MESSAGES: Record<ErrorCode, string> = {
   FORBIDDEN: 'You do not have permission to do that in this workspace.',
   NOT_FOUND: 'We could not find what you were looking for. It may have been moved or deleted.',
   CONFLICT: 'Someone else changed this at the same time. Refresh and try again.',
-  PAYLOAD_TOO_LARGE: 'That upload is too large.',
+  PAYLOAD_TOO_LARGE: 'That is too large to save. Try a smaller file or a shorter text.',
   UNSUPPORTED_MEDIA_TYPE: 'That file or content type is not supported.',
   RATE_LIMITED: 'Too many attempts in a short time. Wait a moment and try again.',
   QUOTA_EXCEEDED: 'This workspace has reached its plan limit for that action.',
@@ -82,6 +82,9 @@ export const REASON_MESSAGES: Partial<Record<ErrorReason, string>> = {
   UNVERIFIED_SENDER_CONFIRMATION_REQUIRED:
     'The sender of this ticket is unverified. Confirm that you checked it, then try again.',
   NO_CONFIDENT_ANSWER: 'The AI had no confident answer here. Write the reply yourself.',
+  AI_PROVIDER_NOT_PERMITTED:
+    'This provider is not available on this server (Gemini needs a paid project in production).',
+  DEMO_RESTRICTED: 'This is not available in the demo. Create your own workspace to use it.',
 };
 
 const KIND_MESSAGES: Record<AppErrorKind, string> = {

@@ -1,36 +1,31 @@
 import { Injectable, inject } from '@angular/core';
-import { isoDateTimeSchema, sessionResponseSchema } from '@resolve/shared';
+import {
+  type DemoSessionResponse,
+  type DemoStatusResponse,
+  demoSessionResponseSchema,
+  demoStatusResponseSchema,
+} from '@resolve/shared';
 import { type Observable } from 'rxjs';
-import * as z from 'zod';
 import { ApiClient } from '../../core/api/api-client';
+import { endpoint } from '../../core/identity/endpoints';
 
 export { type DemoSession } from './demo-storage';
 
 /**
- * Proposed contract (PROGRESS "API asks", owned by the AI team), kept here until it lands in
- * the shared contracts:
- *
- *   POST /api/v1/demo/sessions   (no auth; body `{}`; per-IP and global limits)
- *   201 { session: SessionResponse, demo: { workspaceId, expiresAt } }
- *   404 not deployed · 429 RATE_LIMITED (Retry-After) · 503 no capacity
- *
- * The server seeds an ephemeral workspace (tickets, a public knowledge base, AI on with the
- * replay or live provider, the widget enabled), signs the visitor in as its owner exactly like
- * a login (refresh + CSRF cookies), and deletes it at `expiresAt`.
+ * The live demo (packages/shared/src/api/demo.ts): `POST /demo/sessions` creates a temporary
+ * seeded workspace and signs the visitor in as its Admin (login cookies); `GET /demo/session`
+ * reports its expiry, AI budget, writes left and the emails it simulated (404 when the
+ * signed-in account is not a demo account).
  */
-export const DEMO_SESSIONS_URL = '/api/v1/demo/sessions';
-
-export const demoSessionResponseSchema = z.object({
-  session: sessionResponseSchema,
-  demo: z.object({ workspaceId: z.string().min(1), expiresAt: isoDateTimeSchema }),
-});
-export type DemoSessionResponse = z.infer<typeof demoSessionResponseSchema>;
-
 @Injectable({ providedIn: 'root' })
 export class DemoApi {
   private readonly api = inject(ApiClient);
 
   start(): Observable<DemoSessionResponse> {
-    return this.api.post(DEMO_SESSIONS_URL, {}, demoSessionResponseSchema);
+    return this.api.post(endpoint('createDemoSession'), {}, demoSessionResponseSchema);
+  }
+
+  status(): Observable<DemoStatusResponse> {
+    return this.api.get(endpoint('getDemoSession'), demoStatusResponseSchema);
   }
 }

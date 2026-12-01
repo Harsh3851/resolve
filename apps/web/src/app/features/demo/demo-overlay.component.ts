@@ -11,12 +11,16 @@ import {
   input,
   signal,
 } from '@angular/core';
-import { NavigationEnd, Router } from '@angular/router';
-import { filter } from 'rxjs';
+import { NavigationEnd, Router, RouterLink } from '@angular/router';
+import { type DemoStatusResponse } from '@resolve/shared';
+import { filter, firstValueFrom } from 'rxjs';
+import { toAppError } from '../../core/api/app-error';
+import { formatRelative } from '../../core/format/date';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { AuthService } from '../../core/identity/auth.service';
 import { ButtonDirective } from '../../ui/button/button.directive';
 import { IconComponent } from '../../ui/icon/icon.component';
+import { DemoApi } from './demo-session';
 import { type DemoSession, TOUR_KEY, clearDemoSession } from './demo-storage';
 
 interface TourStep {
@@ -49,7 +53,7 @@ const STEPS: readonly TourStep[] = [
   },
   {
     title: 'Approve, with review',
-    text: 'Sentences without a source are held back. Tick each one (or edit the reply), then approve. In the demo nothing is emailed.',
+    text: 'Sentences without a source are held back. Tick each one (or edit the reply), then approve. The demo never emails anyone: the reply appears under "Simulated emails" in the banner.',
     route: null,
     target: '[data-testid="ai-review"]',
   },
@@ -76,27 +80,81 @@ const MINUTE = 60_000;
  */
 @Component({
   selector: 'rs-demo-overlay',
-  imports: [ButtonDirective, IconComponent],
+  imports: [RouterLink, ButtonDirective, IconComponent],
   template: `
-    <div class="banner" [class.expired]="expired()" data-testid="demo-banner">
-      <rs-icon [name]="expired() ? 'clock' : 'timer'" [size]="16" />
-      <p>
-        @if (expired()) {
-          <strong>This demo workspace has reset.</strong> Start a new one to keep exploring.
-        } @else {
-          <strong>Demo workspace:</strong> resets in {{ remaining() }}. Sample data only.
+    @if (!gone()) {
+      <div class="banner" [class.expired]="expired()" data-testid="demo-banner">
+        <rs-icon [name]="expired() ? 'clock' : 'timer'" [size]="16" />
+        <p>
+          @if (expired()) {
+            <strong>This demo workspace has reset.</strong> Start a new one to keep exploring.
+          } @else {
+            <strong>Demo workspace:</strong> resets in {{ remaining() }}. Sample data only.
+            @if (status(); as st) {
+              <span class="meta" data-testid="demo-budget">
+                {{ st.writesLeft }} {{ st.writesLeft === 1 ? 'change' : 'changes' }} left ·
+                @if (st.ai.liveCallsLeft > 0) {
+                  {{ st.ai.liveCallsLeft }} live AI
+                  {{ st.ai.liveCallsLeft === 1 ? 'call' : 'calls' }}
+                  left
+                } @else {
+                  AI now answers with recorded responses
+                }
+              </span>
+            }
+          }
+        </p>
+        @if (!expired() && status(); as st) {
+          <button
+            type="button"
+            rsButton
+            size="sm"
+            variant="ghost"
+            [attr.aria-expanded]="emailsOpen()"
+            aria-controls="demo-emails"
+            (click)="toggleEmails()"
+            data-testid="demo-emails-toggle"
+          >
+            <rs-icon name="mail" [size]="14" /> Simulated emails ({{ st.simulatedEmails.length }})
+          </button>
         }
-      </p>
-      @if (expired()) {
-        <button type="button" rsButton size="sm" variant="primary" (click)="restartDemo()">
-          Start a new demo
-        </button>
-      } @else if (step() === null) {
-        <button type="button" rsButton size="sm" variant="secondary" (click)="openTour(0)">
-          Take the tour
-        </button>
+        @if (expired()) {
+          <button type="button" rsButton size="sm" variant="primary" (click)="restartDemo()">
+            Start a new demo
+          </button>
+        } @else if (step() === null) {
+          <button type="button" rsButton size="sm" variant="secondary" (click)="openTour(0)">
+            Take the tour
+          </button>
+        }
+      </div>
+      @if (emailsOpen() && status(); as st) {
+        <section
+          id="demo-emails"
+          class="emails"
+          aria-label="Simulated emails"
+          data-testid="demo-emails"
+        >
+          <p class="emails-note">
+            A demo workspace never sends email. These are the replies and surveys it would have
+            sent.
+          </p>
+          @for (m of st.simulatedEmails; track $index) {
+            <div class="email" data-testid="demo-email">
+              <strong>{{ m.subject }}</strong>
+              <span class="meta"
+                >to {{ m.to }} · {{ kindLabel[m.kind] }} · {{ formatRelative(m.at) }}
+                @if (m.ticketId) {
+                  · <a [routerLink]="['/tickets', m.ticketId]">open ticket</a>
+                }
+              </span>
+            </div>
+          } @empty {
+            <p class="meta">Nothing yet. Approve an AI draft or send a reply to see one here.</p>
+          }
+        </section>
       }
-    </div>
+    }
 
     @if (current(); as s) {
       <section
@@ -158,6 +216,19 @@ const MINUTE = 60_000;
 export class DemoOverlayComponent {
   readonly session = input.required<DemoSession>();
 
+  private readonly demoApi = inject(DemoApi);
+  protected readonly formatRelative = formatRelative;
+  protected readonly kindLabel = {
+    ticket_reply: 'reply',
+    csat_request: 'CSAT survey',
+    other: 'email',
+  };
+  /** From GET /demo/session (refreshed every 30 s); null until the first answer. */
+  protected readonly status = signal<DemoStatusResponse | null>(null);
+  /** Not a demo account any more (404): the stored hint was stale; show nothing. */
+  protected readonly gone = signal(false);
+  protected readonly emailsOpen = signal(false);
+
   private readonly router = inject(Router);
   private readonly auth = inject(AuthService);
   private readonly doc = inject(DOCUMENT);
@@ -172,7 +243,10 @@ export class DemoOverlayComponent {
     const i = this.step();
     return i === null ? null : (STEPS[i] ?? null);
   });
-  private readonly left = computed(() => Date.parse(this.session().expiresAt) - this.now());
+  /** The server's expiry wins over the one stored when the demo started. */
+  private readonly left = computed(
+    () => Date.parse(this.status()?.expiresAt ?? this.session().expiresAt) - this.now(),
+  );
   protected readonly expired = computed(() => this.left() <= 0);
   protected readonly remaining = computed(() => {
     const min = Math.max(1, Math.ceil(this.left() / MINUTE));
@@ -186,8 +260,12 @@ export class DemoOverlayComponent {
     const clock = setInterval(() => {
       this.now.set(Date.now());
     }, 15_000);
+    // Inputs are set right after creation: the first status read waits for the first render.
+    afterNextRender(() => void this.refreshStatus());
+    const poll = setInterval(() => void this.refreshStatus(), 30_000);
     inject(DestroyRef).onDestroy(() => {
       clearInterval(clock);
+      clearInterval(poll);
       this.stopFinder();
       this.unmark();
     });
@@ -202,6 +280,29 @@ export class DemoOverlayComponent {
     afterNextRender(() => {
       this.highlight();
     });
+  }
+
+  private async refreshStatus(): Promise<void> {
+    if (this.gone() || this.expired()) return;
+    try {
+      this.status.set(await firstValueFrom(this.demoApi.status()));
+    } catch (err: unknown) {
+      const e = toAppError(err);
+      if (e.status === 404) {
+        // The account is not (or no longer) a demo account: forget the hint, drop the chrome.
+        clearDemoSession();
+        this.closeTour();
+        this.gone.set(true);
+      } else if (e.status === 401) {
+        this.now.set(Number.POSITIVE_INFINITY);
+      }
+    }
+  }
+
+  protected toggleEmails(): void {
+    const open = !this.emailsOpen();
+    this.emailsOpen.set(open);
+    if (open) void this.refreshStatus();
   }
 
   protected openTour(index: number): void {
