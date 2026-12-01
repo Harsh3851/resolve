@@ -329,8 +329,9 @@ export class KnowledgePageComponent {
       });
     } catch (err: unknown) {
       const error = toAppError(err);
+      // A 413 with a storage reason is the workspace or owner allowance, not the file size.
       this.uploadError.set(
-        error.status === 413
+        error.status === 413 && !error.reason
           ? `The file is too large (limit ${formatBytes(KB_LIMITS.uploadMaxBytes)}).`
           : error.status === 415
             ? 'This file type or its content is not supported (the content must match the extension).'

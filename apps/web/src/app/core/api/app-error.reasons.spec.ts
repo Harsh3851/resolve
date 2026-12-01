@@ -71,4 +71,16 @@ describe('AppError reasons and fields', () => {
     );
     expect(form.controls.email.touched).toBeTrue();
   });
+
+  it('explains the storage and AI operator refusals in plain words', () => {
+    const quota = (reason: string) =>
+      toAppError(envelope(413, { code: 'QUOTA_EXCEEDED', message: 'x', reason })).message;
+    expect(quota('STORAGE_QUOTA_EXCEEDED')).toContain('This workspace has used all of its storage');
+    expect(quota('STORAGE_OWNER_QUOTA_EXCEEDED')).toContain('owner’s account');
+    expect(
+      toAppError(
+        envelope(403, { code: 'FORBIDDEN', message: 'x', reason: 'AI_DISABLED_BY_OPERATOR' }),
+      ).message,
+    ).toBe('AI features are not available on this deployment.');
+  });
 });

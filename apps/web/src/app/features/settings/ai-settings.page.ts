@@ -176,7 +176,12 @@ export class AiSettingsPageComponent implements OnInit {
       this.toast.success(done);
       return true;
     } catch (err: unknown) {
-      this.toast.error('Not saved', { description: toAppError(err).message });
+      const error = toAppError(err);
+      this.toast.error('Not saved', { description: error.message });
+      // The operator switched tenant AI off since the page loaded: show that state.
+      if (error.reason === 'AI_DISABLED_BY_OPERATOR') {
+        this.settings.update((x) => (x ? { ...x, enabled: false, operatorAllowed: false } : x));
+      }
       return false;
     } finally {
       this.saving.set(null);

@@ -8,6 +8,40 @@
   <rs-error-state [error]="error" heading="Could not load AI settings" (retry)="load()" />
 } @else if (!s) {
   <div class="state" aria-busy="true"><rs-skeleton [lines]="5" /></div>
+} @else if (!s.operatorAllowed) {
+  <section class="section" aria-labelledby="ai-status-title" data-testid="ai-operator-off">
+    <div class="section-head">
+      <div>
+        <h2 id="ai-status-title">
+          Status
+          <rs-badge [dot]="true">Off</rs-badge>
+        </h2>
+        <p>Triage, reply drafts and tool proposals are switched off for every workspace here.</p>
+      </div>
+    </div>
+    <div class="section-body">
+      <rs-callout
+        tone="neutral"
+        icon="cloud-off"
+        heading="AI features are not available on this deployment"
+      >
+        The operator of this Resolve deployment has not allowed AI providers to process workspace
+        data, so no ticket text is sent to any AI provider and AI cannot be turned on. Tickets,
+        replies, knowledge and every other feature work as normal.
+        @if (s.consent) {
+          Your earlier AI consent ({{ formatDateTime(s.consent.at) }}, consent text version
+          {{ s.consent.version }}) is kept; AI resumes with your settings if the operator allows it
+          again.
+        }
+      </rs-callout>
+      <div class="form-actions">
+        <button type="button" rsButton variant="primary" [disabled]="true" data-testid="ai-enable">
+          Turn AI on
+        </button>
+        <span class="muted">Not available on this deployment.</span>
+      </div>
+    </div>
+  </section>
 } @else {
   <section class="section" aria-labelledby="ai-status-title" data-testid="ai-status">
     <div class="section-head">
