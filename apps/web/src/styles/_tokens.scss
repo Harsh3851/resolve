@@ -67,6 +67,13 @@
   --rs-neutral-bg: #eef0ef;
   --rs-neutral-border: #d8dddb;
 
+  // Chart series (categorical, fixed order; validated for CVD separation on the light surface).
+  // Slot 2 is under 3:1 against white: charts using it always carry labels or a table.
+  --rs-chart-1: #257de0;
+  --rs-chart-2: #f47230;
+  --rs-chart-3: #6a4ce2;
+  --rs-chart-seq: #257de0;
+
   // Avatar fills: muted, distinguishable, AA with --rs-avatar-text.
   --rs-avatar-text: #ffffff;
   --rs-avatar-1: #0b7a72;
@@ -153,6 +160,12 @@
   --rs-neutral-fg: #b3bbb9;
   --rs-neutral-bg: #1f2423;
   --rs-neutral-border: #313836;
+
+  // Chart series, stepped for the dark surface (same hues as light).
+  --rs-chart-1: #338ced;
+  --rs-chart-2: #e76624;
+  --rs-chart-3: #9887ef;
+  --rs-chart-seq: #338ced;
 
   --rs-avatar-text: #ffffff;
   --rs-avatar-1: #137a71;

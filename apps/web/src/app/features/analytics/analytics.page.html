@@ -1,0 +1,431 @@
+<div class="rs-page rs-page--wide">
+  <rs-page-header
+    heading="Analytics"
+    description="How fast your team responds, how much AI helps, and how customers feel about it."
+  >
+    <rs-menu
+      rsPageActions
+      label="Export CSV"
+      icon="arrow-down"
+      size="sm"
+      align="before"
+      [disabled]="!range() || exporting()"
+      [items]="exportItems"
+      triggerTestId="analytics-export"
+      (selected)="exportCsv($event)"
+    />
+  </rs-page-header>
+
+  <div class="toolbar" data-testid="analytics-range">
+    <div class="presets" role="group" aria-label="Date range">
+      @for (p of ['7', '30', '90']; track p) {
+        <button
+          type="button"
+          class="preset"
+          [attr.aria-pressed]="preset() === p"
+          [disabled]="!settings()"
+          (click)="choose($any(p))"
+        >
+          {{ p }} days
+        </button>
+      }
+      <button
+        type="button"
+        class="preset"
+        [attr.aria-pressed]="preset() === 'custom'"
+        [disabled]="!settings()"
+        (click)="choose('custom')"
+      >
+        Custom
+      </button>
+    </div>
+    @if (range(); as r) {
+      <p class="range-text" data-testid="analytics-range-text">
+        {{ displayDay(r.from) }} to {{ displayDay(r.to) }} · days counted in {{ timezone() }}
+        @if (updatedAt(); as at) {
+          · updated
+          <time [attr.datetime]="at" [title]="formatDateTime(at)">{{ formatRelative(at) }}</time>
+        }
+      </p>
+    }
+  </div>
+
+  @if (preset() === 'custom') {
+    <form class="custom" (submit)="applyCustom($event)" novalidate data-testid="analytics-custom">
+      <label class="field">
+        <span>From</span>
+        <input
+          class="rs-input"
+          type="date"
+          [max]="today()"
+          [value]="customFrom()"
+          (input)="customFrom.set($any($event.target).value)"
+          [attr.aria-invalid]="customError() ? true : null"
+          [attr.aria-describedby]="customError() ? 'custom-error' : null"
+        />
+      </label>
+      <label class="field">
+        <span>To</span>
+        <input
+          class="rs-input"
+          type="date"
+          [max]="today()"
+          [value]="customTo()"
+          (input)="customTo.set($any($event.target).value)"
+          [attr.aria-invalid]="customError() ? true : null"
+          [attr.aria-describedby]="customError() ? 'custom-error' : null"
+        />
+      </label>
+      <button type="submit" rsButton size="sm" variant="secondary">Apply</button>
+      @if (customError(); as message) {
+        <p id="custom-error" class="custom-error" role="alert">{{ message }}</p>
+      }
+    </form>
+  }
+
+  @let s = summary();
+  @if (loadError(); as error) {
+    <rs-error-state [error]="error" heading="Could not load analytics" (retry)="load()" />
+  } @else if (loading() && !s) {
+    <div aria-busy="true" class="loading">
+      <ul class="kpis" role="list">
+        @for (i of [1, 2, 3, 4, 5, 6]; track i) {
+          <li class="kpi"><rs-skeleton [lines]="3" /></li>
+        }
+      </ul>
+      <div class="panel"><rs-skeleton shape="rect" height="16rem" /></div>
+      <span class="rs-visually-hidden" role="status">Loading analytics</span>
+    </div>
+  } @else if (s) {
+    <div [attr.aria-busy]="loading()" [class.refreshing]="loading()">
+      <ul class="kpis" role="list" data-testid="analytics-kpis">
+        @for (k of kpis(); track k.id) {
+          <li class="kpi" [attr.data-kpi]="k.id">
+            <span class="kpi-label"><rs-icon [name]="k.icon" [size]="14" />{{ k.label }}</span>
+            <span class="kpi-value">{{ k.value }}</span>
+            <span class="kpi-def">{{ k.detail }}</span>
+          </li>
+        }
+      </ul>
+
+      @if (empty()) {
+        <section class="panel" data-testid="analytics-empty">
+          <rs-empty-state
+            icon="chart-column"
+            heading="No activity in this range"
+            description="Analytics counts the tickets created, answered and resolved in this workspace. Numbers refresh about every 15 minutes once tickets arrive."
+          >
+            @if (canManage()) {
+              <button
+                type="button"
+                rsButton
+                variant="secondary"
+                size="sm"
+                [loading]="rebuilding()"
+                (click)="rebuild()"
+              >
+                <rs-icon name="refresh-cw" /> Recount this range
+              </button>
+            }
+          </rs-empty-state>
+        </section>
+      } @else {
+        <div class="grid">
+          <section
+            class="panel chart"
+            aria-labelledby="volume-title"
+            data-testid="analytics-volume"
+          >
+            <header class="panel-head">
+              <h2 id="volume-title">Ticket volume</h2>
+              <span class="muted">By channel, per {{ weekly() ? 'week' : 'day' }}</span>
+            </header>
+            <ul class="legend" role="list" aria-label="Channels">
+              @for (c of channels; track c; let i = $index) {
+                <li>
+                  <span class="swatch" [attr.data-series]="i + 1"></span>{{ channelLabels[c] }}
+                  {{ (s.createdByChannel[c] ?? 0).toLocaleString('en-IN') }}
+                </li>
+              }
+            </ul>
+            <div class="plot" aria-hidden="true">
+              <div class="axis">
+                @for (g of gridlines(); track $index) {
+                  <span
+                    ><em>{{ g }}</em></span
+                  >
+                }
+              </div>
+              <div class="bars" [style.--bars]="buckets().length">
+                @for (b of buckets(); track b.start) {
+                  <div class="bar" [title]="bucketTitle(b)">
+                    <div class="stack" [style.height.%]="pct(b.total, volumeMax())">
+                      @for (c of channels; track c; let i = $index) {
+                        @if (b.byChannel[c] > 0) {
+                          <span
+                            class="seg"
+                            [attr.data-series]="i + 1"
+                            [style.flex-grow]="b.byChannel[c]"
+                          ></span>
+                        }
+                      }
+                    </div>
+                  </div>
+                }
+              </div>
+            </div>
+            <div class="x-labels" aria-hidden="true">
+              <span>{{ firstLabel() }}</span>
+              <span>{{ lastLabel() }}</span>
+            </div>
+            <details class="table-view">
+              <summary>Show as a table</summary>
+              <div
+                class="table-wrap"
+                tabindex="0"
+                role="region"
+                aria-label="Tickets created per day"
+              >
+                <table>
+                  <caption class="rs-visually-hidden">
+                    Tickets created per
+                    {{
+                      weekly() ? 'week' : 'day'
+                    }}
+                    by channel
+                  </caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">{{ weekly() ? 'Week starting' : 'Day' }}</th>
+                      @for (c of channels; track c) {
+                        <th scope="col">{{ channelLabels[c] }}</th>
+                      }
+                      <th scope="col">Total</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (b of buckets(); track b.start) {
+                      @if (b.total > 0) {
+                        <tr>
+                          <th scope="row">{{ b.label }}</th>
+                          @for (c of channels; track c) {
+                            <td>{{ b.byChannel[c] }}</td>
+                          }
+                          <td>{{ b.total }}</td>
+                        </tr>
+                      }
+                    }
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          </section>
+
+          <section class="panel" aria-labelledby="sla-title" data-testid="analytics-sla">
+            <header class="panel-head">
+              <h2 id="sla-title">SLA attainment</h2>
+              <span class="muted"
+                >{{ s.slaAttainment.breaches }}
+                {{ s.slaAttainment.breaches === 1 ? 'breach' : 'breaches' }}</span
+              >
+            </header>
+            <div class="panel-body">
+              @for (
+                m of [
+                  { label: 'First response', rate: s.slaAttainment.firstResponse },
+                  { label: 'Resolution', rate: s.slaAttainment.resolution },
+                ];
+                track m.label
+              ) {
+                <div class="hbar">
+                  <span class="hbar-label">{{ m.label }}</span>
+                  <span class="hbar-track"
+                    ><span class="hbar-fill" [style.width.%]="(m.rate ?? 0) * 100"></span
+                  ></span>
+                  <span class="hbar-value">{{
+                    m.rate === null ? 'No targets' : formatRate(m.rate) + ' met'
+                  }}</span>
+                </div>
+              }
+              <p class="muted">Share of tickets with an SLA target that met it, by target.</p>
+            </div>
+          </section>
+
+          <section class="panel" aria-labelledby="drafts-title" data-testid="analytics-drafts">
+            <header class="panel-head">
+              <h2 id="drafts-title">AI drafts</h2>
+              <span class="muted">{{ draftTotal().toLocaleString('en-IN') }} decided</span>
+            </header>
+            <div class="panel-body">
+              @if (draftTotal() === 0) {
+                <p class="muted">No AI drafts were sent or discarded in this range.</p>
+              } @else {
+                <div class="split" aria-hidden="true">
+                  @if (s.drafts.accepted) {
+                    <span class="seg" data-series="1" [style.flex-grow]="s.drafts.accepted"></span>
+                  }
+                  @if (s.drafts.edited) {
+                    <span class="seg" data-series="3" [style.flex-grow]="s.drafts.edited"></span>
+                  }
+                  @if (s.drafts.rejected) {
+                    <span class="seg" data-series="2" [style.flex-grow]="s.drafts.rejected"></span>
+                  }
+                </div>
+                <dl class="split-legend">
+                  <div>
+                    <dt><span class="swatch" data-series="1"></span>Sent as written</dt>
+                    <dd>
+                      {{ s.drafts.accepted }} · {{ formatRate(s.drafts.accepted / draftTotal()) }}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt><span class="swatch" data-series="3"></span>Edited, then sent</dt>
+                    <dd>
+                      {{ s.drafts.edited }} · {{ formatRate(s.drafts.edited / draftTotal()) }}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt><span class="swatch" data-series="2"></span>Discarded</dt>
+                    <dd>
+                      {{ s.drafts.rejected }} · {{ formatRate(s.drafts.rejected / draftTotal()) }}
+                    </dd>
+                  </div>
+                </dl>
+                @if (s.drafts.meanEditRatio !== null) {
+                  <p class="muted">
+                    Edited drafts changed {{ formatRate(s.drafts.meanEditRatio) }} of their text on
+                    average.
+                  </p>
+                }
+              }
+            </div>
+          </section>
+
+          <section class="panel" aria-labelledby="csat-title" data-testid="analytics-csat">
+            <header class="panel-head">
+              <h2 id="csat-title">Customer satisfaction</h2>
+              <span class="muted"
+                >{{ s.csat.responses }} {{ s.csat.responses === 1 ? 'rating' : 'ratings' }}</span
+              >
+            </header>
+            <div class="panel-body">
+              @if (s.csat.responses === 0) {
+                <p class="muted">
+                  No ratings in this range.
+                  @if (settings()?.csatEnabled === false) {
+                    Satisfaction surveys are switched off below.
+                  } @else {
+                    Customers get a one-click survey when an email ticket is resolved.
+                  }
+                </p>
+              } @else {
+                <ul class="dist" role="list">
+                  @for (n of [5, 4, 3, 2, 1]; track n) {
+                    <li class="hbar">
+                      <span class="hbar-label">{{ n }} {{ n === 1 ? 'star' : 'stars' }}</span>
+                      <span class="hbar-track" aria-hidden="true"
+                        ><span
+                          class="hbar-fill seq"
+                          [style.width.%]="pct(s.csat.distribution[n - 1] ?? 0, csatMax())"
+                        ></span
+                      ></span>
+                      <span class="hbar-value">{{ s.csat.distribution[n - 1] ?? 0 }}</span>
+                    </li>
+                  }
+                </ul>
+              }
+            </div>
+          </section>
+
+          <section class="panel" aria-labelledby="priority-title" data-testid="analytics-priority">
+            <header class="panel-head">
+              <h2 id="priority-title">Tickets by priority</h2>
+            </header>
+            <div class="panel-body">
+              <ul class="dist" role="list">
+                @for (p of priorities; track p) {
+                  <li class="hbar">
+                    <span class="hbar-label">{{ priorityStyles[p].label }}</span>
+                    <span class="hbar-track" aria-hidden="true"
+                      ><span
+                        class="hbar-fill seq"
+                        [style.width.%]="pct(s.createdByPriority[p] ?? 0, priorityMax())"
+                      ></span
+                    ></span>
+                    <span class="hbar-value">{{ s.createdByPriority[p] ?? 0 }}</span>
+                  </li>
+                }
+              </ul>
+            </div>
+          </section>
+        </div>
+      }
+    </div>
+  }
+
+  @if (canManage() && settings(); as st) {
+    <section
+      class="panel settings"
+      aria-labelledby="reporting-title"
+      data-testid="analytics-settings"
+    >
+      <header class="panel-head">
+        <h2 id="reporting-title">Reporting settings</h2>
+        <rs-badge size="sm">Owners and admins</rs-badge>
+      </header>
+      <div class="panel-body settings-body">
+        <label class="field">
+          <span>Reporting time zone</span>
+          <select
+            class="native-select"
+            [value]="st.timezone"
+            [disabled]="savingSettings() === 'timezone'"
+            (change)="saveTimezone($any($event.target).value)"
+            data-testid="analytics-timezone"
+          >
+            @for (z of zones; track z) {
+              <option [value]="z" [selected]="z === st.timezone">{{ z }}</option>
+            }
+          </select>
+          <small>Days start at midnight in this zone. Changing it recounts the last 90 days.</small>
+        </label>
+        <label class="rs-check csat-toggle">
+          <input
+            type="checkbox"
+            [checked]="st.csatEnabled"
+            [disabled]="savingSettings() === 'csat'"
+            (change)="saveCsat($any($event.target).checked)"
+            data-testid="analytics-csat-toggle"
+          />
+          <span>
+            Email a one-click satisfaction survey when an email ticket is resolved
+            <small>Ratings appear here and in the CSAT export.</small>
+          </span>
+        </label>
+        @if (!empty()) {
+          <div>
+            <button
+              type="button"
+              rsButton
+              size="sm"
+              variant="secondary"
+              [loading]="rebuilding()"
+              [disabled]="!range()"
+              (click)="rebuild()"
+            >
+              <rs-icon name="refresh-cw" /> Recount this range
+            </button>
+            <small class="block"
+              >Recomputes the numbers from the tickets (at most 3 times an hour).</small
+            >
+          </div>
+        }
+      </div>
+    </section>
+  } @else if (s) {
+    <rs-callout tone="neutral" class="note">
+      Days are counted in {{ timezone() }}. Owners and admins can change the reporting time zone and
+      satisfaction surveys here.
+    </rs-callout>
+  }
+</div>
