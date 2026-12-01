@@ -1,5 +1,7 @@
 import { makeTicket } from './fixtures.spec';
 import {
+  AI_FILTER_LABELS,
+  aiFilterValue,
   BUILT_IN_VIEWS,
   builtInViewCount,
   filterFromQuery,
@@ -126,13 +128,91 @@ describe('ticket filters', () => {
   });
 
   it('badges only the built-in views the server counts exactly', () => {
-    const counts = { status: { open: 3, pending: 2 }, mine: 1, unassigned: 4 };
+    const counts = {
+      status: { open: 3, pending: 2 },
+      mine: 1,
+      unassigned: 4,
+      ai: { active: 2, handedOver: 1 },
+    };
     const byId = Object.fromEntries(
       BUILT_IN_VIEWS.map((v) => [v.id, builtInViewCount(v.id, counts)]),
     );
-    expect(byId).toEqual({ open: 5, mine: 1, unassigned: 4, breached: undefined, all: undefined });
+    expect(byId).toEqual({
+      open: 5,
+      mine: 1,
+      unassigned: 4,
+      breached: undefined,
+      all: undefined,
+      'ai-handovers': 1,
+      'ai-active': 2,
+    });
     // The Unassigned view matches the server's open + pending count.
     const unassigned = BUILT_IN_VIEWS.find((v) => v.id === 'unassigned');
     expect(unassigned?.filter.statuses).toEqual(['open', 'pending']);
+  });
+
+  describe('AI-first chats (ADR-0019)', () => {
+    const chat = (state: 'ai_active' | 'ai_resolved' | 'handed_over') =>
+      makeTicket({
+        channel: 'widget',
+        aiChat: {
+          state,
+          turns: 1,
+          handoverReason: state === 'handed_over' ? 'customer_requested' : null,
+          handoverAt: state === 'handed_over' ? '2026-12-01T10:00:00.000Z' : null,
+          resolvedBy: state === 'ai_resolved' ? 'visitor_confirmed' : null,
+        },
+      });
+
+    it('maps the ticket state onto the ai filter values', () => {
+      expect(aiFilterValue(chat('ai_active'))).toBe('active');
+      expect(aiFilterValue(chat('handed_over'))).toBe('handed_over');
+      expect(aiFilterValue(chat('ai_resolved'))).toBe('resolved');
+      expect(aiFilterValue(makeTicket())).toBe('none');
+      expect(Object.keys(AI_FILTER_LABELS)).toEqual(['active', 'handed_over', 'resolved', 'none']);
+    });
+
+    it('hides chats the AI is still answering from lists without an ai filter, like the server', () => {
+      expect(matchesFilter(chat('ai_active'), DEFAULT_FILTER, ME)).toBeFalse();
+      expect(matchesFilter(chat('ai_active'), BASE_FILTER, ME)).toBeFalse();
+      expect(matchesFilter(chat('handed_over'), DEFAULT_FILTER, ME)).toBeTrue();
+      expect(matchesFilter(makeTicket(), DEFAULT_FILTER, ME)).toBeTrue();
+    });
+
+    it('lists exactly the selected AI states when the ai filter is set', () => {
+      const active = BUILT_IN_VIEWS.find((v) => v.id === 'ai-active')?.filter ?? BASE_FILTER;
+      const handovers = BUILT_IN_VIEWS.find((v) => v.id === 'ai-handovers')?.filter ?? BASE_FILTER;
+      expect(matchesFilter(chat('ai_active'), active, ME)).toBeTrue();
+      expect(matchesFilter(chat('handed_over'), active, ME)).toBeFalse();
+      expect(matchesFilter(chat('handed_over'), handovers, ME)).toBeTrue();
+      expect(matchesFilter(chat('ai_resolved'), handovers, ME)).toBeFalse();
+      expect(matchesFilter(makeTicket(), handovers, ME)).toBeFalse();
+      const none = { ...BASE_FILTER, ai: ['none'] as const };
+      expect(matchesFilter(makeTicket(), none, ME)).toBeTrue();
+      expect(matchesFilter(chat('ai_resolved'), none, ME)).toBeFalse();
+    });
+
+    it('round-trips the ai filter through the URL, the list query and saved views', () => {
+      const filter = { ...DEFAULT_FILTER, ai: ['resolved', 'handed_over'] as const };
+      const params = filterToParams(filter);
+      expect(params['ai']).toBe('handed_over,resolved');
+      expect(sameFilter(filterFromParams(params), filter)).toBeTrue();
+      expect(filterToQuery(filter)['ai']).toBe('handed_over,resolved');
+      expect(filterFromQuery({ ai: 'active,bogus' }).ai).toEqual(['active']);
+      expect(filterToQuery(DEFAULT_FILTER)['ai']).toBeUndefined();
+      expect(activeFilterCount(filter)).toBe(1);
+    });
+
+    it('counts the AI views from ticketCounts.ai', () => {
+      const counts = {
+        status: { open: 4, pending: 1 },
+        mine: 2,
+        unassigned: 3,
+        ai: { active: 5, handedOver: 2 },
+      };
+      expect(builtInViewCount('ai-active', counts)).toBe(5);
+      expect(builtInViewCount('ai-handovers', counts)).toBe(2);
+      expect(builtInViewCount('ai-active', { ...counts, ai: undefined })).toBeUndefined();
+    });
   });
 });

@@ -59,13 +59,15 @@ function timer(
 /** Both SLA timers of a ticket (those that apply), for the detail panel. */
 export function slaTimers(ticket: Ticket, now: number): readonly SlaTimer[] {
   const { sla } = ticket;
+  // AI-first chats start their SLA at the handover, not at creation (ADR-0019).
+  const startedAt = ticket.slaStartedAt ?? ticket.createdAt;
   return [
     timer(
       'first_response',
       sla.firstResponseDueAt,
       sla.firstResponseBreachedAt,
       ticket.firstResponseAt,
-      ticket.createdAt,
+      startedAt,
       now,
     ),
     timer(
@@ -73,7 +75,7 @@ export function slaTimers(ticket: Ticket, now: number): readonly SlaTimer[] {
       sla.resolutionDueAt,
       sla.resolutionBreachedAt,
       ticket.resolvedAt ?? ticket.closedAt,
-      ticket.createdAt,
+      startedAt,
       now,
     ),
   ].filter((t): t is SlaTimer => t !== null);

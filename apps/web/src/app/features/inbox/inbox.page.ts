@@ -44,6 +44,8 @@ import { KbdComponent } from '../../ui/kbd/kbd.component';
 import { type MenuItem, MenuComponent } from '../../ui/menu/menu.component';
 import { SkeletonComponent } from '../../ui/skeleton/skeleton.component';
 import { ToastService } from '../../ui/toast/toast.service';
+import { AiChatBadgeComponent } from '../tickets/ai-chat-badge.component';
+import { AiHandoverNotifier } from '../tickets/data/ai-handover-notifier';
 import { LiveIndicatorComponent } from '../tickets/live-indicator.component';
 import {
   type LoadedPage,
@@ -121,6 +123,7 @@ function isTypingTarget(target: EventTarget | null): boolean {
   selector: 'rs-inbox-page',
   imports: [
     RouterLink,
+    AiChatBadgeComponent,
     AvatarComponent,
     BadgeComponent,
     ButtonDirective,
@@ -303,6 +306,7 @@ export class InboxPageComponent {
   /** Last event seq applied per ticket: same-millisecond versions are ordered by seq. */
   private readonly lastSeq = new Map<string, number>();
   private readonly returnState = inject(InboxReturnState);
+  private readonly handovers = inject(AiHandoverNotifier);
   private readonly confirm = inject(ConfirmService);
 
   constructor() {
@@ -433,6 +437,11 @@ export class InboxPageComponent {
         break;
       case 'ticket.merged':
         this.page.update((p) => (p ? removeTickets(p, event.data.sourceIds) : p));
+        break;
+      case 'ai.chat.handover':
+        // The ticket itself arrives as ticket.updated; this is the "needs a person" nudge.
+        this.handovers.notify(event.data);
+        this.ticketCounts.schedule();
         break;
       case 'sla.breached': {
         const ticket = this.page()?.tickets.find((t) => t.id === event.data.ticketId);

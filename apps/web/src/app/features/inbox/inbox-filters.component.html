@@ -124,6 +124,20 @@
           </label>
         }
       </fieldset>
+      <fieldset class="group" data-testid="filter-ai">
+        <legend>AI chat</legend>
+        @for (a of aiValues; track a) {
+          <label class="rs-check">
+            <input
+              type="checkbox"
+              [checked]="filter().ai.includes(a)"
+              (change)="toggleAi(a, $any($event.target).checked)"
+            />
+            {{ aiLabels[a] }}
+          </label>
+        }
+        <p class="hint">None ticked hides chats the AI is still answering.</p>
+      </fieldset>
       <div class="group selects">
         <div class="field">
           <label for="filter-assignee">Assignee</label>
