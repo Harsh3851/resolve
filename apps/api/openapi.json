@@ -61,6 +61,9 @@
     },
     {
       "name": "ops"
+    },
+    {
+      "name": "demo"
     }
   ],
   "paths": {
@@ -3674,7 +3677,12 @@
                 "webhook.redelivered",
                 "analytics.settings_updated",
                 "mail.paused",
-                "mail.resumed"
+                "mail.resumed",
+                "demo.session_created",
+                "demo.session_deleted",
+                "demo.action_blocked",
+                "demo.mail_simulated",
+                "demo.ai_budget_exhausted"
               ]
             }
           }
@@ -3774,7 +3782,12 @@
                               "webhook.redelivered",
                               "analytics.settings_updated",
                               "mail.paused",
-                              "mail.resumed"
+                              "mail.resumed",
+                              "demo.session_created",
+                              "demo.session_deleted",
+                              "demo.action_blocked",
+                              "demo.mail_simulated",
+                              "demo.ai_budget_exhausted"
                             ]
                           },
                           "actorType": {
@@ -28324,6 +28337,263 @@
           }
         }
       }
+    },
+    "/api/v1/demo/sessions": {
+      "post": {
+        "operationId": "createDemoSession",
+        "summary": "Start the live demo: creates a temporary, seeded workspace, signs the caller in as its Admin (sets the refresh and CSRF cookies like login) and returns when it expires. 404 when the demo is switched off, 429 with Retry-After per client network or for the daily cap, 503 with Retry-After when all demo slots are in use.",
+        "tags": ["demo"],
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "session": {
+                      "type": "object",
+                      "properties": {
+                        "accessToken": {
+                          "type": "string"
+                        },
+                        "tokenType": {
+                          "type": "string",
+                          "const": "Bearer"
+                        },
+                        "expiresIn": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "user": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+                              "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+                            },
+                            "email": {
+                              "type": "string"
+                            },
+                            "displayName": {
+                              "type": "string"
+                            },
+                            "emailVerified": {
+                              "type": "boolean"
+                            },
+                            "createdAt": {
+                              "type": "string",
+                              "format": "date-time",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                            }
+                          },
+                          "required": ["id", "email", "displayName", "emailVerified", "createdAt"],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": ["accessToken", "tokenType", "expiresIn", "user"],
+                      "additionalProperties": false
+                    },
+                    "demo": {
+                      "type": "object",
+                      "properties": {
+                        "workspaceId": {
+                          "type": "string",
+                          "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+                          "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+                        },
+                        "expiresAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        }
+                      },
+                      "required": ["workspaceId", "expiresAt"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["session", "demo"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed (`VALIDATION_FAILED`, with field paths in `details`) or bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or the workspace is not visible to the caller (never 403 for non-members)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited (`RATE_LIMITED`); honour `Retry-After`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A dependency (for example email delivery) is unavailable (`SERVICE_UNAVAILABLE`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/demo/session": {
+      "get": {
+        "operationId": "getDemoSession",
+        "summary": "The signed-in visitor's demo: workspace, expiry, AI budget, writes left and the emails it simulated. 404 for accounts that are not demo accounts.",
+        "tags": ["demo"],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "workspaceId": {
+                      "type": "string",
+                      "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+                      "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+                    },
+                    "expiresAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                    },
+                    "ai": {
+                      "type": "object",
+                      "properties": {
+                        "liveCallsLeft": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "recordedResponses": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": ["liveCallsLeft", "recordedResponses"],
+                      "additionalProperties": false
+                    },
+                    "writesLeft": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "simulatedEmails": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "to": {
+                            "type": "string"
+                          },
+                          "subject": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string",
+                            "enum": ["ticket_reply", "csat_request", "other"]
+                          },
+                          "ticketId": {
+                            "type": ["string", "null"]
+                          },
+                          "at": {
+                            "type": "string",
+                            "format": "date-time",
+                            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                          }
+                        },
+                        "required": ["to", "subject", "kind", "ticketId", "at"],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": ["workspaceId", "expiresAt", "ai", "writesLeft", "simulatedEmails"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired, tampered or revoked credentials (`UNAUTHENTICATED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or the workspace is not visible to the caller (never 403 for non-members)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited (`RATE_LIMITED`); honour `Retry-After`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -28399,7 +28669,8 @@
                   "IDENTITY_INVALID",
                   "IDENTITY_REQUIRED",
                   "IDENTITY_SECRET_MISSING",
-                  "CONVERSATION_CLOSED"
+                  "CONVERSATION_CLOSED",
+                  "DEMO_RESTRICTED"
                 ]
               },
               "requestId": {

@@ -48,10 +48,20 @@ import { WorkspacesService } from './modules/workspaces/service.js';
 import {
   composeAi,
   kbPortFromModule,
+  providersFromConfig,
   type AiComposeOptions,
   type AiModule,
 } from './modules/ai/compose.js';
 import { enqueueTriageOnMessage } from './modules/ai/jobs.js';
+import { DEFAULT_AI_CONFIG } from './config/ai-config.js';
+import { systemClock } from './infra/clock.js';
+import { SafeHttpClient } from './infra/http/safe-http-client.js';
+import {
+  composeDemo,
+  createDemoGate,
+  type DemoComposeOptions,
+  type DemoModule,
+} from './modules/demo/compose.js';
 import {
   composeIntegrations,
   type IntegrationsComposeOptions,
@@ -102,6 +112,8 @@ export interface ComposeOptions {
   integrations?: IntegrationsComposeOptions;
   /** Chat widget limits (Phase 7; tests). */
   widget?: WidgetComposeOptions;
+  /** Live demo limits (Phase 9; tests); production reads `DEMO_*` from the environment. */
+  demo?: DemoComposeOptions;
 }
 
 export interface ComposedApi {
@@ -124,6 +136,7 @@ export interface ComposedApi {
   ai: AiModule;
   integrations: IntegrationsModule;
   widget: WidgetModule;
+  demo: DemoModule;
   /**
    * Creates every module's Mongo collections and indexes (unique/idempotency indexes included).
    * Await it after Mongo has connected and before `start` and listening; it rejects on failure.
@@ -139,18 +152,38 @@ export interface ComposedApi {
 export function composeApi(opts: ComposeOptions): ComposedApi {
   const { config, logger, mysql: db } = opts;
   const quotas = opts.quotas ?? createMongoQuotaStore(opts.mongo);
+  const tokens = new AccessTokens(
+    config.auth.accessTokenSecret,
+    config.auth.accessTokenPreviousSecret,
+  );
+  const audit = new AuditService(db);
+  const aiConfig = opts.ai?.config ?? DEFAULT_AI_CONFIG;
+  // Live demo controls (Phase 9) wrap the mailer, outbound HTTP and the AI providers below.
+  const demoGate = createDemoGate({
+    mongo: opts.mongo,
+    db,
+    quotas,
+    clock: opts.ticketing?.clock ?? systemClock,
+    tokens,
+    audit,
+    logger,
+    providerBudgets: aiConfig.dailyBudgets,
+    ...(opts.demo ? { options: opts.demo } : {}),
+  });
   // Every transport sits behind the per-recipient caps and the daily budget (review H1).
   // Operator kill switch for outbound mail (Phase 3 final check FC-M1).
   const mailPauses = new MailPauses(opts.mongo);
   const transport = opts.mailer ?? createMailer(config.mail, logger);
-  const mailer = new GuardedMailer(
-    transport,
-    quotas,
-    { ...DEFAULT_MAIL_LIMITS, ...config.mailLimits, ...opts.mailLimits },
-    logger,
-    mailPauses,
-    // Budget/abuse alerts reach a human (FC2-L2), through the raw transport.
-    createOpsAlerter({ to: config.alertEmail, mailer: transport, logger, env: config.env }),
+  const mailer = demoGate.gate.wrapMailer(
+    new GuardedMailer(
+      transport,
+      quotas,
+      { ...DEFAULT_MAIL_LIMITS, ...config.mailLimits, ...opts.mailLimits },
+      logger,
+      mailPauses,
+      // Budget/abuse alerts reach a human (FC2-L2), through the raw transport.
+      createOpsAlerter({ to: config.alertEmail, mailer: transport, logger, env: config.env }),
+    ),
   );
   const knownNetworks = new KnownNetworks(quotas);
   const passwords = opts.passwords ?? new PasswordHasher();
@@ -161,11 +194,6 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     cache.apply(e);
   });
 
-  const tokens = new AccessTokens(
-    config.auth.accessTokenSecret,
-    config.auth.accessTokenPreviousSecret,
-  );
-  const audit = new AuditService(db);
   const credentials = new CredentialsService(db, passwords);
   const apiKeys = new ApiKeysService(db, audit, cache, events, logger);
   const workspaces = new WorkspacesService(db, credentials, audit, cache, events, apiKeys);
@@ -233,6 +261,8 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
   );
   const guards = createAuthGuards({ tokens, auth, apiKeys, workspaces });
   const router = Router();
+  // Before every route: a demo workspace's accounts meet its restrictions first (Phase 9).
+  router.use(demoGate.gate.guard);
   const bound = new Set<string>();
   const binderDeps = {
     guards,
@@ -294,7 +324,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     queue: ticketing.queue,
     runner: ticketing.runner,
     kb: kbPortFromModule(kb),
-    quotas,
+    quotas: demoGate.gate.wrapAiQuotas(quotas),
     // Default link allowlist for drafts: the hosts of the widget's allowed origins.
     workspaceDomains: async (ws) =>
       ((await widgetRef.current?.service.activeConfig(ws))?.allowedOrigins ?? []).flatMap((o) => {
@@ -304,7 +334,15 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
           return [];
         }
       }),
-    ...(opts.ai ? { options: opts.ai } : {}),
+    options: {
+      ...opts.ai,
+      providers: demoGate.gate.wrapProviders(
+        opts.ai?.providers ?? providersFromConfig(aiConfig, opts.ai?.fetch),
+      ),
+      http: demoGate.gate.guardHttp(
+        opts.ai?.http ?? new SafeHttpClient({ allowHttp: false, defaultTimeoutMs: 5_000 }),
+      ),
+    },
   });
   ai.register(bind);
 
@@ -325,7 +363,16 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     encryptionKeys: opts.ticketing?.encryptionKeys ?? [],
     production: config.env === 'production',
     runJobs: opts.ticketing?.runJobs !== false,
-    ...(opts.integrations ? { options: opts.integrations } : {}),
+    options: {
+      ...opts.integrations,
+      http: demoGate.gate.guardHttp(
+        opts.integrations?.http ??
+          new SafeHttpClient({
+            allowHttp: config.env !== 'production',
+            defaultTimeoutMs: 10_000,
+          }),
+      ),
+    },
   });
   integrations.register(bind);
 
@@ -348,6 +395,32 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
   });
   widgetRef.current = widget;
   widget.register(bind);
+
+  const demo = composeDemo({
+    ...demoGate,
+    mongo: opts.mongo,
+    db,
+    clock: ticketing.clock,
+    quotas,
+    queue: ticketing.queue,
+    runner: ticketing.runner,
+    auth,
+    workspaces,
+    sla: ticketing.sla,
+    aiSettings: ai.settings,
+    widget: widget.service,
+    analytics: integrations.analytics,
+    tickets: ticketing.tickets,
+    embeddings: kb.embeddings,
+    events,
+    audit,
+    logger,
+    appBaseUrl: config.appBaseUrl,
+    originCheck: binderDeps.originCheck,
+    runJobs: opts.ticketing?.runJobs !== false,
+    ...(opts.demo ? { options: opts.demo } : {}),
+  });
+  demo.register(bind);
 
   const rawRoutes: RawRoute[] = [...ticketing.rawRoutes, ...widget.rawRoutes];
   if (config.env !== 'production') {
@@ -380,12 +453,14 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     ai,
     widget,
     integrations,
+    demo,
     init: async () => {
       await ticketing.ready();
       await kb.ready();
       await ai.repo.ensureIndexes();
       await widget.ready();
       await integrations.ready();
+      await demo.ready();
     },
     start: () => {
       events.start();
@@ -394,6 +469,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
       ticketing.start();
       widget.start();
       integrations.start();
+      demo.start();
     },
     stop: async () => {
       widget.stop();
