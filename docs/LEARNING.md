@@ -919,3 +919,106 @@ Runbook: [DEPLOY.md](DEPLOY.md); account setup: [DEPLOY-SETUP.md](DEPLOY-SETUP.m
    `SameSite=Strict` cookies and no CORS for the app. The Pages Function forwards `/api/*` with a
    shared secret and the client IP, strips spoofed forwarding headers, and the API refuses
    requests that did not come through it.
+
+## Demo sessions: What & why (the public "Try the live demo" button)
+
+### What was built
+
+`POST /api/v1/demo/sessions` gives a visitor a temporary workspace of their own and signs them
+in to it. Code: `apps/api/src/modules/demo/`, contract: `packages/shared/src/api/demo.ts`.
+
+- **Seed (deterministic, 0.8-1.6 s locally on a loaded 4-core laptop, target < 3 s).** 25 tickets across every status, priority and
+  SLA state (some breached, some about to breach, with live `sla.check` jobs), threads with
+  inbound mail, agent replies and internal notes, 6 AI triages, 4 cited drafts and 2 pending
+  tool actions written from fixtures (no model call), 10 published public KB articles with
+  vectors, an SLA policy, an enabled widget and 30 days of analytics history. Fixtures live in
+  `demo/fixtures/`; `seed.ts` turns them into documents with no I/O.
+- **Sign-in.** Three accounts on the reserved `demo.resolve.invalid` domain (owner, teammate,
+  visitor), the visitor as **Admin** (an owner could delete the workspace or change billing),
+  through the normal session machinery (`AuthService.startFamily` + `issue`, same cookies as
+  login). The refresh family and both cookies expire with the demo (60 min).
+- **Deletion.** A `demo.expire` job at the TTL, a sweeper every 5 minutes (expired demos whose
+  job never ran, stuck provisioning, accounts without a registry entry), and a second purge pass
+  two minutes later for writes that raced the first one.
+- **Controls** (`demo/gate.ts`): a router-level guard, a mail wrapper, an outbound-HTTP guard
+  and two AI wrappers, all installed at the composition root (`compose.ts`) around the existing
+  modules.
+
+### How a demo request flows
+
+1. `POST /demo/sessions` (allowlisted Origin, like the cookie routes) -> in-process IP limiter
+   -> durable counters per client prefix (IPv6 /64, IPv4 /32), per network (/48, /24) and per
+   day, refunded if the demo is not created.
+2. A **slot**: the registry (`demo_sessions`, a system collection) has a unique partial index on
+   `slot`, so inserting a session with slot 0..19 is atomic; 20 concurrent creations can never
+   become 21. No slot -> 503 with Retry-After = the earliest expiry.
+3. ONE MySQL transaction: accounts, workspace (`plan = demo`, so the system of record knows),
+   memberships, the visitor's session family (capped at the expiry).
+4. Mongo: about a dozen bulk inserts with deterministic ids (`ids.ts`: creation time in the
+   first 4 bytes, SHA-256 of session + key after), in parallel with the configuration through
+   the owning services (`SlaService.upsert`, `AiSettingsService.update` with consent,
+   `WidgetService`); then the SLA breach jobs and an analytics rollup of the last 4 days.
+5. The session goes `active`, the expiry job is queued, the response sets the cookies.
+
+Afterwards, every request to `/workspaces/:id/*` passes the guard. For the demo's own accounts
+it answers 404 once the demo expired, 403 `DEMO_RESTRICTED` for invites, API keys, channels,
+webhooks, tool endpoints, AI provider settings, uploads, analytics rebuilds and the widget's
+origins, and 429 past the write budget (300 changes, 10 of them KB writes). Anyone else passes
+untouched: anonymous callers still get 401 and non-members 404 from the normal guards.
+
+### Key decisions and trade-offs
+
+- **Bulk seed instead of service calls.** Replaying ~100 service calls means ~100 outbox
+  transactions with events, audit jobs and AI triage jobs: seconds on Atlas M0, and it would
+  burn the AI budget at birth. The bulk insert writes exactly the documents the modules write,
+  validated by their own strict Mongoose schemas, and derives every computed value from the
+  modules' pure functions: SLA deadlines and breaches (`tickets/sla-timers.ts`), chunks
+  (`kb/ingest/chunker.ts`) and the drafts' ground check (`ai/grounding.ts`). That is why two
+  seeded drafts show a held-back "unverified policy claim" (their article is not a verified
+  policy): the real check ran on the fixture text. Integration tests read everything back
+  through the real routes and approve a seeded draft end to end.
+- **Controls at the composition root.** The demo never edits the tickets, AI or webhook
+  modules. Mail: the outermost transport records demo mail (`demo_mail`), audits it and adds an
+  internal note "this reply was not emailed" to the ticket, so the send is visible; it never
+  reaches SMTP or the platform's mail budget. HTTP: a proxy around the `SafeHttpClient` refuses
+  calls in a demo scope. AI: the provider wrapper spends 8 live calls per demo, inside a 90-a-day
+  demo pool and the platform's provider budget; the budget wrapper keeps demo scopes away from
+  tenant shares and the busy pool. Past the budget a labelled recorded response is served
+  (`recorded.ts`) with no network and no budget: triage below every confidence floor (nothing
+  applied), a holding draft ending "(Recorded demo response.)".
+- **Fixture vectors cached, not recomputed.** The 30 fixture chunks are embedded once per model
+  and stored in `demo_fixture_vectors`; at start each instance only reads that cache into memory
+  (it never loads a model): no Workers AI neurons per demo and no waiting after a cold start.
+- **Generic purge.** It deletes the workspace from every registered Mongo model with a
+  `workspaceId` path and every MySQL tenant table in the guard's registry (explicit deletes, not
+  `ON DELETE CASCADE`: TiDB may not enforce foreign keys), then counters and quota keys named by
+  the workspace, then publishes `workspace.deleted` and `sessions.revoked` so every instance
+  drops vectors, identity caches and SSE streams. A new collection or table is covered without
+  changing the demo. The one deliberate exception is the append-only audit log (abuse
+  evidence; production grants forbid DELETE anyway), which expires with the 400-day retention.
+- **Sizing for the free plan.** A demo is about 250 KB (under 2 MB with every write used), so 20
+  concurrent demos stay under 8 % of Atlas M0's 512 MB and their vector matrices under 1 MB of
+  the 64 MB cache. CPU on Render free is the real limit, hence 20 slots and 200 demos a day.
+
+### Interview questions
+
+1. **How do you stop 25 simultaneous clicks from creating 21 demos when the cap is 20?** The
+   cap is a unique index, not a count: each session claims a slot number with an insert, the
+   database rejects a second holder (`system-repository.ts#claimSlot`). A count-then-insert
+   would race. The integration test fires 8 creations at a cap of 3 and gets exactly 3 × 201.
+2. **How do you prove deletion is complete?** The test scans every Mongo collection for any
+   document mentioning the workspace or account ids and every MySQL tenant table, after the
+   TTL, and allows only the audit log and the one-day invalidation signals. The purge itself is
+   generic, so a collection added later is deleted without anyone remembering the demo.
+3. **Why can a demo never email a real person?** Three independent reasons: customer addresses
+   are reserved example domains, demo accounts are on a `.invalid` domain, and the outermost
+   mail transport hands any mail of a demo workspace to the simulator instead of SMTP.
+4. **How does the demo use real AI without risking the tenants' free tier?** Each live call
+   takes a unit of the demo's budget, the daily demo pool (10 % of the Groq budget) and the
+   platform budget; tenant fair shares are never touched. When any is empty the provider
+   wrapper returns a recorded answer that flows through the normal pipeline, so the demo keeps
+   working and says clearly that it is recorded.
+5. **Why is the visitor an Admin and not the Owner?** An owner can delete the workspace,
+   transfer it and manage billing; Admin covers the whole product tour. What Admin still
+   could do but a demo must not (invites, API keys, webhooks, provider opt-ins) is refused by
+   the guard with an audited 403.
