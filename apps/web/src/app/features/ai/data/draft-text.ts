@@ -76,3 +76,8 @@ export function uncitedCount(paragraphs: readonly DraftParagraph[]): number {
     0,
   );
 }
+
+/** True when at least one sentence carries a citation that matches a source. */
+export function hasSourcedSentence(paragraphs: readonly DraftParagraph[]): boolean {
+  return paragraphs.some((p) => p.sentences.some((s) => s.cited));
+}

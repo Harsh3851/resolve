@@ -36,6 +36,23 @@
     </p>
   }
 
+  @if (canVerify() && verified() && publishedCount() > 0) {
+    <rs-callout
+      class="verify-note"
+      tone="info"
+      icon="shield-check"
+      heading="Verified for AI"
+      data-testid="kb-verify-note"
+    >
+      Only verified articles can back policy statements in AI replies (refunds, credits, approvals,
+      timelines, prices and account actions); from other articles such sentences are held back for
+      an agent. {{ verifiedCount() }} of {{ publishedCount() }} published
+      {{ publishedCount() === 1 ? 'document' : 'documents' }} below
+      {{ verifiedCount() === 1 ? 'is' : 'are' }} verified. Check an article, then choose Verify for
+      AI on its row or page.
+    </rs-callout>
+  }
+
   @if (showUpload() && canWrite()) {
     <form
       #uploadForm
@@ -238,7 +255,59 @@
                   data-testid="kb-index-state"
                   >{{ indexLabel(d) }}</rs-badge
                 >
+                @if (verified()) {
+                  @switch (verification(d)) {
+                    @case ('current') {
+                      <rs-badge
+                        size="sm"
+                        tone="success"
+                        icon="shield-check"
+                        data-testid="kb-row-verified"
+                        >Verified for AI</rs-badge
+                      >
+                    }
+                    @case ('lapsed') {
+                      <rs-badge
+                        size="sm"
+                        tone="warning"
+                        icon="shield-check"
+                        data-testid="kb-row-verified"
+                        title="Edited after it was verified"
+                        >Verification lapsed</rs-badge
+                      >
+                    }
+                  }
+                }
               </span>
+              @if (verified() && d.status === 'published') {
+                @if (verification(d) === 'current') {
+                  <button
+                    type="button"
+                    rsButton
+                    size="sm"
+                    variant="ghost"
+                    [loading]="verifying() === d.id"
+                    [attr.aria-label]="'Remove the AI verification of ' + d.title"
+                    (click)="setVerified(d, false)"
+                    data-testid="kb-row-unverify"
+                  >
+                    Unverify
+                  </button>
+                } @else {
+                  <button
+                    type="button"
+                    rsButton
+                    size="sm"
+                    variant="secondary"
+                    [loading]="verifying() === d.id"
+                    [attr.aria-label]="'Verify ' + d.title + ' for AI'"
+                    (click)="setVerified(d, true)"
+                    data-testid="kb-row-verify"
+                  >
+                    Verify for AI
+                  </button>
+                }
+              }
             </li>
           }
         </ul>

@@ -30,7 +30,13 @@ export function reviewComplete(state: {
   template: `
     @if (items().length || injection() || unverified()) {
       <fieldset class="review" [attr.id]="fieldsetId()" data-testid="ai-review">
-        <legend>Tick each item to enable sending (or edit the reply)</legend>
+        <legend>Confirm each item to enable sending (or edit the reply)</legend>
+        @if (hasHeldBack()) {
+          <p class="note" data-testid="ai-review-note">
+            Held-back sentences are already removed from the reply. Ticking one confirms it stays
+            out; it does not add it back.
+          </p>
+        }
         @for (item of items(); track item.key) {
           @let open = isOpen(item);
           @if (isBlocking(item)) {
@@ -51,7 +57,7 @@ export function reviewComplete(state: {
               />
               <span>
                 @if (item.heldBack) {
-                  <strong>Held back:</strong>
+                  <strong>Held back, send without it:</strong>
                 }
                 {{ item.text }}
                 <span class="reasons"
@@ -86,11 +92,6 @@ export function reviewComplete(state: {
             >
           </label>
         }
-        @if (hasHeldBack()) {
-          <p class="reasons">
-            Held-back sentences are not in the reply; ticking sends it without them.
-          </p>
-        }
       </fieldset>
     }
   `,
@@ -124,6 +125,11 @@ export function reviewComplete(state: {
       font: var(--rs-text-body-sm);
     }
     .reasons {
+      color: var(--rs-text-muted);
+      font: var(--rs-text-caption);
+    }
+    .note {
+      margin: 0;
       color: var(--rs-text-muted);
       font: var(--rs-text-caption);
     }

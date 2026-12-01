@@ -139,4 +139,60 @@ describe('AiDraftComponent', () => {
     expect(none.el.querySelector('[data-testid="ai-no-answer"]')).not.toBeNull();
     expect(none.approve()).toBeNull();
   });
+
+  it('blocks sending when every answering sentence was held back', () => {
+    const { el, approve } = setup(
+      draft({
+        body: 'Hi Meera,\n\nLet us know if you need anything else.',
+        flags: ['unverified_policy'],
+        issues: [
+          {
+            index: 1,
+            text: 'We refund duplicate charges within 5 business days.',
+            reasons: ['unverified_policy_claim'],
+          },
+        ],
+        citations: [
+          {
+            n: 1,
+            chunkId: 'c1',
+            documentId: 'd1',
+            title: 'Billing policy',
+            anchor: null,
+            snippet: 'Duplicate charges are refunded.',
+            similarity: 0.8,
+            verified: false,
+          },
+        ],
+      } as Partial<AiDraft>),
+      { canVerify: true },
+    );
+    for (const box of Array.from(
+      el.querySelectorAll<HTMLInputElement>('[data-testid="ai-review-item"]'),
+    )) {
+      box.click();
+    }
+    expect(el.querySelector('[data-testid="ai-gutted"]')?.textContent).toContain(
+      'cannot be sent as it is',
+    );
+    expect(approve()?.disabled).toBeTrue();
+    const hint = el.querySelector('[data-testid="ai-unverified-sources"]');
+    expect(hint?.textContent).toContain('Only verified articles can back policy statements');
+    expect(
+      el.querySelector('[data-testid="ai-unverified-source"]')?.getAttribute('href'),
+    ).toContain('/knowledge/d1');
+    expect(hint?.textContent).toContain('Mark as verified policy');
+  });
+
+  it('explains that ticking a held-back sentence leaves it out', () => {
+    const { el } = setup(
+      draft({
+        issues: [{ index: 1, text: 'We also refund shipping.', reasons: ['uncited'] }],
+      } as Partial<AiDraft>),
+    );
+    expect(el.querySelector('[data-testid="ai-review-note"]')?.textContent).toContain(
+      'it does not add it back',
+    );
+    expect(el.querySelector('[data-testid="ai-unverified-sources"]')).toBeNull();
+  });
 });

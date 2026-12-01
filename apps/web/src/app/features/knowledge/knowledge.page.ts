@@ -10,6 +10,7 @@ import {
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { Router, RouterLink } from '@angular/router';
 import {
+  type AiVerifiedDocument,
   KB_LIMITS,
   KB_UPLOAD_TYPES,
   type KbCitation,
@@ -30,7 +31,9 @@ import { CommitSelectComponent } from '../../ui/forms/commit-select.component';
 import { type SelectOption } from '../../ui/forms/select.component';
 import { IconComponent } from '../../ui/icon/icon.component';
 import { SkeletonComponent } from '../../ui/skeleton/skeleton.component';
+import { ConfirmService } from '../../ui/dialog/confirm.service';
 import { ToastService } from '../../ui/toast/toast.service';
+import { AiApi } from '../ai/data/ai-api';
 import { WorkspaceEvents } from '../tickets/data/workspace-events';
 import { KbApi } from './data/kb-api';
 import { INDEX_STATE, formatBytes, indexLabel } from './data/kb-ui';
@@ -73,6 +76,31 @@ export class KnowledgePageComponent {
   private readonly live = inject(WorkspaceEvents);
   private readonly toast = inject(ToastService);
   private readonly router = inject(Router);
+  private readonly aiApi = inject(AiApi);
+  private readonly confirm = inject(ConfirmService);
+
+  /** Owners and admins see and change which articles are verified for AI (`ai.configure`). */
+  protected readonly canVerify = computed(() => {
+    this.auth.role();
+    return this.auth.can('ai.configure');
+  });
+  /** Verified-policy marks by document id (null until loaded or for other roles). */
+  protected readonly verified = signal<ReadonlyMap<string, AiVerifiedDocument> | null>(null);
+  protected readonly verifying = signal<string | null>(null);
+  /** Verified for AI at the current version, verified at an older version, or not at all. */
+  protected verification(d: KbDocumentSummary): 'current' | 'lapsed' | 'none' {
+    const mark = this.verified()?.get(d.id);
+    if (!mark) return 'none';
+    return mark.docVersion === d.version ? 'current' : 'lapsed';
+  }
+  protected readonly verifiedCount = computed(() => {
+    const docs = this.docs() ?? [];
+    return docs.filter((d) => d.status === 'published' && this.verification(d) === 'current')
+      .length;
+  });
+  protected readonly publishedCount = computed(
+    () => (this.docs() ?? []).filter((d) => d.status === 'published').length,
+  );
 
   protected readonly accept = ACCEPT;
   protected readonly maxBytes = KB_LIMITS.uploadMaxBytes;
@@ -137,6 +165,7 @@ export class KnowledgePageComponent {
         if (!ws) return;
         void this.loadCollections(ws);
         void this.loadStatus(ws);
+        void this.loadVerified(ws);
       });
     });
     toObservable(this.workspaceId)
@@ -206,6 +235,50 @@ export class KnowledgePageComponent {
       this.collections.set((await firstValueFrom(this.api.collections(ws))).collections);
     } catch {
       // The list still works without collection names.
+    }
+  }
+
+  private async loadVerified(ws: string): Promise<void> {
+    if (!this.canVerify()) return;
+    try {
+      const { documents } = await firstValueFrom(this.aiApi.verifiedDocuments(ws));
+      this.verified.set(new Map(documents.map((d) => [d.documentId, d])));
+    } catch {
+      // The list works without the marks; the article page still shows its own.
+      this.verified.set(null);
+    }
+  }
+
+  /** Marks a published article as verified policy (or removes the mark), as on its page. */
+  protected async setVerified(d: KbDocumentSummary, on: boolean): Promise<void> {
+    const ws = this.workspaceId();
+    if (!ws || this.verifying()) return;
+    if (on) {
+      const ok = await this.confirm.ask({
+        title: `Verify "${d.title}" for AI?`,
+        message: `AI drafts may then state refunds, credits, approvals, timelines, prices and account actions from this article without holding them back. Check the article first. The mark covers this version (v${String(d.version)}); any later edit removes it. The change is audited.`,
+        confirmLabel: 'Verify for AI',
+      });
+      if (!ok) return;
+    }
+    this.verifying.set(d.id);
+    try {
+      if (on) {
+        const mark = await firstValueFrom(this.aiApi.verifyDocument(ws, d.id));
+        this.verified.update((m) => new Map(m ?? []).set(d.id, mark));
+      } else {
+        await firstValueFrom(this.aiApi.unverifyDocument(ws, d.id));
+        this.verified.update((m) => {
+          const next = new Map(m ?? []);
+          next.delete(d.id);
+          return next;
+        });
+      }
+      this.toast.success(on ? `"${d.title}" verified for AI` : 'Verification removed');
+    } catch (err: unknown) {
+      this.toast.error('The mark was not changed', { description: toAppError(err).message });
+    } finally {
+      this.verifying.set(null);
     }
   }
 

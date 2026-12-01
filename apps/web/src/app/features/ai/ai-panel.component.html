@@ -248,6 +248,7 @@
         <rs-ai-draft
           [draft]="draft"
           [canApprove]="canDraft()"
+          [canVerify]="canConfigure()"
           [unverifiedSender]="ticket().unverifiedSender"
           [busy]="busy() === 'approve' || busy() === 'reject'"
           [stale]="staleDrafts().has(draft.id)"
