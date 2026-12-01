@@ -20,6 +20,7 @@ test.describe('app shell', () => {
   });
 
   test('every shell route renders its page without console errors', async ({ page }) => {
+    test.setTimeout(120_000);
     const { errors } = trackConsole(page);
     for (const path of SHELL_ROUTES) {
       await page.goto(path);

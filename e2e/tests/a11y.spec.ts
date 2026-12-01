@@ -31,6 +31,8 @@ for (const theme of ['light', 'dark'] as const) {
 }
 
 test('overlays, rail, toasts and error banners have no violations', async ({ page }) => {
+  // Several full axe runs in one test: allow for a loaded machine.
+  test.setTimeout(90_000);
   await freshPreferences(page, { 'rs.sidebar': 'collapsed' });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 1440, height: 900 });

@@ -47,6 +47,15 @@ export const SHELL_ROUTES = [
   '/settings/api-keys',
   '/settings/audit',
   '/settings/danger',
+  // Phase 3-9 pages: covered by the same axe, mobile and console sweeps.
+  '/knowledge/new',
+  '/knowledge/debug',
+  '/settings/channels',
+  '/settings/widget',
+  '/settings/quarantine',
+  '/settings/sla',
+  '/settings/ai',
+  '/settings/ai-calls',
 ];
 export const AUTH_ROUTES = [
   '/auth/login',
@@ -55,4 +64,8 @@ export const AUTH_ROUTES = [
   '/auth/reset-password',
   '/auth/verify-email',
   '/invite',
+  // Public pages (Phase 9): the landing page, the demo start and the CSAT survey.
+  '/',
+  '/demo',
+  '/csat',
 ];

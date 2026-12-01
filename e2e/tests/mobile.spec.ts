@@ -13,6 +13,7 @@ test.describe('mobile layout', () => {
 
   for (const width of [375, 360]) {
     test(`no horizontal scroll at ${width}px on any app page`, async ({ page }) => {
+      test.setTimeout(120_000);
       await page.setViewportSize({ width, height: 800 });
       for (const path of [...SHELL_ROUTES, '/not-a-page']) {
         await page.goto(path);
@@ -21,7 +22,8 @@ test.describe('mobile layout', () => {
       }
     });
 
-    anonymousTest(`no horizontal scroll at ${width}px on the auth pages`, async ({ page }) => {
+    anonymousTest(`no horizontal scroll at ${width}px on the public pages`, async ({ page }) => {
+      test.setTimeout(120_000);
       await page.setViewportSize({ width, height: 800 });
       for (const path of AUTH_ROUTES) {
         await page.goto(path);

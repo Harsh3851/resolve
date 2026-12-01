@@ -11,11 +11,16 @@ const VIEWS = [
   { name: 'settings-desktop', path: '/settings/preferences', width: 1440, height: 900 },
   { name: 'members-desktop', path: '/settings/members', width: 1440, height: 900 },
   { name: 'login-desktop', path: '/auth/login', width: 1440, height: 900 },
+  { name: 'landing-desktop', path: '/', width: 1440, height: 900 },
+  { name: 'landing-mobile', path: '/', width: 375, height: 812 },
 ];
+
+/** Pages for signed-out visitors (no session, no shell). */
+const isPublic = (path: string): boolean => path === '/' || path.startsWith('/auth');
 
 for (const theme of ['light', 'dark'] as const) {
   for (const view of VIEWS) {
-    const runner = view.path.startsWith('/auth') ? anonymousTest : test;
+    const runner = isPublic(view.path) ? anonymousTest : test;
     runner(`${view.name} (${theme})`, async ({ page, context }) => {
       // Connectivity banners are covered by states.spec; baselines show the steady state.
       await context.setOffline(false);
@@ -23,7 +28,7 @@ for (const theme of ['light', 'dark'] as const) {
       await page.setViewportSize({ width: view.width, height: view.height });
       await page.goto(view.path);
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
-      if (!view.path.startsWith('/auth')) {
+      if (!isPublic(view.path)) {
         await expect(page.getByTestId('api-status')).toContainText('API online');
         await expect(page.getByTestId('offline-banner')).toBeHidden();
       }

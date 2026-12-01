@@ -18,8 +18,12 @@ test('API is live and becomes ready (MySQL + Mongo reachable)', async ({ request
   expect(ready.checks['mongo']?.status).toBe('up');
 });
 
-test('signed-out visitors land on sign-in', async ({ page }) => {
+test('signed-out visitors get the landing page; app links ask them to sign in', async ({
+  page,
+}) => {
   await page.goto('/');
+  await expect(page).toHaveTitle('The AI support desk that shows its work · Resolve');
+  await page.goto('/inbox');
   await expect(page).toHaveTitle('Sign in · Resolve');
   await expect(page).toHaveURL(/\/auth\/login\?returnUrl=%2Finbox/);
 });
