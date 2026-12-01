@@ -2,16 +2,27 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { isIPv4, isIPv6 } from 'node:net';
 import { ipKeyGenerator } from 'express-rate-limit';
 import type {
+  AiAnswersBlocker,
+  AiHandoverReason,
   CreateWidgetSessionRequest,
   UpdateWidgetSettingsRequest,
+  WidgetAiAnswersAvailability,
   WidgetArticleSuggestion,
+  WidgetConversation,
   WidgetConversationResponse,
   WidgetMessage,
   WidgetPublicConfig,
   WidgetSessionResponse,
   WidgetSettings,
 } from '@resolve/shared';
-import { WIDGET_KEY_PREFIX } from '@resolve/shared';
+import {
+  AI_ANSWERS_CONFIRMATION_VERSION,
+  AI_ANSWERS_DEFAULT_ASSISTANT_NAME,
+  AI_ANSWERS_MAX_TURNS_DEFAULT,
+  DEFAULT_SENSITIVE_TOPICS,
+  hasPermission,
+  WIDGET_KEY_PREFIX,
+} from '@resolve/shared';
 import mongoose, { type Connection } from 'mongoose';
 import type { Logger } from 'pino';
 import { AppError } from '../../http/errors.js';
@@ -23,17 +34,23 @@ import type { QuotaStore } from '../../infra/quota/quota-store.js';
 import type { SecretBox } from '../../infra/security/encryption.js';
 import { toWorkspaceId, type WorkspaceId } from '../../infra/tenancy/context.js';
 import { actorOf, type AuditService } from '../audit/service.js';
+import type { ChatAnswerService } from '../ai/chat.js';
+import type { AiGateway } from '../ai/gateway.js';
+import type { AiSettingsService } from '../ai/settings.js';
 import type { TenantContext } from '../context.js';
 import type { KbService } from '../kb/service.js';
 import type { KbSearchService } from '../kb/retrieval/search.js';
 import type {
   TicketsService,
+  WidgetAiMode,
   WidgetConversationState,
   WidgetThreadMessage,
 } from '../tickets/service.js';
+import { handoverText } from './ai-copy.js';
 import type { WorkspacesService } from '../workspaces/service.js';
 import {
   widgetRepository,
+  type WidgetAiAnswersDoc,
   type WidgetConfigDoc,
   type WidgetConfigPatch,
   type WidgetRepository,
@@ -94,6 +111,16 @@ export interface WidgetLimits {
   verifiedTriagePerWorkspaceDay: number;
   /** Minimum gap between two typing signals of one author on one conversation. */
   typingIntervalMs: number;
+  /** AI answers (ADR-0019): anonymous AI turns per client prefix per day. */
+  aiTurnsPerPrefixDay: number;
+  /** Anonymous AI turns per network (IPv6 /48, IPv4 /24) per day. */
+  aiTurnsPerNetworkDay: number;
+  /** Floor of the workspace's daily AI turns (otherwise half the widget AI slice). */
+  aiTurnsPerWorkspaceDayMin: number;
+  /** "Talk to a person" and feedback requests per visitor per minute. */
+  aiActionsPerVisitorMinute: number;
+  /** Follow-up email changes per conversation. */
+  followUpEmailChanges: number;
 }
 
 export const DEFAULT_WIDGET_LIMITS: WidgetLimits = {
@@ -120,6 +147,11 @@ export const DEFAULT_WIDGET_LIMITS: WidgetLimits = {
   suggestionEmbeddingsPerPrefixDay: 100,
   verifiedTriagePerWorkspaceDay: 50,
   typingIntervalMs: 3_000,
+  aiTurnsPerPrefixDay: 10,
+  aiTurnsPerNetworkDay: 30,
+  aiTurnsPerWorkspaceDayMin: 5,
+  aiActionsPerVisitorMinute: 5,
+  followUpEmailChanges: 3,
 };
 
 /** Settings are cached per instance this long (key rotation and origin changes apply within it). */
@@ -172,6 +204,29 @@ export interface WidgetServiceDeps {
   clock: Clock;
   logger: Logger;
   limits?: Partial<WidgetLimits>;
+  /** AI-first chat (ADR-0019); without it AI answers are unavailable. */
+  ai?: { settings: AiSettingsService; gateway: AiGateway; chat: ChatAnswerService };
+}
+
+/** AI-answers defaults for configs saved before the feature (off). */
+export const DEFAULT_AI_ANSWERS: WidgetAiAnswersDoc = {
+  enabled: false,
+  audience: 'everyone',
+  maxTurns: AI_ANSWERS_MAX_TURNS_DEFAULT,
+  assistantName: AI_ANSWERS_DEFAULT_ASSISTANT_NAME,
+  sourcesMode: 'published',
+  handoverMessage: null,
+  offlineMessage: null,
+  sensitiveTopics: DEFAULT_SENSITIVE_TOPICS.map((t) => ({ ...t, keywords: [...t.keywords] })),
+  hours: { mode: 'always', timezone: 'Asia/Kolkata', windows: [] },
+  enabledBy: null,
+  enabledAt: null,
+  confirmationVersion: null,
+};
+
+/** The stored AI-answers settings merged over the defaults. */
+export function aiAnswersOf(c: Pick<WidgetConfigDoc, 'aiAnswers'> | null): WidgetAiAnswersDoc {
+  return { ...DEFAULT_AI_ANSWERS, ...(c?.aiAnswers ?? {}) };
 }
 
 const disabled = () =>
@@ -232,23 +287,38 @@ export function workspaceOfKey(key: string): WorkspaceId | null {
   return m?.[1] ? toWorkspaceId(m[1]) : null;
 }
 
-function toMessage(m: WidgetThreadMessage): WidgetMessage {
+function toMessage(m: WidgetThreadMessage, state: WidgetConversationState | null): WidgetMessage {
+  const askFeedback =
+    m.author === 'ai' && state?.ai?.state === 'ai_active' && state.ai.lastAnswerId === m.id;
   return {
     id: m.id,
-    author: m.direction === 'out' ? 'agent' : 'visitor',
+    author: m.author,
     text: m.text,
     createdAt: m.createdAt.toISOString(),
+    ...(m.author === 'ai' ? { citations: m.citations.slice(0, 3) } : {}),
+    ...(askFeedback ? { askFeedback: true } : {}),
+    ...(m.author === 'system' && m.kind && m.kind !== 'answer' ? { kind: m.kind } : {}),
   };
 }
 
-function toConversation(c: WidgetConversationState) {
+function toConversation(c: WidgetConversationState, maxEmailChanges: number): WidgetConversation {
   return {
     id: c.id,
     // A merged conversation is read-only for the visitor.
     status: c.merged ? ('closed' as const) : c.status,
     createdAt: c.createdAt.toISOString(),
+    mode: c.ai?.state === 'ai_active' ? 'ai' : 'human',
+    handoverReason: c.ai?.state === 'handed_over' ? c.ai.handoverReason : null,
+    followUpEmail: c.ai?.followUpEmail ?? null,
+    followUpEmailChangesLeft:
+      c.ai?.state === 'handed_over' && !c.ai.visitorVerified
+        ? Math.max(0, maxEmailChanges - c.ai.followUpEmailChanges)
+        : 0,
   };
 }
+
+const aiActionNotAllowed = (message: string) =>
+  AppError.withReason(409, 'CONFLICT', 'AI_CHAT_STATE', message);
 
 export class WidgetService {
   private readonly limits: WidgetLimits;
@@ -262,6 +332,7 @@ export class WidgetService {
     string,
     { value: { config: WidgetConfigDoc | null; live: boolean }; expires: number }
   >();
+  private readonly aiCache = new Map<string, { value: AiAnswersBlocker[]; expires: number }>();
 
   constructor(private readonly deps: WidgetServiceDeps) {
     this.limits = { ...DEFAULT_WIDGET_LIMITS, ...deps.limits };
@@ -277,8 +348,12 @@ export class WidgetService {
 
   // ---------------------------------------------------------------- settings (dashboard)
 
-  private toSettings(c: WidgetConfigDoc | null): WidgetSettings {
+  private toSettings(
+    c: WidgetConfigDoc | null,
+    availability: WidgetAiAnswersAvailability,
+  ): WidgetSettings {
     const v = c ?? { ...DEFAULTS, updatedAt: null };
+    const ai = aiAnswersOf(c);
     return {
       enabled: v.enabled,
       publicKey: v.publicKey,
@@ -294,16 +369,73 @@ export class WidgetService {
         secretSet: v.identitySecretEnc !== null,
         secretRotatedAt: v.identitySecretRotatedAt?.toISOString() ?? null,
       },
+      aiAnswers: {
+        enabled: ai.enabled,
+        audience: ai.audience,
+        maxTurns: ai.maxTurns,
+        assistantName: ai.assistantName,
+        sourcesMode: ai.sourcesMode,
+        handoverMessage: ai.handoverMessage,
+        offlineMessage: ai.offlineMessage,
+        sensitiveTopics: ai.sensitiveTopics.map((t) => ({ ...t, keywords: [...t.keywords] })),
+        hours: { ...ai.hours, windows: ai.hours.windows.map((w) => ({ ...w })) },
+        enabledBy: ai.enabledBy,
+        enabledAt: ai.enabledAt ? new Date(ai.enabledAt).toISOString() : null,
+        confirmationVersion: ai.confirmationVersion,
+        currentConfirmationVersion: AI_ANSWERS_CONFIRMATION_VERSION,
+      },
+      aiAnswersAvailability: availability,
       updatedAt: v.updatedAt?.toISOString() ?? null,
     };
+  }
+
+  /**
+   * Whether AI answers can run for the workspace (ADR-0019): operator switch, workspace AI with
+   * the current consent, PII masking, an enabled widget and a usable provider. Every blocker is
+   * listed. Cached per instance for CONFIG_CACHE_MS (switching AI off applies within 10 s).
+   */
+  async aiAvailability(
+    workspaceId: WorkspaceId,
+    config: Pick<WidgetConfigDoc, 'enabled'> | null,
+    fresh = false,
+  ): Promise<WidgetAiAnswersAvailability> {
+    const ai = this.deps.ai;
+    const now = Date.now();
+    const hit = this.aiCache.get(workspaceId);
+    let blocked: AiAnswersBlocker[];
+    if (!fresh && hit && hit.expires > now) blocked = [...hit.value];
+    else {
+      blocked = [];
+      if (!ai) blocked.push('operator');
+      else {
+        const p = await ai.settings.chatPreconditions(workspaceId);
+        if (!p.operator) blocked.push('operator');
+        else if (p.consentOutdated) blocked.push('consent_outdated');
+        else if (!p.enabled) blocked.push('ai_disabled');
+        if (!p.piiRedaction) blocked.push('pii_redaction_off');
+        if (ai.gateway.usable(p.settings.providers).length === 0) blocked.push('no_provider');
+      }
+      if (this.aiCache.size > 10_000) this.aiCache.clear();
+      this.aiCache.set(workspaceId, { value: blocked, expires: now + CONFIG_CACHE_MS });
+    }
+    if (!config?.enabled) blocked.push('widget_disabled');
+    return { available: blocked.length === 0, blockedBy: blocked };
   }
 
   private newKey(workspaceId: string): string {
     return `${WIDGET_KEY_PREFIX}${workspaceId}_${randomBytes(16).toString('base64url')}`;
   }
 
+  private async view(
+    workspaceId: WorkspaceId,
+    c: WidgetConfigDoc | null,
+    fresh = false,
+  ): Promise<WidgetSettings> {
+    return this.toSettings(c, await this.aiAvailability(workspaceId, c, fresh));
+  }
+
   async settings(ctx: TenantContext): Promise<WidgetSettings> {
-    return this.toSettings(await this.repo(ctx.workspaceId).getConfig());
+    return this.view(ctx.workspaceId, await this.repo(ctx.workspaceId).getConfig(), true);
   }
 
   async updateSettings(
@@ -337,17 +469,99 @@ export class WidgetService {
       set.publicKey = this.newKey(ctx.workspaceId);
       set.keyVersion = (current?.keyVersion ?? 0) + 1;
     }
+    const aiChange = input.aiAnswers
+      ? await this.aiAnswersPatch(ctx, current, input.aiAnswers, input.enabled)
+      : null;
+    if (aiChange) set.aiAnswers = aiChange.next;
     const saved = await repo.upsertConfig(set, DEFAULTS, this.now());
     this.cache.delete(ctx.workspaceId);
-    await this.deps.audit.record({
-      action: 'widget.settings_updated',
-      workspaceId: ctx.workspaceId,
-      actor: actorOf(ctx.principal),
-      target: { type: 'widget', id: ctx.workspaceId },
-      meta: { fields: Object.keys(input), ...(set.publicKey ? { keyCreated: true } : {}) },
-      request: ctx.meta,
-    });
-    return this.toSettings(saved);
+    const fields = Object.keys(input).filter((f) => f !== 'aiAnswers');
+    if (fields.length > 0) {
+      await this.deps.audit.record({
+        action: 'widget.settings_updated',
+        workspaceId: ctx.workspaceId,
+        actor: actorOf(ctx.principal),
+        target: { type: 'widget', id: ctx.workspaceId },
+        meta: { fields, ...(set.publicKey ? { keyCreated: true } : {}) },
+        request: ctx.meta,
+      });
+    }
+    if (aiChange) {
+      await this.deps.audit.record({
+        action: 'widget.ai_answers_updated',
+        workspaceId: ctx.workspaceId,
+        actor: actorOf(ctx.principal),
+        target: { type: 'widget', id: ctx.workspaceId },
+        meta: aiChange.audit,
+        request: ctx.meta,
+      });
+    }
+    return this.view(ctx.workspaceId, saved, true);
+  }
+
+  /**
+   * Applies a partial AI-answers update (ADR-0019). Changing `enabled` needs `ai.configure`;
+   * turning it on needs availability (422 AI_ANSWERS_UNAVAILABLE, blockers in `details`) and
+   * the current confirmation text version (recorded with the actor and time).
+   */
+  private async aiAnswersPatch(
+    ctx: TenantContext,
+    current: WidgetConfigDoc | null,
+    patch: NonNullable<UpdateWidgetSettingsRequest['aiAnswers']>,
+    widgetEnabled: boolean | undefined,
+  ): Promise<{ next: WidgetAiAnswersDoc; audit: Record<string, unknown> }> {
+    const before = aiAnswersOf(current);
+    const { confirmationVersion, ...fields } = patch;
+    const next: WidgetAiAnswersDoc = { ...before, ...fields };
+    const changed = Object.keys(fields).filter(
+      (k) =>
+        JSON.stringify(fields[k as keyof typeof fields]) !==
+        JSON.stringify(before[k as keyof typeof fields]),
+    );
+    if (fields.enabled !== undefined && fields.enabled !== before.enabled) {
+      if (!ctx.role || !hasPermission(ctx.role, 'ai.configure')) {
+        throw AppError.forbidden(
+          'Turning AI answers on or off needs the AI configuration permission',
+        );
+      }
+      if (fields.enabled) {
+        const widget = { enabled: widgetEnabled ?? current?.enabled ?? false };
+        const availability = await this.aiAvailability(ctx.workspaceId, widget, true);
+        if (!availability.available) {
+          throw new AppError(
+            422,
+            'VALIDATION_FAILED',
+            'AI answers cannot be turned on yet',
+            availability.blockedBy.map((b) => ({ path: 'aiAnswers.blockedBy', message: b })),
+            { reason: 'AI_ANSWERS_UNAVAILABLE' },
+          );
+        }
+        if (confirmationVersion !== AI_ANSWERS_CONFIRMATION_VERSION) {
+          throw new AppError(
+            422,
+            'VALIDATION_FAILED',
+            'Confirm the AI answers terms (send the current confirmationVersion)',
+            [{ path: 'aiAnswers.confirmationVersion', message: 'must be the current version' }],
+            { reason: 'AI_ANSWERS_CONFIRMATION_REQUIRED' },
+          );
+        }
+        next.enabledBy = ctx.principal.kind === 'user' ? ctx.principal.userId : null;
+        next.enabledAt = this.now();
+        next.confirmationVersion = AI_ANSWERS_CONFIRMATION_VERSION;
+      }
+    }
+    return {
+      next,
+      audit: {
+        changed,
+        ...(changed.includes('enabled')
+          ? { enabled: { from: before.enabled, to: next.enabled } }
+          : {}),
+        ...(next.enabled && changed.includes('enabled')
+          ? { confirmationVersion: next.confirmationVersion }
+          : {}),
+      },
+    };
   }
 
   async rotateKey(ctx: TenantContext): Promise<WidgetSettings> {
@@ -370,7 +584,7 @@ export class WidgetService {
       meta: { keyVersion: saved.keyVersion },
       request: ctx.meta,
     });
-    return this.toSettings(saved);
+    return this.view(ctx.workspaceId, saved);
   }
 
   async rotateIdentitySecret(
@@ -401,7 +615,7 @@ export class WidgetService {
       target: { type: 'widget', id: ctx.workspaceId },
       request: ctx.meta,
     });
-    return { secret, settings: this.toSettings(saved) };
+    return { secret, settings: await this.view(ctx.workspaceId, saved) };
   }
 
   async deleteIdentitySecret(ctx: TenantContext): Promise<WidgetSettings> {
@@ -418,7 +632,7 @@ export class WidgetService {
       target: { type: 'widget', id: ctx.workspaceId },
       request: ctx.meta,
     });
-    return this.toSettings(saved);
+    return this.view(ctx.workspaceId, saved);
   }
 
   private aad(workspaceId: string): string {
@@ -472,7 +686,12 @@ export class WidgetService {
     return { config, origin: this.checkOrigin(config, origin) };
   }
 
-  publicConfig(config: WidgetConfigDoc): WidgetPublicConfig {
+  async publicConfig(
+    workspaceId: WorkspaceId,
+    config: WidgetConfigDoc,
+  ): Promise<WidgetPublicConfig> {
+    const ai = aiAnswersOf(config);
+    const on = ai.enabled && (await this.aiAvailability(workspaceId, config)).available;
     return {
       title: config.title,
       greeting: config.greeting,
@@ -481,7 +700,27 @@ export class WidgetService {
       locale: config.locale,
       kbSuggestions: config.kbSuggestions,
       identityMode: config.identityMode,
+      ai: { enabled: on, assistantName: ai.assistantName },
     };
+  }
+
+  /** The widget's AI settings for the chat job (null when the widget is not active). */
+  async chatConfig(
+    workspaceId: WorkspaceId,
+  ): Promise<{ aiAnswers: WidgetAiAnswersDoc; workspaceName: string } | null> {
+    const config = await this.activeConfig(workspaceId);
+    if (!config) return null;
+    const contacts = await this.deps.workspaces.ownerContacts(workspaceId);
+    return { aiAnswers: aiAnswersOf(config), workspaceName: contacts?.name ?? config.title };
+  }
+
+  /** AI triage for a verified visitor at handover, inside the widget's daily cap (review H1). */
+  async reserveVerifiedTriage(workspaceId: WorkspaceId): Promise<boolean> {
+    return this.deps.quotas.reserve(
+      `wai:ws:${workspaceId}`,
+      DAY,
+      this.limits.verifiedTriagePerWorkspaceDay,
+    );
   }
 
   /** Every unit is reserved or none: a refusal gives back the units already taken. */
@@ -728,26 +967,29 @@ export class WidgetService {
     const thread = await this.deps.tickets.widgetThread(v.workspaceId, ticketId, {
       limit: THREAD_LIMIT,
     });
-    return { conversation: toConversation(state), messages: thread.map(toMessage) };
+    return {
+      conversation: toConversation(state, this.limits.followUpEmailChanges),
+      messages: thread.map((m) => toMessage(m, state)),
+    };
   }
 
   async messagesAfter(v: VisitorContext, afterId: string | undefined): Promise<WidgetMessage[]> {
     const ticketId = v.visitor.ticketId;
     if (!ticketId) return [];
-    const thread = await this.deps.tickets.widgetThread(v.workspaceId, ticketId, {
-      ...(afterId ? { afterId } : {}),
-      limit: THREAD_LIMIT,
-    });
-    return thread.map(toMessage);
+    const [thread, state] = await Promise.all([
+      this.deps.tickets.widgetThread(v.workspaceId, ticketId, {
+        ...(afterId ? { afterId } : {}),
+        limit: THREAD_LIMIT,
+      }),
+      this.deps.tickets.widgetConversation(v.workspaceId, ticketId),
+    ]);
+    return thread.map((m) => toMessage(m, state));
   }
 
   async send(
     v: VisitorContext,
     text: string,
-  ): Promise<{
-    conversation: ReturnType<typeof toConversation>;
-    message: WidgetMessage;
-  }> {
+  ): Promise<{ conversation: WidgetConversation; message: WidgetMessage }> {
     const ws = v.workspaceId;
     const vid = v.visitor._id;
     const net = ipBuckets(v.ip);
@@ -810,11 +1052,20 @@ export class WidgetService {
       }
     }
     const refundQuotas = await this.reserveAll(entries);
+    // AI-first chat (ADR-0019): answer, hand over at once, or the classic human flow.
+    let ai: { mode: WidgetAiMode; refund: () => Promise<void> };
+    try {
+      ai = await this.aiMode(v, state, opening);
+    } catch (err) {
+      await refundQuotas();
+      throw err;
+    }
     // AI triage once per conversation (review H1): verified visitors on their first message,
     // inside a small daily widget slice; anonymous conversations wait until an agent opens them.
+    // AI-first chats are triaged at handover instead.
     let triage: 'now' | 'defer' | 'none' = 'none';
     const aiKey = `wai:ws:${ws}`;
-    if (opening) {
+    if (opening && ai.mode.mode === 'none') {
       triage =
         verified && (await this.deps.quotas.reserve(aiKey, DAY, L.verifiedTriagePerWorkspaceDay))
           ? 'now'
@@ -822,6 +1073,7 @@ export class WidgetService {
     }
     const refund = async () => {
       await refundQuotas();
+      await ai.refund();
       if (triage === 'now') await this.deps.quotas.refund(aiKey, DAY);
     };
     const customer = {
@@ -849,16 +1101,176 @@ export class WidgetService {
         text,
         visitorId: vid,
         triage,
+        ai: ai.mode,
       });
       return {
-        conversation: toConversation(result.conversation),
-        message: toMessage(result.message),
+        conversation: toConversation(result.conversation, L.followUpEmailChanges),
+        message: toMessage(result.message, result.conversation),
       };
     } catch (err) {
       await refund();
       if (claimed) await repo.releaseTicket(vid, claimed);
       throw err;
     }
+  }
+
+  /**
+   * How the AI handles this visitor message (ADR-0019 G0, G2 and the AI-turn caps of section
+   * 5.6, reserved here where the client address is known). A new conversation starts with the AI
+   * only when AI answers are on and available and the visitor is in the audience; otherwise it
+   * is a classic human chat. A conversation the AI holds hands over at once when the feature was
+   * switched off, the turn cap is reached, slow mode is on (anonymous) or a cap refuses.
+   */
+  private async aiMode(
+    v: VisitorContext,
+    state: WidgetConversationState | null,
+    opening: boolean,
+  ): Promise<{ mode: WidgetAiMode; refund: () => Promise<void> }> {
+    const none = { mode: { mode: 'none' as const }, refund: () => Promise.resolve() };
+    const ws = v.workspaceId;
+    const cfg = aiAnswersOf(v.config);
+    const verified = v.visitor.email !== null;
+    const aiState = state?.ai?.state ?? null;
+    if (!opening && aiState !== 'ai_active' && aiState !== 'ai_resolved') return none;
+    const inAudience = cfg.enabled && (cfg.audience === 'everyone' || verified);
+    if (opening && (!inAudience || !this.deps.ai)) return none;
+    const available = (await this.aiAvailability(ws, v.config)).available;
+    const handover = async (reason: AiHandoverReason, gate: 'rules' | 'budget') => ({
+      mode: {
+        mode: 'handover' as const,
+        visitorVerified: verified,
+        handover: {
+          reason,
+          gate,
+          matched: null,
+          text: handoverText(cfg, {
+            reason,
+            now: this.now(),
+            firstResponseMins: await this.deps.tickets.firstResponseTargetMins(ws, 'normal'),
+          }),
+          triage:
+            verified && (await this.reserveVerifiedTriage(ws))
+              ? ('now' as const)
+              : ('defer' as const),
+          by: 'system' as const,
+        },
+      },
+      refund: () => Promise.resolve(),
+    });
+    if (!available || !inAudience) return opening ? none : handover('ai_off', 'rules');
+    if ((state?.ai?.turns ?? 0) >= cfg.maxTurns) return handover('max_turns', 'rules');
+    const L = this.limits;
+    if (
+      !verified &&
+      (await this.deps.quotas.peek(`wsess:anon:${ws}`, 10 * MINUTE)) >= L.slowModeAfterSessions
+    ) {
+      return handover('high_traffic', 'budget');
+    }
+    const widgetSlice = (await this.deps.ai?.settings.widgetDailyQuota(ws)) ?? 0;
+    const perWorkspace = Math.max(L.aiTurnsPerWorkspaceDayMin, Math.floor(widgetSlice / 2));
+    const net = ipBuckets(v.ip);
+    const entries = [
+      { key: `wai-ans:conv:${ws}:${v.visitor._id}`, windowMs: 7 * DAY, limit: cfg.maxTurns + 1 },
+      { key: `wai-ans:ws:${ws}`, windowMs: DAY, limit: perWorkspace },
+      ...(verified
+        ? []
+        : [
+            { key: `wai-ans:pd:${ws}:${net.prefix}`, windowMs: DAY, limit: L.aiTurnsPerPrefixDay },
+            {
+              key: `wai-ans:net:${ws}:${net.network}`,
+              windowMs: DAY,
+              limit: L.aiTurnsPerNetworkDay,
+            },
+            {
+              key: `wai-ans:anon:${ws}`,
+              windowMs: DAY,
+              limit: Math.max(1, Math.floor(perWorkspace * L.anonymousShare)),
+            },
+          ]),
+    ];
+    try {
+      const refund = await this.reserveAll(entries);
+      return { mode: { mode: 'answer', visitorVerified: verified }, refund };
+    } catch (err) {
+      if (err instanceof AppError && err.status === 429) return handover('ai_budget', 'budget');
+      throw err;
+    }
+  }
+
+  /** "Talk to a person" (5 per visitor per minute; idempotent once people have the chat). */
+  async requestHuman(v: VisitorContext): Promise<WidgetConversation> {
+    const ticketId = await this.aiAction(v);
+    await this.chat().requestHuman(v.workspaceId, ticketId);
+    return this.conversationOf(v, ticketId);
+  }
+
+  /** Feedback on the latest AI answer (5 per visitor per minute). */
+  async feedback(
+    v: VisitorContext,
+    messageId: string,
+    helpful: boolean,
+  ): Promise<WidgetConversation> {
+    const ticketId = await this.aiAction(v);
+    await this.chat().feedback(v.workspaceId, ticketId, messageId, helpful);
+    return this.conversationOf(v, ticketId);
+  }
+
+  /** Follow-up email of an anonymous visitor after an AI handover (stored, never mailed in P1). */
+  async followUpEmail(v: VisitorContext, email: string): Promise<WidgetConversation> {
+    const ticketId = await this.aiAction(v, 'email');
+    if (v.visitor.email !== null) {
+      throw aiActionNotAllowed('Signed-in visitors are already reachable by email');
+    }
+    const r = await this.deps.tickets.widgetFollowUpEmail(
+      v.workspaceId,
+      ticketId,
+      email.trim().toLowerCase(),
+      this.limits.followUpEmailChanges,
+    );
+    if (r === 'not_allowed') {
+      throw aiActionNotAllowed('An email can be left once the support team has the chat');
+    }
+    if (r === 'limit') {
+      throw aiActionNotAllowed('The email for this chat cannot be changed again');
+    }
+    return toConversation(r, this.limits.followUpEmailChanges);
+  }
+
+  private chat(): ChatAnswerService {
+    const chat = this.deps.ai?.chat;
+    if (!chat) throw aiActionNotAllowed('AI answers are not available');
+    return chat;
+  }
+
+  /** Per-visitor limit for AI actions, and the visitor's widget conversation (404 without). */
+  private async aiAction(v: VisitorContext, kind: 'act' | 'email' = 'act'): Promise<string> {
+    await this.reserveAll([
+      {
+        key: `wai-${kind}:v:${v.workspaceId}:${v.visitor._id}`,
+        windowMs: MINUTE,
+        limit: this.limits.aiActionsPerVisitorMinute,
+      },
+    ]);
+    const ticketId = v.visitor.ticketId;
+    const state = ticketId
+      ? await this.deps.tickets.widgetConversation(v.workspaceId, ticketId)
+      : null;
+    if (!ticketId || !state) throw AppError.notFound('There is no conversation yet');
+    if (state.merged || state.status === 'closed') {
+      throw AppError.withReason(
+        409,
+        'CONFLICT',
+        'CONVERSATION_CLOSED',
+        'This conversation is closed; start a new one',
+      );
+    }
+    return ticketId;
+  }
+
+  private async conversationOf(v: VisitorContext, ticketId: string): Promise<WidgetConversation> {
+    const state = await this.deps.tickets.widgetConversation(v.workspaceId, ticketId);
+    if (!state) throw AppError.notFound('There is no conversation yet');
+    return toConversation(state, this.limits.followUpEmailChanges);
   }
 
   async visitorTyping(v: VisitorContext): Promise<void> {
@@ -957,9 +1369,11 @@ export class WidgetService {
     v: VisitorContext,
     documentId: string,
   ): Promise<{ documentId: string; title: string; body: string; updatedAt: string }> {
-    const doc = v.config.kbSuggestions
-      ? await this.deps.kb.service.publicArticle(v.workspaceId, documentId)
-      : null;
+    // Articles open from suggestions, or from the citations of AI answers.
+    const doc =
+      v.config.kbSuggestions || aiAnswersOf(v.config).enabled
+        ? await this.deps.kb.service.publicArticle(v.workspaceId, documentId)
+        : null;
     if (!doc) throw AppError.notFound('Article not found');
     return {
       documentId: doc.id,

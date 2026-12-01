@@ -60,7 +60,11 @@ import {
   type AiComposeOptions,
   type AiModule,
 } from './modules/ai/compose.js';
-import { enqueueTriageOnMessage } from './modules/ai/jobs.js';
+import {
+  enqueueChatOnMessage,
+  enqueueIdleOnAnswer,
+  enqueueTriageOnMessage,
+} from './modules/ai/jobs.js';
 import { DEFAULT_AI_CONFIG } from './config/ai-config.js';
 import { systemClock } from './infra/clock.js';
 import { SafeHttpClient } from './infra/http/safe-http-client.js';
@@ -373,7 +377,14 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     binder: binderDeps,
     bound,
     // Every stored customer message enqueues AI triage in its own transaction (Phase 5).
-    options: { onCustomerMessage: enqueueTriageOnMessage, ...opts.ticketing },
+    // AI-first widget chat (ADR-0019): answer job + watchdog with the visitor message, and the
+    // assumed-resolution check with each AI answer.
+    options: {
+      onCustomerMessage: enqueueTriageOnMessage,
+      onAiChatMessage: enqueueChatOnMessage,
+      onAiAnswer: enqueueIdleOnAnswer,
+      ...opts.ticketing,
+    },
   });
   ticketing.register(bind);
 
@@ -408,6 +419,16 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     kb: kbPortFromModule(kb),
     quotas: demoGate.gate.wrapAiQuotas(quotas),
     isDemoWorkspace: async (ws) => (await demoGate.gate.sessionOfWorkspace(ws)) !== null,
+    // AI-first chat reads the widget's AI-answers settings lazily (composed below).
+    chatConfig: () => {
+      const w = widgetRef.current?.service;
+      return w
+        ? {
+            config: (ws) => w.chatConfig(ws),
+            reserveVerifiedTriage: (ws) => w.reserveVerifiedTriage(ws),
+          }
+        : null;
+    },
     // Default link allowlist for drafts: the hosts of the widget's allowed origins.
     workspaceDomains: async (ws) =>
       ((await widgetRef.current?.service.activeConfig(ws))?.allowedOrigins ?? []).flatMap((o) => {
@@ -476,6 +497,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
       ...(config.auth.accessTokenPreviousSecret ? [config.auth.accessTokenPreviousSecret] : []),
     ],
     bound,
+    ai: { settings: ai.settings, gateway: ai.gateway, chat: ai.chat },
     ...(opts.widget ? { options: opts.widget } : {}),
   });
   widgetRef.current = widget;

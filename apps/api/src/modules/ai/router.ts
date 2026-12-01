@@ -54,6 +54,10 @@ export function registerAiRoutes(
     res.json(await s.ai.ticketAi(tenantContext(res), params.ticketId));
   });
 
+  bind(CONTRACTS.takeOverAiChat, [], async ({ params }, _req, res) => {
+    res.json(await s.ai.takeOverChat(tenantContext(res), params.ticketId));
+  });
+
   bind(CONTRACTS.runTicketTriage, [], async ({ params }, _req, res) => {
     res.status(202).json(await s.ai.requestTriage(tenantContext(res), params.ticketId));
   });

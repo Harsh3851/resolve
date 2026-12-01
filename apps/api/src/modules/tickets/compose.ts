@@ -89,6 +89,10 @@ export interface TicketingComposeOptions {
   sseReconnectsPerMinute?: number;
   /** Runs inside the transaction storing a customer message (Phase 5 enqueues AI triage). */
   onCustomerMessage?: TicketsServiceDeps['onCustomerMessage'];
+  /** AI-first widget chat (ADR-0019): answer job + watchdog per visitor message. */
+  onAiChatMessage?: TicketsServiceDeps['onAiChatMessage'];
+  /** AI-first widget chat: assumed-resolution check per AI answer. */
+  onAiAnswer?: TicketsServiceDeps['onAiAnswer'];
 }
 
 export interface TicketingModule {
@@ -205,6 +209,8 @@ export function composeTicketing(deps: {
     ready,
     ...(opts.inboundLimits ? { inboundLimits: opts.inboundLimits } : {}),
     ...(opts.onCustomerMessage ? { onCustomerMessage: opts.onCustomerMessage } : {}),
+    ...(opts.onAiChatMessage ? { onAiChatMessage: opts.onAiChatMessage } : {}),
+    ...(opts.onAiAnswer ? { onAiAnswer: opts.onAiAnswer } : {}),
   });
   const quarantine = inboundQuarantine(deps.mongo, {
     logger,

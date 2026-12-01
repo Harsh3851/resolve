@@ -35,23 +35,38 @@ export function initialSla(targets: SlaTargets | null, createdAt: Date): TicketS
   };
 }
 
-interface SlaState {
+export interface SlaState {
   sla: TicketSlaDoc;
   status: TicketStatus;
   firstResponseAt: Date | null;
   createdAt: Date;
+  /**
+   * When the SLA clock started (ADR-0019): the AI handover for AI-first widget chats. `null`
+   * means it has not started (the AI still answers: no timers); absent means creation.
+   */
+  slaStartedAt?: Date | null;
 }
 
 const isActive = (status: TicketStatus) => status === 'open' || status === 'pending';
 
-/** Re-targets unbreached, still-running timers after a priority change (from creation time). */
+/** Where the SLA clock starts: the handover for AI-first chats, otherwise creation. */
+export function slaStart(t: Pick<SlaState, 'createdAt' | 'slaStartedAt'>): Date | null {
+  return t.slaStartedAt === undefined ? t.createdAt : t.slaStartedAt;
+}
+
+/**
+ * Re-targets unbreached, still-running timers after a priority change, measured from the SLA
+ * start (`slaStartedAt ?? createdAt`). No timers while the clock has not started (AI answering).
+ */
 export function retargetSla(t: SlaState, targets: SlaTargets | null): TicketSlaDoc {
+  const start = slaStart(t);
+  if (!start) return { ...t.sla };
   const next = { ...t.sla };
   if (!t.sla.firstResponseBreachedAt && !t.firstResponseAt) {
-    next.firstResponseDueAt = targets ? plus(t.createdAt, targets.firstResponseMins) : null;
+    next.firstResponseDueAt = targets ? plus(start, targets.firstResponseMins) : null;
   }
   if (!t.sla.resolutionBreachedAt && isActive(t.status)) {
-    next.resolutionDueAt = targets ? plus(t.createdAt, targets.resolutionMins) : null;
+    next.resolutionDueAt = targets ? plus(start, targets.resolutionMins) : null;
   }
   return next;
 }

@@ -1,6 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import {
+  AI_HANDOVER_TAG,
+  AI_RESOLVED_TAG,
   hasPermission,
+  type AiChatGate,
+  type AiChatMessageKind,
+  type AiChatState,
+  type AiHandoverReason,
+  type AiResolvedBy,
   type AuditAction,
   type BulkTicketsRequest,
   type BulkTicketsResponse,
@@ -30,12 +37,13 @@ import { ulid } from '../../infra/ids.js';
 import type { JobQueue, JobSpec } from '../../infra/jobs/queue.js';
 import type { SenderReputation } from '../../infra/mail/guarded-mailer.js';
 import { addressOf } from '../../infra/mail/mailer.js';
-import type { MessageDoc, TicketDoc } from '../../infra/mongo/models/ticketing.js';
+import type { MessageDoc, TicketAiChatDoc, TicketDoc } from '../../infra/mongo/models/ticketing.js';
 import {
   runOutboxTransaction,
   TransactionConflictError,
   type OutboxTx,
 } from '../../infra/mongo/outbox.js';
+import { op } from '../../infra/mongo/trusted.js';
 import type { WorkspaceId } from '../../infra/tenancy/context.js';
 import type { AuditRecord } from '../audit/service.js';
 import type { TenantContext } from '../context.js';
@@ -91,6 +99,29 @@ export interface TicketsServiceDeps {
    * work it enqueues (AI triage, Phase 5) exists if and only if the message commits.
    */
   onCustomerMessage?: (tx: OutboxTx, event: CustomerMessageEvent) => void;
+  /**
+   * AI-first widget chat (ADR-0019): called inside the transaction that stores a visitor message
+   * the AI assistant should answer, so the answer job and its watchdog exist iff it commits.
+   */
+  onAiChatMessage?: (tx: OutboxTx, event: AiChatMessageEvent) => void;
+  /** Called inside the transaction that stores an AI answer (assumed-resolution check). */
+  onAiAnswer?: (tx: OutboxTx, event: AiAnswerEvent) => void;
+}
+
+/** A visitor message of an AI-active widget conversation was stored. */
+export interface AiChatMessageEvent {
+  workspaceId: string;
+  ticketId: string;
+  messageId: string;
+  at: Date;
+}
+
+/** The AI assistant's answer was stored. */
+export interface AiAnswerEvent {
+  workspaceId: string;
+  ticketId: string;
+  answerMessageId: string;
+  at: Date;
 }
 
 /** A customer message was stored (new ticket or a reply on an existing one). */
@@ -149,28 +180,115 @@ export interface WidgetConversationState {
   merged: boolean;
   /** An agent has replied (the visitor is a real conversation partner, review H2). */
   answered: boolean;
+  /** AI-first chat state (ADR-0019), null for classic conversations. */
+  ai: {
+    state: AiChatState;
+    turns: number;
+    handoverReason: AiHandoverReason | null;
+    lastAnswerId: string | null;
+    followUpEmail: string | null;
+    followUpEmailChanges: number;
+    visitorVerified: boolean;
+  } | null;
 }
 
 /** A public message of a widget conversation (internal notes never appear). */
 export interface WidgetThreadMessage {
   id: string;
   direction: 'in' | 'out';
+  /** `ai`: an AI answer; `system`: a fixed line written by code; `agent`: any other reply. */
+  author: 'visitor' | 'agent' | 'ai' | 'system';
   text: string;
   createdAt: Date;
+  kind: AiChatMessageKind | null;
+  citations: { documentId: string; title: string; anchor: string | null }[];
 }
 
 function toWidgetThreadMessage(m: MessageDoc): WidgetThreadMessage {
+  const out = m.direction === 'out';
   return {
     id: String(m._id),
-    direction: m.direction === 'out' ? 'out' : 'in',
+    direction: out ? 'out' : 'in',
+    author: !out ? 'visitor' : m.ai ? (m.ai.kind === 'answer' ? 'ai' : 'system') : 'agent',
     text: m.text,
     createdAt: m.createdAt,
+    kind: m.ai?.kind ?? null,
+    citations: (m.ai?.citations ?? [])
+      .slice(0, 3)
+      .map((c) => ({ documentId: c.documentId, title: c.title, anchor: c.anchor })),
   };
 }
+
+function widgetState(t: TicketDoc): WidgetConversationState {
+  const c = t.aiChat;
+  return {
+    id: String(t._id),
+    status: t.status,
+    createdAt: t.createdAt,
+    merged: t.mergedIntoId !== null,
+    answered: t.counts.outbound > 0,
+    ai: c
+      ? {
+          state: c.state,
+          turns: c.turns,
+          handoverReason: c.handover?.reason ?? null,
+          lastAnswerId: c.lastAnswerId ? String(c.lastAnswerId) : null,
+          followUpEmail: c.followUpEmail,
+          followUpEmailChanges: c.followUpEmailChanges,
+          visitorVerified: c.visitorVerified,
+        }
+      : null,
+  };
+}
+
+/** How the AI handles a visitor message (decided by the widget module, ADR-0019). */
+export type WidgetAiMode =
+  /** Classic human conversation (feature off, or the visitor is outside the audience). */
+  | { mode: 'none' }
+  /** The AI assistant answers (a job decides answer vs handover). */
+  | { mode: 'answer'; visitorVerified: boolean }
+  /** Hand over at once (budget, slow mode, turn cap, feature switched off mid-conversation). */
+  | { mode: 'handover'; visitorVerified: boolean; handover: AiHandoverInput };
+
+/** A handover from the AI assistant to the team. */
+export interface AiHandoverInput {
+  reason: AiHandoverReason;
+  gate: AiChatGate;
+  /** The phrase that triggered a rule (at most 60 characters). */
+  matched: string | null;
+  /** The visitor-facing system line (fixed copy chosen by the caller). */
+  text: string;
+  /** AI triage now (verified visitor, inside the widget cap) or when a member opens it. */
+  triage: 'now' | 'defer';
+  /** Audited as the anonymous visitor (their request or feedback) or the system. */
+  by: 'visitor' | 'system';
+  /** The model's last signals (intent masked), when a model turn ran. */
+  summary?: TicketAiChatDoc['summary'];
+}
+
+/** States in which the AI may still act on a conversation. */
+const AI_OPEN_STATES: AiChatState[] = ['ai_active', 'ai_resolved'];
 
 class DuplicateInbound extends Error {}
 
 const replyToken = () => randomBytes(12).toString('hex');
+const aiChatNotActive = () =>
+  AppError.withReason(
+    409,
+    'CONFLICT',
+    'AI_CHAT_NOT_ACTIVE',
+    'The AI assistant is not answering this conversation',
+  );
+
+/** A member replying to, assigning or taking over an AI-active chat (ADR-0019). */
+const takeoverInput = (): AiHandoverInput => ({
+  reason: 'agent_takeover',
+  gate: 'agent',
+  matched: null,
+  text: 'A member of our support team has joined.',
+  triage: 'defer',
+  by: 'system',
+});
 const notFound = () => AppError.notFound('Ticket not found');
 const merged = () =>
   AppError.withReason(409, 'CONFLICT', 'TICKET_MERGED', 'This ticket was merged into another one');
@@ -417,10 +535,11 @@ export class TicketsService {
     if (hit && hit.expires > now) return hit.value;
     const repo = this.repo(ws);
     const active: TicketStatus[] = ['open', 'pending'];
-    const [byStatus, mine, unassigned] = await Promise.all([
+    const [byStatus, mine, unassigned, ai] = await Promise.all([
       repo.countByStatus(),
       userId ? repo.countTickets({ status: active, assigneeId: userId }) : Promise.resolve(0),
       repo.countTickets({ status: active, assigneeId: null }),
+      repo.countAi(),
     ]);
     const viewCounts: Record<string, number> = {};
     for (const v of views) {
@@ -435,6 +554,7 @@ export class TicketsService {
       status: { open: 0, pending: 0, resolved: 0, closed: 0, ...byStatus },
       mine,
       unassigned,
+      ai,
       views: viewCounts,
       countedAt: new Date(now).toISOString(),
     };
@@ -586,13 +706,25 @@ export class TicketsService {
       if (input.priority !== undefined && input.priority !== t.priority) {
         set.priority = input.priority;
         sla = retargetSla(
-          { sla, status, firstResponseAt: t.firstResponseAt, createdAt: t.createdAt },
+          {
+            sla,
+            status,
+            firstResponseAt: t.firstResponseAt,
+            createdAt: t.createdAt,
+            slaStartedAt: t.slaStartedAt,
+          },
           targets ?? null,
         );
         changes.push('priority');
       }
       if (changes.length === 0) return toTicket(t);
-      const state = { sla, status, firstResponseAt: t.firstResponseAt, createdAt: t.createdAt };
+      const state = {
+        sla,
+        status,
+        firstResponseAt: t.firstResponseAt,
+        createdAt: t.createdAt,
+        slaStartedAt: t.slaStartedAt,
+      };
       const updated = await repo.updateTicket(
         t._id,
         { $set: { ...set, sla, ...slaSummary(state), updatedAt: now } },
@@ -618,10 +750,28 @@ export class TicketsService {
     const actor = actorFromContext(ctx);
     const ws = ctx.workspaceId;
     const id = this.parseId(ticketId);
+    // Assigning an AI-active chat to a member takes it over (ADR-0019).
+    const pre = await this.repo(ws).findTicket(id);
+    const takeoverTargets =
+      assigneeId !== null && pre?.aiChat?.state === 'ai_active'
+        ? await this.targets(ws, pre.priority)
+        : null;
     return this.tx(async (tx) => {
       const repo = this.repo(ws);
-      const t = this.requireOpenForChange(await repo.findTicket(id, tx.session));
+      let t = this.requireOpenForChange(await repo.findTicket(id, tx.session));
       if (t.assigneeId === assigneeId) return toTicket(t);
+      if (assigneeId !== null && t.aiChat?.state === 'ai_active') {
+        t =
+          (await this.applyHandover(
+            tx,
+            ws,
+            t,
+            takeoverInput(),
+            takeoverTargets,
+            this.now(),
+            actor,
+          )) ?? t;
+      }
       const updated = await repo.updateTicket(
         t._id,
         { $set: { assigneeId, updatedAt: this.now() } },
@@ -661,15 +811,21 @@ export class TicketsService {
         'EMAIL_NOT_VERIFIED',
       );
     }
+    const aiHeld = pre.aiChat?.state === 'ai_active' || pre.aiChat?.state === 'ai_resolved';
     const reopenTargets =
-      pre.status === 'resolved' || pre.status === 'closed'
+      pre.status === 'resolved' || pre.status === 'closed' || aiHeld
         ? await this.targets(ws, pre.priority)
         : null;
     const fromAddress = addressOf(this.deps.mailFrom);
     return this.tx(async (tx) => {
       const repo = this.repo(ws);
-      const t = this.requireOpenForChange(await repo.findTicket(id, tx.session));
+      let t = this.requireOpenForChange(await repo.findTicket(id, tx.session));
       const now = this.now();
+      // A member replying to a chat the AI holds takes it over first (ADR-0019): the AI stops,
+      // the SLA starts now and this reply is the first (human) response.
+      if (t.aiChat?.state === 'ai_active' || t.aiChat?.state === 'ai_resolved') {
+        t = (await this.applyHandover(tx, ws, t, takeoverInput(), reopenTargets, now, actor)) ?? t;
+      }
       const thread = await repo.threadEmailIds(t._id, tx.session);
       const messageObjectId = new mongoose.Types.ObjectId();
       const emailMessageId = `${ulid(now.getTime()).toLowerCase()}@${this.deps.messageIdDomain}`;
@@ -1022,6 +1178,7 @@ export class TicketsService {
           status: t.status,
           firstResponseAt: t.firstResponseAt,
           createdAt: t.createdAt,
+          slaStartedAt: t.slaStartedAt,
         };
         switch (action.type) {
           case 'status': {
@@ -1137,6 +1294,7 @@ export class TicketsService {
         status: t.status,
         firstResponseAt: t.firstResponseAt,
         createdAt: t.createdAt,
+        slaStartedAt: t.slaStartedAt,
       };
       if (patch.priority !== undefined && patch.priority !== t.priority) {
         set.priority = patch.priority;
@@ -1644,13 +1802,7 @@ export class TicketsService {
   ): Promise<WidgetConversationState | null> {
     const t = await this.repo(workspaceId).findTicket(this.parseId(ticketId));
     if (t?.channel !== 'widget') return null;
-    return {
-      id: String(t._id),
-      status: t.status,
-      createdAt: t.createdAt,
-      merged: t.mergedIntoId !== null,
-      answered: t.counts.outbound > 0,
-    };
+    return widgetState(t);
   }
 
   /**
@@ -1675,6 +1827,10 @@ export class TicketsService {
    * channel with the visitor as customer (a verified email, or a synthetic `.invalid` address
    * for anonymous visitors, so no mail can ever be sent to it). With `ticketId` it continues the
    * conversation and reopens a resolved one; a closed or merged conversation is refused.
+   *
+   * AI-first chat (ADR-0019, `ai`): an `answer` conversation starts with the AI assistant, no
+   * SLA and no triage, and enqueues the answer job and its watchdog; `handover` hands over in
+   * the same transaction. Once a person has the conversation it stays with people (sticky).
    */
   async widgetCustomerMessage(
     workspaceId: WorkspaceId,
@@ -1691,6 +1847,7 @@ export class TicketsService {
        * `none` (later messages; a conversation is triaged once).
        */
       triage: 'now' | 'defer' | 'none';
+      ai?: WidgetAiMode;
     },
   ): Promise<{ conversation: WidgetConversationState; message: WidgetThreadMessage }> {
     const ws = workspaceId;
@@ -1706,11 +1863,12 @@ export class TicketsService {
         'This conversation is closed; start a new one',
       );
     }
-    const targets = existing
-      ? existing.status === 'resolved'
-        ? await this.targets(ws, existing.priority)
-        : null
-      : await this.targets(ws, 'normal');
+    const requested = input.ai ?? { mode: 'none' as const };
+    const priority = existing?.priority ?? 'normal';
+    const targets =
+      !existing || existing.status === 'resolved' || requested.mode === 'handover'
+        ? await this.targets(ws, priority)
+        : null;
     return this.tx(async (tx) => {
       const r = this.repo(ws);
       const now = this.now();
@@ -1743,6 +1901,7 @@ export class TicketsService {
         tx.session,
       );
       let ticket: TicketDoc;
+      let ai: WidgetAiMode = requested;
       if (existing) {
         const fresh = this.requireOpenForChange(await r.findTicket(existing._id, tx.session));
         if (fresh.status === 'closed') {
@@ -1753,41 +1912,93 @@ export class TicketsService {
             'This conversation is closed; start a new one',
           );
         }
+        const aiState = fresh.aiChat?.state ?? null;
+        const aiOpen = aiState === 'ai_active' || aiState === 'ai_resolved';
+        // Sticky handover and classic chats: the AI never (re)starts on them. A conversation the
+        // AI still holds always leaves it explicitly (answer or handover), never silently.
+        if (!aiOpen) ai = { mode: 'none' };
+        else if (ai.mode === 'none') {
+          ai = {
+            mode: 'handover',
+            visitorVerified: fresh.aiChat?.visitorVerified === true,
+            handover: {
+              reason: 'ai_off',
+              gate: 'rules',
+              matched: null,
+              text: "Our assistant can't answer this right now, so we're connecting you with our support team.",
+              triage: 'defer',
+              by: 'system',
+            },
+          };
+        }
         const patch = statusPatch(fresh, 'open', now);
-        const sla = patch.reopened ? reopenSla(fresh.sla, targets, now) : fresh.sla;
-        const state = {
-          sla,
-          status: 'open' as const,
-          firstResponseAt: fresh.firstResponseAt,
-          createdAt: fresh.createdAt,
-        };
-        const updated = await r.updateTicket(
-          fresh._id,
-          {
-            $set: { ...patch.set, sla, ...slaSummary(state), lastMessageAt: now, updatedAt: now },
-            $inc: { 'counts.inbound': 1 },
-          },
-          tx.session,
-        );
-        if (!updated) throw notFound();
-        ticket = updated;
-        if (patch.reopened) this.enqueueAll(tx, slaJobs(ws, String(ticket._id), state));
+        const changes = ['lastMessageAt', ...(fresh.status !== 'open' ? ['status'] : [])];
+        if (aiOpen) {
+          // Still the AI's: no SLA runs (a handover below starts it). A visitor reopening an
+          // AI resolution reverses it (reported as a reopen).
+          const reopenedAi = aiState === 'ai_resolved';
+          const set: Record<string, unknown> = {
+            ...patch.set,
+            lastMessageAt: now,
+            updatedAt: now,
+            'aiChat.lastInboundId': messageId,
+          };
+          if (reopenedAi) {
+            set['aiChat.state'] = 'ai_active';
+            set['aiChat.resolution'] = null;
+            set['aiChat.lastReopenedAt'] = now;
+            set['tags'] = fresh.tags.filter((tag) => tag !== AI_RESOLVED_TAG);
+            changes.push('aiChat', 'tags');
+          }
+          const updated = await r.updateTicketIf(
+            fresh._id,
+            { 'aiChat.state': op({ $in: AI_OPEN_STATES }) },
+            {
+              $set: set,
+              $inc: { 'counts.inbound': 1, ...(reopenedAi ? { 'aiChat.reopenCount': 1 } : {}) },
+            },
+            tx.session,
+          );
+          if (!updated) throw new TransactionConflictError(new Error('AI chat state changed'));
+          ticket = updated;
+        } else {
+          const sla = patch.reopened ? reopenSla(fresh.sla, targets, now) : fresh.sla;
+          const state = {
+            sla,
+            status: 'open' as const,
+            firstResponseAt: fresh.firstResponseAt,
+            createdAt: fresh.createdAt,
+            slaStartedAt: fresh.slaStartedAt,
+          };
+          const updated = await r.updateTicket(
+            fresh._id,
+            {
+              $set: { ...patch.set, sla, ...slaSummary(state), lastMessageAt: now, updatedAt: now },
+              $inc: { 'counts.inbound': 1 },
+            },
+            tx.session,
+          );
+          if (!updated) throw notFound();
+          ticket = updated;
+          if (patch.reopened) this.enqueueAll(tx, slaJobs(ws, String(ticket._id), state));
+        }
         tx.emit(
           'message.created',
           { ticketId: String(ticket._id), message: toMessageSummary(message) },
           SYSTEM_ACTOR,
         );
-        tx.emit(
-          'ticket.updated',
-          {
-            ticket: toTicket(ticket),
-            changes: ['lastMessageAt', ...(fresh.status !== 'open' ? ['status'] : [])],
-          },
-          SYSTEM_ACTOR,
-        );
+        tx.emit('ticket.updated', { ticket: toTicket(ticket), changes }, SYSTEM_ACTOR);
       } else {
-        const sla = initialSla(targets, now);
-        const state = { sla, status: 'open' as const, firstResponseAt: null, createdAt: now };
+        const aiFirst = ai.mode !== 'none';
+        // AI-first chats have no SLA until a handover starts the clock (slaStartedAt).
+        const sla = aiFirst ? initialSla(null, now) : initialSla(targets, now);
+        const state = {
+          sla,
+          status: 'open' as const,
+          firstResponseAt: null,
+          createdAt: now,
+          ...(aiFirst ? { slaStartedAt: null } : {}),
+        };
         const firstLine = input.text.split('\n', 1)[0]?.trim() ?? '';
         ticket = await r.insertTicket(
           {
@@ -1810,11 +2021,32 @@ export class TicketsService {
             resolvedAt: null,
             closedAt: null,
             lastMessageAt: now,
-            counts: { inbound: 1, outbound: 0, notes: 0 },
+            counts: { inbound: 1, outbound: 0, notes: 0, ai: 0 },
             mergedIntoId: null,
             replyToken: replyToken(),
             unverifiedSender: false,
-            triageDeferred: input.triage === 'defer',
+            triageDeferred: !aiFirst && input.triage === 'defer',
+            ...(aiFirst
+              ? {
+                  slaStartedAt: null,
+                  aiChat: {
+                    state: 'ai_active' as const,
+                    turns: 0,
+                    startedAt: now,
+                    lastTurnAt: null,
+                    lastInboundId: messageId,
+                    lastAnswerId: null,
+                    handover: null,
+                    summary: null,
+                    resolution: null,
+                    reopenCount: 0,
+                    lastReopenedAt: null,
+                    followUpEmail: null,
+                    followUpEmailChanges: 0,
+                    visitorVerified: ai.mode !== 'none' && ai.visitorVerified,
+                  },
+                }
+              : {}),
             createdAt: now,
             updatedAt: now,
           },
@@ -1827,14 +2059,24 @@ export class TicketsService {
           { ticketId: dto.id, message: toMessageSummary(message) },
           SYSTEM_ACTOR,
         );
-        this.enqueueAll(tx, slaJobs(ws, dto.id, state));
+        if (!aiFirst) this.enqueueAll(tx, slaJobs(ws, dto.id, state));
         this.audit(tx, ws, WIDGET_VISITOR, 'ticket.created', dto.id, {
           number: ticket.number,
           source: 'widget',
           visitorId: input.visitorId,
+          ...(aiFirst ? { aiFirst: true } : {}),
         });
       }
-      if (input.triage === 'now') {
+      if (ai.mode === 'answer') {
+        this.deps.onAiChatMessage?.(tx, {
+          workspaceId: ws,
+          ticketId: String(ticket._id),
+          messageId: String(messageId),
+          at: now,
+        });
+      } else if (ai.mode === 'handover') {
+        ticket = (await this.applyHandover(tx, ws, ticket, ai.handover, targets, now)) ?? ticket;
+      } else if (input.triage === 'now') {
         this.deps.onCustomerMessage?.(tx, {
           workspaceId: ws,
           ticketId: String(ticket._id),
@@ -1843,16 +2085,442 @@ export class TicketsService {
           source: 'widget',
         });
       }
-      return {
-        conversation: {
-          id: String(ticket._id),
-          status: ticket.status,
-          createdAt: ticket.createdAt,
-          merged: false,
-          answered: ticket.counts.outbound > 0,
+      return { conversation: widgetState(ticket), message: toWidgetThreadMessage(message) };
+    });
+  }
+
+  /** First-response target (minutes) for a priority, or null without an SLA policy. */
+  async firstResponseTargetMins(
+    workspaceId: WorkspaceId,
+    priority: TicketPriority,
+  ): Promise<number | null> {
+    return (await this.targets(workspaceId, priority))?.firstResponseMins ?? null;
+  }
+
+  /** Inserts a fixed system line (ADR-0019): out, authorType `system`, no author, delivered. */
+  private async insertSystemLine(
+    tx: OutboxTx,
+    ws: string,
+    ticketId: mongoose.Types.ObjectId,
+    kind: Exclude<AiChatMessageKind, 'answer'>,
+    text: string,
+    now: Date,
+  ): Promise<MessageDoc> {
+    const line = await this.repo(ws).insertMessage(
+      {
+        ticketId,
+        direction: 'out',
+        authorType: 'system',
+        authorId: null,
+        text,
+        htmlSanitized: null,
+        email: null,
+        attachments: [],
+        attachmentsOmitted: 0,
+        delivery: { status: 'sent', attempts: 0, lastError: null, sentAt: now },
+        ai: { turnId: null, kind, citations: [] },
+        createdAt: now,
+      },
+      tx.session,
+    );
+    tx.emit(
+      'message.created',
+      { ticketId: String(ticketId), message: toMessageSummary(line) },
+      SYSTEM_ACTOR,
+    );
+    return line;
+  }
+
+  /**
+   * Hands an AI-first chat to the team inside `tx` (ADR-0019): state `handed_over` (sticky), the
+   * SLA clock starts now, the `ai-handover` tag, the visitor's system line, triage (verified now,
+   * anonymous when a member opens it), `ticket.updated` + `ai.chat.handover` and an audit entry.
+   * Returns null when the AI no longer holds the conversation (idempotent).
+   */
+  private async applyHandover(
+    tx: OutboxTx,
+    ws: WorkspaceId,
+    t: TicketDoc,
+    h: AiHandoverInput,
+    targets: SlaTargets | null,
+    now: Date,
+    actor?: Actor,
+  ): Promise<TicketDoc | null> {
+    const r = this.repo(ws);
+    if (!t.aiChat || !AI_OPEN_STATES.includes(t.aiChat.state)) return null;
+    const status = t.status === 'resolved' ? ('open' as const) : t.status;
+    const patch = statusPatch(t, status, now);
+    const sla = initialSla(targets, now);
+    const state = {
+      sla,
+      status,
+      firstResponseAt: t.firstResponseAt,
+      createdAt: t.createdAt,
+      slaStartedAt: now,
+    };
+    const tags = t.tags.filter((tag) => tag !== AI_RESOLVED_TAG);
+    if (!tags.includes(AI_HANDOVER_TAG) && tags.length < 20) tags.push(AI_HANDOVER_TAG);
+    const updated = await r.updateTicketIf(
+      t._id,
+      { 'aiChat.state': op({ $in: AI_OPEN_STATES }) },
+      {
+        $set: {
+          ...patch.set,
+          sla,
+          ...slaSummary(state),
+          slaStartedAt: now,
+          tags,
+          triageDeferred: h.triage === 'defer',
+          'aiChat.state': 'handed_over',
+          'aiChat.handover': {
+            reason: h.reason,
+            at: now,
+            gate: h.gate,
+            matched: h.matched ? h.matched.slice(0, 60) : null,
+          },
+          'aiChat.resolution': null,
+          ...(h.summary ? { 'aiChat.summary': h.summary } : {}),
+          updatedAt: now,
         },
-        message: toWidgetThreadMessage(message),
+      },
+      tx.session,
+    );
+    if (!updated) return null;
+    const id = String(updated._id);
+    await this.insertSystemLine(
+      tx,
+      ws,
+      updated._id,
+      h.reason === 'agent_takeover' ? 'takeover' : 'handover',
+      h.text,
+      now,
+    );
+    this.enqueueAll(tx, slaJobs(ws, id, state));
+    if (h.triage === 'now') {
+      const latest = await r.latestCustomerMessage(updated._id, tx.session);
+      if (latest) {
+        this.deps.onCustomerMessage?.(tx, {
+          workspaceId: ws,
+          ticketId: id,
+          messageId: String(latest._id),
+          created: false,
+          source: 'widget',
+        });
+      }
+    }
+    const who = actor ?? (h.by === 'visitor' ? WIDGET_VISITOR : SYSTEM);
+    const changes = ['aiChat', 'sla', 'tags', ...(t.status !== status ? ['status'] : [])];
+    tx.emit('ticket.updated', { ticket: toTicket(updated), changes }, who.sse);
+    tx.emit(
+      'ai.chat.handover',
+      { ticketId: id, number: updated.number, reason: h.reason, at: now.toISOString() },
+      who.sse,
+    );
+    this.audit(
+      tx,
+      ws,
+      who,
+      h.reason === 'agent_takeover' ? 'ticket.ai_takeover' : 'ticket.ai_handover',
+      id,
+      { reason: h.reason, gate: h.gate, previousState: t.aiChat.state },
+    );
+    return updated;
+  }
+
+  /**
+   * Hands an AI-first chat to the team (job, watchdog, visitor request or feedback). Returns
+   * whether this call handed it over; false when it was no longer the AI's (idempotent).
+   * `expectInboundId`: only while that visitor message is still the latest (job decisions).
+   */
+  async widgetHandover(
+    workspaceId: WorkspaceId,
+    ticketId: string,
+    h: AiHandoverInput & { expectInboundId?: string; onlyActive?: boolean },
+  ): Promise<{ handedOver: boolean; conversation: WidgetConversationState | null }> {
+    const ws = workspaceId;
+    const id = this.parseId(ticketId);
+    const pre = await this.repo(ws).findTicket(id);
+    if (pre?.channel !== 'widget') return { handedOver: false, conversation: null };
+    const targets = await this.targets(ws, pre.priority);
+    return this.tx(async (tx) => {
+      const t = await this.repo(ws).findTicket(id, tx.session);
+      if (!t || t.mergedIntoId || t.status === 'closed') {
+        return { handedOver: false, conversation: t ? widgetState(t) : null };
+      }
+      const allowed = h.onlyActive ? ['ai_active'] : AI_OPEN_STATES;
+      const stale =
+        h.expectInboundId !== undefined &&
+        String(t.aiChat?.lastInboundId ?? '') !== h.expectInboundId;
+      if (!t.aiChat || !allowed.includes(t.aiChat.state) || stale) {
+        return { handedOver: false, conversation: widgetState(t) };
+      }
+      const updated = await this.applyHandover(tx, ws, t, h, targets, this.now());
+      return { handedOver: updated !== null, conversation: widgetState(updated ?? t) };
+    });
+  }
+
+  /**
+   * Stores the AI assistant's answer to `sourceMessageId` (ADR-0019), only while the AI still
+   * holds the conversation AND that visitor message is still the latest one (a conditional
+   * write: a newer visitor message, a handover or an agent takeover all win). The AI disclosure
+   * line goes above the first answer. AI answers never set `firstResponseAt`, never count as
+   * outbound and never make the conversation "answered".
+   */
+  async widgetAiAnswer(
+    workspaceId: WorkspaceId,
+    input: {
+      ticketId: string;
+      sourceMessageId: string;
+      turnId: string;
+      text: string;
+      citations: { documentId: string; docVersion: number; title: string; anchor: string | null }[];
+      intro: string;
+      summary: TicketAiChatDoc['summary'];
+      audit: Record<string, unknown>;
+    },
+  ): Promise<{ status: 'sent'; messageId: string } | { status: 'superseded' }> {
+    const ws = workspaceId;
+    const id = this.parseId(input.ticketId);
+    return this.tx(async (tx) => {
+      const r = this.repo(ws);
+      const now = this.now();
+      const t = await r.findTicket(id, tx.session);
+      if (
+        t?.aiChat?.state !== 'ai_active' ||
+        t.mergedIntoId ||
+        t.status === 'closed' ||
+        String(t.aiChat.lastInboundId ?? '') !== input.sourceMessageId
+      ) {
+        return { status: 'superseded' as const };
+      }
+      // The disclosure line goes first, once per conversation (ids order lines of one instant).
+      if (t.aiChat.turns === 0 && t.aiChat.reopenCount === 0) {
+        await this.insertSystemLine(tx, ws, t._id, 'intro', input.intro, now);
+      }
+      const answerId = new mongoose.Types.ObjectId();
+      const updated = await r.updateTicketIf(
+        t._id,
+        {
+          'aiChat.state': 'ai_active',
+          'aiChat.lastInboundId': this.parseId(input.sourceMessageId),
+        },
+        {
+          $set: {
+            lastMessageAt: now,
+            updatedAt: now,
+            'aiChat.lastTurnAt': now,
+            'aiChat.lastAnswerId': answerId,
+            ...(input.summary ? { 'aiChat.summary': input.summary } : {}),
+          },
+          $inc: { 'aiChat.turns': 1, 'counts.ai': 1 },
+        },
+        tx.session,
+      );
+      if (!updated) throw new TransactionConflictError(new Error('AI chat state changed'));
+      const answer = await r.insertMessage(
+        {
+          _id: answerId,
+          ticketId: t._id,
+          direction: 'out',
+          authorType: 'ai',
+          authorId: null,
+          text: input.text,
+          htmlSanitized: null,
+          email: null,
+          attachments: [],
+          attachmentsOmitted: 0,
+          delivery: { status: 'sent', attempts: 0, lastError: null, sentAt: now },
+          ai: {
+            turnId: this.parseId(input.turnId),
+            kind: 'answer',
+            citations: input.citations.slice(0, 3),
+          },
+          createdAt: now,
+        },
+        tx.session,
+      );
+      tx.emit(
+        'message.created',
+        { ticketId: input.ticketId, message: toMessageSummary(answer) },
+        SYSTEM_ACTOR,
+      );
+      tx.emit(
+        'ticket.updated',
+        { ticket: toTicket(updated), changes: ['aiChat', 'lastMessageAt'] },
+        SYSTEM_ACTOR,
+      );
+      this.deps.onAiAnswer?.(tx, {
+        workspaceId: ws,
+        ticketId: input.ticketId,
+        answerMessageId: String(answerId),
+        at: now,
+      });
+      this.audit(tx, ws, SYSTEM, 'ticket.ai_replied', input.ticketId, {
+        turnId: input.turnId,
+        messageId: String(answerId),
+        ...input.audit,
+      });
+      return { status: 'sent' as const, messageId: String(answerId) };
+    });
+  }
+
+  /**
+   * Resolves an AI-first chat as resolved by AI (ADR-0019): `visitor_confirmed` (the visitor
+   * pressed "Yes" on the latest answer) or `assumed_idle` (no reply, feedback or handover since
+   * that answer). Only while the AI holds it and `answerMessageId` is still its latest answer
+   * with no newer visitor message. Returns whether it changed anything.
+   */
+  async widgetAiResolve(
+    workspaceId: WorkspaceId,
+    ticketId: string,
+    input: { answerMessageId: string; by: AiResolvedBy; text: string | null },
+  ): Promise<{ resolved: boolean; conversation: WidgetConversationState | null }> {
+    const ws = workspaceId;
+    const id = this.parseId(ticketId);
+    return this.tx(async (tx) => {
+      const r = this.repo(ws);
+      const now = this.now();
+      const t = await r.findTicket(id, tx.session);
+      if (!t?.aiChat || t.mergedIntoId) {
+        return { resolved: false, conversation: t ? widgetState(t) : null };
+      }
+      const c = t.aiChat;
+      const answer = this.parseId(input.answerMessageId);
+      if (c.state !== 'ai_active' || String(c.lastAnswerId ?? '') !== input.answerMessageId) {
+        return { resolved: false, conversation: widgetState(t) };
+      }
+      // A visitor message after the answer means the conversation moved on.
+      const latestIn = c.lastInboundId
+        ? await r.findMessageById(c.lastInboundId, tx.session)
+        : null;
+      const answerDoc = await r.findMessage(t._id, answer, tx.session);
+      if (!answerDoc || (latestIn && latestIn.createdAt > answerDoc.createdAt)) {
+        return { resolved: false, conversation: widgetState(t) };
+      }
+      const patch = statusPatch(t, 'resolved', now);
+      const tags = t.tags.includes(AI_RESOLVED_TAG)
+        ? t.tags
+        : t.tags.length < 20
+          ? [...t.tags, AI_RESOLVED_TAG]
+          : t.tags;
+      const state = {
+        sla: t.sla,
+        status: 'resolved' as const,
+        firstResponseAt: t.firstResponseAt,
+        createdAt: t.createdAt,
+        slaStartedAt: t.slaStartedAt,
       };
+      const updated = await r.updateTicketIf(
+        t._id,
+        { 'aiChat.state': 'ai_active', 'aiChat.lastAnswerId': answer },
+        {
+          $set: {
+            ...patch.set,
+            ...slaSummary(state),
+            tags,
+            'aiChat.state': 'ai_resolved',
+            'aiChat.resolution': { by: input.by, at: now },
+            updatedAt: now,
+          },
+        },
+        tx.session,
+      );
+      if (!updated) return { resolved: false, conversation: widgetState(t) };
+      if (input.text) await this.insertSystemLine(tx, ws, t._id, 'resolved', input.text, now);
+      const actor = input.by === 'visitor_confirmed' ? WIDGET_VISITOR : SYSTEM;
+      tx.emit(
+        'ticket.updated',
+        { ticket: toTicket(updated), changes: ['status', 'aiChat', 'tags'] },
+        actor.sse,
+      );
+      this.audit(tx, ws, actor, 'ticket.ai_resolved', ticketId, {
+        by: input.by,
+        answerMessageId: input.answerMessageId,
+      });
+      return { resolved: true, conversation: widgetState(updated) };
+    });
+  }
+
+  /**
+   * Stores the (unverified) follow-up email an anonymous visitor left after an AI handover. At
+   * most `maxChanges` changes per conversation; nothing is ever mailed to it automatically.
+   */
+  async widgetFollowUpEmail(
+    workspaceId: WorkspaceId,
+    ticketId: string,
+    email: string,
+    maxChanges: number,
+  ): Promise<WidgetConversationState | 'not_allowed' | 'limit'> {
+    const ws = workspaceId;
+    const id = this.parseId(ticketId);
+    return this.tx(async (tx) => {
+      const r = this.repo(ws);
+      const t = await r.findTicket(id, tx.session);
+      if (
+        t?.aiChat?.state !== 'handed_over' ||
+        t.aiChat.visitorVerified ||
+        t.mergedIntoId ||
+        t.status === 'closed'
+      ) {
+        return 'not_allowed' as const;
+      }
+      if (t.aiChat.followUpEmail === email) return widgetState(t);
+      if (t.aiChat.followUpEmailChanges >= maxChanges) return 'limit' as const;
+      const now = this.now();
+      const updated = await r.updateTicketIf(
+        t._id,
+        {
+          'aiChat.state': 'handed_over',
+          'aiChat.followUpEmailChanges': op({ $lt: maxChanges }),
+        },
+        {
+          $set: { 'aiChat.followUpEmail': email, updatedAt: now },
+          $inc: { 'aiChat.followUpEmailChanges': 1 },
+        },
+        tx.session,
+      );
+      if (!updated) return 'limit' as const;
+      tx.emit('ticket.updated', { ticket: toTicket(updated), changes: ['aiChat'] }, SYSTEM_ACTOR);
+      this.audit(tx, ws, WIDGET_VISITOR, 'ticket.follow_up_email_saved', ticketId, {
+        changes: updated.aiChat?.followUpEmailChanges ?? 0,
+      });
+      return widgetState(updated);
+    });
+  }
+
+  /** Raw AI chat state of a ticket for the AI module (summary card, job context). */
+  async aiChatState(
+    workspaceId: WorkspaceId,
+    ticketId: string,
+  ): Promise<{ ticket: TicketDoc; aiChat: TicketAiChatDoc } | null> {
+    const t = await this.repo(workspaceId).findTicket(this.parseId(ticketId));
+    return t?.aiChat ? { ticket: t, aiChat: t.aiChat } : null;
+  }
+
+  /**
+   * A member takes an AI-first chat from the AI assistant (ADR-0019): sticky handover with
+   * reason `agent_takeover`, SLA from now, the visitor sees that a teammate joined.
+   */
+  async takeOverAiChat(ctx: TenantContext, ticketId: string): Promise<Ticket> {
+    const ws = ctx.workspaceId;
+    const id = this.parseId(ticketId);
+    const pre = this.requireOpenForChange(await this.repo(ws).findTicket(id));
+    if (pre.aiChat?.state !== 'ai_active') throw aiChatNotActive();
+    const targets = await this.targets(ws, pre.priority);
+    return this.tx(async (tx) => {
+      const t = this.requireOpenForChange(await this.repo(ws).findTicket(id, tx.session));
+      if (t.aiChat?.state !== 'ai_active') throw aiChatNotActive();
+      const updated = await this.applyHandover(
+        tx,
+        ws,
+        t,
+        takeoverInput(),
+        targets,
+        this.now(),
+        actorFromContext(ctx),
+      );
+      if (!updated) throw aiChatNotActive();
+      return toTicket(updated);
     });
   }
 
@@ -1863,7 +2531,7 @@ export class TicketsService {
   async widgetTyping(
     workspaceId: WorkspaceId,
     ticketId: string,
-    author: 'visitor' | 'agent',
+    author: 'visitor' | 'agent' | 'ai',
     userId: string | null,
   ): Promise<boolean> {
     if (!/^[a-f0-9]{24}$/.test(ticketId)) return false;

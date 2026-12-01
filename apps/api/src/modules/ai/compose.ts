@@ -18,13 +18,19 @@ import type { KbModule } from '../kb/compose.js';
 import type { TicketsService } from '../tickets/service.js';
 import type { WorkspacesService } from '../workspaces/service.js';
 import { ActionService } from './actions.js';
+import { ChatAnswerService, type ChatConfigPort } from './chat.js';
 import { DraftService, type KbPort } from './drafts.js';
 import { AiGateway } from './gateway.js';
 import {
   actionPayloadSchema,
   AI_ACTION_JOB,
+  AI_CHAT_IDLE_JOB,
+  AI_CHAT_JOB,
+  AI_CHAT_WATCHDOG_JOB,
   AI_DRAFT_JOB,
   AI_TRIAGE_JOB,
+  chatIdlePayloadSchema,
+  chatPayloadSchema,
   draftPayloadSchema,
   triagePayloadSchema,
 } from './jobs.js';
@@ -56,6 +62,13 @@ export interface AiComposeOptions {
   chain?: Partial<Pick<ChainOptions, 'maxRetryWaitMs' | 'breakerOpenMs' | 'sleep' | 'random'>>;
   /** Draft model ladder override (tests); default from config (GROQ_DRAFT_MODEL). */
   draftModels?: Partial<Record<AiProvider, readonly string[]>>;
+  /**
+   * Platform chat token share left today (ADR-0019 5.7); false makes AI chat hand over with
+   * `ai_budget`. Default: the token budget from config (AI_DAILY_TOKEN_BUDGET_GROQ).
+   */
+  chatTokensAvailable?: () => Promise<boolean>;
+  /** Retrieval floor for AI chat answers (tests); default CHAT_MIN_TOP_SIMILARITY. */
+  chatMinTopSimilarity?: number;
 }
 
 export interface AiModule {
@@ -64,6 +77,7 @@ export interface AiModule {
   triage: TriageService;
   drafts: DraftService;
   actions: ActionService;
+  chat: ChatAnswerService;
   gateway: AiGateway;
   chain: ProviderChain;
   repo: AiRepository;
@@ -177,6 +191,8 @@ export function composeAi(deps: {
    * switch is off, and the demo provider wrapper serves them recorded responses instead.
    */
   isDemoWorkspace?: (ws: WorkspaceId) => Promise<boolean>;
+  /** The widget's AI-answers settings, read lazily (the widget is composed after AI). */
+  chatConfig?: () => ChatConfigPort | null;
   options?: AiComposeOptions;
 }): AiModule {
   const opts = deps.options ?? {};
@@ -235,7 +251,11 @@ export function composeAi(deps: {
     settings: settingsRepo,
     clock,
     logger,
-    purposeModels: { draft: opts.draftModels ?? config.draftModels },
+    // Chat answers use the drafts ladder (GROQ_DRAFT_MODEL first, then GROQ_MODEL).
+    purposeModels: {
+      draft: opts.draftModels ?? config.draftModels,
+      chat: opts.draftModels ?? config.draftModels,
+    },
     operatorAllows,
   });
   const triage = new TriageService({
@@ -272,6 +292,20 @@ export function composeAi(deps: {
     clock,
     logger,
   });
+  const chat = new ChatAnswerService({
+    gateway,
+    repo,
+    settings,
+    tickets: deps.tickets,
+    kb: deps.kb,
+    clock,
+    logger,
+    config: () => deps.chatConfig?.() ?? null,
+    ...(opts.chatTokensAvailable ? { chatTokensAvailable: opts.chatTokensAvailable } : {}),
+    ...(opts.chatMinTopSimilarity !== undefined
+      ? { minTopSimilarity: opts.chatMinTopSimilarity }
+      : {}),
+  });
   const service = new AiService({
     settings,
     triage,
@@ -302,6 +336,24 @@ export function composeAi(deps: {
     await ready();
     await drafts.generate(scopeWorkspace(), p.data, currentRequestId());
   });
+  deps.runner.register(AI_CHAT_JOB, async (job) => {
+    const p = chatPayloadSchema.safeParse(job.payload);
+    if (!p.success) throw new PermanentJobError('invalid ai.chat.answer payload');
+    await ready();
+    await chat.handle(scopeWorkspace(), p.data, currentRequestId());
+  });
+  deps.runner.register(AI_CHAT_WATCHDOG_JOB, async (job) => {
+    const p = chatPayloadSchema.safeParse(job.payload);
+    if (!p.success) throw new PermanentJobError('invalid ai.chat.watchdog payload');
+    await ready();
+    await chat.watchdog(scopeWorkspace(), p.data);
+  });
+  deps.runner.register(AI_CHAT_IDLE_JOB, async (job) => {
+    const p = chatIdlePayloadSchema.safeParse(job.payload);
+    if (!p.success) throw new PermanentJobError('invalid ai.chat.idle payload');
+    await ready();
+    await chat.idle(scopeWorkspace(), p.data);
+  });
   deps.runner.register(AI_ACTION_JOB, async (job) => {
     const p = actionPayloadSchema.safeParse(job.payload);
     if (!p.success) throw new PermanentJobError('invalid ai.action.execute payload');
@@ -315,6 +367,7 @@ export function composeAi(deps: {
     triage,
     drafts,
     actions,
+    chat,
     gateway,
     chain,
     repo,

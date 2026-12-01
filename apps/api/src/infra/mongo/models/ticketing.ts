@@ -1,6 +1,11 @@
 /* eslint-disable @typescript-eslint/no-unsafe-class-instance-assignment -- Mongoose types SchemaTypeOptions (and the driver WriteConcern) as classes; schema definitions are plain option objects by design */
 import { Schema, type Connection, type Model, type Types } from 'mongoose';
 import type {
+  AiChatGate,
+  AiChatMessageKind,
+  AiChatState,
+  AiHandoverReason,
+  AiResolvedBy,
   DeliveryStatus,
   MessageDirection,
   TicketChannel,
@@ -24,6 +29,32 @@ export interface TicketSlaDoc {
   resolutionDueAt: Date | null;
   firstResponseBreachedAt: Date | null;
   resolutionBreachedAt: Date | null;
+}
+
+/**
+ * AI-first widget chat state (ADR-0019); absent or null on every other ticket. `summary.intent`
+ * is stored masked (as the model returned it, placeholders included): no PII at rest in AI fields.
+ */
+export interface TicketAiChatDoc {
+  state: AiChatState;
+  /** AI answers sent. */
+  turns: number;
+  startedAt: Date;
+  lastTurnAt: Date | null;
+  /** The visitor message the AI may still answer (conditional writes compare against it). */
+  lastInboundId: ObjectId | null;
+  /** The latest AI answer (feedback is accepted for it only). */
+  lastAnswerId: ObjectId | null;
+  handover: { reason: AiHandoverReason; at: Date; gate: AiChatGate; matched: string | null } | null;
+  summary: { intent: string | null; sentiment: number | null; topic: string | null } | null;
+  resolution: { by: AiResolvedBy; at: Date } | null;
+  /** Times an AI resolution was reopened by the visitor (reported, subtracted from resolutions). */
+  reopenCount: number;
+  lastReopenedAt: Date | null;
+  /** Unverified, normalised follow-up email an anonymous visitor left after handover. */
+  followUpEmail: string | null;
+  followUpEmailChanges: number;
+  visitorVerified: boolean;
 }
 
 export interface TicketDoc {
@@ -50,7 +81,14 @@ export interface TicketDoc {
   resolvedAt: Date | null;
   closedAt: Date | null;
   lastMessageAt: Date;
-  counts: { inbound: number; outbound: number; notes: number };
+  /** AI answers are counted in `ai`, never in `outbound` (a human metric). */
+  counts: { inbound: number; outbound: number; notes: number; ai?: number };
+  /**
+   * When the SLA clock started: creation for classic tickets, the handover for AI-first chats
+   * (null while the AI still answers). Absent on tickets created before this field: creation.
+   */
+  slaStartedAt?: Date | null;
+  aiChat?: TicketAiChatDoc | null;
   mergedIntoId: ObjectId | null;
   /** Random token in the Reply-To plus-address, a threading fallback when headers are lost. */
   replyToken: string;
@@ -103,6 +141,65 @@ const ticketSchema = new Schema<TicketDoc>(
       inbound: { type: Number, default: 0 },
       outbound: { type: Number, default: 0 },
       notes: { type: Number, default: 0 },
+      ai: { type: Number, default: 0 },
+    },
+    // No default: absent means "from creation" (classic tickets); null means not started yet.
+    slaStartedAt: { type: Date },
+    aiChat: {
+      type: new Schema(
+        {
+          state: {
+            type: String,
+            enum: ['ai_active', 'ai_resolved', 'handed_over'],
+            required: true,
+          },
+          turns: { type: Number, default: 0 },
+          startedAt: { type: Date, required: true },
+          lastTurnAt: { type: Date, default: null },
+          lastInboundId: { type: Schema.Types.ObjectId, default: null },
+          lastAnswerId: { type: Schema.Types.ObjectId, default: null },
+          handover: {
+            type: new Schema(
+              {
+                reason: { type: String, required: true },
+                at: { type: Date, required: true },
+                gate: { type: String, required: true },
+                matched: { type: String, default: null },
+              },
+              { _id: false },
+            ),
+            default: null,
+          },
+          summary: {
+            type: new Schema(
+              {
+                intent: { type: String, default: null },
+                sentiment: { type: Number, default: null },
+                topic: { type: String, default: null },
+              },
+              { _id: false },
+            ),
+            default: null,
+          },
+          resolution: {
+            type: new Schema(
+              {
+                by: { type: String, enum: ['visitor_confirmed', 'assumed_idle'], required: true },
+                at: { type: Date, required: true },
+              },
+              { _id: false },
+            ),
+            default: null,
+          },
+          reopenCount: { type: Number, default: 0 },
+          lastReopenedAt: { type: Date, default: null },
+          followUpEmail: { type: String, default: null },
+          followUpEmailChanges: { type: Number, default: 0 },
+          visitorVerified: { type: Boolean, default: false },
+        },
+        { _id: false },
+      ),
+      default: null,
     },
     mergedIntoId: { type: Schema.Types.ObjectId, default: null },
     replyToken: { type: String, required: true },
@@ -169,6 +266,24 @@ ticketSchema.index(
   { workspaceId: 1, slaDueAt: 1, _id: 1 },
   { partialFilterExpression: { status: { $in: ['open', 'pending'] } } },
 );
+// AI-first widget chats (ADR-0019): the inbox `ai` filter and the analytics rollup.
+ticketSchema.index({ workspaceId: 1, 'aiChat.state': 1, lastMessageAt: -1 });
+ticketSchema.index(
+  { workspaceId: 1, 'aiChat.handover.at': 1 },
+  { partialFilterExpression: { 'aiChat.handover.at': { $type: 'date' } } },
+);
+ticketSchema.index(
+  { workspaceId: 1, 'aiChat.resolution.at': 1 },
+  { partialFilterExpression: { 'aiChat.resolution.at': { $type: 'date' } } },
+);
+ticketSchema.index(
+  { workspaceId: 1, 'aiChat.startedAt': 1 },
+  { partialFilterExpression: { 'aiChat.startedAt': { $type: 'date' } } },
+);
+ticketSchema.index(
+  { workspaceId: 1, 'aiChat.lastReopenedAt': 1 },
+  { partialFilterExpression: { 'aiChat.lastReopenedAt': { $type: 'date' } } },
+);
 ticketSchema.index(
   { workspaceId: 1, subject: 'text', 'customer.email': 'text', 'customer.name': 'text' },
   { name: 'ticket_text', weights: { subject: 5, 'customer.email': 3, 'customer.name': 2 } },
@@ -210,6 +325,15 @@ export interface MessageDoc {
     attempts: number;
     lastError: string | null;
     sentAt: Date | null;
+  } | null;
+  /**
+   * AI-first widget chat (ADR-0019): an AI answer (`answer`, authorType `ai`) or a fixed system
+   * line written by code (authorType `system`, authorId null).
+   */
+  ai?: {
+    turnId: ObjectId | null;
+    kind: AiChatMessageKind;
+    citations: { documentId: string; docVersion: number; title: string; anchor: string | null }[];
   } | null;
   createdAt: Date;
 }
@@ -261,6 +385,34 @@ const messageSchema = new Schema<MessageDoc>(
           attempts: { type: Number, default: 0 },
           lastError: { type: String, default: null },
           sentAt: { type: Date, default: null },
+        },
+        { _id: false },
+      ),
+      default: null,
+    },
+    ai: {
+      type: new Schema(
+        {
+          turnId: { type: Schema.Types.ObjectId, default: null },
+          kind: {
+            type: String,
+            enum: ['answer', 'intro', 'handover', 'resolved', 'takeover', 'notice'],
+            required: true,
+          },
+          citations: {
+            type: [
+              new Schema(
+                {
+                  documentId: { type: String, required: true },
+                  docVersion: { type: Number, required: true },
+                  title: { type: String, required: true },
+                  anchor: { type: String, default: null },
+                },
+                { _id: false },
+              ),
+            ],
+            default: [],
+          },
         },
         { _id: false },
       ),

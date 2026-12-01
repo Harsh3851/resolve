@@ -10,7 +10,9 @@ import { ProviderError } from '../ai/providers/types.js';
  *   floors (0.6 / 0.5), so nothing is written to the ticket;
  * - drafts: a short holding reply ending in "(Recorded demo response.)", flagged `needsHuman`,
  *   with no factual claims (nothing to cite);
- * - the entailment judge: no verdicts (the lexical checks decide, as in the replay provider).
+ * - the entailment judge: no verdicts (the lexical checks decide, as in the replay provider);
+ * - AI-first widget chat (ADR-0019): `needsHuman` with no sentences, so a demo chat past its
+ *   budget always hands over to a person (never a canned answer to a visitor).
  * Purposes are recognised by their system prompts, like the test replay provider.
  */
 
@@ -40,12 +42,24 @@ const DRAFT = {
   toolCalls: [],
 };
 
-export type RecordedPurpose = 'triage' | 'draft' | 'verify';
+const CHAT = {
+  sentences: [],
+  needsHuman: true,
+  humanRequested: false,
+  needsAccountData: false,
+  topic: null,
+  sentiment: 0,
+  confidence: 0,
+  intent: RECORDED_LABEL,
+};
+
+export type RecordedPurpose = 'triage' | 'draft' | 'verify' | 'chat';
 
 export function purposeOf(req: LlmRequest): RecordedPurpose | null {
   if (req.system.includes('triage classifier')) return 'triage';
   if (req.system.includes('You draft replies')) return 'draft';
   if (req.system.includes('strict fact checker')) return 'verify';
+  if (req.system.includes("company's support chat using ONLY its help articles")) return 'chat';
   return null;
 }
 
@@ -53,7 +67,15 @@ export function purposeOf(req: LlmRequest): RecordedPurpose | null {
 export function recordedResponse(req: LlmRequest, provider: AiProvider): LlmResult {
   const purpose = purposeOf(req);
   const body =
-    purpose === 'triage' ? TRIAGE : purpose === 'draft' ? DRAFT : purpose === 'verify' ? null : 0;
+    purpose === 'triage'
+      ? TRIAGE
+      : purpose === 'draft'
+        ? DRAFT
+        : purpose === 'chat'
+          ? CHAT
+          : purpose === 'verify'
+            ? null
+            : 0;
   if (body === 0) throw new ProviderError('bad_request', provider, 'no recorded demo response');
   const text = body === null ? '{"verdicts":[]}' : JSON.stringify(body);
   return { text, model: RECORDED_MODEL, tokensIn: 0, tokensOut: 0 };
