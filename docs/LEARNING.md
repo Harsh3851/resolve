@@ -1,7 +1,47 @@
 # Learning notes
 
 What each phase built and why, written to be read before touching the code or before an
-interview about it. Newest phase last.
+interview about it. Sections run in phase order (0 to 9). For the interview-ready summary, start
+with [INTERVIEW-GUIDE.md](INTERVIEW-GUIDE.md); this file is the long form.
+
+## Contents
+
+- [Phases 0 and 1: foundation and design system](#phases-0-and-1-foundation-and-design-system)
+- [Phase 2: web auth, sessions and workspaces](#phase-2-what--why-web-auth-sessions-and-workspaces)
+- [Phase 3 backend: tickets, email in/out, realtime](#phase-3-backend-what--why-tickets-email-inout-realtime)
+- [Phase 3 web: inbox, ticket view, realtime, channels, SLA](#phase-3-web-what--why-inbox-ticket-view-realtime-channels-sla)
+- [Phase 4: knowledge base and retrieval](#phase-4-what--why-knowledge-base-and-retrieval)
+- [Phase 5: AI triage, cited drafts, tools with approval](#phase-5-what--why-ai-triage-cited-drafts-tools-with-approval)
+- [Phase 5 web: the AI assistant](#phase-5-web-what--why-the-ai-assistant)
+- [Phase 6: outbound webhooks, analytics, CSAT](#phase-6-what--why-outbound-webhooks-analytics-csat)
+- [Phase 7: embeddable chat widget](#phase-7-what--why-embeddable-chat-widget)
+- [Phase 4 and Phase 7 web: knowledge UI, chat widget settings](#phase-4-and-phase-7-web-what--why-knowledge-ui-chat-widget-settings)
+- [Phase 8: evals and every test suite in CI](#phase-8-what--why-evals-and-every-test-suite-in-ci)
+- [Phase 9: deployment prep](#phase-9-what--why-deployment-prep)
+
+## Phases 0 and 1: foundation and design system
+
+These phases have no long-form notes of their own; the decisions are recorded where they were
+made. Read them in this order:
+
+- **Monorepo and contracts:** [ADR-0001](adr/0001-monorepo-npm-workspaces.md) (npm workspaces,
+  zod schemas in `packages/shared` used by both the API and the web app).
+- **Two databases:** [ADR-0002](adr/0002-polyglot-persistence.md),
+  [ADR-0003](adr/0003-kysely-for-mysql.md), [ADR-0004](adr/0004-mongo-replica-set-everywhere.md):
+  relational identity and ticket metadata in MySQL (TiDB in production), documents, events and
+  jobs in MongoDB, a replica set even locally so transactions behave the same everywhere.
+- **Tenancy by construction:** [ADR-0007](adr/0007-tenancy-enforcement.md). The tenant comes from
+  `AsyncLocalStorage` (`infra/tenancy/context.ts`), a Kysely plugin (`infra/mysql/tenant-guard.ts`)
+  and a Mongoose plugin (`infra/mongo/tenancy-plugin.ts`) refuse unscoped queries, and
+  `runAsSystem` is lint-restricted and audited. The Phase 0 review section in
+  [reviews/phase-0.md](reviews/phase-0.md) shows the bypasses that were found (a CTE shadowing a
+  table name, document `save()` by `_id` only, `strictQuery` silently dropping a typo'd tenant key)
+  and how each was closed.
+- **Auth tokens and CSRF:** [ADR-0006](adr/0006-auth-tokens-and-csrf.md) (explained end to end in
+  Phase 2 below).
+- **Design system and shell (Phase 1):** [DESIGN.md](DESIGN.md) and the screenshots in
+  `docs/screenshots/phase-1`; the review in [reviews/phase-1.md](reviews/phase-1.md) covers the
+  dark-theme first paint and the always-on single-key shortcuts (WCAG 2.1.4) that were fixed.
 
 ## Phase 2: What & why (web auth, sessions and workspaces)
 
@@ -126,134 +166,6 @@ and a 403 reloads `/me`, so role hints and route guards catch up with a role cha
    ended. Signing out on a 503 or a dropped connection throws away the user's work for a problem
    that fixes itself in seconds. Only an explicit answer from the server ends a session; anything
    else is retried.
-
-## Phase 4: What & why (knowledge base and retrieval)
-
-### How RAG works here, end to end
-
-1. **An admin adds knowledge.** Articles are written as markdown (`POST /kb/documents`) or
-   uploaded as `.md`, `.txt`, `.html` or `.pdf` (`POST /kb/documents/upload`, multipart, 2 MiB).
-   `modules/kb/upload.ts` streams the multipart body with busboy only after authentication and
-   authorisation, refuses compressed bodies and stops at 2 MiB (413).
-   `modules/kb/ingest/extract.ts` decides the type from the extension, then requires the
-   declared type and the bytes to agree (PDFs start with `%PDF-`, text must be valid UTF-8 with
-   no NUL byte and no zip/gzip/PE signature). PDFs are parsed one at a time in a sandboxed
-   child process (`ingest/pdf.ts`: no secrets in its environment, heap cap, RSS watchdog,
-   deadline) after a pre-scan that only accepts a single direct Flate (or image) filter and
-   inflates every stream against a shared 64 MiB budget.
-2. **Everything becomes safe markdown** (`ingest/safe-markdown.ts`): the text is parsed as
-   CommonMark (micromark/mdast) in a sandboxed child process (small heap, RSS watchdog,
-   deadline; one heavy job per instance, shared with PDF extraction, so the API's 512 MB budget
-   holds), raw HTML nodes are dropped,
-   link URLs pass a scheme allowlist after entity decoding, and the tree is serialised back to
-   markdown; a sanitised HTML render (`bodyHtml`) is stored next to it. Degenerate markup is
-   refused by a linear pre-check before parsing. HTML uploads are first converted to text with
-   `#` headings (`ingest/normalise.ts`), so chunking stays heading-aware.
-3. **The write is an outbox transaction** (`service.ts` -> `KbRepository.transaction`): the
-   document, its version row and a `kb.ingest` job commit together in one Mongo transaction.
-   A crash can never leave a document that is never indexed, or a job for a rolled-back write.
-4. **The job runs in the workspace's tenant scope** (`infra/jobs/runner.ts`): the runner claims
-   with a lease, heartbeats, and runs the handler inside `runInTenant`, where the Mongoose
-   guard rejects any query not scoped to that workspace.
-5. **Chunk** (`ingest/chunker.ts`): split on headings first (a chunk never spans two sections),
-   then pack paragraphs up to 350 estimated tokens including the context line
-   `Title > Heading > Subheading`, with ~15 % overlap of whole sentences inside a section.
-   Every chunk keeps its heading path and a GitHub-style anchor for citations, and a SHA-256 of
-   what is embedded.
-6. **Embed** (`embeddings/`): production calls Cloudflare Workers AI
-   (`@cf/baai/bge-small-en-v1.5`, CLS pooling) over HTTPS; dev/test runs the same model locally
-   with transformers.js in a worker thread (int8 ONNX, pinned Hugging Face revision, files
-   verified by SHA-256 and cached in `~/.cache/resolve/models`). Every vector passes
-   `guardVectors` (exactly 384 finite numbers, then L2-normalised) and is stored as float32
-   bytes with the model id. Unchanged chunks reuse their stored vector by hash, so editing one
-   paragraph re-embeds one chunk.
-7. **Flip** (`ingest/pipeline.ts`): the new version's chunks are upserted next to the live ones;
-   only after `assertLease()` (fencing) does one conditional update set
-   `index.indexedVersion = version` while the document is still at that version, and bump the
-   workspace's `kb_state.generation` in the same transaction. Then old chunks are deleted. An
-   edit or delete during indexing makes the flip fail and the job cleans up its own chunks.
-8. **Search** (`retrieval/search.ts`): the query is embedded and, in parallel, Mongo `$text`
-   runs over the same workspace's chunks. The vector side scans the workspace matrix
-   (`retrieval/vector-index.ts`): one `Float32Array` on a `SharedArrayBuffer` per workspace,
-   handed zero-copy to a worker thread that computes dot products and keeps the top 50. The two
-   ranked lists are merged with weighted reciprocal rank fusion, passages below cosine 0.60 are
-   dropped, the best passage per document is kept and the top k become citations
-   (`documentId`, `chunkId`, title, plain-text snippet, anchor, heading path, scores).
-9. **Phase 5 entry point**: `KbSearchService.retrieveForTicket(workspaceId, ticket)` strips
-   quoted history and signatures and masks emails, phones, cards, IBANs and postcodes
-   (`infra/privacy/pii.ts`) before anything is embedded; only published documents are
-   searched and the widget audience only sees public ones.
-
-### Key decisions and trade-offs
-
-- **Brute force, not an ANN index.** A support KB is small (budget: 20 000 chunks per
-  workspace = 29.3 MiB of vectors). Exact search gives perfect recall and needs no second store
-  to keep consistent with Mongo. Above the budget, ingestion is blocked with a clear error
-  until the Atlas `$vectorSearch` implementation is switched on.
-- **Incremental cache refresh.** A cheap `generation` read per search says whether anything
-  changed; only documents whose indexed version moved are re-read. Publishing or moving a
-  document only bumps the generation (metadata), no vectors are reloaded.
-- **Weighted RRF (text weight 0.1, provisional).** RRF fuses by rank, so cosine and BM25-like
-  scores never need calibrating. Chosen on the eval's tune split. On the held-out split hybrid
-  and vector-only have the same MRR; hybrid is kept because it is never worse, lifts R@3 and
-  passage hits slightly, and is what search falls back to when the embedding provider is down.
-- **No bge query instruction.** The optional "Represent this sentence for searching relevant
-  passages:" prefix measured worse on our KB, so queries are embedded as written.
-- **Cosine floor 0.70 (provisional).** Chosen on the tune split (best balance of answerable
-  recall and unanswerable rejection); on the held-out split it keeps recall@8 at 0.938 and
-  rejects 12 of 16 unanswerable questions (5 of 8 hard negatives). Phase 5 also checks
-  grounding, so a wrong low-confidence passage is not the last line of defence.
-- **Drafts are invisible to agents and viewers** (list, get, search, chunks). Agents read
-  published knowledge; owners and admins manage it (`kb.write`).
-- **Optimistic concurrency.** Edits carry `version`; the update is conditional on it, so two
-  simultaneous edits give one 200 and one 409 `VERSION_CONFLICT`, never a lost update.
-- **Workers AI not configured is not a boot failure.** Production without Cloudflare
-  credentials starts; documents fail to index with "not configured" and search degrades to
-  text-only (`degraded: true`). Production with the local model is a boot failure (512 MB).
-
-### Measured numbers (30-11-2026, after the review fixes; shared laptop, load average 8-40 on 4 cores)
-
-| Measurement                                                                                                                           | Result                                                                                                                                                                                        |
-| ------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Retrieval eval, held-out test split (`npm run eval:retrieval -w @resolve/api`; 36 docs, 32 answerable + 16 unanswerable test queries) | hybrid R@1 0.891, R@3 0.969, R@8 1.0, MRR 0.961 (95 % CI 0.906-1), passage hit@1 0.656, @3 0.719; vector only MRR 0.961, R@3 0.953; text only MRR 0.851                                       |
-| Floor 0.70 on the test split                                                                                                          | answerable recall@8 0.938; 12/16 unanswerable rejected (5/8 hard negatives)                                                                                                                   |
-| Vector matrix at 20 000 chunks                                                                                                        | 29.3 MiB (31.6 MiB accounted with ids)                                                                                                                                                        |
-| 1 000-document fixture (`npm run perf:kb -w @resolve/api`)                                                                            | sequential hybrid p50 63 ms, p95 190 ms (`$text` p95 188 ms is the bottleneck); 8 clients: 18 searches/s, p95 605 ms                                                                          |
-| Memory (heap cap 400 MB)                                                                                                              | RSS 137 MiB at start, 217 MiB under search load, 257 MiB peak while churning 3 full workspaces through a 40 MiB cache (593 MiB before evicted buffers were reused): inside the 480 MiB target |
-| Adversarial input (500 000 chars)                                                                                                     | linear: normaliseText <= 7 ms, htmlToMarkdown <= 57 ms; degenerate markup refused before parsing; event-loop max lag 31 ms while the sanitiser worker runs                                    |
-
-### Interview questions
-
-1. **How do you make sure one tenant can never retrieve another tenant's documents?**
-   Three independent layers: the route resolves the workspace from a verified membership
-   (`resolveTenant`), every KB query goes through `KbRepository` methods that take the workspace
-   from that context, and the global Mongoose guard throws on any query whose filter does not
-   carry `workspaceId === scope`. The vector cache is keyed by workspace and its loader runs in
-   the tenant scope, and `KbSearchService.run` refuses to run in another workspace's scope.
-   `kb-isolation.test.ts` searches B for A's secret phrase in all three modes, with A's
-   collection id as a filter, with B's all-scope API key, and checks B's matrix never holds A's
-   chunk ids.
-2. **Why brute force instead of HNSW, and when would you change it?** Exactness, zero extra
-   infrastructure, and the numbers: 20 000 x 384 float32 is 29 MiB and one scan is tens of
-   milliseconds in a worker. Change when a workspace needs more than the budget or latency
-   misses the target; the `VectorIndex` seam allows Atlas `$vectorSearch` (pre-filtered by
-   `workspaceId`, which the tenancy guard already accepts as a first stage).
-3. **What happens if two people edit the same article at once, or an edit lands while it is
-   being indexed?** The edit is a conditional update on `version`, so one wins and the other
-   gets 409. Indexing is keyed by (document, version): the flip only succeeds while the document
-   is still at that version, so a superseded job deletes its own chunks and the newer job
-   publishes. The lease is re-checked before the flip so a worker that lost its job cannot
-   publish stale results.
-4. **How did you choose the chunk size, fusion weights and the similarity floor?** 350 tokens
-   keeps every chunk well inside bge's 512-token window (checked against the real tokenizer in
-   `kb-chunker.test.ts`) while still holding a full answer; overlap 15 % covers answers that
-   straddle a boundary. Fusion weight and floor were chosen on the tune half of the labelled
-   eval only and reported on the held-out half with confidence intervals (MRR 0.961, 95 % CI
-   0.906 to 1); with ~32 test queries they are provisional until the Phase 8 eval grows.
-5. **What if the embedding provider is down?** Provider calls have timeouts, a client-side rate
-   pacer and a circuit breaker (5 consecutive failures or > 50 % of the last 20; a 429 opens it
-   for `Retry-After`). Ingestion jobs retry with backoff and end `failed` with a readable error
-   (re-index replays them); search falls back to text-only and says `degraded: true`.
 
 ## Phase 3 backend: What & why (tickets, email in/out, realtime)
 
@@ -416,6 +328,134 @@ through the Phase 2 system-event bus and closes streams on every instance.
 4. **What happens to a ticket that changes while it is outside your loaded page?** It is not inserted if it sorts after the last loaded row while more pages exist. Pagination brings it in, and `appendPage` deduplicates by id.
 5. **How is the stream shared and closed?** `share({ resetOnRefCountZero: () => timer(15_000) })` keeps one connection for every subscriber and closes it 15 s after the last one leaves. A workspace switch opens a new stream for the new workspace.
 
+## Phase 4: What & why (knowledge base and retrieval)
+
+### How RAG works here, end to end
+
+1. **An admin adds knowledge.** Articles are written as markdown (`POST /kb/documents`) or
+   uploaded as `.md`, `.txt`, `.html` or `.pdf` (`POST /kb/documents/upload`, multipart, 2 MiB).
+   `modules/kb/upload.ts` streams the multipart body with busboy only after authentication and
+   authorisation, refuses compressed bodies and stops at 2 MiB (413).
+   `modules/kb/ingest/extract.ts` decides the type from the extension, then requires the
+   declared type and the bytes to agree (PDFs start with `%PDF-`, text must be valid UTF-8 with
+   no NUL byte and no zip/gzip/PE signature). PDFs are parsed one at a time in a sandboxed
+   child process (`ingest/pdf.ts`: no secrets in its environment, heap cap, RSS watchdog,
+   deadline) after a pre-scan that only accepts a single direct Flate (or image) filter and
+   inflates every stream against a shared 64 MiB budget.
+2. **Everything becomes safe markdown** (`ingest/safe-markdown.ts`): the text is parsed as
+   CommonMark (micromark/mdast) in a sandboxed child process (small heap, RSS watchdog,
+   deadline; one heavy job per instance, shared with PDF extraction, so the API's 512 MB budget
+   holds), raw HTML nodes are dropped,
+   link URLs pass a scheme allowlist after entity decoding, and the tree is serialised back to
+   markdown; a sanitised HTML render (`bodyHtml`) is stored next to it. Degenerate markup is
+   refused by a linear pre-check before parsing. HTML uploads are first converted to text with
+   `#` headings (`ingest/normalise.ts`), so chunking stays heading-aware.
+3. **The write is an outbox transaction** (`service.ts` -> `KbRepository.transaction`): the
+   document, its version row and a `kb.ingest` job commit together in one Mongo transaction.
+   A crash can never leave a document that is never indexed, or a job for a rolled-back write.
+4. **The job runs in the workspace's tenant scope** (`infra/jobs/runner.ts`): the runner claims
+   with a lease, heartbeats, and runs the handler inside `runInTenant`, where the Mongoose
+   guard rejects any query not scoped to that workspace.
+5. **Chunk** (`ingest/chunker.ts`): split on headings first (a chunk never spans two sections),
+   then pack paragraphs up to 350 estimated tokens including the context line
+   `Title > Heading > Subheading`, with ~15 % overlap of whole sentences inside a section.
+   Every chunk keeps its heading path and a GitHub-style anchor for citations, and a SHA-256 of
+   what is embedded.
+6. **Embed** (`embeddings/`): production calls Cloudflare Workers AI
+   (`@cf/baai/bge-small-en-v1.5`, CLS pooling) over HTTPS; dev/test runs the same model locally
+   with transformers.js in a worker thread (int8 ONNX, pinned Hugging Face revision, files
+   verified by SHA-256 and cached in `~/.cache/resolve/models`). Every vector passes
+   `guardVectors` (exactly 384 finite numbers, then L2-normalised) and is stored as float32
+   bytes with the model id. Unchanged chunks reuse their stored vector by hash, so editing one
+   paragraph re-embeds one chunk.
+7. **Flip** (`ingest/pipeline.ts`): the new version's chunks are upserted next to the live ones;
+   only after `assertLease()` (fencing) does one conditional update set
+   `index.indexedVersion = version` while the document is still at that version, and bump the
+   workspace's `kb_state.generation` in the same transaction. Then old chunks are deleted. An
+   edit or delete during indexing makes the flip fail and the job cleans up its own chunks.
+8. **Search** (`retrieval/search.ts`): the query is embedded and, in parallel, Mongo `$text`
+   runs over the same workspace's chunks. The vector side scans the workspace matrix
+   (`retrieval/vector-index.ts`): one `Float32Array` on a `SharedArrayBuffer` per workspace,
+   handed zero-copy to a worker thread that computes dot products and keeps the top 50. The two
+   ranked lists are merged with weighted reciprocal rank fusion, passages below cosine 0.60 are
+   dropped, the best passage per document is kept and the top k become citations
+   (`documentId`, `chunkId`, title, plain-text snippet, anchor, heading path, scores).
+9. **Phase 5 entry point**: `KbSearchService.retrieveForTicket(workspaceId, ticket)` strips
+   quoted history and signatures and masks emails, phones, cards, IBANs and postcodes
+   (`infra/privacy/pii.ts`) before anything is embedded; only published documents are
+   searched and the widget audience only sees public ones.
+
+### Key decisions and trade-offs
+
+- **Brute force, not an ANN index.** A support KB is small (budget: 20 000 chunks per
+  workspace = 29.3 MiB of vectors). Exact search gives perfect recall and needs no second store
+  to keep consistent with Mongo. Above the budget, ingestion is blocked with a clear error
+  until the Atlas `$vectorSearch` implementation is switched on.
+- **Incremental cache refresh.** A cheap `generation` read per search says whether anything
+  changed; only documents whose indexed version moved are re-read. Publishing or moving a
+  document only bumps the generation (metadata), no vectors are reloaded.
+- **Weighted RRF (text weight 0.1, provisional).** RRF fuses by rank, so cosine and BM25-like
+  scores never need calibrating. Chosen on the eval's tune split. On the held-out split hybrid
+  and vector-only have the same MRR; hybrid is kept because it is never worse, lifts R@3 and
+  passage hits slightly, and is what search falls back to when the embedding provider is down.
+- **No bge query instruction.** The optional "Represent this sentence for searching relevant
+  passages:" prefix measured worse on our KB, so queries are embedded as written.
+- **Cosine floor 0.70 (provisional).** Chosen on the tune split (best balance of answerable
+  recall and unanswerable rejection); on the held-out split it keeps recall@8 at 0.938 and
+  rejects 12 of 16 unanswerable questions (5 of 8 hard negatives). Phase 5 also checks
+  grounding, so a wrong low-confidence passage is not the last line of defence.
+- **Drafts are invisible to agents and viewers** (list, get, search, chunks). Agents read
+  published knowledge; owners and admins manage it (`kb.write`).
+- **Optimistic concurrency.** Edits carry `version`; the update is conditional on it, so two
+  simultaneous edits give one 200 and one 409 `VERSION_CONFLICT`, never a lost update.
+- **Workers AI not configured is not a boot failure.** Production without Cloudflare
+  credentials starts; documents fail to index with "not configured" and search degrades to
+  text-only (`degraded: true`). Production with the local model is a boot failure (512 MB).
+
+### Measured numbers (30-11-2026, after the review fixes; shared laptop, load average 8-40 on 4 cores)
+
+| Measurement                                                                                                                           | Result                                                                                                                                                                                        |
+| ------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Retrieval eval, held-out test split (`npm run eval:retrieval -w @resolve/api`; 36 docs, 32 answerable + 16 unanswerable test queries) | hybrid R@1 0.891, R@3 0.969, R@8 1.0, MRR 0.961 (95 % CI 0.906-1), passage hit@1 0.656, @3 0.719; vector only MRR 0.961, R@3 0.953; text only MRR 0.851                                       |
+| Floor 0.70 on the test split                                                                                                          | answerable recall@8 0.938; 12/16 unanswerable rejected (5/8 hard negatives)                                                                                                                   |
+| Vector matrix at 20 000 chunks                                                                                                        | 29.3 MiB (31.6 MiB accounted with ids)                                                                                                                                                        |
+| 1 000-document fixture (`npm run perf:kb -w @resolve/api`)                                                                            | sequential hybrid p50 63 ms, p95 190 ms (`$text` p95 188 ms is the bottleneck); 8 clients: 18 searches/s, p95 605 ms                                                                          |
+| Memory (heap cap 400 MB)                                                                                                              | RSS 137 MiB at start, 217 MiB under search load, 257 MiB peak while churning 3 full workspaces through a 40 MiB cache (593 MiB before evicted buffers were reused): inside the 480 MiB target |
+| Adversarial input (500 000 chars)                                                                                                     | linear: normaliseText <= 7 ms, htmlToMarkdown <= 57 ms; degenerate markup refused before parsing; event-loop max lag 31 ms while the sanitiser worker runs                                    |
+
+### Interview questions
+
+1. **How do you make sure one tenant can never retrieve another tenant's documents?**
+   Three independent layers: the route resolves the workspace from a verified membership
+   (`resolveTenant`), every KB query goes through `KbRepository` methods that take the workspace
+   from that context, and the global Mongoose guard throws on any query whose filter does not
+   carry `workspaceId === scope`. The vector cache is keyed by workspace and its loader runs in
+   the tenant scope, and `KbSearchService.run` refuses to run in another workspace's scope.
+   `kb-isolation.test.ts` searches B for A's secret phrase in all three modes, with A's
+   collection id as a filter, with B's all-scope API key, and checks B's matrix never holds A's
+   chunk ids.
+2. **Why brute force instead of HNSW, and when would you change it?** Exactness, zero extra
+   infrastructure, and the numbers: 20 000 x 384 float32 is 29 MiB and one scan is tens of
+   milliseconds in a worker. Change when a workspace needs more than the budget or latency
+   misses the target; the `VectorIndex` seam allows Atlas `$vectorSearch` (pre-filtered by
+   `workspaceId`, which the tenancy guard already accepts as a first stage).
+3. **What happens if two people edit the same article at once, or an edit lands while it is
+   being indexed?** The edit is a conditional update on `version`, so one wins and the other
+   gets 409. Indexing is keyed by (document, version): the flip only succeeds while the document
+   is still at that version, so a superseded job deletes its own chunks and the newer job
+   publishes. The lease is re-checked before the flip so a worker that lost its job cannot
+   publish stale results.
+4. **How did you choose the chunk size, fusion weights and the similarity floor?** 350 tokens
+   keeps every chunk well inside bge's 512-token window (checked against the real tokenizer in
+   `kb-chunker.test.ts`) while still holding a full answer; overlap 15 % covers answers that
+   straddle a boundary. Fusion weight and floor were chosen on the tune half of the labelled
+   eval only and reported on the held-out half with confidence intervals (MRR 0.961, 95 % CI
+   0.906 to 1); with ~32 test queries they are provisional until the Phase 8 eval grows.
+5. **What if the embedding provider is down?** Provider calls have timeouts, a client-side rate
+   pacer and a circuit breaker (5 consecutive failures or > 50 % of the last 20; a 429 opens it
+   for `Retry-After`). Ingestion jobs retry with backoff and end `failed` with a readable error
+   (re-index replays them); search falls back to text-only and says `degraded: true`.
+
 ## Phase 5: What & why (AI triage, cited drafts, tools with approval)
 
 ### How a ticket flows through the AI layer
@@ -528,6 +568,144 @@ The evals check that this holds even when the model obeys the attacker.
   green suite red as it grows. Seed what the test is not about, and keep one test for the real
   flow.
 
+### After the review: defence in depth for AI output
+
+- **Indirect injection** (`policy.ts#scanPassage`, `drafts.ts#retrieve`): a KB article is often
+  uploaded third-party content, so passages are scanned at ingest and at retrieval and a flagged
+  one never reaches the model. Tool proposals must be backed by the customer's own words
+  (`corroborateTool`), so text in a passage can never cause one.
+- **No single guard** (`prompts/safety.ts`, `triage.ts`): the detector normalises look-alike
+  letters, zero-width characters and base64 and knows seven more languages, but it is only one
+  signal. The triage model returns its own injection verdict, priority changes need corroborating
+  keywords, tools need customer-text corroboration, and every draft sentence passes the output
+  policy whatever the detector said. The reviewer's eight live attacks now all fail.
+- **Grounding with teeth** (`grounding.ts#checkGrounding`): a sentence is held back when it is
+  uncited, not supported by its cited passage (a lexical entailment proxy), promises an
+  unsupported refund or approval, asks for credentials or carries a foreign link. Approving re-runs
+  the checks on the final text, edited or not, and every remaining issue needs an explicit,
+  recorded acknowledgement.
+
+Interview Q: **"Your detector is a regex; isn't that easy to bypass?"** Yes, which is why it is
+not the gate. The gates are structural: passages are filtered before the prompt, tools need
+corroboration from the customer's text, priority needs keyword evidence, and output sentences are
+checked on their own, so a bypassed detector costs a flag, not a false refund promise.
+
+## Phase 5 web: What & why (the AI assistant)
+
+### What was built
+
+- **AI panel on the ticket** (`features/ai`), loaded as its own chunk once the ticket is on screen:
+  - Triage: category, priority, sentiment and language, each with the model's confidence, plus a "Why?" disclosure (model, prompt version, what was applied, what was left for a person, corrections). Corrections go through confirmed selects and are recorded as feedback.
+  - The cited draft (`ai-draft.component`).
+  - Proposed tool actions (`ai-actions.component`).
+  - Live updates from `ai.*` events; "AI off", "analysing", "unavailable" and "quota reached" states that never block the ticket.
+- **Settings › AI** for owners and admins: consent before enabling, provider opt-ins with plain data-processing text, automation and redaction switches, log retention, categories, priority guidance, the order-status tool with a one-time secret, and today's usage.
+- **AI call log** for admins: metadata only, never prompts or responses.
+
+### How a draft becomes a reply
+
+1. The body arrives with `[n]` markers. `parseDraft` (`data/draft-text.ts`) splits it into sentences and resolves each marker against the numbered sources. A marker without a source stays visible as invalid, and a non-trivial sentence without a source is underlined.
+2. Each chip is a button named "Source n: <title>"; it opens the passage and a link to the article.
+3. **Review gate.** If the server held sentences back (`issues`, each with reasons such as an unsupported commitment), every one must be acknowledged by index, or the reply edited. On older APIs the client's unsupported sentences play that role. A suspected injection needs its own acknowledgement. Only then is "Approve and send" enabled.
+4. Approval posts to the AI API. The server strips the markers, sends the reply through the normal reply path (budgets, threading), and records the outcome: accepted, or edited with an edit ratio. The web shows the reply in the thread from the response.
+5. If the conversation moved on, the API answers 409. The draft then shows "out of date" with Regenerate, or an explicit "Send anyway" (`acknowledgeStale`).
+
+### Key decisions
+
+- **Optional by construction.** The panel owns its loading and errors. A failed AI request shows a note, and replying, notes and status changes never wait for it.
+- **No `@defer`.** Angular's `@defer` runtime lives in the monolithic core chunk and cost about 8 kB of initial bundle. The panel is created with a dynamic `import()` and `ViewContainerRef.createComponent` instead: same lazy chunk, no initial cost (initial 388 kB).
+- **Model text is untrusted.** Rationales, arguments and summaries render as text only, and tool arguments are listed explicitly. An unverified sender needs an extra confirmation, and every rejection asks for a reason that feeds quality work.
+- **Recorded AI in e2e.** The running API has no replay mode yet. Instead, the e2e writes recorded cassette outputs to the private test Mongo the way the AI service stores them, and emits `ai.*` events like the outbox does. Every human decision then goes through the real API. A test-only replay provider is requested from the backend so the whole pipeline can run on cassettes.
+
+### Interview questions
+
+1. **How do you stop a one-click "send" of a hallucinated sentence?** The server holds back sentences it cannot ground and lists them as issues. The UI disables approval until each issue is acknowledged by index or the text is edited, and sends those indexes so the server can verify them.
+2. **What happens if the customer writes again while an agent reads a draft?** The API compares the draft's source message with the thread and answers 409. The UI marks the draft out of date and offers Regenerate or an explicit Send anyway, never a silent send.
+3. **Why load the AI panel with `import()` instead of `@defer`?** `@defer` pulls its runtime into the core chunk that every page loads. A dynamic import plus `createComponent` keeps both the panel and its runtime cost out of the initial bundle.
+4. **How do citations stay accessible?** Each `[n]` is a real button with an accessible name ("Source 2: Refund policy"), reachable by Tab, and toggles an `aria-live` source panel. Invalid markers are disabled and styled differently, not just coloured.
+
+## Phase 6: What & why (outbound webhooks, analytics, CSAT)
+
+### What was built
+
+- `modules/webhooks`: per-workspace endpoints (admins and owners, `webhooks.manage`), event
+  subscriptions, HMAC-SHA256 signing with a timestamp, a secret shown once and a 24-hour
+  rotation overlap, a delivery log with redelivery, a test ping, retries with equal jitter, dead
+  letters and auto-disable. Receivers read `docs/webhooks.md` (with the reference verifier).
+- `modules/analytics`: daily rollups per workspace time zone, a range API with cursor pages, a
+  summary, CSV exports, settings (time zone, CSAT on/off), and the CSAT survey: a signed,
+  expiring, single-use link emailed when an email ticket is resolved.
+- `modules/integrations/compose.ts` wires both onto the shared job queue and runner.
+
+### How an event becomes a webhook
+
+1. A ticket write commits its events in one outbox transaction. In the same transaction the
+   outbox reads a per-workspace flag (`counters` doc `<ws>:webhooks`, set while an endpoint is
+   enabled) and, if set, enqueues ONE `webhook.fanout` job for the event range. Workspaces
+   without endpoints pay nothing; and because the job commits with the events, no event can be
+   lost between "committed" and "queued" (the reason for the transactional outbox).
+2. The fan-out job maps each event to webhook events (`ticket.updated` with a status change to
+   `resolved` also gives `ticket.resolved`; outbound messages give `ticket.replied`, inbound
+   ones `message.received`; a sent AI draft gives `draft.approved`). Each event id is a hash of
+   the outbox event id and the type, so it never changes across retries or redeliveries: that is
+   the receiver's idempotency key. One delivery document per (event, endpoint), unique index, so
+   a re-run fan-out creates nothing twice.
+3. Each attempt is its own keyed job (`wh:dlv:<delivery>:<series>:<attempt>`). The job signs
+   `t + "." + body` with the endpoint secret (both secrets during a rotation), sends it through
+   the SafeHttpClient (DNS pinned, private ranges blocked, no redirects, 10 s, 64 KB) and decides:
+   2xx done; 408/429/5xx/network retry after `cap/2 + random(cap/2)` with
+   `cap = min(6 h, 30 s * 2^n)` (or `Retry-After`, if longer); other 4xx failed; 410 disables the endpoint; the
+   14th failed attempt is dead, and 20 dead in a row disable the endpoint and email the owners.
+
+### Why these choices
+
+- **Equal jitter, not full jitter.** Full jitter can retry almost at once; equal jitter keeps a
+  minimum gap (half the cap) while still spreading receivers' retry storms. The 14 attempts give
+  a predictable 16 to 32 hour window, enough to survive a receiver's weekend outage.
+- **Isolation by counting, not by queues.** A slow receiver holds at most 2 sends (deliveries
+  with a live `sendingUntil` lease); the rest wait a few seconds and retry without using an
+  attempt. A workspace gets at most 300 attempts a minute. Deliveries run in the `bulk` class,
+  so triage and mail never wait behind them, and the queue's per-workspace caps keep other
+  tenants unaffected (ADR-0009).
+- **Rollups attributed to the event's day.** Resolution time counts on the resolution day, first
+  response on its day, a breach on the breach day, CSAT on the rating day. So only today and
+  yesterday change, and the scheduler (every 15 minutes, only for workspaces with recent events,
+  found through the events TTL index) recomputes just those two days. A time-zone change drops
+  the old days and rebuilds 90.
+- **Local days without a library.** `Intl.DateTimeFormat` gives the zone offset at an instant;
+  midnight is found by guessing UTC midnight, subtracting the offset and correcting once. A day
+  is [midnight, next midnight), so DST days have 23 or 25 hourly buckets.
+- **Percentiles.** Each day stores exact nearest-rank median and p90 plus a log-bucket histogram;
+  a range summary merges histograms, so range percentiles are approximate (bucket bounds) but
+  never require re-reading raw tickets.
+- **CSAT without login.** The link carries `v1.<payload>.<HMAC>` (workspace, ticket, nonce,
+  expiry) in the URL fragment, so it never reaches server logs. The HMAC key is derived from the
+  access-token secret with a fixed label. The nonce is also stored on the ticket, so a ticket has
+  one live link, and the submit is an atomic "set csat where csat is null and nonce matches":
+  single use without a token table. Surveys go only to customers who wrote in with authenticated
+  mail (no unsolicited mail) and count against the reply budget.
+- **CSV injection.** A spreadsheet runs a cell starting with `=`, `+`, `-`, `@`, tab or carriage
+  return as a formula; customer-written text (CSAT comments, subjects) is prefixed with an
+  apostrophe, and numbers stay numbers.
+
+### Also in this phase: outbound-mail fairness (Phase 3 final check FC-M1, ADR-0018)
+
+A single free Gmail sender cannot guarantee every tenant a share against unlimited sybil
+accounts. What it can do: reserve a floor pool (5 replies a day per established workspace with
+verified customers and a 30+ day account, 2 for young ones from a separate pool), fair-share the
+rest (per workspace, per account scaled by reputation, per young account), and give operators a
+kill switch (`/api/v1/ops/mail-pauses`, audited). The real fix is per-tenant sending domains on a
+transactional provider before paid tenants.
+
+### Pitfalls met
+
+- Job idempotency keys are global: a fan-out key built from the per-workspace event seq alone
+  collided across workspaces (`E11000 ... wh:fan:1`); keys now include the workspace id.
+- Mongoose `distinct` casts a filter with `$gte` unless it is marked as a trusted operator
+  (`op()`), because of the global `sanitizeFilter`.
+- Kysely raw `sql` in an update's `set` is refused by the tenant guard; an expression builder
+  (`eb('table.col', '+', 1)`) passes.
+
 ## Phase 7: What & why (embeddable chat widget)
 
 ### What was built
@@ -606,144 +784,6 @@ The evals check that this holds even when the model obeys the attacker.
    budget in the build, no HTML sinks (a small DOM-building markdown subset with an http/https/
    mailto link allowlist), and unit tests that feed it XSS payloads and assert which elements and
    attributes exist afterwards.
-
-## Phase 5 web: What & why (the AI assistant)
-
-### What was built
-
-- **AI panel on the ticket** (`features/ai`), loaded as its own chunk once the ticket is on screen:
-  - Triage: category, priority, sentiment and language, each with the model's confidence, plus a "Why?" disclosure (model, prompt version, what was applied, what was left for a person, corrections). Corrections go through confirmed selects and are recorded as feedback.
-  - The cited draft (`ai-draft.component`).
-  - Proposed tool actions (`ai-actions.component`).
-  - Live updates from `ai.*` events; "AI off", "analysing", "unavailable" and "quota reached" states that never block the ticket.
-- **Settings › AI** for owners and admins: consent before enabling, provider opt-ins with plain data-processing text, automation and redaction switches, log retention, categories, priority guidance, the order-status tool with a one-time secret, and today's usage.
-- **AI call log** for admins: metadata only, never prompts or responses.
-
-### How a draft becomes a reply
-
-1. The body arrives with `[n]` markers. `parseDraft` (`data/draft-text.ts`) splits it into sentences and resolves each marker against the numbered sources. A marker without a source stays visible as invalid, and a non-trivial sentence without a source is underlined.
-2. Each chip is a button named "Source n: <title>"; it opens the passage and a link to the article.
-3. **Review gate.** If the server held sentences back (`issues`, each with reasons such as an unsupported commitment), every one must be acknowledged by index, or the reply edited. On older APIs the client's unsupported sentences play that role. A suspected injection needs its own acknowledgement. Only then is "Approve and send" enabled.
-4. Approval posts to the AI API. The server strips the markers, sends the reply through the normal reply path (budgets, threading), and records the outcome: accepted, or edited with an edit ratio. The web shows the reply in the thread from the response.
-5. If the conversation moved on, the API answers 409. The draft then shows "out of date" with Regenerate, or an explicit "Send anyway" (`acknowledgeStale`).
-
-### Key decisions
-
-- **Optional by construction.** The panel owns its loading and errors. A failed AI request shows a note, and replying, notes and status changes never wait for it.
-- **No `@defer`.** Angular's `@defer` runtime lives in the monolithic core chunk and cost about 8 kB of initial bundle. The panel is created with a dynamic `import()` and `ViewContainerRef.createComponent` instead: same lazy chunk, no initial cost (initial 388 kB).
-- **Model text is untrusted.** Rationales, arguments and summaries render as text only, and tool arguments are listed explicitly. An unverified sender needs an extra confirmation, and every rejection asks for a reason that feeds quality work.
-- **Recorded AI in e2e.** The running API has no replay mode yet. Instead, the e2e writes recorded cassette outputs to the private test Mongo the way the AI service stores them, and emits `ai.*` events like the outbox does. Every human decision then goes through the real API. A test-only replay provider is requested from the backend so the whole pipeline can run on cassettes.
-
-### Interview questions
-
-1. **How do you stop a one-click "send" of a hallucinated sentence?** The server holds back sentences it cannot ground and lists them as issues. The UI disables approval until each issue is acknowledged by index or the text is edited, and sends those indexes so the server can verify them.
-2. **What happens if the customer writes again while an agent reads a draft?** The API compares the draft's source message with the thread and answers 409. The UI marks the draft out of date and offers Regenerate or an explicit Send anyway, never a silent send.
-3. **Why load the AI panel with `import()` instead of `@defer`?** `@defer` pulls its runtime into the core chunk that every page loads. A dynamic import plus `createComponent` keeps both the panel and its runtime cost out of the initial bundle.
-4. **How do citations stay accessible?** Each `[n]` is a real button with an accessible name ("Source 2: Refund policy"), reachable by Tab, and toggles an `aria-live` source panel. Invalid markers are disabled and styled differently, not just coloured.
-
-## Phase 6: What & why (outbound webhooks, analytics, CSAT)
-
-### What was built
-
-- `modules/webhooks`: per-workspace endpoints (admins and owners, `webhooks.manage`), event
-  subscriptions, HMAC-SHA256 signing with a timestamp, a secret shown once and a 24-hour
-  rotation overlap, a delivery log with redelivery, a test ping, retries with equal jitter, dead
-  letters and auto-disable. Receivers read `docs/webhooks.md` (with the reference verifier).
-- `modules/analytics`: daily rollups per workspace time zone, a range API with cursor pages, a
-  summary, CSV exports, settings (time zone, CSAT on/off), and the CSAT survey: a signed,
-  expiring, single-use link emailed when an email ticket is resolved.
-- `modules/integrations/compose.ts` wires both onto the shared job queue and runner.
-
-### How an event becomes a webhook
-
-1. A ticket write commits its events in one outbox transaction. In the same transaction the
-   outbox reads a per-workspace flag (`counters` doc `<ws>:webhooks`, set while an endpoint is
-   enabled) and, if set, enqueues ONE `webhook.fanout` job for the event range. Workspaces
-   without endpoints pay nothing; and because the job commits with the events, no event can be
-   lost between "committed" and "queued" (the reason for the transactional outbox).
-2. The fan-out job maps each event to webhook events (`ticket.updated` with a status change to
-   `resolved` also gives `ticket.resolved`; outbound messages give `ticket.replied`, inbound
-   ones `message.received`; a sent AI draft gives `draft.approved`). Each event id is a hash of
-   the outbox event id and the type, so it never changes across retries or redeliveries: that is
-   the receiver's idempotency key. One delivery document per (event, endpoint), unique index, so
-   a re-run fan-out creates nothing twice.
-3. Each attempt is its own keyed job (`wh:dlv:<delivery>:<series>:<attempt>`). The job signs
-   `t + "." + body` with the endpoint secret (both secrets during a rotation), sends it through
-   the SafeHttpClient (DNS pinned, private ranges blocked, no redirects, 10 s, 64 KB) and decides:
-   2xx done; 408/429/5xx/network retry after `cap/2 + random(cap/2)` with `cap = min(6 h,
-30 s * 2^n)` (or `Retry-After`, if longer); other 4xx failed; 410 disables the endpoint; the
-   14th failed attempt is dead, and 20 dead in a row disable the endpoint and email the owners.
-
-### Why these choices
-
-- **Equal jitter, not full jitter.** Full jitter can retry almost at once; equal jitter keeps a
-  minimum gap (half the cap) while still spreading receivers' retry storms. The 14 attempts give
-  a predictable 16 to 32 hour window, enough to survive a receiver's weekend outage.
-- **Isolation by counting, not by queues.** A slow receiver holds at most 2 sends (deliveries
-  with a live `sendingUntil` lease); the rest wait a few seconds and retry without using an
-  attempt. A workspace gets at most 300 attempts a minute. Deliveries run in the `bulk` class,
-  so triage and mail never wait behind them, and the queue's per-workspace caps keep other
-  tenants unaffected (ADR-0009).
-- **Rollups attributed to the event's day.** Resolution time counts on the resolution day, first
-  response on its day, a breach on the breach day, CSAT on the rating day. So only today and
-  yesterday change, and the scheduler (every 15 minutes, only for workspaces with recent events,
-  found through the events TTL index) recomputes just those two days. A time-zone change drops
-  the old days and rebuilds 90.
-- **Local days without a library.** `Intl.DateTimeFormat` gives the zone offset at an instant;
-  midnight is found by guessing UTC midnight, subtracting the offset and correcting once. A day
-  is [midnight, next midnight), so DST days have 23 or 25 hourly buckets.
-- **Percentiles.** Each day stores exact nearest-rank median and p90 plus a log-bucket histogram;
-  a range summary merges histograms, so range percentiles are approximate (bucket bounds) but
-  never require re-reading raw tickets.
-- **CSAT without login.** The link carries `v1.<payload>.<HMAC>` (workspace, ticket, nonce,
-  expiry) in the URL fragment, so it never reaches server logs. The HMAC key is derived from the
-  access-token secret with a fixed label. The nonce is also stored on the ticket, so a ticket has
-  one live link, and the submit is an atomic "set csat where csat is null and nonce matches":
-  single use without a token table. Surveys go only to customers who wrote in with authenticated
-  mail (no unsolicited mail) and count against the reply budget.
-- **CSV injection.** A spreadsheet runs a cell starting with `=`, `+`, `-`, `@`, tab or carriage
-  return as a formula; customer-written text (CSAT comments, subjects) is prefixed with an
-  apostrophe, and numbers stay numbers.
-
-### Also in this phase: outbound-mail fairness (Phase 3 final check FC-M1, ADR-0018)
-
-A single free Gmail sender cannot guarantee every tenant a share against unlimited sybil
-accounts. What it can do: reserve a floor pool (5 replies a day per established workspace with
-verified customers and a 30+ day account, 2 for young ones from a separate pool), fair-share the
-rest (per workspace, per account scaled by reputation, per young account), and give operators a
-kill switch (`/api/v1/ops/mail-pauses`, audited). The real fix is per-tenant sending domains on a
-transactional provider before paid tenants.
-
-### Pitfalls met
-
-- Job idempotency keys are global: a fan-out key built from the per-workspace event seq alone
-  collided across workspaces (`E11000 ... wh:fan:1`); keys now include the workspace id.
-- Mongoose `distinct` casts a filter with `$gte` unless it is marked as a trusted operator
-  (`op()`), because of the global `sanitizeFilter`.
-- Kysely raw `sql` in an update's `set` is refused by the tenant guard; an expression builder
-  (`eb('table.col', '+', 1)`) passes.
-
-### Phase 5 review fixes: defence in depth for AI output
-
-- **Indirect injection** (`policy.ts#scanPassage`, `drafts.ts#retrieve`): a KB article is often
-  uploaded third-party content, so passages are scanned at ingest and at retrieval and a flagged
-  one never reaches the model. Tool proposals must be backed by the customer's own words
-  (`corroborateTool`), so text in a passage can never cause one.
-- **No single guard** (`prompts/safety.ts`, `triage.ts`): the detector normalises look-alike
-  letters, zero-width characters and base64 and knows seven more languages, but it is only one
-  signal. The triage model returns its own injection verdict, priority changes need corroborating
-  keywords, tools need customer-text corroboration, and every draft sentence passes the output
-  policy whatever the detector said. The reviewer's eight live attacks now all fail.
-- **Grounding with teeth** (`grounding.ts#checkGrounding`): a sentence is held back when it is
-  uncited, not supported by its cited passage (a lexical entailment proxy), promises an
-  unsupported refund or approval, asks for credentials or carries a foreign link. Approving re-runs
-  the checks on the final text, edited or not, and every remaining issue needs an explicit,
-  recorded acknowledgement.
-
-Interview Q: **"Your detector is a regex; isn't that easy to bypass?"** Yes, which is why it is
-not the gate. The gates are structural: passages are filtered before the prompt, tools need
-corroboration from the customer's text, priority needs keyword evidence, and output sentences are
-checked on their own, so a bypassed detector costs a flag, not a false refund promise.
 
 ## Phase 4 and Phase 7 web: What & why (knowledge UI, chat widget settings)
 
@@ -840,24 +880,42 @@ checked on their own, so a bypassed detector costs a flag, not a false refund pr
    templates, and a lint fails the build on non-example email domains, Luhn-valid card numbers
    and checksum-valid IBANs that are not published test values.
 
-### Phase 5 review fixes: defence in depth for AI output
+## Phase 9: What & why (deployment prep)
 
-- **Indirect injection** (`policy.ts#scanPassage`, `drafts.ts#retrieve`): a KB article is often
-  uploaded third-party content, so passages are scanned at ingest and at retrieval and a flagged
-  one never reaches the model. Tool proposals must be backed by the customer's own words
-  (`corroborateTool`), so text in a passage can never cause one.
-- **No single guard** (`prompts/safety.ts`, `triage.ts`): the detector normalises look-alike
-  letters, zero-width characters and base64 and knows seven more languages, but it is only one
-  signal. The triage model returns its own injection verdict, priority changes need corroborating
-  keywords, tools need customer-text corroboration, and every draft sentence passes the output
-  policy whatever the detector said. The reviewer's eight live attacks now all fail.
-- **Grounding with teeth** (`grounding.ts#checkGrounding`): a sentence is held back when it is
-  uncited, not supported by its cited passage (a lexical entailment proxy), promises an
-  unsupported refund or approval, asks for credentials or carries a foreign link. Approving re-runs
-  the checks on the final text, edited or not, and every remaining issue needs an explicit,
-  recorded acknowledgement.
+### What was built
 
-Interview Q: **"Your detector is a regex; isn't that easy to bypass?"** Yes, which is why it is
-not the gate. The gates are structural: passages are filtered before the prompt, tools need
-corroboration from the customer's text, priority needs keyword evidence, and output sentences are
-checked on their own, so a bypassed detector costs a flag, not a false refund promise.
+Nothing is deployed yet; everything needed for a first deploy is scripted and rehearsed.
+Runbook: [DEPLOY.md](DEPLOY.md); account setup: [DEPLOY-SETUP.md](DEPLOY-SETUP.md).
+
+- `scripts/gen-secrets.mjs` prints every secret grouped by where it goes (nothing on disk).
+- `ENV_KEYS` lists every variable the zod env schemas read; a unit test
+  (`test/unit/env-completeness.test.ts`) diffs it against `.env.example`, `render.yaml` and the
+  compose and CI files, so a new variable cannot be forgotten in one of them.
+- `scripts/build-pages.mjs` builds the Angular app and the widget for Cloudflare Pages, and
+  `scripts/rehearse-prod.mjs` starts the built API with `NODE_ENV=production` and a 400 MB heap
+  behind the real Pages Function proxy (`scripts/pages-local.mjs`). `scripts/smoke-prod.mjs`
+  checks headers, the SPA fallback, the proxy's header stripping, the direct-call 403, cookies
+  and SSE through the proxy.
+- `observability/alerts.ts` mails `ALERT_EMAIL` (at most one mail per 10 minutes) on startup
+  failure, uncaught exceptions and unhandled rejections; logs are JSON with one request id from
+  the proxy to the error envelope.
+
+### Why these choices
+
+- **Rehearse production locally.** Free tiers give one 512 MB instance; finding out that the API
+  does not fit after the first deploy is expensive. The rehearsal measured RSS 156 MB at ready
+  and 159 MB after the smoke, against a 480 MB target.
+- **TiDB checked before the first deploy.** TiDB is MySQL-compatible, not MySQL. Running every
+  migration and the whole integration suite against a local TiDB v8.5.1 (40 files, 964 tests
+  passed) found nothing to change; TLS `verify-identity` against TiDB Cloud is the one check left.
+
+### Interview questions
+
+1. **How do you know production config is complete?** A test fails when any variable the code
+   reads is missing from `.env.example`, `render.yaml` or the compose files, and production
+   config refuses unsafe values at boot (for example `MYSQL_SSL_MODE=required` without
+   certificate checks, or the local embedding provider).
+2. **Why a proxy instead of calling the API cross-origin?** One origin means first-party,
+   `SameSite=Strict` cookies and no CORS for the app. The Pages Function forwards `/api/*` with a
+   shared secret and the client IP, strips spoofed forwarding headers, and the API refuses
+   requests that did not come through it.
