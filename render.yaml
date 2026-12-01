@@ -201,6 +201,9 @@ services:
         value: '2'
       - key: STORAGE_QUOTA_DEMO_MB
         value: '2'
+      # Aggregate cap of one owner account across its workspaces (at most 3 owned workspaces).
+      - key: STORAGE_QUOTA_OWNER_MB
+        value: '50'
       - key: STORAGE_PLATFORM_LIMIT_MB
         value: '512'
       - key: STORAGE_ADMISSION_PERCENT

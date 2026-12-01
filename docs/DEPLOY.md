@@ -221,6 +221,16 @@ node scripts/smoke-prod.mjs --base http://127.0.0.1:8788 --api http://127.0.0.1:
     versions and chunks, quarantined mail payloads): demo 2 MB, unverified owner 2 MB, verified
     owner 25 MB (`STORAGE_QUOTA_*_MB`). Over it: 413 `STORAGE_QUOTA_EXCEEDED`. A daily
     reconciliation recounts the real bytes, so deletes and expiries are given back within a day.
+  - Per owner account, an aggregate cap across every non-demo workspace it is charged for
+    (`STORAGE_QUOTA_OWNER_MB`, 50 MB; the account charged is the workspace's verified owner with
+    the lowest user id, as for outbound mail). An account owns at most 3 workspaces
+    (`MAX_OWNED_WORKSPACES`), so one verified account holds at most 50 MB (about 10 % of M0)
+    instead of 250 MB. Over it: 413 `STORAGE_OWNER_QUOTA_EXCEEDED`. The aggregate
+    (`storage_owner_usage`) is charged with the workspace ledger and recounted by the same daily
+    reconciliation; after an ownership change the old account keeps the bytes until that recount.
+  - `GET /api/v1/workspaces/:id/storage` (owners and admins) shows a workspace its usage, the
+    owner aggregate (to that owner only) and the coarse platform state (`normal`, `restricted`,
+    `read_only`); no platform byte counts are exposed.
   - The platform guard reads `dbStats` every 5 minutes. From 80 % of `STORAGE_PLATFORM_LIMIT_MB`
     (_Platform storage admission control_ alert): only verified workspaces may store content;
     sign-ups, new workspaces and demos are refused (503 `STORAGE_PLATFORM_FULL`). From 95 %

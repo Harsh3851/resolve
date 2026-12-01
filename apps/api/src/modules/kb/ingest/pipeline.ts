@@ -3,7 +3,7 @@ import type { Logger } from 'pino';
 import { scanPassage } from '../../ai/policy.js';
 import { LeaseLostError, PermanentJobError, type RetryPolicy } from '../../../infra/jobs/queue.js';
 import type { JobContext } from '../../../infra/jobs/runner.js';
-import { StorageQuotaError } from '../../../infra/storage/storage-quota.js';
+import { OwnerStorageQuotaError, StorageQuotaError } from '../../../infra/storage/storage-quota.js';
 import { currentScope, type WorkspaceId } from '../../../infra/tenancy/context.js';
 import {
   bufferToVector,
@@ -219,8 +219,11 @@ export function createIngestHandler(deps: IngestDeps) {
       try {
         await repo.replaceVersionChunks(ws, documentId, version, rows);
       } catch (err) {
-        // A full workspace is permanent for this job; a full platform (503) is retried.
-        if (err instanceof StorageQuotaError) throw new PermanentJobError(STORAGE_FULL);
+        // A full workspace or owner allowance is permanent for this job; a full platform (503)
+        // is retried.
+        if (err instanceof StorageQuotaError || err instanceof OwnerStorageQuotaError) {
+          throw new PermanentJobError(STORAGE_FULL);
+        }
         throw err;
       }
       const stored = await repo.countVersionChunks(ws, documentId, version);

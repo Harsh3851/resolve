@@ -52,6 +52,10 @@ import {
   type InviteLimits,
 } from './modules/workspaces/invites.service.js';
 import { registerWorkspaceRoutes } from './modules/workspaces/router.js';
+import {
+  registerStorageUsageRoutes,
+  StorageUsageService,
+} from './modules/workspaces/storage-usage.js';
 import { WorkspacesService } from './modules/workspaces/service.js';
 import {
   composeAi,
@@ -355,6 +359,14 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
   const bind = createBinder(router, binderDeps, bound);
   registerAuthRoutes(bind, auth, limiters);
   registerWorkspaceRoutes(bind, workspaces, invites, auth, limiters);
+  registerStorageUsageRoutes(
+    bind,
+    new StorageUsageService({
+      storage,
+      ownedWorkspaceCount: async (userId) =>
+        (await workspaces.listForUser(userId)).filter((w) => w.role === 'owner').length,
+    }),
+  );
   registerApiKeyRoutes(bind, apiKeys);
   registerAuditRoutes(bind, audit);
   // The operator gate runs before validation and limiters: no token, always 404 (review L2).

@@ -14,6 +14,9 @@ import type { PlatformStorageGuard } from './platform-guard.js';
  *    size against the workspace (atomic conditional `$inc`, like QuotaStore.reserve), through a
  *    global Mongoose plugin, so no write path can forget it. A daily reconciliation recounts the
  *    real bytes per workspace (deletes, TTL expiry and rolled-back inserts are corrected there).
+ *    The same bytes are also reserved against the workspace's accountable owner account
+ *    (`storage_owner_usage`, an aggregate cap across every workspace it owns, release security
+ *    P1-3), so one verified account cannot hold `MAX_OWNED_WORKSPACES` full workspaces.
  * 2. A platform guard (platform-guard.ts) reads dbStats periodically. Near the limit it admits
  *    only verified workspaces and refuses new tenants; close to it, every charged write.
  *
@@ -26,12 +29,18 @@ export type StorageTier = 'demo' | 'unverified' | 'verified';
 export interface StorageLimits {
   /** Total bytes one workspace may hold, per tier. */
   tiers: Record<StorageTier, number>;
+  /**
+   * Total bytes all the (non-demo) workspaces charged to one owner account may hold together.
+   * Demo workspaces are throwaway and capped by their own tier only.
+   */
+  owner: number;
 }
 
 const MIB = 1024 * 1024;
 
 export const DEFAULT_STORAGE_LIMITS: StorageLimits = {
   tiers: { demo: 2 * MIB, unverified: 2 * MIB, verified: 25 * MIB },
+  owner: 50 * MIB,
 };
 
 /**
@@ -69,6 +78,23 @@ export class StorageQuotaError extends AppError {
   }
 }
 
+/**
+ * The account charged for this workspace has used its aggregate allowance across the workspaces
+ * it owns (same status and code as the workspace limit; the reason tells them apart).
+ */
+export class OwnerStorageQuotaError extends AppError {
+  constructor(readonly limitBytes: number) {
+    super(
+      413,
+      'QUOTA_EXCEEDED',
+      'The owner of this workspace has used the storage allowance shared by all their workspaces; delete content in one of them',
+      undefined,
+      { reason: 'STORAGE_OWNER_QUOTA_EXCEEDED' },
+    );
+    this.name = 'OwnerStorageQuotaError';
+  }
+}
+
 /** The platform is close to its storage limit and refuses this write for now. */
 export class PlatformStorageFullError extends AppError {
   readonly retryAfterSeconds = 300;
@@ -87,6 +113,18 @@ export class PlatformStorageFullError extends AppError {
 export interface StorageProfile {
   plan: string;
   verifiedOwner: boolean;
+  /**
+   * The account charged for the workspace's storage: a verified owner (lowest user id) or,
+   * without one, the lowest-id owner; the same account outbound mail is charged to.
+   */
+  ownerUserId?: string | null;
+}
+
+/** Tier and accountable owner of a workspace (cached together). */
+interface Charge {
+  tier: StorageTier;
+  /** Null for demo workspaces and workspaces without an owner. */
+  owner: string | null;
 }
 
 interface UsageDoc {
@@ -110,6 +148,31 @@ export function storageUsageModel(connection: Connection): Model<UsageDoc> {
   );
 }
 
+/** Aggregate ledger per owner account (`_id` = user id), same shape as the workspace ledger. */
+const ownerUsageSchema = markSystemSchema(
+  new Schema<UsageDoc>(
+    { _id: String, bytes: Number, updatedAt: Date, reconciledAt: Date },
+    { collection: 'storage_owner_usage', versionKey: false },
+  ),
+);
+
+export function storageOwnerUsageModel(connection: Connection): Model<UsageDoc> {
+  return (
+    (connection.models['StorageOwnerUsage'] as Model<UsageDoc> | undefined) ??
+    connection.model<UsageDoc>('StorageOwnerUsage', ownerUsageSchema)
+  );
+}
+
+/** What a workspace's storage looks like right now (usage endpoint). */
+export interface StorageUsageView {
+  usedBytes: number;
+  limitBytes: number;
+  tier: StorageTier;
+  reconciledAt: Date | null;
+  /** The accountable owner's aggregate (null: demo or ownerless workspace). */
+  owner: { userId: string; usedBytes: number; limitBytes: number } | null;
+}
+
 const isDuplicate = (err: unknown) =>
   typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 11000;
 /** Server-built operator (the global sanitizeFilter would wrap it in $eq). */
@@ -122,28 +185,42 @@ export interface StorageQuotaDeps {
   limits?: Partial<StorageLimits>;
   platform?: PlatformStorageGuard;
   logger?: Logger;
-  /** Tier cache TTL (default 60 s): verifying an email lifts the tier within a minute. */
+  /**
+   * Tier/owner cache TTL (default 60 s): verifying an email lifts the tier, and a change of the
+   * accountable owner moves new charges, within a minute.
+   */
   tierCacheMs?: number;
   demoPlan?: string;
 }
 
 export class StorageQuota {
   private readonly model: Model<UsageDoc>;
+  private readonly ownerModel: Model<UsageDoc>;
   private readonly limits: StorageLimits;
-  private readonly tiers: TtlCache<StorageTier>;
+  private readonly charges: TtlCache<Charge>;
 
   constructor(private readonly deps: StorageQuotaDeps) {
     this.model = storageUsageModel(deps.connection);
-    this.limits = { tiers: { ...DEFAULT_STORAGE_LIMITS.tiers, ...deps.limits?.tiers } };
-    this.tiers = new TtlCache<StorageTier>(deps.tierCacheMs ?? 60_000, 10_000);
+    this.ownerModel = storageOwnerUsageModel(deps.connection);
+    this.limits = {
+      tiers: { ...DEFAULT_STORAGE_LIMITS.tiers, ...deps.limits?.tiers },
+      owner: deps.limits?.owner ?? DEFAULT_STORAGE_LIMITS.owner,
+    };
+    this.charges = new TtlCache<Charge>(deps.tierCacheMs ?? 60_000, 10_000);
+  }
+
+  /** Aggregate allowance of one owner account (bytes). */
+  get ownerLimit(): number {
+    return this.limits.owner;
   }
 
   get platform(): PlatformStorageGuard | undefined {
     return this.deps.platform;
   }
 
-  async tier(workspaceId: string): Promise<StorageTier> {
-    const cached = this.tiers.get(workspaceId);
+  /** Tier and accountable owner of a workspace (cached). */
+  private async charge(workspaceId: string): Promise<Charge> {
+    const cached = this.charges.get(workspaceId);
     if (cached) return cached;
     const p = await this.deps.profile(workspaceId);
     const tier: StorageTier =
@@ -152,13 +229,23 @@ export class StorageQuota {
         : p?.verifiedOwner
           ? 'verified'
           : 'unverified';
-    this.tiers.set(workspaceId, tier);
-    return tier;
+    const charge: Charge = { tier, owner: tier === 'demo' ? null : (p?.ownerUserId ?? null) };
+    this.charges.set(workspaceId, charge);
+    return charge;
   }
 
-  /** Forget a cached tier (owner verified, plan changed). */
+  async tier(workspaceId: string): Promise<StorageTier> {
+    return (await this.charge(workspaceId)).tier;
+  }
+
+  /** The account charged for the workspace (null: demo or no owner). */
+  async ownerOf(workspaceId: string): Promise<string | null> {
+    return (await this.charge(workspaceId)).owner;
+  }
+
+  /** Forget a cached tier and owner (owner verified, plan or ownership changed). */
   forgetTier(workspaceId: string): void {
-    this.tiers.delete(workspaceId);
+    this.charges.delete(workspaceId);
   }
 
   async limitOf(workspaceId: string): Promise<number> {
@@ -180,9 +267,21 @@ export class StorageQuota {
       throw new PlatformStorageFullError();
     }
     const limit = this.limits.tiers[tier];
-    if (!(await this.take(workspaceId, bytes, limit))) {
+    if (!(await this.take(this.model, workspaceId, bytes, limit))) {
       this.deps.logger?.warn({ workspaceId, kind, bytes, tier, limit }, 'storage quota reached');
       throw new StorageQuotaError(limit);
+    }
+    // Then the owner's aggregate. Both increments are atomic and conditional; a refusal here
+    // gives the workspace's bytes back, so neither ledger can pass its limit under concurrency
+    // (a racing writer may at worst be refused while the compensation is in flight).
+    const owner = await this.ownerOf(workspaceId);
+    if (owner && !(await this.take(this.ownerModel, owner, bytes, this.limits.owner))) {
+      await this.decrement(this.model, workspaceId, bytes);
+      this.deps.logger?.warn(
+        { workspaceId, ownerUserId: owner, kind, bytes, limit: this.limits.owner },
+        'owner storage quota reached',
+      );
+      throw new OwnerStorageQuotaError(this.limits.owner);
     }
   }
 
@@ -192,15 +291,27 @@ export class StorageQuota {
       await this.reserve(workspaceId, bytes, kind);
       return true;
     } catch (err) {
-      if (err instanceof StorageQuotaError || err instanceof PlatformStorageFullError) return false;
+      if (
+        err instanceof StorageQuotaError ||
+        err instanceof OwnerStorageQuotaError ||
+        err instanceof PlatformStorageFullError
+      ) {
+        return false;
+      }
       throw err;
     }
   }
 
-  /** Gives bytes back (content deleted). Never goes below zero. */
+  /** Gives bytes back (content deleted), to the workspace and its owner. Never below zero. */
   async release(workspaceId: string, bytes: number, _kind: string): Promise<void> {
     if (!(bytes > 0)) return;
-    await this.model.updateOne({ _id: workspaceId }, [
+    await this.decrement(this.model, workspaceId, bytes);
+    const owner = await this.ownerOf(workspaceId);
+    if (owner) await this.decrement(this.ownerModel, owner, bytes);
+  }
+
+  private async decrement(model: Model<UsageDoc>, id: string, bytes: number): Promise<void> {
+    await model.updateOne({ _id: id }, [
       {
         $set: {
           bytes: { $max: [0, { $subtract: [{ $ifNull: ['$bytes', 0] }, bytes] }] },
@@ -210,14 +321,23 @@ export class StorageQuota {
     ]);
   }
 
-  async usage(
-    workspaceId: string,
-  ): Promise<{ usedBytes: number; limitBytes: number; tier: StorageTier }> {
-    const [doc, tier] = await Promise.all([
+  async usage(workspaceId: string): Promise<StorageUsageView> {
+    const [doc, charge] = await Promise.all([
       this.model.findById(workspaceId).lean<UsageDoc>(),
-      this.tier(workspaceId),
+      this.charge(workspaceId),
     ]);
-    return { usedBytes: doc?.bytes ?? 0, limitBytes: this.limits.tiers[tier], tier };
+    const ownerDoc = charge.owner
+      ? await this.ownerModel.findById(charge.owner).lean<UsageDoc>()
+      : null;
+    return {
+      usedBytes: doc?.bytes ?? 0,
+      limitBytes: this.limits.tiers[charge.tier],
+      tier: charge.tier,
+      reconciledAt: doc?.reconciledAt ?? null,
+      owner: charge.owner
+        ? { userId: charge.owner, usedBytes: ownerDoc?.bytes ?? 0, limitBytes: this.limits.owner }
+        : null,
+    };
   }
 
   /** Sets the recounted total (reconciliation). */
@@ -229,15 +349,36 @@ export class StorageQuota {
     );
   }
 
-  /** Drops the ledger of a purged workspace. */
+  /** Sets an owner's recounted aggregate (reconciliation). */
+  async setOwnerUsage(ownerUserId: string, bytes: number, at = new Date()): Promise<void> {
+    await this.ownerModel.updateOne(
+      { _id: ownerUserId },
+      { $set: { bytes: Math.max(0, bytes), updatedAt: at, reconciledAt: at } },
+      { upsert: true },
+    );
+  }
+
+  /**
+   * Drops the ledger of a purged workspace and gives its bytes back to its owner's aggregate
+   * (the owner is read before the cache entry is dropped; a deleted workspace may no longer
+   * resolve to one, and the next reconciliation corrects the aggregate then).
+   */
   async forget(workspaceId: string): Promise<void> {
-    this.tiers.delete(workspaceId);
-    await this.model.deleteOne({ _id: workspaceId });
+    const owner = await this.ownerOf(workspaceId).catch(() => null);
+    this.charges.delete(workspaceId);
+    const doc = await this.model.findOneAndDelete({ _id: workspaceId }).lean<UsageDoc>();
+    if (owner && doc && doc.bytes > 0) await this.decrement(this.ownerModel, owner, doc.bytes);
   }
 
   /** Every workspace with a ledger entry (reconciliation). */
   async ledgerIds(): Promise<string[]> {
     const rows = await this.model.find({}, { _id: 1 }).lean<{ _id: string }[]>();
+    return rows.map((r) => r._id);
+  }
+
+  /** Every owner account with an aggregate entry (reconciliation). */
+  async ownerLedgerIds(): Promise<string[]> {
+    const rows = await this.ownerModel.find({}, { _id: 1 }).lean<{ _id: string }[]>();
     return rows.map((r) => r._id);
   }
 
@@ -247,20 +388,25 @@ export class StorageQuota {
    * upsert collide on _id (E11000, "full"); two first writers racing on a new document collide
    * the same way, and the loser retries once as a plain conditional update.
    */
-  private async take(workspaceId: string, bytes: number, limit: number): Promise<boolean> {
+  private async take(
+    model: Model<UsageDoc>,
+    id: string,
+    bytes: number,
+    limit: number,
+  ): Promise<boolean> {
     if (bytes > limit) return false;
     const now = new Date();
     try {
-      await this.model.findOneAndUpdate(
-        { _id: workspaceId, bytes: atMost(limit - bytes) },
+      await model.findOneAndUpdate(
+        { _id: id, bytes: atMost(limit - bytes) },
         { $inc: { bytes }, $set: { updatedAt: now }, $setOnInsert: { reconciledAt: null } },
         { upsert: true },
       );
       return true;
     } catch (err) {
       if (!isDuplicate(err)) throw err;
-      const r = await this.model.updateOne(
-        { _id: workspaceId, bytes: atMost(limit - bytes) },
+      const r = await model.updateOne(
+        { _id: id, bytes: atMost(limit - bytes) },
         { $inc: { bytes }, $set: { updatedAt: now } },
       );
       return r.modifiedCount === 1;
