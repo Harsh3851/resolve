@@ -80,6 +80,8 @@ button { cursor: pointer; }
 .left .panel { right: auto; left: 20px; }
 @media (max-width: 479px) {
   .panel { inset: 0; width: 100%; max-width: none; height: 100%; max-height: none; border-radius: 0; border: 0; }
+  /* Full screen: the panel's own close button replaces the launcher (it would cover Send). */
+  .launcher[aria-expanded="true"] { display: none; }
 }
 .header {
   display: flex; align-items: center; gap: 8px;
@@ -165,6 +167,7 @@ textarea {
 .feedback-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .err { margin: 4px 0 0; font-size: 13px; color: var(--rs-danger); }
 .err:empty { display: none; }
+.action-status { margin: 0; padding: 6px 16px; }
 .sys {
   align-self: stretch; margin: 4px 8px; text-align: center; font-size: 13px; color: var(--rs-muted);
   overflow-wrap: anywhere;

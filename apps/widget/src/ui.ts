@@ -92,6 +92,8 @@ export class ChatWidget {
   private readonly slowEl: HTMLElement;
   private readonly slowBtn: HTMLButtonElement;
   private readonly followUpEl: HTMLElement;
+  /** Errors of the AI actions ("Talk to a person"); kept apart from the connection status. */
+  private readonly actionStatus: HTMLElement;
   private readonly articleBack: HTMLButtonElement;
 
   private isOpen = false;
@@ -271,12 +273,17 @@ export class ChatWidget {
       attrs: { 'data-testid': 'follow-up' },
     });
     this.followUpEl.hidden = true;
+    this.actionStatus = h(doc, 'p', {
+      className: 'err action-status',
+      attrs: { role: 'status', 'data-testid': 'action-status' },
+    });
     this.chatView = h(
       doc,
       'div',
       { className: 'body chat' },
       this.log,
       this.slowEl,
+      this.actionStatus,
       this.followUpEl,
       this.typingEl,
       h(
@@ -648,7 +655,10 @@ export class ChatWidget {
     this.subtitleEl.hidden = subtitle === '';
     const canAsk = canAskForPerson(c);
     this.talkBtn.hidden = !canAsk;
-    if (!canAsk) this.clearSlow();
+    if (!canAsk) {
+      this.clearSlow();
+      this.actionStatus.textContent = '';
+    }
     this.placeFeedback();
     this.renderFollowUp();
   }
@@ -744,9 +754,9 @@ export class ChatWidget {
       b.disabled = true;
       b.textContent = this.t.connecting;
     }
+    this.actionStatus.textContent = '';
     try {
       const res = await this.opts.api.requestHuman();
-      this.setStatus('');
       this.applyConversation(res.conversation);
       await this.afterAction();
     } catch (err) {
@@ -757,9 +767,8 @@ export class ChatWidget {
       } else if (err instanceof ApiError && err.status === 409) {
         await this.resync();
       } else {
-        this.setStatus(
-          err instanceof ApiError && err.status === 429 ? this.t.rateLimited : this.t.actionFailed,
-        );
+        this.actionStatus.textContent =
+          err instanceof ApiError && err.status === 429 ? this.t.rateLimited : this.t.actionFailed;
       }
     } finally {
       this.talkPending = false;

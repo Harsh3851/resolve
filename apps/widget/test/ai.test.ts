@@ -4,12 +4,14 @@ import {
   announcementFor,
   assistantName,
   canAskForPerson,
+  conversationWithDefaults,
   endsAiWait,
   feedbackTarget,
   followUpState,
   isValidEmail,
   modeAfter,
   subtitleFor,
+  withAiDefaults,
 } from '../src/ai.js';
 import { fill, strings } from '../src/i18n.js';
 
@@ -151,5 +153,23 @@ describe('AI chat rules (ADR-0019)', () => {
       expect(value, key).not.toMatch(/TODO|lorem|xxx/i);
       expect(value.trim(), key).not.toBe('');
     }
+  });
+
+  it('treats an API without AI answers (version skew) as the classic chat', () => {
+    const { ai: _ai, ...old } = config({ enabled: true, assistantName: 'Asha' });
+    expect(withAiDefaults(old as WidgetPublicConfig).ai).toEqual({
+      enabled: false,
+      assistantName: '',
+    });
+    expect(withAiDefaults(config({ enabled: true, assistantName: 'Asha' })).ai.enabled).toBe(true);
+    const legacy = { id: '0'.repeat(24), status: 'open', createdAt: '2026-12-01T10:00:00.000Z' };
+    expect(conversationWithDefaults(legacy as WidgetConversation)).toEqual({
+      ...legacy,
+      mode: 'human',
+      handoverReason: null,
+      followUpEmail: null,
+      followUpEmailChangesLeft: 0,
+    });
+    expect(conversationWithDefaults(conv()).mode).toBe('ai');
   });
 });

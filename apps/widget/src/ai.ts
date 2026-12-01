@@ -12,6 +12,32 @@ import { fill, type Strings } from './i18n.js';
  * how system lines change the mode, and what the live region says.
  */
 
+/**
+ * An API without AI answers (older deployment, version skew with a cached widget.js) sends no
+ * `ai` block and no conversation mode: the widget then behaves as the classic human chat.
+ */
+export function withAiDefaults(config: WidgetPublicConfig): WidgetPublicConfig {
+  const ai = (config as Partial<WidgetPublicConfig>).ai;
+  return {
+    ...config,
+    ai: {
+      enabled: ai?.enabled === true,
+      assistantName: typeof ai?.assistantName === 'string' ? ai.assistantName : '',
+    },
+  };
+}
+
+export function conversationWithDefaults(c: WidgetConversation): WidgetConversation {
+  const raw = c as Partial<WidgetConversation>;
+  return {
+    ...c,
+    mode: raw.mode === 'ai' ? 'ai' : 'human',
+    handoverReason: raw.handoverReason ?? null,
+    followUpEmail: raw.followUpEmail ?? null,
+    followUpEmailChangesLeft: raw.followUpEmailChangesLeft ?? 0,
+  };
+}
+
 /** Wait this long after a visitor message in AI mode before offering a person (spec 2.2). */
 export const SLOW_ANSWER_MS = 20_000;
 
