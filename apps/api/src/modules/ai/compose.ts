@@ -180,6 +180,22 @@ export function composeAi(deps: {
   const clock = opts.clock ?? systemClock;
   const repo = new AiRepository(deps.mongo);
   const settingsRepo = new AiSettingsRepository(deps.db);
+  // RS-M6 / ADR-0010: the Gemini free tier may use prompts, so production runs Gemini only on a
+  // paid project. The env parser already refuses to boot otherwise; this guards programmatic
+  // configs too, and workspaces cannot opt into Gemini unless it is permitted here.
+  const geminiConfigured =
+    config.providers.gemini !== null || (opts.providers ?? []).some((p) => p.id === 'gemini');
+  if (
+    opts.production === true &&
+    config.providers.gemini !== null &&
+    config.geminiPaidTier !== true
+  ) {
+    throw new Error(
+      'Gemini is configured in production without AI_GEMINI_PAID_TIER=true (ADR-0010)',
+    );
+  }
+  const geminiPermitted =
+    geminiConfigured && (opts.production !== true || config.geminiPaidTier === true);
   const chain = new ProviderChain({
     providers: opts.providers ?? providersFromConfig(config, opts.fetch),
     providerTimeoutMs: config.providerTimeoutMs,
@@ -198,6 +214,7 @@ export function composeAi(deps: {
     logger,
     configuredProviders: () => chain.configured,
     production: opts.production === true,
+    geminiPermitted: () => geminiPermitted,
     kb: deps.kb,
     ...(deps.workspaceDomains ? { workspaceDomains: deps.workspaceDomains } : {}),
   });

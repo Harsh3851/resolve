@@ -138,7 +138,10 @@ function fromRow(row: AiSettingsRow | undefined): EffectiveAiSettings {
   const categories = asList(row.categories);
   return {
     // A consent text change (new AI_CONSENT_VERSION) switches AI off until it is accepted (L4).
-    enabled: row.ai_enabled === 1 && row.consent_version === AI_CONSENT_VERSION,
+    // Recorded consent is required: who/when/version must be stored, at the current version
+    // (RS-M6). A row switched on any other way (e.g. a direct write) stays off.
+    enabled:
+      row.ai_enabled === 1 && row.consent_version === AI_CONSENT_VERSION && row.consent_at !== null,
     consent:
       row.consent_at && row.consent_version
         ? { by: row.consent_by, at: row.consent_at, version: row.consent_version }
@@ -185,6 +188,8 @@ export class AiSettingsService {
       configuredProviders: () => AiProvider[];
       /** Production refuses http tool endpoints. */
       production: boolean;
+      /** Gemini may be offered (configured, and on a paid project in production). */
+      geminiPermitted?: () => boolean;
       /** The workspace's own domains from its settings (the widget's allowed origins). */
       workspaceDomains?: (ws: WorkspaceId) => Promise<string[]>;
       /** KB article lookup for the verified-policy marks. */
@@ -330,6 +335,16 @@ export class AiSettingsService {
     const geminiOptIn = input.geminiOptIn ?? current.geminiOptIn;
     const workersAiOptIn = input.workersAiOptIn ?? current.workersAiOptIn;
     const requested = input.providers ?? (row ? asList(row.allowed_providers) : ['groq']);
+    // Gemini's free tier may use prompts: a workspace can opt in only where it is permitted
+    // (configured, and a paid project in production; RS-M6, ADR-0010).
+    if (geminiOptIn && !current.geminiOptIn && this.deps.geminiPermitted?.() === false) {
+      throw AppError.withReason(
+        409,
+        'CONFLICT',
+        'AI_PROVIDER_NOT_PERMITTED',
+        'Gemini is not available on this deployment (production needs a paid Gemini project)',
+      );
+    }
     if (input.providers?.includes('gemini') && !geminiOptIn) {
       throw new AppError(400, 'VALIDATION_FAILED', 'Request validation failed', [
         {

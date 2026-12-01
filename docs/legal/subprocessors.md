@@ -1,6 +1,7 @@
-# Subprocessor register (AI and embeddings)
+# Subprocessor register
 
-Status: draft for legal review (Phase 5, 30-11-2026). ADR-0010 requires this register and a
+Status: draft for legal review (Phase 5, 30-11-2026; platform providers added 01-12-2026,
+release sweep RS-M6). ADR-0010 requires this register and a
 legal review **before AI is enabled for real tenants**. Nothing below is legal advice; the
 "Terms as stated" column paraphrases what each provider publishes and must be checked against
 the current terms (and the tier actually purchased) by the reviewer.
@@ -12,6 +13,27 @@ the current terms (and the tier actually purchased) by the reviewer.
 | Cloudflare (Workers AI) | LLM generation fallback (`@cf/meta/llama-3.1-8b-instruct`)                                                                                                                        | Same as Groq                                                                                                                                                                                                 | Only for workspaces that opted in (`workersAiOptIn`)                                                                    | Cloudflare states Workers AI customer content is not used to train models                                                                                                                        | As above                                                                                                                   | No       |
 | Cloudflare (Workers AI) | Embeddings (`@cf/baai/bge-small-en-v1.5`, Phase 4)                                                                                                                                | KB passages (tenant-authored); ticket text used as a retrieval query, PII-minimised first                                                                                                                    | Platform subprocessor (like hosting) whenever the KB is used                                                            | As above                                                                                                                                                                                         | Vectors stored with KB chunks for the life of the document                                                                 | No       |
 
+Region of the AI providers: Groq, Google (Gemini API) and Cloudflare Workers AI process requests
+in the provider's own infrastructure; Resolve does not choose a region for them (to confirm per
+plan, see the open items). Workers AI runs on Cloudflare's global network.
+
+## Platform subprocessors (hosting, storage, e-mail, scheduling)
+
+Deployment regions follow `render.yaml` and docs/DEPLOY-SETUP.md (Singapore everywhere the
+provider lets us choose). Retention below is what Resolve keeps; the provider's own backup and
+log retention depends on its plan and is an open item for the reviewer.
+
+| Provider                                 | Purpose in Resolve                                                                                     | Data categories                                                                                                                                                                                           | Region                                                         | Retention on our side                                                                                                                                            |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MongoDB Atlas (M0)                       | Document store: tickets, messages, contacts, KB documents, chunks and vectors, AI records, widget data | Customer names, e-mail addresses and message content (may contain any personal data customers write), agent replies, KB content, AI triage/draft records, widget visitor ids                              | AWS ap-southeast-1 (Singapore)                                 | For the life of the workspace (deleted with it; demo workspaces auto-deleted); TTL collections such as inbound receipts (30 d) and widget visitors expire sooner |
+| TiDB Cloud (Starter)                     | Relational store: users, workspaces, memberships, sessions, API keys, audit log, settings, usage       | Member names and e-mail addresses, password hashes, session and API-key metadata (hashed secrets), IP addresses and user agents in the audit log, AI consent records (who, when, version)                 | AWS ap-southeast-1 (Singapore)                                 | Accounts and settings for the life of the account/workspace; audit log per the audit retention job (ARCHITECTURE 5); usage counters per day                      |
+| Render                                   | Runs the API container (free plan); application logs                                                   | Everything the API processes passes through it in memory; logs carry request ids, workspace/user ids and error metadata (no message bodies, prompts or secrets by design, observability/logger redaction) | Singapore                                                      | Render's log retention for the plan in use (not configured by us)                                                                                                |
+| Cloudflare Pages                         | Serves the web app and `widget.js`; a Pages Function proxies `/api/*` and `/health` to Render          | Static assets; proxied API traffic (all request and response data, including access tokens and refresh cookies) passes through Cloudflare's network                                                       | Cloudflare global network                                      | Nothing stored by Resolve; Cloudflare request logs per its plan                                                                                                  |
+| Google (Gmail, Google Workspace account) | Support inbox: inbound e-mail over IMAP and outbound replies and notifications over SMTP; crash alerts | Customer and agent e-mail addresses, names, subjects and message bodies (with attachments metadata); alert e-mails with error summaries                                                                   | Google's infrastructure (not selectable on a consumer account) | Mail stays in the Gmail mailbox until deleted there; Resolve stores what it imports in MongoDB as above                                                          |
+| cron-job.org                             | Keep-warm: calls `/health` every 10 minutes so the free Render instance does not sleep                 | The public health URL only; no personal data                                                                                                                                                              | Provider's infrastructure (to verify)                          | None                                                                                                                                                             |
+
+## Controls
+
 Controls that apply to every row (ADR-0010, ARCHITECTURE 9; corrected after the Phase 5 review,
 docs/reviews/phase-5.md M8):
 
@@ -21,7 +43,12 @@ docs/reviews/phase-5.md M8):
   own consent event.
 - A provider that is not in the workspace's allowed list (with its opt-in where required) is
   never called, including as a fallback. Gemini is also off platform-wide unless
-  `AI_GEMINI_ENABLED=true`, and production refuses it without `AI_GEMINI_PAID_TIER=true`.
+  `AI_GEMINI_ENABLED=true`. Production enforces the paid project in code three times: the env
+  parser refuses to boot with Gemini enabled but no `AI_GEMINI_PAID_TIER=true`, the AI module
+  refuses a programmatic config like that, and a workspace cannot opt into Gemini where it is not
+  permitted (409 `AI_PROVIDER_NOT_PERMITTED`).
+- AI runs for a workspace only with recorded consent: the effective setting requires the stored
+  consent time and the current consent version, so a flag switched on any other way stays off.
 - **What redaction covers (best effort, pattern-based).** On by default; an admin can turn it off
   (audited, and recorded on every call-log entry). It masks: e-mail addresses (incl. plus tags),
   phone numbers (7-15 digits, international formats), Luhn-valid card numbers (spaces, dashes,

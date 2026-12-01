@@ -256,6 +256,15 @@ export async function setDailyQuota(stores: Stores, workspaceId: string, quota: 
   );
 }
 
+/** Switches AI on in the table directly, bypassing the consent flow (tests of the guard). */
+export async function forceAiEnabledWithoutConsent(stores: Stores, workspaceId: string) {
+  await runAsSystem('test: ai without consent', () =>
+    sql`UPDATE ai_settings SET ai_enabled = 1, consent_at = NULL, consent_by = NULL WHERE workspace_id = ${workspaceId}`.execute(
+      stores.db,
+    ),
+  );
+}
+
 export async function resetAiTables(stores: Stores): Promise<void> {
   await runAsSystem('test: reset ai tables', async () => {
     for (const t of ['usage_counters', 'tool_configs', 'ai_settings']) {

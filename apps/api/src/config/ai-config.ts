@@ -114,6 +114,8 @@ export interface AiConfig {
   workspaceBudgetShare: number;
   /** Test-only replay directory (NODE_ENV=test), else null. */
   replayDir: string | null;
+  /** AI_GEMINI_PAID_TIER: Gemini runs on a paid project (required for Gemini in production). */
+  geminiPaidTier?: boolean;
 }
 
 /** Returns the AI config, or the list of problems (`path: message`, never values). */
@@ -156,6 +158,7 @@ export function parseAiConfig(
       providerTimeoutMs: e.AI_PROVIDER_TIMEOUT_MS,
       workspaceBudgetShare: e.AI_WORKSPACE_BUDGET_SHARE,
       replayDir: e.AI_REPLAY_CASSETTES ?? null,
+      geminiPaidTier: e.AI_GEMINI_PAID_TIER,
     },
   };
 }

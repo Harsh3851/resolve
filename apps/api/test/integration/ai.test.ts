@@ -33,6 +33,7 @@ import {
   result,
   say,
   setDailyQuota,
+  forceAiEnabledWithoutConsent,
   settleAi,
   startAiInstance,
   startEndpoint,
@@ -232,6 +233,40 @@ describe('consent and settings', () => {
         optInMeta?.consentVersion === '2026-11-30'
       );
     });
+  });
+});
+
+describe('legal gates in code (RS-M6)', () => {
+  it('never runs AI for a workspace without recorded consent, even if the flag is set directly', async () => {
+    const owner = await newWorkspace();
+    await forceAiEnabledWithoutConsent(stores, owner.workspaceId);
+    const view = await request(inst.app)
+      .get(`${ws(owner)}/ai/settings`)
+      .set(bearer(owner.accessToken));
+    expect(view.body.enabled).toBe(false);
+    inst.groq.reset();
+    await createTicket(inst, owner);
+    await settleAi(inst);
+    expect(inst.groq.calls() + inst.gemini.calls()).toBe(0);
+  });
+
+  it('refuses a Gemini opt-in where Gemini is not permitted (no paid project in production)', async () => {
+    const owner = await newWorkspace();
+    const settings = inst.api.ai.settings as unknown as {
+      deps: { geminiPermitted?: () => boolean };
+    };
+    const original = settings.deps.geminiPermitted;
+    settings.deps.geminiPermitted = () => false;
+    try {
+      const res = await request(inst.app)
+        .patch(`${ws(owner)}/ai/settings`)
+        .set(bearer(owner.accessToken))
+        .send({ geminiOptIn: true, providers: ['groq', 'gemini'] });
+      expect(res.status).toBe(409);
+      expect(res.body.error.reason).toBe('AI_PROVIDER_NOT_PERMITTED');
+    } finally {
+      settings.deps.geminiPermitted = original;
+    }
   });
 });
 
