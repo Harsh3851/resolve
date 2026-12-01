@@ -1362,6 +1362,7 @@ docs/PERFORMANCE.md holds the numbers and how to reproduce them.
   are capped at 200 000 characters, and there is a platform-wide cap of 100 000 embeddings per
   UTC day. The same commit fixes KB uploads larger than one socket chunk (about 64 KB), which
   lost their tenant scope and returned 500.
+
 ## Web: live demo on the real endpoint; exact-routing audit (01-12-2026, UI/UX + Frontend)
 
 | Item          | Result                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
