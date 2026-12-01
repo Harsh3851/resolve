@@ -5,7 +5,11 @@ import { isDuplicateKey } from '../../infra/mysql/transactions.js';
 import { toWorkspaceId } from '../../infra/tenancy/context.js';
 import type { Clock } from '../../infra/clock.js';
 import { MailQuotaError } from '../../infra/mail/guarded-mailer.js';
-import type { Mailer } from '../../infra/mail/mailer.js';
+import {
+  isPermanentMailFailure,
+  MailTransportError,
+  type Mailer,
+} from '../../infra/mail/mailer.js';
 import { windowEnd } from '../../infra/quota/quota-store.js';
 import type { AuditRecord, AuditService } from '../audit/service.js';
 import type { ChannelsService } from '../channels/service.js';
@@ -35,6 +39,8 @@ function requireWorkspace(workspaceId: string | null) {
 
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
+/** Longest provider-advised wait honoured as a deferral (Gmail's daily limit resets in < 24 h). */
+const MAX_PROVIDER_DEFERRAL_MS = DAY;
 /** Workspaces younger than this get the lower reply allowance (review H2). */
 const YOUNG_WORKSPACE_MS = 7 * DAY;
 
@@ -101,20 +107,32 @@ export function mailSendHandler(deps: TicketJobDeps): JobHandler {
         },
       });
     } catch (err) {
-      if (err instanceof MailQuotaError) {
+      // The provider's own sending limit with a known reset time (Gmail API 429 "Retry after"):
+      // like our budget below, nothing was sent, so wait for it instead of burning attempts.
+      const providerQuota =
+        err instanceof MailTransportError &&
+        err.kind === 'quota' &&
+        err.retryAfterMs !== undefined &&
+        err.retryAfterMs <= MAX_PROVIDER_DEFERRAL_MS
+          ? err.retryAfterMs
+          : undefined;
+      if (err instanceof MailQuotaError || providerQuota !== undefined) {
         // A quota refusal is not a delivery failure (review M3): nothing was sent, so defer to
         // the quota window's end without consuming attempts; only real failures reach the DLQ.
         // An operator pause (FC-M1) is re-checked every 15 minutes; quotas at their window end.
+        const quota = err instanceof MailQuotaError ? err.quota : 'provider';
         const runAt = new Date(
-          (err.quota === 'paused'
+          (quota === 'paused'
             ? Date.now() + 15 * 60_000
-            : windowEnd(err.quota === 'recipient' ? HOUR : DAY, Date.now()).getTime()) +
+            : quota === 'provider'
+              ? Date.now() + (providerQuota ?? 0)
+              : windowEnd(quota === 'recipient' ? HOUR : DAY, Date.now()).getTime()) +
             Math.floor(Math.random() * 5 * 60_000),
         );
         await deps.tickets.recordDelivery(ws, messageId, {
           status: 'queued',
           attempts: message.delivery?.attempts ?? 0,
-          error: `waiting for mail budget (${err.quota}) until ${runAt.toISOString()}`,
+          error: `waiting for mail budget (${quota}) until ${runAt.toISOString()}`,
         });
         await deps.queue.enqueue({
           type: MAIL_SEND_JOB,
@@ -125,17 +143,21 @@ export function mailSendHandler(deps: TicketJobDeps): JobHandler {
           maxAttempts: job.maxAttempts,
         });
         deps.logger.info(
-          { workspaceId: ws, messageId, quota: err.quota, runAt },
+          { workspaceId: ws, messageId, quota, runAt },
           'reply deferred until the mail budget resets',
         );
         return;
       }
       const error = (err instanceof Error ? err.message : String(err)).slice(0, 300);
+      // The provider refused this message itself (malformed, too large): retrying cannot
+      // succeed, so it is dead-lettered now (still replayable from the API after a fix).
+      const permanent = isPermanentMailFailure(err);
       await deps.tickets.recordDelivery(ws, messageId, {
-        status: job.finalAttempt ? 'failed' : 'queued',
+        status: job.finalAttempt || permanent ? 'failed' : 'queued',
         attempts: job.attempt,
         error,
       });
+      if (permanent) throw new PermanentJobError(error, { cause: err });
       throw err;
     }
     await deps.tickets.recordDelivery(ws, messageId, { status: 'sent', attempts: job.attempt });

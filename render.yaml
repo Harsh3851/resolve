@@ -48,8 +48,11 @@ services:
         sync: false
       - key: APP_BASE_URL
         sync: false
+      # Render free blocks outbound SMTP (ports 25/465/587): mail goes out over the Gmail API
+      # (HTTPS, ADR-0020). The SMTP_* values below are only used if MAIL_TRANSPORT is switched
+      # back to smtp on a host that allows it.
       - key: MAIL_TRANSPORT
-        value: smtp
+        value: gmail_api
       - key: MAIL_FROM
         sync: false
       - key: SMTP_HOST
@@ -59,6 +62,15 @@ services:
       - key: SMTP_USER
         sync: false
       - key: SMTP_PASSWORD
+        sync: false
+      # Gmail API OAuth client + refresh token (gmail.send scope only), DEPLOY-SETUP.md section 5.
+      # sync: false values are asked for only when the Blueprint is first applied: add them by
+      # hand in the dashboard (Environment) on an existing service.
+      - key: GMAIL_CLIENT_ID
+        sync: false
+      - key: GMAIL_CLIENT_SECRET
+        sync: false
+      - key: GMAIL_REFRESH_TOKEN
         sync: false
       # Phase 3: Gmail IMAP inbox (same Google app password as SMTP), secret storage, reply caps.
       # Production refuses to boot without ENCRYPTION_KEYS, or with IMAP enabled but no credentials.

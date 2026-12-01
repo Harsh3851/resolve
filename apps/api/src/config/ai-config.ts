@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { withoutEmptyValues } from './env-file.js';
 
 /**
  * AI provider configuration (Phase 5, ADR-0010). Parsed separately from the core schema and
@@ -122,7 +123,7 @@ export interface AiConfig {
 export function parseAiConfig(
   source: NodeJS.ProcessEnv,
 ): { ok: true; config: AiConfig } | { ok: false; issues: string[] } {
-  const result = aiEnvSchema.safeParse(source);
+  const result = aiEnvSchema.safeParse(withoutEmptyValues(source));
   if (!result.success) {
     return {
       ok: false,
