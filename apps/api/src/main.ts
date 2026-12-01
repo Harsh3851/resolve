@@ -48,12 +48,24 @@ setSystemScopeAuditor((entry) => {
   else logger.info({ systemScope: entry }, 'system scope entered');
 });
 
+const STARTUP_MYSQL_TIMEOUT_MS = 60_000;
+/** Same startup deadline as MySQL: an unreachable Atlas fails the boot (log + alert, restart). */
+const STARTUP_MONGO_TIMEOUT_MS = 60_000;
+
 const mysql = createMysql(config.mysql);
 const mongo = createMongo({
   uri: config.mongoUri,
   autoIndex: config.env !== 'production',
   logger,
+  connectDeadlineMs: STARTUP_MONGO_TIMEOUT_MS,
 });
+
+if (process.env['RENDER'] === 'true' && config.mail.transport === 'smtp') {
+  // Render's free plan blocks outbound ports 25, 465 and 587: every send would time out.
+  logger.warn(
+    'MAIL_TRANSPORT=smtp on Render: the free plan blocks outbound SMTP; use gmail_api (ADR-0020)',
+  );
+}
 
 if (config.auth.ephemeralSecrets) {
   logger.warn(
@@ -137,8 +149,6 @@ server.on('error', (err) => {
   logger.fatal({ err }, 'http server error');
   void alerter.notify('http server error', err).finally(() => process.exit(1));
 });
-
-const STARTUP_MYSQL_TIMEOUT_MS = 60_000;
 
 /** Waits for MySQL to answer (bounded), so a broken database fails the boot instead of requests. */
 async function waitForMysql(): Promise<void> {
