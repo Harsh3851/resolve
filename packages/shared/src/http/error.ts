@@ -83,6 +83,7 @@ export const ERROR_REASONS = [
   'AI_DISABLED',
   /** AI: enabling AI needs the current consent version. */
   'AI_CONSENT_REQUIRED',
+  'AI_PROVIDER_NOT_PERMITTED',
   /** AI: the draft was already approved, sent or discarded. */
   'DRAFT_NOT_PENDING',
   /** AI: the action was already decided. */

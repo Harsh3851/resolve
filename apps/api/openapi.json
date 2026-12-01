@@ -28657,6 +28657,7 @@
                   "DELIVERY_NOT_FAILED",
                   "AI_DISABLED",
                   "AI_CONSENT_REQUIRED",
+                  "AI_PROVIDER_NOT_PERMITTED",
                   "DRAFT_NOT_PENDING",
                   "ACTION_NOT_PENDING",
                   "UNVERIFIED_SENDER_CONFIRMATION_REQUIRED",
