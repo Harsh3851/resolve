@@ -186,19 +186,14 @@ export class GmailApiMailer implements Mailer {
       // Composed once: every retry posts the same bytes, so the Message-ID never changes.
       raw = (await this.compose(message)).toString('base64url');
     } catch (err) {
-      throw new MailTransportError(
-        'permanent',
-        'mail delivery failed: message could not be built',
-        {
-          cause: err,
-        },
-      );
+      const reason = 'mail delivery failed: message could not be built';
+      throw new MailTransportError('permanent', reason, { cause: err });
     }
     const body = JSON.stringify({ raw });
     let refreshedAfter401 = false;
     for (let attempt = 1; ; attempt++) {
       try {
-        const id = await this.post(body, refreshedAfter401);
+        const id = await this.post(body);
         this.logger.info({ mailTag: message.tag, gmailId: id, attempt }, 'mail sent');
         return;
       } catch (err) {
@@ -237,8 +232,8 @@ export class GmailApiMailer implements Mailer {
   }
 
   /** One send request; resolves with Gmail's message id. */
-  private async post(body: string, forceRefresh: boolean): Promise<string> {
-    const token = await this.accessToken(forceRefresh);
+  private async post(body: string): Promise<string> {
+    const token = await this.accessToken();
     const res = await this.request(this.sendUrl, 'send', {
       method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
@@ -253,9 +248,10 @@ export class GmailApiMailer implements Mailer {
     throw error;
   }
 
-  private async accessToken(forceRefresh: boolean): Promise<string> {
+  /** The cached access token, or a fresh one (a 401 clears the cache first). */
+  private async accessToken(): Promise<string> {
     const cached = this.token;
-    if (!forceRefresh && cached && this.now() < cached.expiresAt - EXPIRY_SKEW_MS) {
+    if (cached && this.now() < cached.expiresAt - EXPIRY_SKEW_MS) {
       return cached.value;
     }
     // One refresh at a time; concurrent sends wait for the same token.
