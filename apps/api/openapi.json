@@ -11491,6 +11491,51 @@
                               }
                             ]
                           },
+                          "chat": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "answer",
+                                      "intro",
+                                      "handover",
+                                      "resolved",
+                                      "takeover",
+                                      "notice"
+                                    ]
+                                  },
+                                  "citations": {
+                                    "maxItems": 3,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "documentId": {
+                                          "type": "string"
+                                        },
+                                        "title": {
+                                          "type": "string"
+                                        },
+                                        "anchor": {
+                                          "type": ["string", "null"]
+                                        }
+                                      },
+                                      "required": ["documentId", "title", "anchor"],
+                                      "additionalProperties": false
+                                    }
+                                  }
+                                },
+                                "required": ["kind", "citations"],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "createdAt": {
                             "type": "string",
                             "format": "date-time",
@@ -11509,6 +11554,7 @@
                           "attachments",
                           "attachmentsOmitted",
                           "delivery",
+                          "chat",
                           "createdAt"
                         ],
                         "additionalProperties": false
@@ -12308,6 +12354,51 @@
                             }
                           ]
                         },
+                        "chat": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "answer",
+                                    "intro",
+                                    "handover",
+                                    "resolved",
+                                    "takeover",
+                                    "notice"
+                                  ]
+                                },
+                                "citations": {
+                                  "maxItems": 3,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "documentId": {
+                                        "type": "string"
+                                      },
+                                      "title": {
+                                        "type": "string"
+                                      },
+                                      "anchor": {
+                                        "type": ["string", "null"]
+                                      }
+                                    },
+                                    "required": ["documentId", "title", "anchor"],
+                                    "additionalProperties": false
+                                  }
+                                }
+                              },
+                              "required": ["kind", "citations"],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "createdAt": {
                           "type": "string",
                           "format": "date-time",
@@ -12326,6 +12417,7 @@
                         "attachments",
                         "attachmentsOmitted",
                         "delivery",
+                        "chat",
                         "createdAt"
                       ],
                       "additionalProperties": false
@@ -13018,6 +13110,51 @@
                             }
                           ]
                         },
+                        "chat": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "answer",
+                                    "intro",
+                                    "handover",
+                                    "resolved",
+                                    "takeover",
+                                    "notice"
+                                  ]
+                                },
+                                "citations": {
+                                  "maxItems": 3,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "documentId": {
+                                        "type": "string"
+                                      },
+                                      "title": {
+                                        "type": "string"
+                                      },
+                                      "anchor": {
+                                        "type": ["string", "null"]
+                                      }
+                                    },
+                                    "required": ["documentId", "title", "anchor"],
+                                    "additionalProperties": false
+                                  }
+                                }
+                              },
+                              "required": ["kind", "citations"],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "createdAt": {
                           "type": "string",
                           "format": "date-time",
@@ -13036,6 +13173,7 @@
                         "attachments",
                         "attachmentsOmitted",
                         "delivery",
+                        "chat",
                         "createdAt"
                       ],
                       "additionalProperties": false
@@ -15406,6 +15544,51 @@
                               }
                             ]
                           },
+                          "chat": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "answer",
+                                      "intro",
+                                      "handover",
+                                      "resolved",
+                                      "takeover",
+                                      "notice"
+                                    ]
+                                  },
+                                  "citations": {
+                                    "maxItems": 3,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "documentId": {
+                                          "type": "string"
+                                        },
+                                        "title": {
+                                          "type": "string"
+                                        },
+                                        "anchor": {
+                                          "type": ["string", "null"]
+                                        }
+                                      },
+                                      "required": ["documentId", "title", "anchor"],
+                                      "additionalProperties": false
+                                    }
+                                  }
+                                },
+                                "required": ["kind", "citations"],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "createdAt": {
                             "type": "string",
                             "format": "date-time",
@@ -15424,6 +15607,7 @@
                           "attachments",
                           "attachmentsOmitted",
                           "delivery",
+                          "chat",
                           "createdAt"
                         ],
                         "additionalProperties": false
@@ -15699,6 +15883,51 @@
                             }
                           ]
                         },
+                        "chat": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "answer",
+                                    "intro",
+                                    "handover",
+                                    "resolved",
+                                    "takeover",
+                                    "notice"
+                                  ]
+                                },
+                                "citations": {
+                                  "maxItems": 3,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "documentId": {
+                                        "type": "string"
+                                      },
+                                      "title": {
+                                        "type": "string"
+                                      },
+                                      "anchor": {
+                                        "type": ["string", "null"]
+                                      }
+                                    },
+                                    "required": ["documentId", "title", "anchor"],
+                                    "additionalProperties": false
+                                  }
+                                }
+                              },
+                              "required": ["kind", "citations"],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "createdAt": {
                           "type": "string",
                           "format": "date-time",
@@ -15717,6 +15946,7 @@
                         "attachments",
                         "attachmentsOmitted",
                         "delivery",
+                        "chat",
                         "createdAt"
                       ],
                       "additionalProperties": false
@@ -16771,6 +17001,51 @@
                             }
                           ]
                         },
+                        "chat": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "answer",
+                                    "intro",
+                                    "handover",
+                                    "resolved",
+                                    "takeover",
+                                    "notice"
+                                  ]
+                                },
+                                "citations": {
+                                  "maxItems": 3,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "documentId": {
+                                        "type": "string"
+                                      },
+                                      "title": {
+                                        "type": "string"
+                                      },
+                                      "anchor": {
+                                        "type": ["string", "null"]
+                                      }
+                                    },
+                                    "required": ["documentId", "title", "anchor"],
+                                    "additionalProperties": false
+                                  }
+                                }
+                              },
+                              "required": ["kind", "citations"],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "createdAt": {
                           "type": "string",
                           "format": "date-time",
@@ -16789,6 +17064,7 @@
                         "attachments",
                         "attachmentsOmitted",
                         "delivery",
+                        "chat",
                         "createdAt"
                       ],
                       "additionalProperties": false
@@ -23230,6 +23506,51 @@
                                 }
                               ]
                             },
+                            "chat": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "answer",
+                                        "intro",
+                                        "handover",
+                                        "resolved",
+                                        "takeover",
+                                        "notice"
+                                      ]
+                                    },
+                                    "citations": {
+                                      "maxItems": 3,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "documentId": {
+                                            "type": "string"
+                                          },
+                                          "title": {
+                                            "type": "string"
+                                          },
+                                          "anchor": {
+                                            "type": ["string", "null"]
+                                          }
+                                        },
+                                        "required": ["documentId", "title", "anchor"],
+                                        "additionalProperties": false
+                                      }
+                                    }
+                                  },
+                                  "required": ["kind", "citations"],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
                             "createdAt": {
                               "type": "string",
                               "format": "date-time",
@@ -23248,6 +23569,7 @@
                             "attachments",
                             "attachmentsOmitted",
                             "delivery",
+                            "chat",
                             "createdAt"
                           ],
                           "additionalProperties": false

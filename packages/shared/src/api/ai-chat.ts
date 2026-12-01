@@ -94,6 +94,37 @@ export type TicketAiFilter = z.infer<typeof ticketAiFilterSchema>;
 export const AI_HANDOVER_TAG = 'ai-handover';
 export const AI_RESOLVED_TAG = 'ai-resolved';
 
+/**
+ * Messages written in an AI-first chat: `answer` is an AI answer sent automatically (authorType
+ * `ai`); the rest are fixed lines written by code (authorType `system`, rendered as event lines).
+ */
+export const AI_CHAT_MESSAGE_KINDS = [
+  'answer',
+  'intro',
+  'handover',
+  'resolved',
+  'takeover',
+  'notice',
+] as const;
+export const aiChatMessageKindSchema = z.enum(AI_CHAT_MESSAGE_KINDS);
+export type AiChatMessageKind = z.infer<typeof aiChatMessageKindSchema>;
+
+/** Help article an AI answer was grounded in. */
+export const aiChatCitationSchema = z.object({
+  documentId: z.string(),
+  title: z.string(),
+  anchor: z.string().nullable(),
+});
+export type AiChatCitation = z.infer<typeof aiChatCitationSchema>;
+
+/** AI chat metadata on a thread message (null for every other message). */
+export const messageAiChatSchema = z.object({
+  kind: aiChatMessageKindSchema,
+  /** `answer` only: up to 3 source articles (link to the KB editor; never raw links). */
+  citations: z.array(aiChatCitationSchema).max(3),
+});
+export type MessageAiChat = z.infer<typeof messageAiChatSchema>;
+
 /** Compact AI chat state carried on every ticket (null: not an AI-first conversation). */
 export const aiChatSummarySchema = z.object({
   state: aiChatStateSchema,

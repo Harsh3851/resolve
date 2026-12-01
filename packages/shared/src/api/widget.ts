@@ -8,6 +8,7 @@ import {
 } from '../common/primitives.js';
 import { workspaceParamsSchema } from '../workspaces/workspaces.schemas.js';
 import {
+  aiChatCitationSchema,
   aiHandoverReasonSchema,
   updateWidgetAiAnswersSchema,
   widgetAiAnswersAvailabilitySchema,
@@ -246,11 +247,7 @@ export const widgetSystemKindSchema = z.enum(WIDGET_SYSTEM_KINDS);
 export type WidgetSystemKind = z.infer<typeof widgetSystemKindSchema>;
 
 /** A help article an AI answer is based on; open it with getWidgetArticle. */
-export const widgetCitationSchema = z.object({
-  documentId: z.string(),
-  title: z.string(),
-  anchor: z.string().nullable(),
-});
+export const widgetCitationSchema = aiChatCitationSchema;
 export type WidgetCitation = z.infer<typeof widgetCitationSchema>;
 
 export const widgetMessageSchema = z.object({

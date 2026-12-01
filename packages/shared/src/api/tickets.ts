@@ -1,6 +1,6 @@
 import * as z from 'zod';
 import { emailSchema, isoDateTimeSchema, labelSchema, ulidSchema } from '../common/primitives.js';
-import { aiChatSummarySchema, TICKET_AI_FILTERS } from './ai-chat.js';
+import { aiChatSummarySchema, messageAiChatSchema, TICKET_AI_FILTERS } from './ai-chat.js';
 
 /*
  * Phase 3 ticketing contracts: tickets, messages, SLA policies and email channels.
@@ -172,6 +172,12 @@ export const messageSchema = z.object({
   attachmentsOmitted: z.number().int().nonnegative(),
   /** Outbound mail delivery state; null for inbound messages and notes. */
   delivery: messageDeliverySchema.nullable(),
+  /**
+   * AI-first widget chat (ADR-0019): `kind: 'answer'` is an AI answer sent automatically (show
+   * the AI chip and "AI assistant (sent automatically)"); other kinds are fixed system lines.
+   * Null for every other message.
+   */
+  chat: messageAiChatSchema.nullable(),
   createdAt: isoDateTimeSchema,
 });
 export type Message = z.infer<typeof messageSchema>;
