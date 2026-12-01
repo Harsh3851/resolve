@@ -1,5 +1,12 @@
-import type { AgentAction, AiCall, AiDraft, AiTriage } from '@resolve/shared';
-import type { AgentActionDoc, AiCallDoc, AiDraftDoc, AiTriageDoc } from './repository.js';
+import type { AgentAction, AiCall, AiChatDetail, AiDraft, AiTriage } from '@resolve/shared';
+import type { TicketAiChatDoc } from '../../infra/mongo/models/ticketing.js';
+import type {
+  AgentActionDoc,
+  AiCallDoc,
+  AiChatTurnDoc,
+  AiDraftDoc,
+  AiTriageDoc,
+} from './repository.js';
 
 /** Documents -> API DTOs (ISO dates, string ids). */
 
@@ -128,5 +135,65 @@ export function toCall(c: AiCallDoc): AiCall {
     requestId: c.requestId,
     createdAt: c.createdAt.toISOString(),
     expiresAt: c.expiresAt.toISOString(),
+  };
+}
+
+/**
+ * Model-written summary text for agents (prompt-injection hygiene, Phase 7 L3): masked
+ * placeholders become type labels ([email]), links are defanged so nothing is clickable, and the
+ * text is capped at 120 characters.
+ */
+export function displayIntent(intent: string | null): string | null {
+  if (!intent) return null;
+  return intent
+    .replace(/\[([A-Z]{2,10})_\d{1,4}\]/g, (_m, type: string) => `[${type.toLowerCase()}]`)
+    .replace(/\b(https?|ftp):\/\//gi, '$1[:]//')
+    .replace(/\b([\p{L}\p{N}-]+)\.([a-z]{2,24})\b/giu, '$1[.]$2')
+    .slice(0, 120);
+}
+
+/** The AI summary card (ADR-0019): state, handover, masked summary and the turn log. */
+export function toChatDetail(c: TicketAiChatDoc, turns: readonly AiChatTurnDoc[]): AiChatDetail {
+  return {
+    state: c.state,
+    turns: c.turns,
+    handoverReason: c.handover?.reason ?? null,
+    handoverAt: iso(c.handover?.at),
+    resolvedBy: c.state === 'ai_resolved' ? (c.resolution?.by ?? null) : null,
+    handover: c.handover
+      ? {
+          reason: c.handover.reason,
+          at: c.handover.at.toISOString(),
+          gate: c.handover.gate,
+          matched: c.handover.matched,
+        }
+      : null,
+    resolvedAt: c.state === 'ai_resolved' ? iso(c.resolution?.at) : null,
+    startedAt: c.startedAt.toISOString(),
+    summary: {
+      intent: displayIntent(c.summary?.intent ?? null),
+      sentiment: c.summary?.sentiment ?? null,
+      topic: c.summary?.topic ?? null,
+      visitorVerified: c.visitorVerified,
+      followUpEmail: c.followUpEmail,
+    },
+    turnLog: turns.map((turn, i) => ({
+      turn: i + 1,
+      at: turn.createdAt.toISOString(),
+      decision: turn.decision,
+      reason: turn.reason,
+      gate: turn.gate,
+      articles: turn.sources.map((s) => ({
+        documentId: s.documentId,
+        title: s.title,
+        anchor: s.anchor,
+        similarity: s.similarity,
+        verified: s.verified,
+      })),
+      answerMessageId: turn.answerMessageId ? String(turn.answerMessageId) : null,
+      feedback: turn.feedback,
+      checks: { sentences: turn.sentences, heldBack: [...turn.heldBack], judge: turn.judge },
+      latencyMs: turn.latencyMs,
+    })),
   };
 }

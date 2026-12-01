@@ -14,6 +14,7 @@ import { MailQuotaError } from '../../infra/mail/guarded-mailer.js';
 import type { Mailer } from '../../infra/mail/mailer.js';
 import type { QuotaStore } from '../../infra/quota/quota-store.js';
 import {
+  type AnalyticsAiChatDayDoc,
   DURATION_BUCKETS_SEC,
   integrationsModels,
   type AnalyticsDayDoc,
@@ -112,6 +113,67 @@ function mergeDurations(list: readonly DurationAggDoc[]) {
   };
 }
 
+const EMPTY_AI_CHAT: AnalyticsAiChatDayDoc = {
+  started: 0,
+  answeredTurns: 0,
+  resolved: { confirmed: 0, assumed: 0 },
+  reopenedAfterAi: 0,
+  handedOver: { total: 0, byReason: {} },
+  handoverByGate: {},
+  feedback: { helpful: 0, notHelpful: 0 },
+  answerLatency: { count: 0, sumSec: 0, medianSec: null, p90Sec: null, hist: [] },
+};
+
+function aiChatDay(d: AnalyticsAiChatDayDoc | undefined) {
+  const c = d ?? EMPTY_AI_CHAT;
+  return {
+    started: c.started,
+    answeredTurns: c.answeredTurns,
+    resolved: { ...c.resolved },
+    reopenedAfterAi: c.reopenedAfterAi,
+    handedOver: { total: c.handedOver.total, byReason: { ...c.handedOver.byReason } },
+    handoverByGate: { ...c.handoverByGate },
+    feedback: { ...c.feedback },
+    answerLatency: durationStats(c.answerLatency),
+  };
+}
+
+/**
+ * AI-first chat over a range (ADR-0019 section 7). Ended = AI resolutions + handovers in the
+ * range; reopens are subtracted from confirmed resolutions; assumed ones are separate.
+ */
+function aiChatSummary(days: readonly AnalyticsAiChatDayDoc[]) {
+  const sum = (f: (d: AnalyticsAiChatDayDoc) => number) => days.reduce((a, d) => a + f(d), 0);
+  const merge = (f: (d: AnalyticsAiChatDayDoc) => Record<string, number>) => {
+    const out: Record<string, number> = {};
+    for (const d of days) for (const [k, v] of Object.entries(f(d))) out[k] = (out[k] ?? 0) + v;
+    return out;
+  };
+  const confirmed = sum((d) => d.resolved.confirmed);
+  const assumed = sum((d) => d.resolved.assumed);
+  const reopened = sum((d) => d.reopenedAfterAi);
+  const handed = sum((d) => d.handedOver.total);
+  const helpful = sum((d) => d.feedback.helpful);
+  const notHelpful = sum((d) => d.feedback.notHelpful);
+  const ended = confirmed + assumed + handed;
+  return {
+    started: sum((d) => d.started),
+    answeredTurns: sum((d) => d.answeredTurns),
+    resolved: { confirmed, assumed },
+    reopenedAfterAi: reopened,
+    handedOver: { total: handed, byReason: merge((d) => d.handedOver.byReason) },
+    handoverByGate: merge((d) => d.handoverByGate),
+    feedback: { helpful, notHelpful },
+    answerLatency: mergeDurations(
+      days.map((d) => d.answerLatency).filter((l) => l.count > 0 && l.hist.length > 0),
+    ),
+    resolutionRateConfirmed: rate(Math.max(0, confirmed - reopened), ended),
+    resolutionRateAssumed: rate(assumed, ended),
+    handoverRate: rate(handed, ended),
+    helpfulness: rate(helpful, helpful + notHelpful),
+  };
+}
+
 function toDay(d: AnalyticsDayDoc): AnalyticsDay {
   return {
     day: d.day,
@@ -139,6 +201,7 @@ function toDay(d: AnalyticsDayDoc): AnalyticsDay {
       average: d.csat.responses > 0 ? round(d.csat.sum / d.csat.responses, 2) : null,
       distribution: d.csat.distribution,
     },
+    aiChat: aiChatDay(d.aiChat),
     computedAt: d.computedAt.toISOString(),
   };
 }
@@ -372,6 +435,7 @@ export class AnalyticsService {
         average: csatResponses > 0 ? round(sum((d) => d.csat.sum) / csatResponses, 2) : null,
         distribution,
       },
+      aiChat: aiChatSummary(docs.map((d) => d.aiChat ?? EMPTY_AI_CHAT)),
     };
   }
 

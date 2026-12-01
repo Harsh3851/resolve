@@ -212,19 +212,31 @@ export class WidgetStreams {
         const d = e.data as SseEventData<'message.created'>;
         // Internal notes never reach a visitor (direction filter).
         if (d.message.direction === 'internal') return;
+        // AI answers and fixed system lines (no author) are labelled as such (ADR-0019).
+        const m = d.message;
         const frame = {
-          id: d.message.id,
-          author: d.message.direction === 'out' ? 'agent' : 'visitor',
-          createdAt: d.message.createdAt,
+          id: m.id,
+          author:
+            m.direction !== 'out'
+              ? 'visitor'
+              : m.authorType === 'ai'
+                ? 'ai'
+                : m.authorType === 'system' && m.authorId === null
+                  ? 'system'
+                  : 'agent',
+          createdAt: m.createdAt,
         };
         for (const s of set) if (s.ticketId === d.ticketId) s.send('message', frame);
         return;
       }
       case 'ticket.updated': {
         const d = e.data as SseEventData<'ticket.updated'>;
-        if (!d.changes.includes('status')) return;
+        if (!d.changes.includes('status') && !d.changes.includes('aiChat')) return;
+        const mode = d.ticket.aiChat?.state === 'ai_active' ? 'ai' : 'human';
         for (const s of set) {
-          if (s.ticketId === d.ticket.id) s.send('conversation', { status: d.ticket.status });
+          if (s.ticketId === d.ticket.id) {
+            s.send('conversation', { status: d.ticket.status, mode });
+          }
         }
         return;
       }
@@ -232,7 +244,7 @@ export class WidgetStreams {
         const d = e.data as SseEventData<'ticket.merged'>;
         for (const s of [...set]) {
           if (s.ticketId && d.sourceIds.includes(s.ticketId)) {
-            s.send('conversation', { status: 'closed' });
+            s.send('conversation', { status: 'closed', mode: 'human' });
             s.close('merged');
           }
         }
@@ -240,8 +252,9 @@ export class WidgetStreams {
       }
       case 'conversation.typing': {
         const d = e.data as SseEventData<'conversation.typing'>;
-        if (d.author !== 'agent') return;
-        for (const s of set) if (s.ticketId === d.ticketId) s.send('typing', { author: 'agent' });
+        if (d.author === 'visitor') return;
+        const author = d.author;
+        for (const s of set) if (s.ticketId === d.ticketId) s.send('typing', { author });
         return;
       }
       default:

@@ -1,5 +1,5 @@
 import mongoose, { type ClientSession, type Connection, type UpdateQuery } from 'mongoose';
-import type { TicketListQuery, TicketStatus } from '@resolve/shared';
+import type { AiChatState, TicketAiFilter, TicketListQuery, TicketStatus } from '@resolve/shared';
 import {
   isMongoDuplicate,
   ticketingModels,
@@ -56,6 +56,21 @@ export function decodeCursor(cursor: string): { value: CursorValue; id: string }
   return null;
 }
 
+const AI_FILTER_STATE: Readonly<Record<TicketAiFilter, AiChatState | null>> = {
+  active: 'ai_active',
+  handed_over: 'handed_over',
+  resolved: 'ai_resolved',
+  none: null,
+};
+
+/** `ai` filter values as `aiChat.state` values (null matches tickets without AI chat state). */
+export const aiStates = (values: readonly TicketAiFilter[]): (AiChatState | null)[] => [
+  ...new Set(values.map((v) => AI_FILTER_STATE[v])),
+];
+
+/** Default inbox scope: everything except conversations the AI is still answering. */
+const NOT_AI_ACTIVE = () => ({ 'aiChat.state': op({ $ne: 'ai_active' }) });
+
 export interface ListFilters extends TicketListQuery {
   /** Resolved value of `assignee=me`. */
   meUserId?: string;
@@ -79,6 +94,9 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
     if (f.channel) filter['channel'] = f.channel;
     if (f.customerEmail) filter['customer.email'] = f.customerEmail;
     if (f.breached) filter['slaBreached'] = f.breached === 'true';
+    // AI-first widget chats (ADR-0019): without an `ai` filter, conversations the AI is still
+    // answering are hidden (not actionable). `none` matches tickets without AI chat state.
+    filter['aiChat.state'] = f.ai ? op({ $in: aiStates(f.ai) }) : op({ $ne: 'ai_active' });
     if (f.q) {
       const number = /^#?(\d{1,9})$/.exec(f.q)?.[1];
       if (number) filter['number'] = Number(number);
@@ -122,6 +140,22 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
     findTicketByReplyToken(token: string): Promise<TicketDoc | null> {
       return m.tickets
         .findOne({ ...ws, replyToken: token })
+        .lean<TicketDoc>()
+        .exec();
+    },
+
+    /**
+     * Conditional update: applies only while `cond` still holds (AI chat state changes, so a
+     * stale job or a double click can never act twice). Null when it no longer holds.
+     */
+    updateTicketIf(
+      id: ObjectId,
+      cond: Record<string, unknown>,
+      update: UpdateQuery<TicketDoc>,
+      session?: ClientSession,
+    ): Promise<TicketDoc | null> {
+      return m.tickets
+        .findOneAndUpdate({ ...cond, ...ws, _id: id }, update, { new: true, ...opts(session) })
         .lean<TicketDoc>()
         .exec();
     },
@@ -171,14 +205,34 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
       assigneeId: string | null;
     }): Promise<number> {
       return m.tickets
-        .countDocuments({ ...ws, status: op({ $in: [...f.status] }), assigneeId: f.assigneeId })
+        .countDocuments({
+          ...ws,
+          status: op({ $in: [...f.status] }),
+          assigneeId: f.assigneeId,
+          ...NOT_AI_ACTIVE(),
+        })
         .exec();
     },
 
-    /** Ticket count per status (one index-backed aggregation). */
+    /** AI-first chats the AI is answering, and open + pending AI handovers (inbox chips). */
+    async countAi(): Promise<{ active: number; handedOver: number }> {
+      const [active, handedOver] = await Promise.all([
+        m.tickets.countDocuments({ ...ws, 'aiChat.state': 'ai_active' }).exec(),
+        m.tickets
+          .countDocuments({
+            ...ws,
+            'aiChat.state': 'handed_over',
+            status: op({ $in: ['open', 'pending'] }),
+          })
+          .exec(),
+      ]);
+      return { active, handedOver };
+    },
+
+    /** Ticket count per status (one index-backed aggregation; AI-active chats excluded). */
     async countByStatus(): Promise<Partial<Record<TicketStatus, number>>> {
       const rows = await m.tickets.aggregate<{ _id: TicketStatus; n: number }>([
-        { $match: { ...ws } },
+        { $match: { ...ws, 'aiChat.state': { $ne: 'ai_active' } } },
         { $group: { _id: '$status', n: { $sum: 1 } } },
       ]);
       return Object.fromEntries(rows.map((r) => [r._id, r.n]));

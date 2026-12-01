@@ -33,17 +33,9 @@ import {
   type GroundingResult,
   type SentenceIssue,
 } from './grounding.js';
-import {
-  JUDGE_PROMPT_VERSION,
-  judgeOutputSchema,
-  judgeSystemPrompt,
-  judgeUserPrompt,
-  MAX_JUDGE_PAIRS,
-  verdictsByIndex,
-  type EntailmentPair,
-  type EntailmentVerdict,
-} from './entailment.js';
-import { corroborateTool, scanPassage, type ToolFacts } from './policy.js';
+import { type EntailmentPair, type EntailmentVerdict } from './entailment.js';
+import { judgePairs, retrieveSources } from './pipeline.js';
+import { corroborateTool, type ToolFacts } from './policy.js';
 import { prioritySignals } from './prompts/triage.js';
 import { AI_RETRY_LIMIT, aiRetryDelayMs, draftJob, type DraftPayload } from './jobs.js';
 import { toDraft } from './mapping.js';
@@ -75,23 +67,8 @@ import type { AiSettingsService } from './settings.js';
  * are validated against the allowlist and stored as pending actions.
  */
 
-/** The KB as the AI layer needs it (adapted from the Phase 4 module in the composition root). */
-export interface KbPort {
-  retrieveForTicket(
-    ws: WorkspaceId,
-    ticket: { subject: string; text: string },
-  ): Promise<{ citations: KbCitation[]; noConfidentMatch: boolean }>;
-  /** Full passage text of retrieved chunks and their ingest-time scan verdict. */
-  passages(
-    ws: WorkspaceId,
-    chunkIds: readonly string[],
-  ): Promise<Map<string, { text: string; suspicious: boolean }>>;
-  /** A KB article's current version and provenance (null when it does not exist). */
-  document(
-    ws: WorkspaceId,
-    documentId: string,
-  ): Promise<{ version: number; title: string; uploaded: boolean } | null>;
-}
+import type { KbPort } from './pipeline.js';
+export type { KbPort };
 
 const MAX_SOURCES = 6;
 const SOURCE_CHARS = 1_500;
@@ -283,48 +260,16 @@ export class DraftService {
     }
   }
 
-  private async retrieve(
-    ws: WorkspaceId,
-    subject: string,
-    text: string,
-  ): Promise<{
-    sources: (DraftSource & { citation: KbCitation; verified: boolean })[];
-    weak: boolean;
-    suspicious: number;
-  }> {
-    try {
-      const r = await this.deps.kb.retrieveForTicket(ws, { subject, text });
-      const top = r.citations.slice(0, MAX_SOURCES);
-      const passages = await this.deps.kb.passages(
-        ws,
-        top.map((c) => c.chunkId),
-      );
-      // Passages are untrusted too (uploaded third-party content): one flagged at ingest, or by
-      // the scan now (older chunks), is never offered to the model (review H1).
-      let suspicious = 0;
-      const safe = top.filter((c) => {
-        const p = passages.get(c.chunkId);
-        const flagged = p?.suspicious === true || scanPassage(p?.text ?? c.snippet).suspicious;
-        if (flagged) suspicious++;
-        return !flagged;
-      });
-      // A passage counts as verified policy only at the article version an admin verified.
-      const verified = await this.deps.repo.verifiedVersions(ws, [
-        ...new Set(safe.map((c) => c.documentId)),
-      ]);
-      const sources = safe.map((c, i) => ({
-        n: i + 1,
-        heading: [c.title, ...c.headingPath.filter((h) => h !== c.title)].join(' > '),
-        text: (passages.get(c.chunkId)?.text ?? c.snippet).slice(0, SOURCE_CHARS),
-        citation: c,
-        verified: verified.get(c.documentId) === c.docVersion,
-      }));
-      return { sources, weak: r.noConfidentMatch || sources.length === 0, suspicious };
-    } catch (err) {
-      // Retrieval down: no sources, so the draft can only ask a person (never a guess).
-      this.deps.logger.warn({ err, workspaceId: ws }, 'kb retrieval for a draft failed');
-      return { sources: [], weak: true, suspicious: 0 };
-    }
+  private retrieve(ws: WorkspaceId, subject: string, text: string) {
+    return retrieveSources(
+      this.deps,
+      ws,
+      { subject, text },
+      {
+        maxSources: MAX_SOURCES,
+        sourceChars: SOURCE_CHARS,
+      },
+    );
   }
 
   /** Job body: generate a draft for the ticket's latest customer message. */
@@ -507,31 +452,16 @@ export class DraftService {
     redactor: Redactor,
     requestId?: string | null,
   ): Promise<Map<number, EntailmentVerdict>> {
-    if (pairs.length === 0) return new Map();
-    const batch = pairs.slice(0, MAX_JUDGE_PAIRS);
-    const result = await this.deps.gateway.run({
+    const r = await judgePairs(this.deps, {
       workspaceId: ws,
-      purpose: 'verify',
       ticketId: p.ticketId,
-      promptVersion: JUDGE_PROMPT_VERSION,
-      system: judgeSystemPrompt(),
-      user: judgeUserPrompt(batch),
-      schema: judgeOutputSchema,
-      maxTokens: 300,
-      temperature: 0,
+      pairs,
       settings,
-      redaction: { applied: redactor.applied, counts: {} },
+      redactionApplied: redactor.applied,
       slice: p.slice,
       requestId: requestId ?? null,
     });
-    if (!result.ok) {
-      this.deps.logger.info(
-        { workspaceId: ws, reason: result.reason },
-        'entailment judge skipped; lexical checks only',
-      );
-      return new Map();
-    }
-    return verdictsByIndex(result.data, batch);
+    return r.ok ? r.verdicts : new Map();
   }
 
   private async saveDraft(

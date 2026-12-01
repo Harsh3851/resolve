@@ -89,6 +89,51 @@ export function draftJson(
 export const isTriage = (req: LlmRequest) => req.system.includes('triage classifier');
 export const isDraft = (req: LlmRequest) => req.system.includes('You draft replies');
 export const isJudge = (req: LlmRequest) => req.system.includes('strict fact checker');
+export const isChat = (req: LlmRequest) =>
+  req.system.includes("company's support chat using ONLY its help articles");
+
+/**
+ * An AI-first chat answer (chat-v1): one sentence per entry, each citing the prompt's source that
+ * contains its `needle` (or the explicit source numbers).
+ */
+export function chatJson(
+  o: Partial<Record<string, unknown>> = {},
+  req: LlmRequest | null = null,
+  sentences: { text: string; needle?: string; sources?: number[] }[] = [
+    {
+      text: 'Annual plans can be refunded in full within 14 days of the first payment.',
+      needle: '14 days',
+    },
+  ],
+): string {
+  return JSON.stringify({
+    sentences: sentences.map((s) => ({
+      text: s.text,
+      sources: s.sources ?? [sourceWith(req, s.needle ?? s.text)],
+    })),
+    needsHuman: false,
+    humanRequested: false,
+    needsAccountData: false,
+    topic: null,
+    sentiment: 0.1,
+    confidence: 0.9,
+    intent: 'refund window for an annual plan',
+    ...o,
+  });
+}
+
+/** Judge answer marking every pair of the request with the given verdicts (default supported). */
+export function judgeAll(req: LlmRequest, verdicts: string[] = []): LlmResult {
+  const n = (req.messages[0]?.content.match(/^PAIR \d+$/gm) ?? []).length;
+  return result(
+    JSON.stringify({
+      verdicts: Array.from({ length: n }, (_v, i) => ({
+        id: i + 1,
+        verdict: verdicts[i] ?? 'supported',
+      })),
+    }),
+  );
+}
 
 /** A provider whose answers are scripted per call; every request is recorded. */
 export class ScriptedProvider implements LlmProvider {
@@ -121,9 +166,10 @@ export class ScriptedProvider implements LlmProvider {
     return Promise.resolve(next(req, signal));
   }
 
-  calls(kind?: 'triage' | 'draft'): number {
+  calls(kind?: 'triage' | 'draft' | 'chat'): number {
     if (!kind) return this.requests.length;
-    return this.requests.filter(kind === 'triage' ? isTriage : isDraft).length;
+    return this.requests.filter(kind === 'triage' ? isTriage : kind === 'chat' ? isChat : isDraft)
+      .length;
   }
 
   reset(): void {
@@ -187,11 +233,17 @@ export interface AiInstance extends TicketingInstance {
 
 export function startAiInstance(
   stores: Stores,
-  opts: { providers?: LlmProvider[]; ai?: Partial<AiComposeOptions> } = {},
+  opts: {
+    providers?: LlmProvider[];
+    ai?: Partial<AiComposeOptions>;
+    /** Other instance options (widget limits, trust proxy, ticketing hooks). */
+    instance?: Omit<NonNullable<Parameters<typeof startTicketingInstance>[1]>, 'kb' | 'ai'>;
+  } = {},
 ): AiInstance {
   const groq = new ScriptedProvider('groq');
   const gemini = new ScriptedProvider('gemini');
   const inst = startTicketingInstance(stores, {
+    ...opts.instance,
     kb: { embeddings: new HashEmbeddings(), minScore: 0.35 },
     ai: {
       providers: opts.providers ?? [groq, gemini],
@@ -205,6 +257,9 @@ export function startAiInstance(
 }
 
 const AI_JOB_TYPES = [
+  'ai.chat.answer',
+  'ai.chat.watchdog',
+  'ai.chat.idle',
   'ai.triage',
   'ai.draft',
   'ai.action.execute',

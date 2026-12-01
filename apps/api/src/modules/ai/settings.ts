@@ -304,6 +304,37 @@ export class AiSettingsService {
     return allowed ? s : { ...s, enabled: false };
   }
 
+  /**
+   * What AI-first widget chat needs from the workspace's AI settings (ADR-0019): the operator
+   * switch, enablement with the current consent (and whether only the consent is outdated),
+   * masking and the allowed providers.
+   */
+  async chatPreconditions(ws: WorkspaceId): Promise<{
+    operator: boolean;
+    enabled: boolean;
+    consentOutdated: boolean;
+    piiRedaction: boolean;
+    settings: EffectiveAiSettings;
+  }> {
+    const [row, operator] = await Promise.all([
+      this.deps.repo.findSettings(ws),
+      this.operatorAllows(ws),
+    ]);
+    const s = fromRow(row);
+    return {
+      operator,
+      enabled: operator && s.enabled,
+      consentOutdated: row?.ai_enabled === 1 && row.consent_version !== AI_CONSENT_VERSION,
+      piiRedaction: s.piiRedaction,
+      settings: operator ? s : { ...s, enabled: false },
+    };
+  }
+
+  /** The workspace's daily widget AI slice (operations), e.g. 40 at the default quota of 200. */
+  async widgetDailyQuota(ws: WorkspaceId): Promise<number> {
+    return widgetQuota(await this.deps.repo.dailyQuota(ws));
+  }
+
   async view(ctx: TenantContext): Promise<AiSettings> {
     const day = utcDay(this.deps.clock.now());
     const [s, operatorAllowed, quota, usage] = await Promise.all([

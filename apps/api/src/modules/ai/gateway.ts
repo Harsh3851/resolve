@@ -31,6 +31,8 @@ export const PURPOSE_BUDGET: Readonly<Record<AiPurpose, { budgetMs: number; firs
   triage: { budgetMs: 8_000, firstMs: 5_000 },
   draft: { budgetMs: 15_000 },
   verify: { budgetMs: 8_000 },
+  /** AI-first widget chat (ADR-0019): the visitor waits, so a tight budget; a late answer hands over. */
+  chat: { budgetMs: 7_000, firstMs: 5_000 },
 };
 
 export interface GatewaySettings {
@@ -57,6 +59,8 @@ export interface GatewayRequest<T> {
   /** Counter to charge (default main); widget traffic never uses the main quota. */
   slice?: AiSlice;
   requestId?: string | null;
+  /** Tighter time budget for this request (never above the purpose budget). */
+  budgetMs?: number;
 }
 
 export type GatewayResult<T> =
@@ -192,7 +196,15 @@ export class AiGateway {
       return { ok: false, reason: 'quota_exceeded', callId };
     }
 
-    const budget = PURPOSE_BUDGET[req.purpose];
+    const purposeBudget = PURPOSE_BUDGET[req.purpose];
+    const budgetMs =
+      req.budgetMs !== undefined
+        ? Math.max(1, Math.min(purposeBudget.budgetMs, Math.floor(req.budgetMs)))
+        : purposeBudget.budgetMs;
+    const budget = {
+      budgetMs,
+      ...(purposeBudget.firstMs ? { firstMs: Math.min(purposeBudget.firstMs, budgetMs) } : {}),
+    };
     const result = await this.deps.chain.run(
       req.settings.providers,
       {
