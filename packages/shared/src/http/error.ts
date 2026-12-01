@@ -97,6 +97,7 @@ export const ERROR_REASONS = [
   'DRAFT_NEEDS_REVIEW',
   /** AI: the conversation changed since the draft was written (newer customer or agent message). */
   'DRAFT_STALE',
+  'DRAFT_CONTRADICTS_SOURCE',
   /** Widget: the widget is turned off, or the key is unknown or was rotated. */
   'WIDGET_DISABLED',
   /** Widget: the identity signature does not match the email (or no secret is set). */

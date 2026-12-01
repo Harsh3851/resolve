@@ -33,6 +33,19 @@ export function registerAiRoutes(
     res.json(await s.settings.upsertOrderTool(tenantContext(res), body));
   });
 
+  bind(CONTRACTS.listAiVerifiedDocuments, [], async (_input, _req, res) => {
+    res.json(await s.settings.listVerified(tenantContext(res)));
+  });
+
+  bind(CONTRACTS.verifyAiDocument, [], async ({ params }, _req, res) => {
+    res.json(await s.settings.verifyDocument(tenantContext(res), params.documentId));
+  });
+
+  bind(CONTRACTS.unverifyAiDocument, [], async ({ params }, _req, res) => {
+    await s.settings.unverifyDocument(tenantContext(res), params.documentId);
+    res.status(204).end();
+  });
+
   bind(CONTRACTS.listAiCalls, [], async ({ query }, _req, res) => {
     res.json(await s.ai.listCalls(tenantContext(res), query));
   });

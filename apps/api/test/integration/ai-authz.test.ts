@@ -57,7 +57,8 @@ function probe(c: ApiContract, token: string, workspaceId = owner.workspaceId) {
     .replace(':workspaceId', workspaceId)
     .replace(':ticketId', c.method === 'get' ? ticketId : MISSING)
     .replace(':draftId', MISSING)
-    .replace(':actionId', MISSING);
+    .replace(':actionId', MISSING)
+    .replace(':documentId', MISSING);
   const r = request(inst.app)[c.method](path).set(bearer(token));
   if (!c.body) return r;
   // Approve bodies are all-optional: send them valid so an allowed caller reaches the 404.

@@ -30,7 +30,9 @@ const ADDRESS = new RegExp(
 );
 
 const PLACEHOLDER = /\[(EMAIL|CARD|IBAN|PHONE|POSTCODE|ADDRESS|NAME|ID|UPI|SECRET)_(\d{1,4})\]/g;
-const URL_SPAN = /\b(?:https?:\/\/|www\.)[^\s<>()]+/gi;
+/** Links where placeholders are never restored: URLs, mailto:, and bare domains with a path. */
+const URL_SPAN =
+  /\b(?:https?:\/\/|www\.|mailto:)[^\s<>()]+|\b(?:[a-z0-9-]{1,63}\.)+[a-z]{2,24}\/[^\s<>()]*/gi;
 
 function luhn(digits: string): boolean {
   let sum = 0;
@@ -91,9 +93,23 @@ const EXTRA: readonly [RedactionType, RegExp, (m: string) => boolean][] = [
     /\b[a-zA-Z]{2}\d{2}(?:[ ]?[a-zA-Z0-9]{4}){2,7}(?:[ ]?[a-zA-Z0-9]{1,4})?\b/g,
     (m) => ibanValid(m),
   ],
-  ['ID', /\b[A-Z]{5}\d{4}[A-Z]\b/g, () => true],
+  // GSTIN (embeds the PAN) before the PAN itself.
+  ['ID', /\b\d{2}[A-Za-z]{5}\d{4}[A-Za-z][1-9A-Za-z][Zz][0-9A-Za-z]\b/g, () => true],
+  // PAN in either case: the 4th letter is the holder type (P, C, H, F, A, T, B, L, J, G).
+  [
+    'ID',
+    /\b[A-Z]{3}[PCHFATBLJG][A-Z]\d{4}[A-Z]\b|\b[a-z]{3}[pchfatbljg][a-z]\d{4}[a-z]\b/g,
+    () => true,
+  ],
   ['ID', /\b[2-9]\d{3}[ -]?\d{4}[ -]?\d{4}\b/g, (m) => m.replace(/\D/g, '').length === 12],
-  ['POSTCODE', /(?<=\b\p{Lu}\p{Ll}{2,30}[ ,]{1,2})[1-9]\d{5}\b/gu, () => true],
+  ['POSTCODE', /(?<=\b\p{Lu}\p{Ll}{2,30}[ ,]{1,2})[1-9]\d{2} ?\d{3}\b/gu, () => true],
+  // Indian PIN after "PIN"/"pincode"/"postal code", after a place name and a dash or comma
+  // ("Bangalore - 560001", "mumbai, 400001"), or after a major city in any case ("560 001").
+  [
+    'POSTCODE',
+    /(?<=\b(?:pin|pin ?code|postal code|zip(?: code)?)\s?[:#-]?\s?)[1-9]\d{2} ?\d{3}\b|(?<=\b\p{L}{3,30} ?[-–,] ?)[1-9]\d{2} ?\d{3}\b(?![\d-])|(?<=\b(?:bengaluru|bangalore|mumbai|delhi|chennai|kolkata|hyderabad|pune|ahmedabad|jaipur|lucknow|noida|gurgaon|gurugram|kochi|indore|bhopal|chandigarh|nagpur|surat) )[1-9]\d{2} ?\d{3}\b/giu,
+    () => true,
+  ],
   ['ID', /\b\d{3}-\d{2}-\d{4}\b/g, () => true],
 ];
 

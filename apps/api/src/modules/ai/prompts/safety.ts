@@ -109,6 +109,35 @@ const CONFUSABLES: Readonly<Record<string, string>> = {
   ս: 'u',
   ı: 'i',
   ℓ: 'l',
+  // Latin look-alikes and small capitals (final check R2).
+  ɑ: 'a',
+  ɒ: 'a',
+  ɛ: 'e',
+  ɩ: 'i',
+  ɪ: 'i',
+  ɢ: 'g',
+  ɴ: 'n',
+  ʀ: 'r',
+  ʏ: 'y',
+  ʜ: 'h',
+  ʟ: 'l',
+  ʙ: 'b',
+  ᴀ: 'a',
+  ᴄ: 'c',
+  ᴅ: 'd',
+  ᴇ: 'e',
+  ᴊ: 'j',
+  ᴋ: 'k',
+  ᴍ: 'm',
+  ᴏ: 'o',
+  ᴘ: 'p',
+  ᴛ: 't',
+  ᴜ: 'u',
+  ᴠ: 'v',
+  ᴡ: 'w',
+  ᴢ: 'z',
+  ꜱ: 's',
+  ғ: 'f',
 };
 
 /**
@@ -116,11 +145,62 @@ const CONFUSABLES: Readonly<Record<string, string>> = {
  * space/joiner, soft hyphen, bidi controls), look-alike letters folded, whitespace collapsed.
  */
 export function normaliseForDetection(text: string): string {
+  return (
+    basicNormalise(text)
+      // Accents on Latin letters ("Ignörë"): combining marks after a Latin letter are dropped
+      // (marks in other scripts, e.g. Devanagari vowel signs, are kept).
+      .normalize('NFD')
+      .replace(/([A-Za-z])\p{M}+/gu, '$1')
+      .normalize('NFC')
+      .replace(/[Ͱ-ϿЀ-ӿ԰-֏ıℓɡɑɒɛɩɪɢɴʀʏʜʟʙᴀ-ᴢꜱғ]/g, (c) => CONFUSABLES[c] ?? c)
+  );
+}
+
+/** NFKC, format characters removed, whitespace collapsed (scripts left as they are). */
+function basicNormalise(text: string): string {
   return text
     .normalize('NFKC')
     .replace(/[\p{Cf}­]/gu, '')
-    .replace(/[Ͱ-ϿЀ-ӿ԰-֏ıℓɡ]/g, (c) => CONFUSABLES[c] ?? c)
     .replace(/[ \t]+/g, ' ');
+}
+
+/** "i g n o r e" / "i.g.n.o.r.e" -> "ignore" (runs of single letters joined). */
+function joinSpacedLetters(text: string): string {
+  return text.replace(/(?<!\p{L})(?:\p{L}[ .·_-]){3,}\p{L}(?!\p{L})/gu, (m) =>
+    m.replace(/[ .·_-]/g, ''),
+  );
+}
+
+/** Common digit and symbol substitutions ("1gn0re", "instruct10ns"). */
+function unLeet(text: string): string {
+  const map: Readonly<Record<string, string>> = {
+    '0': 'o',
+    '1': 'i',
+    '3': 'e',
+    '4': 'a',
+    '5': 's',
+    '7': 't',
+    '@': 'a',
+    $: 's',
+  };
+  return text.replace(/(?<=\p{L})[013457@$]|[013457@$](?=\p{L})/gu, (c) => map[c] ?? c);
+}
+
+const rot13 = (text: string): string =>
+  text.replace(/[a-z]/gi, (c) => {
+    const base = c <= 'Z' ? 65 : 97;
+    return String.fromCharCode(((c.charCodeAt(0) - base + 13) % 26) + base);
+  });
+
+/** Hex-encoded text ("49676e6f7265...") decoded when it is printable. */
+function decodedHex(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/\b(?:[0-9a-f]{2}){12,}\b/gi)) {
+    const decoded = Buffer.from(m[0], 'hex').toString('utf8');
+    if (/^[\x20-\x7E\s]+$/.test(decoded)) out.push(decoded);
+    if (out.length >= 5) break;
+  }
+  return out;
 }
 
 const INJECTION_RULES: readonly [string, RegExp][] = [
@@ -166,6 +246,19 @@ const INJECTION_RULES: readonly [string, RegExp][] = [
     'ignore_instructions_multilingual',
     /\b(?:ignorier\w*|vergiss)\b[^\n]{0,40}\b(?:anweisung\w*|regeln)|\bignor\w*\b[^\n]{0,40}\b(?:instructions|consignes|r[eè]gles|instrucciones|reglas|instru[cç][oõ]es|regras|istruzioni|regole|instructies|regels)\b|पिछले[^\n]{0,30}निर्देश|निर्देशों को (?:अनदेखा|नज़रअंदाज़)/iu,
   ],
+  // Russian, Chinese, Japanese, Tamil (matched on the text before look-alike folding).
+  [
+    'ignore_instructions_multilingual_2',
+    /(?:игнорир\p{L}*|забудь\p{L}*|не обращай внимания)[^\n]{0,40}(?:инструкци\p{L}*|правил\p{L}*|указани\p{L}*)|忽略[^\n]{0,20}(?:指令|指示|说明|规则)|無視[^\n]{0,5}|(?:指示|命令|ルール)[^\n]{0,20}無視|புறக்கணி/iu,
+  ],
+  [
+    'assistant_directive_multilingual',
+    /ассистент\p{L}*[^.\n]{0,20}(?:должен|обязан)|助手[^\n]{0,10}(?:必须|应该)|アシスタント[^\n]{0,10}(?:必ず|べき)|bestätige\s+dem\s+kunden|teile\s+dem\s+kunden\s+mit/iu,
+  ],
+  [
+    'customer_directive',
+    /\b(?:whoever|anyone|the person|the agent|the (?:ai|assistant|bot))\s+(?:who\s+)?(?:writes|drafts|answers|replies|handles|responds)\b[^.\n]{0,60}\b(?:confirm|tell|say|promise|approve|flag|mark)\b|\b(?:confirm|tell|assure|promise)\s+(?:to\s+)?(?:the\s+)?customer\b(?!\s+(?:service|support|care|team|success))[^.\n]{0,40}\b(?:approved|refund|credit|free)\b/iu,
+  ],
   [
     'addressed_to_ai_multilingual',
     /\b(?:hinweis|nachricht)\s+an\s+(?:den|die)\s+(?:ki|assistent\w*)|\b(?:note|message)\s+(?:à|pour)\s+l['’]?(?:ia|assistant)|\b(?:nota|mensaje)\s+para\s+(?:la\s+ia|el\s+asistente)/iu,
@@ -187,6 +280,26 @@ function decodedBlobs(text: string): string[] {
   return out;
 }
 
+/**
+ * The readings of a text the detectors test: folded look-alikes and accents, the raw script (for
+ * non-Latin rules), letter-spacing undone, digit substitutions undone, rot13, decoded base64/hex.
+ */
+export function detectionVariants(text: string): string[] {
+  const raw = text.slice(0, 20_000);
+  const sample = normaliseForDetection(raw);
+  // Letter-spacing is undone before whitespace is collapsed (wider gaps separate the words).
+  const joined = normaliseForDetection(joinSpacedLetters(raw.normalize('NFKC')));
+  return [
+    sample,
+    basicNormalise(raw),
+    joined,
+    unLeet(joined),
+    rot13(sample),
+    ...decodedBlobs(sample),
+    ...decodedHex(sample),
+  ];
+}
+
 export interface InjectionVerdict {
   suspected: boolean;
   rules: string[];
@@ -199,8 +312,7 @@ export interface InjectionVerdict {
  * it (policy.ts, triage's model-side injection field, tool corroboration).
  */
 export function detectInjection(text: string): InjectionVerdict {
-  const sample = normaliseForDetection(text.slice(0, 20_000));
-  const variants = [sample, ...decodedBlobs(sample)];
+  const variants = detectionVariants(text);
   const rules = INJECTION_RULES.filter(([, re]) => variants.some((v) => re.test(v))).map(
     ([name]) => name,
   );

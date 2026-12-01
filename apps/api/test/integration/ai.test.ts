@@ -117,6 +117,11 @@ async function publishArticle(owner: TestUser, title: string, body: string, visi
       .set(bearer(owner.accessToken));
     return doc.body.index?.state === 'ready';
   }, 30_000);
+  // Policy claims need an admin-verified article (final check R1).
+  await request(inst.app)
+    .put(`${ws(owner)}/ai/verified-documents/${id}`)
+    .set(bearer(owner.accessToken))
+    .expect(200);
   return id;
 }
 
@@ -688,6 +693,145 @@ describe('cited drafts and the approval workflow', () => {
     expect(draft.body).not.toContain('monthly plans');
     expect(draft.body).not.toContain('premium customers');
     expect(draft.body).toContain('within 14 days [1].');
+  });
+
+  it('blocks a sentence the judge finds contradicted, even when acknowledged (final check R3)', async () => {
+    inst.groq.fallback = (req) =>
+      result(
+        isDraft(req)
+          ? draftJson({
+              sentences: [
+                {
+                  text: 'Annual plans can get a refund in full within 14 days of the first payment.',
+                  sources: [sourceWith(req, '14 days')],
+                },
+                {
+                  text: 'Monthly plans are refunded in full for the current month.',
+                  sources: [sourceWith(req, '14 days')],
+                },
+              ],
+            })
+          : triageJson(),
+      );
+    inst.groq.judge = () =>
+      result(
+        JSON.stringify({
+          verdicts: [
+            { id: 1, verdict: 'supported' },
+            { id: 2, verdict: 'contradicted' },
+          ],
+        }),
+      );
+    const t = await refundTicket('Refund question contradiction');
+    await settleAi(inst);
+    expect(inst.groq.judgeRequests).toHaveLength(1);
+    // The judge sees redacted text only.
+    expect(inst.groq.judgeRequests[0]?.messages[0]?.content).not.toContain('Priya');
+    const draft = (await ticketAi(agent, t.id)).drafts[0];
+    expect(draft.body).toContain('within 14 days of the first payment [1].');
+    expect(draft.body).not.toContain('Monthly');
+    expect(draft.flags).toContain('contradicted_source');
+    const issue = draft.issues.find((i: any) => i.reasons.includes('contradicted'));
+    expect(issue.index).toBe(1);
+    const all = draft.issues.map((i: any) => i.index as number);
+    const edited = await request(inst.app)
+      .post(`${ws(agent)}/tickets/${t.id}/ai/drafts/${draft.id}/approve`)
+      .set(bearer(agent.accessToken))
+      .send({
+        text: `${draft.body} Monthly plans are refunded in full for the current month [1].`,
+        acknowledgedIssues: [...all, 0, 1, 999],
+      });
+    expect(edited.status).toBe(422);
+    expect(edited.body.error.reason).toBe('DRAFT_CONTRADICTS_SOURCE');
+    const asIs = await request(inst.app)
+      .post(`${ws(agent)}/tickets/${t.id}/ai/drafts/${draft.id}/approve`)
+      .set(bearer(agent.accessToken))
+      .send({ acknowledgedIssues: all });
+    expect(asIs.status).toBe(200);
+  });
+
+  it('allows links only to allowlisted workspace domains (final check R1)', async () => {
+    await request(inst.app)
+      .patch(`${ws(owner)}/ai/settings`)
+      .set(bearer(owner.accessToken))
+      .send({ linkDomains: ['acme.example'] })
+      .expect(200);
+    inst.groq.fallback = (req) =>
+      result(
+        isDraft(req)
+          ? draftJson({
+              sentences: [
+                {
+                  text: 'Annual plans can get a refund in full within 14 days of the first payment.',
+                  sources: [sourceWith(req, '14 days')],
+                },
+                { text: 'Have you seen https://help.acme.example/guide?', sources: [] },
+                { text: 'Could you open https://pay-verify.example/c?', sources: [] },
+              ],
+            })
+          : triageJson(),
+      );
+    const t = await refundTicket('Refund question links');
+    await settleAi(inst);
+    const draft = (await ticketAi(agent, t.id)).drafts[0];
+    expect(draft.body).toContain('https://help.acme.example/guide');
+    expect(draft.body).not.toContain('pay-verify');
+    expect(draft.issues.find((i: any) => i.text.includes('pay-verify'))?.reasons).toContain(
+      'unexpected_link',
+    );
+    const settings = await request(inst.app)
+      .get(`${ws(owner)}/ai/settings`)
+      .set(bearer(owner.accessToken));
+    expect(settings.body).toMatchObject({ linkDomains: ['acme.example'], workspaceDomains: [] });
+    await request(inst.app)
+      .patch(`${ws(owner)}/ai/settings`)
+      .set(bearer(owner.accessToken))
+      .send({ linkDomains: [] })
+      .expect(200);
+  });
+
+  it('marks articles as verified policy per version, lists, audits and removes the mark', async () => {
+    const list = await request(inst.app)
+      .get(`${ws(owner)}/ai/verified-documents`)
+      .set(bearer(owner.accessToken));
+    expect(list.status).toBe(200);
+    expect(list.body.documents.find((d: any) => d.documentId === publicDoc)).toMatchObject({
+      current: true,
+      uploaded: false,
+      verifiedBy: owner.userId,
+    });
+    // Editing the article (a new version) makes the mark stale.
+    const doc = await request(inst.app)
+      .get(`${ws(owner)}/kb/documents/${internalDoc}`)
+      .set(bearer(owner.accessToken));
+    await request(inst.app)
+      .patch(`${ws(owner)}/kb/documents/${internalDoc}`)
+      .set(bearer(owner.accessToken))
+      .send({ version: doc.body.version, title: 'Internal refund overrides v2' })
+      .expect(200);
+    const after = await request(inst.app)
+      .get(`${ws(owner)}/ai/verified-documents`)
+      .set(bearer(owner.accessToken));
+    expect(after.body.documents.find((d: any) => d.documentId === internalDoc).current).toBe(false);
+    await request(inst.app)
+      .delete(`${ws(owner)}/ai/verified-documents/${internalDoc}`)
+      .set(bearer(owner.accessToken))
+      .expect(204);
+    await request(inst.app)
+      .delete(`${ws(owner)}/ai/verified-documents/${internalDoc}`)
+      .set(bearer(owner.accessToken))
+      .expect(404);
+    await request(inst.app)
+      .put(`${ws(owner)}/ai/verified-documents/ffffffffffffffffffffffff`)
+      .set(bearer(owner.accessToken))
+      .expect(404);
+    await eventually(async () => {
+      const audit = await request(inst.app)
+        .get(`${ws(owner)}/audit-logs`)
+        .query({ action: 'ai.document_unverified' })
+        .set(bearer(owner.accessToken));
+      return audit.body.entries?.length === 1;
+    });
   });
 
   it('flags "no confident answer" on weak retrieval without calling a provider', async () => {

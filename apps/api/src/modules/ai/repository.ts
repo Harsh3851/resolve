@@ -73,6 +73,20 @@ export interface DraftCitationDoc {
   /** Full passage offered to the model (server-side only: policy checks of edited replies). */
   text?: string;
   similarity: number | null;
+  /** The article was a verified policy at the cited version (older drafts: absent = false). */
+  verified?: boolean;
+}
+
+/** A KB article an admin marked "verified policy" at a given version (final check R1). */
+export interface AiVerifiedDocumentDoc {
+  _id: ObjectId;
+  workspaceId: string;
+  documentId: string;
+  docVersion: number;
+  title: string;
+  uploaded: boolean;
+  verifiedBy: string | null;
+  verifiedAt: Date;
 }
 
 export interface AiDraftDoc {
@@ -90,6 +104,8 @@ export interface AiDraftDoc {
   needsReview?: boolean;
   acknowledgedIssues?: number[] | null;
   citations: DraftCitationDoc[];
+  /** Judge verdicts per sentence (restored text), reused when an edited reply is re-checked. */
+  entailment?: { text: string; verdict: string }[];
   confidence: number | null;
   grounding: {
     factualSentences: number;
@@ -234,9 +250,24 @@ const citationSchema = new Schema<DraftCitationDoc>(
     snippet: { type: String, default: '' },
     text: { type: String, default: '' },
     similarity: { type: Number, default: null },
+    verified: { type: Boolean, default: false },
   },
   { _id: false },
 );
+
+const verifiedDocumentSchema = new Schema<AiVerifiedDocumentDoc>(
+  {
+    workspaceId: { type: String, required: true, immutable: true },
+    documentId: { type: String, required: true },
+    docVersion: { type: Number, required: true },
+    title: { type: String, default: '' },
+    uploaded: { type: Boolean, default: false },
+    verifiedBy: { type: String, default: null },
+    verifiedAt: { type: Date, required: true },
+  },
+  { collection: 'ai_verified_documents', versionKey: false, minimize: false },
+);
+verifiedDocumentSchema.index({ workspaceId: 1, documentId: 1 }, { unique: true });
 
 const draftSchema = new Schema<AiDraftDoc>(
   {
@@ -263,6 +294,15 @@ const draftSchema = new Schema<AiDraftDoc>(
     needsReview: { type: Boolean, default: false },
     acknowledgedIssues: { type: [Number], default: null },
     citations: { type: [citationSchema], default: [] },
+    entailment: {
+      type: [
+        new Schema(
+          { text: { type: String, default: '' }, verdict: { type: String, required: true } },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
     confidence: { type: Number, default: null },
     grounding: {
       factualSentences: { type: Number, default: 0 },
@@ -382,6 +422,7 @@ export interface AiModels {
   actions: Model<AgentActionDoc>;
   cache: Model<AiCacheDoc>;
   calls: Model<AiCallDoc>;
+  verified: Model<AiVerifiedDocumentDoc>;
 }
 
 function model<T>(connection: Connection, name: string, schema: Schema<T>): Model<T> {
@@ -395,6 +436,7 @@ export function aiModels(connection: Connection): AiModels {
     actions: model(connection, 'AgentAction', actionSchema),
     cache: model(connection, 'AiCache', cacheSchema),
     calls: model(connection, 'AiCall', callSchema),
+    verified: model(connection, 'AiVerifiedDocument', verifiedDocumentSchema),
   };
 }
 
@@ -417,6 +459,7 @@ export class AiRepository {
       this.m.actions,
       this.m.cache,
       this.m.calls,
+      this.m.verified,
     ] as unknown as never[]).catch((err: unknown) => {
       this.ready = undefined;
       throw err;
@@ -685,5 +728,50 @@ export class AiRepository {
       )
       .lean<AgentActionDoc>()
       .exec();
+  }
+
+  // ---------------------------------------------------------------- verified policy articles
+
+  listVerified(ws: WorkspaceId): Promise<AiVerifiedDocumentDoc[]> {
+    return this.m.verified
+      .find({ workspaceId: ws })
+      .sort({ verifiedAt: -1 })
+      .limit(500)
+      .lean<AiVerifiedDocumentDoc[]>()
+      .exec();
+  }
+
+  /** documentId -> verified version, for the given documents. */
+  async verifiedVersions(
+    ws: WorkspaceId,
+    documentIds: readonly string[],
+  ): Promise<Map<string, number>> {
+    if (documentIds.length === 0) return new Map();
+    const rows = await this.m.verified
+      .find({ workspaceId: ws, documentId: op({ $in: [...documentIds] }) })
+      .lean<AiVerifiedDocumentDoc[]>()
+      .exec();
+    return new Map(rows.map((r) => [r.documentId, r.docVersion]));
+  }
+
+  async upsertVerified(
+    ws: WorkspaceId,
+    doc: Omit<AiVerifiedDocumentDoc, '_id' | 'workspaceId'>,
+  ): Promise<AiVerifiedDocumentDoc> {
+    const saved = await this.m.verified
+      .findOneAndUpdate(
+        { workspaceId: ws, documentId: doc.documentId },
+        { $set: { ...doc } },
+        { upsert: true, new: true },
+      )
+      .lean<AiVerifiedDocumentDoc | null>()
+      .exec();
+    if (!saved) throw new Error('verified document upsert returned nothing');
+    return saved;
+  }
+
+  async deleteVerified(ws: WorkspaceId, documentId: string): Promise<boolean> {
+    const r = await this.m.verified.deleteOne({ workspaceId: ws, documentId }).exec();
+    return r.deletedCount > 0;
   }
 }

@@ -60,6 +60,8 @@ export const AUDIT_ACTIONS = [
   'widget.identity_secret_deleted',
   'ai.settings_updated',
   'ai.consent_recorded',
+  'ai.document_verified',
+  'ai.document_unverified',
   'ai.tool_updated',
   'ai.triage_overridden',
   'ai.draft_approved',

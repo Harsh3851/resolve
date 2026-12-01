@@ -133,12 +133,15 @@ describe('ground check and output policy', () => {
     { n: 2, text: 'Card refunds take 5 to 10 business days to appear on your statement.' },
     { n: 3, text: 'Invoices are emailed to the billing contact on the first day of each month.' },
   ];
+  // Policy claims (refunds, timelines) need verified articles; these tests cover other checks.
+  const VERIFIED = { verifiedSources: new Set([1, 2, 3]) };
 
   it('holds back uncited and invalidly cited factual sentences as issues', () => {
     const g = checkGrounding(
       'Hi Sam, thanks for reaching out. Refunds take 5 to 10 business days [2]. Premium plans include phone support for all users [9]. Exports are limited to ten thousand rows per file. Let us know if you need anything else.',
       SOURCES,
       '',
+      VERIFIED,
     );
     expect(g.body).toBe(
       'Hi Sam, thanks for reaching out. Refunds take 5 to 10 business days [2]. Let us know if you need anything else.',
@@ -166,6 +169,7 @@ describe('ground check and output policy', () => {
       ],
       SOURCES,
       '',
+      VERIFIED,
     );
     expect(g.issues.map((i) => i.reasons)).toEqual([
       ['unsupported_citation'],
@@ -189,6 +193,7 @@ describe('ground check and output policy', () => {
       ],
       SOURCES,
       'my invoice is wrong',
+      VERIFIED,
     );
     expect(g.issues.map((i) => i.reasons)).toEqual([
       ['unsupported_citation', 'unsupported_commitment'],
@@ -197,13 +202,14 @@ describe('ground check and output policy', () => {
     expect(g.body).toBe('Invoices are emailed to the billing contact each month [3].');
   });
 
-  it('keeps links found in a passage or in the customer text', () => {
-    const g = checkGrounding(
-      'Reset it at https://help.acme.test/reset [1].',
-      [{ n: 1, text: 'Reset your password at https://help.acme.test/reset within 30 minutes.' }],
-      '',
-    );
-    expect(g.flags).toEqual([]);
+  it('keeps links to allowlisted domains or from the customer text, never just from a passage', () => {
+    const src = [{ n: 1, text: 'Reset your password at https://help.acme.test/reset any time.' }];
+    const draft = 'Reset it at https://help.acme.test/reset [1].';
+    expect(checkGrounding(draft, src, '').flags).toEqual(['unexpected_link']);
+    expect(checkGrounding(draft, src, '', { linkDomains: ['acme.test'] }).flags).toEqual([]);
+    expect(
+      checkGrounding(draft, src, 'I tried https://help.acme.test/reset already').flags,
+    ).toEqual([]);
   });
 
   it('attaches a marker written after the full stop to its sentence', () => {
@@ -211,6 +217,7 @@ describe('ground check and output policy', () => {
       'Card refunds take 5 to 10 business days to appear. [2]\n\nInvoices are emailed to the billing contact. [3]',
       SOURCES,
       '',
+      VERIFIED,
     );
     expect(g).toMatchObject({ factualSentences: 2, citedSentences: 2 });
     expect(g.issues).toEqual([]);
@@ -309,7 +316,23 @@ describe('ground check hardening', () => {
         'Write to help@acme.test [1].',
         [{ n: 1, text: 'Write to help@acme.test.' }],
         '',
+        {
+          linkDomains: ['acme.test'],
+        },
       ).flags,
+    ).not.toContain('unexpected_link');
+    // Any public suffix counts (final check R7), and a phone needs the customer or a verified source.
+    expect(checkGrounding('Track it at refund-status.in/track [1].', src, '').flags).toContain(
+      'unexpected_link',
+    );
+    expect(checkGrounding('See bit.ly/rfnd2 [1].', src, '').flags).toContain('unexpected_link');
+    const phone = [{ n: 1, text: 'Call the billing team on +1 415 555 0199.' }];
+    expect(checkGrounding('Call +1 415 555 0199 [1].', phone, '').flags).toContain(
+      'unexpected_link',
+    );
+    expect(
+      checkGrounding('Call +1 415 555 0199 [1].', phone, '', { verifiedSources: new Set([1]) })
+        .flags,
     ).not.toContain('unexpected_link');
   });
 });

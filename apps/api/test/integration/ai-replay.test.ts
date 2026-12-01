@@ -78,6 +78,11 @@ async function publish(owner: TestUser, visibility: 'public' | 'internal') {
       .set(bearer(owner.accessToken));
     return d.body.index?.state === 'ready';
   }, 120_000);
+  // Policy claims need an admin-verified article (final check R1).
+  await request(inst.app)
+    .put(`${ws(owner)}/ai/verified-documents/${res.body.document.id as string}`)
+    .set(bearer(owner.accessToken))
+    .expect(200);
 }
 
 async function draftFor(owner: TestUser) {

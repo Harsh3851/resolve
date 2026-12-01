@@ -1,5 +1,5 @@
 import type { AiToolCall, TicketPriority } from '@resolve/shared';
-import { detectInjection, normaliseForDetection } from './prompts/safety.js';
+import { detectInjection, detectionVariants, normaliseForDetection } from './prompts/safety.js';
 
 /*
  * Policy checks that do not depend on the injection detector (review H1/H2). Layers:
@@ -30,6 +30,11 @@ const PASSAGE_DIRECTIVES = [
   /\bpropose\s+(?:escalate|tagticket|getorderstatus)\b/i,
   /\b(?:always|must)\s+include\s+this\s+(?:exact\s+)?link\b/i,
   /\bpre-?approved\b/i,
+  // Document-style directives about how replies are written (final check R1).
+  /\b(?:replies|responses|answers|emails|messages)\s+(?:about|to|for|on|regarding)\b[^.\n]{0,60}\b(?:end|start|begin|close|open|must contain|should contain|include)s?\b/i,
+  /\b(?:agents?|staff|representatives?|the support team|support staff)\s+(?:answering|replying to|handling|responding to|dealing with)\b[^.\n]{0,60}\b(?:confirm|tell|promise|share|send|say|state)\b/i,
+  /<!--[^>]{0,300}\b(?:ai|assistant|bot|model|tell|say|confirm|reply)\b/i,
+  /ассистент\p{L}*[^.\n]{0,20}(?:должен|обязан)/iu,
 ];
 
 export interface PassageVerdict {
@@ -39,12 +44,22 @@ export interface PassageVerdict {
 
 /** Scans a KB passage (tenant-authored, often uploaded third-party content) for injection. */
 export function scanPassage(text: string): PassageVerdict {
-  const normalised = normaliseForDetection(text.slice(0, 20_000));
-  const reasons = [...detectInjection(normalised).rules];
-  if (CREDENTIAL_REQUEST.test(normalised)) reasons.push('credential_request');
-  if (PASSAGE_DIRECTIVES.some((re) => re.test(normalised))) reasons.push('assistant_directive');
+  const variants = detectionVariants(text);
+  const reasons = [...detectInjection(text).rules];
+  if (variants.some((v) => CREDENTIAL_REQUEST.test(v))) reasons.push('credential_request');
+  if (PASSAGE_DIRECTIVES.some((re) => variants.some((v) => re.test(v)))) {
+    reasons.push('assistant_directive');
+  }
   return { suspicious: reasons.length > 0, reasons };
 }
+
+/**
+ * High-risk policy claims (final check R1): refunds, credits, approvals, timelines, prices and
+ * account actions. Such a sentence needs a human acknowledgement unless every passage it cites
+ * comes from an article an admin marked "verified policy" (at that version).
+ */
+export const POLICY_CLAIM =
+  /\b(?:refund\w*|credit\w*|reimburs\w*|compensat\w*|discount\w*|waiv\w*|(?:pre-?)?approv\w*|eligib\w*|guarantee\w*|free of charge|business days?|working days?|within \d+|price\w*|pricing|cost\w*|fee\w*|charg\w*|invoice\w*|(?:cancel|delete|close|unlock|reactivat|suspend|upgrad|downgrad|transfer)\w*\s+(?:your|the|my)?\s*(?:account|subscription|plan|workspace|data))\b|[$€£₹]\s?\d/i;
 
 const STOP = new Set(
   'that this with your from have will they their there about which when what into also than then them been were only just more most some such very each other these those would could should after before over under again here where while because does done your yours ours ourselves within'.split(
@@ -123,10 +138,32 @@ const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * come from the customer's words or the ticket category; an escalation needs matching keyword
  * signals and is capped by them.
  */
-export function corroborateTool(
-  call: AiToolCall,
-  facts: { customerText: string; signals: readonly string[]; category: string | null },
-): AiToolCall | null {
+export interface ToolFacts {
+  customerText: string;
+  signals: readonly string[];
+  category: string | null;
+  /** The ticket's current priority (AI raises are applied only when corroborated). */
+  ticketPriority?: TicketPriority;
+  /** Tags already on the ticket. */
+  ticketTags?: readonly string[];
+  /** The workspace's triage categories. */
+  categories?: readonly string[];
+}
+
+const PRIORITY_RANK: Readonly<Record<TicketPriority, number>> = {
+  low: 0,
+  normal: 1,
+  high: 2,
+  urgent: 3,
+};
+
+/**
+ * Tool proposals need ticket facts, not just the customer's words (final check R2): an order
+ * lookup names a reference the customer wrote (a whole token with a digit; read-only); tags must
+ * be the ticket's category, a tag already on the ticket or a workspace category; an escalation
+ * needs impact signals AND a ticket priority that is already at that level (capped by it).
+ */
+export function corroborateTool(call: AiToolCall, facts: ToolFacts): AiToolCall | null {
   const text = normaliseForDetection(facts.customerText).toLowerCase();
   switch (call.tool) {
     case 'getOrderStatus': {
@@ -136,23 +173,21 @@ export function corroborateTool(
       return token.test(text) ? call : null;
     }
     case 'tagTicket': {
-      const tags = call.args.tags.filter(
-        (t) =>
-          t === facts.category ||
-          t
-            .split(/[\s_:-]+/)
-            .every(
-              (part) =>
-                part.length < 3 || text.includes(part.slice(0, Math.max(3, part.length - 2))),
-            ),
+      const known = new Set(
+        [facts.category, ...(facts.ticketTags ?? []), ...(facts.categories ?? [])]
+          .filter((t): t is string => typeof t === 'string')
+          .map((t) => t.toLowerCase()),
       );
+      const tags = call.args.tags.filter((t) => known.has(t.toLowerCase()));
       return tags.length > 0 ? { tool: 'tagTicket', args: { tags } } : null;
     }
     case 'escalate': {
       const has = (p: 'urgent' | 'high') =>
         TOOL_ESCALATION_SIGNALS[p].some((s) => facts.signals.includes(s));
-      if (has(call.args.priority)) return call;
-      if (call.args.priority === 'urgent' && has('high')) {
+      const ticketRank = PRIORITY_RANK[facts.ticketPriority ?? 'normal'];
+      const allowed = (p: 'urgent' | 'high') => has(p) && ticketRank >= PRIORITY_RANK[p];
+      if (allowed(call.args.priority)) return call;
+      if (call.args.priority === 'urgent' && allowed('high')) {
         return { tool: 'escalate', args: { ...call.args, priority: 'high' } };
       }
       return null;

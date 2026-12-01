@@ -57,6 +57,11 @@ async function publish(owner: TestUser, title: string, body: string) {
       .set(bearer(owner.accessToken));
     return d.body.index?.state === 'ready';
   }, 30_000);
+  // Policy claims need an admin-verified article (final check R1).
+  await request(inst.app)
+    .put(`${ws(owner)}/ai/verified-documents/${id}`)
+    .set(bearer(owner.accessToken))
+    .expect(200);
   return id;
 }
 
@@ -315,7 +320,8 @@ describe('M3: actions after AI or tools are turned off', () => {
                 },
               ],
             })
-          : triageJson({ category: 'technical', priority: 'normal' }),
+          : // An escalation needs the ticket's own priority at that level (final check R2).
+            triageJson({ category: 'technical', priority: 'urgent' }),
       );
     const t = await createTicket(inst, owner, {
       subject: 'Everything is down',
@@ -336,10 +342,9 @@ describe('M3: actions after AI or tools are turned off', () => {
       .set(bearer(agent.accessToken))
       .send({});
     expect(res.status).toBe(409);
-    const ticket = await request(inst.app)
-      .get(`${ws(agent)}/tickets/${t.id}`)
-      .set(bearer(agent.accessToken));
-    expect(ticket.body.ticket.priority).not.toBe('urgent');
+    // The escalation never ran (triage itself set the priority this time).
+    const final = (await ticketAi(agent, t.id)).actions.find((a: any) => a.id === action.id);
+    expect(final).toMatchObject({ status: 'rejected', result: null });
   });
 });
 

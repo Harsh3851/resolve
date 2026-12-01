@@ -96,6 +96,11 @@ async function publish(owner: TestUser, title: string, body: string) {
       .set(bearer(owner.accessToken));
     return doc.body.index?.state === 'ready';
   }, 30_000);
+  // Policy claims need an admin-verified article (final check R1).
+  await request(inst.app)
+    .put(`${ws(owner)}/ai/verified-documents/${res.body.document.id as string}`)
+    .set(bearer(owner.accessToken))
+    .expect(200);
 }
 
 beforeAll(async () => {
@@ -147,7 +152,8 @@ describe('PII redaction on the wire', () => {
       ].join('\n'),
     });
     await settleAi(inst);
-    expect(wire.length).toBe(2); // triage + draft
+    // triage + draft + the entailment judge (its repair turn too): none may carry PII.
+    expect(wire.length).toBeGreaterThanOrEqual(3);
     for (const call of wire) {
       expect(call.url).toBe('https://api.groq.com/openai/v1/chat/completions');
       for (const [kind, value] of Object.entries(PII)) {

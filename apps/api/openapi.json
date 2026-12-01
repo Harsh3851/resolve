@@ -3657,6 +3657,8 @@
                 "widget.identity_secret_deleted",
                 "ai.settings_updated",
                 "ai.consent_recorded",
+                "ai.document_verified",
+                "ai.document_unverified",
                 "ai.tool_updated",
                 "ai.triage_overridden",
                 "ai.draft_approved",
@@ -3755,6 +3757,8 @@
                               "widget.identity_secret_deleted",
                               "ai.settings_updated",
                               "ai.consent_recorded",
+                              "ai.document_verified",
+                              "ai.document_unverified",
                               "ai.tool_updated",
                               "ai.triage_overridden",
                               "ai.draft_approved",
@@ -17574,6 +17578,378 @@
         }
       }
     },
+    "/api/v1/workspaces/{workspaceId}/ai/verified-documents": {
+      "get": {
+        "operationId": "listAiVerifiedDocuments",
+        "summary": "KB articles marked \"verified policy\": drafts may state refunds, credits, approvals, timelines, prices and account actions from these without a review flag.",
+        "tags": ["ai"],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspaceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "documents": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "documentId": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "docVersion": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
+                          "current": {
+                            "type": "boolean"
+                          },
+                          "uploaded": {
+                            "type": "boolean"
+                          },
+                          "verifiedBy": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+                                "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "verifiedAt": {
+                            "type": "string",
+                            "format": "date-time",
+                            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                          }
+                        },
+                        "required": [
+                          "documentId",
+                          "title",
+                          "docVersion",
+                          "current",
+                          "uploaded",
+                          "verifiedBy",
+                          "verifiedAt"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": ["documents"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed (`VALIDATION_FAILED`, with field paths in `details`) or bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired, tampered or revoked credentials (`UNAUTHENTICATED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated but not allowed (`FORBIDDEN`; see `reason`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or the workspace is not visible to the caller (never 403 for non-members)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited (`RATE_LIMITED`); honour `Retry-After`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": "ai.configure"
+      }
+    },
+    "/api/v1/workspaces/{workspaceId}/ai/verified-documents/{documentId}": {
+      "put": {
+        "operationId": "verifyAiDocument",
+        "summary": "Mark a KB article as verified policy at its current version (audited). Editing the article makes it unverified again.",
+        "tags": ["ai"],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspaceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+            }
+          },
+          {
+            "name": "documentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{24}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "documentId": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "docVersion": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "current": {
+                      "type": "boolean"
+                    },
+                    "uploaded": {
+                      "type": "boolean"
+                    },
+                    "verifiedBy": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+                          "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "verifiedAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                    }
+                  },
+                  "required": [
+                    "documentId",
+                    "title",
+                    "docVersion",
+                    "current",
+                    "uploaded",
+                    "verifiedBy",
+                    "verifiedAt"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed (`VALIDATION_FAILED`, with field paths in `details`) or bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired, tampered or revoked credentials (`UNAUTHENTICATED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated but not allowed (`FORBIDDEN`; see `reason`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or the workspace is not visible to the caller (never 403 for non-members)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited (`RATE_LIMITED`); honour `Retry-After`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": "ai.configure"
+      },
+      "delete": {
+        "operationId": "unverifyAiDocument",
+        "summary": "Remove the verified-policy mark from a KB article (audited).",
+        "tags": ["ai"],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspaceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+            }
+          },
+          {
+            "name": "documentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{24}$"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success (no content)"
+          },
+          "400": {
+            "description": "Validation failed (`VALIDATION_FAILED`, with field paths in `details`) or bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired, tampered or revoked credentials (`UNAUTHENTICATED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated but not allowed (`FORBIDDEN`; see `reason`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or the workspace is not visible to the caller (never 403 for non-members)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited (`RATE_LIMITED`); honour `Retry-After`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": "ai.configure"
+      }
+    },
     "/api/v1/workspaces/{workspaceId}/ai/settings": {
       "get": {
         "operationId": "getAiSettings",
@@ -17718,6 +18094,18 @@
                     "priorityRubric": {
                       "type": ["string", "null"]
                     },
+                    "linkDomains": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "workspaceDomains": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
                     "usage": {
                       "type": "object",
                       "properties": {
@@ -17801,6 +18189,8 @@
                     "logRetentionDays",
                     "categories",
                     "priorityRubric",
+                    "linkDomains",
+                    "workspaceDomains",
                     "usage",
                     "configuredProviders",
                     "updatedAt"
@@ -18006,6 +18396,18 @@
                     "priorityRubric": {
                       "type": ["string", "null"]
                     },
+                    "linkDomains": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "workspaceDomains": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
                     "usage": {
                       "type": "object",
                       "properties": {
@@ -18089,6 +18491,8 @@
                     "logRetentionDays",
                     "categories",
                     "priorityRubric",
+                    "linkDomains",
+                    "workspaceDomains",
                     "usage",
                     "configuredProviders",
                     "updatedAt"
@@ -18215,6 +18619,14 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "linkDomains": {
+                    "maxItems": 50,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$"
+                    }
                   }
                 }
               }
@@ -18597,7 +19009,7 @@
             "required": false,
             "schema": {
               "type": "string",
-              "enum": ["triage", "draft"]
+              "enum": ["triage", "draft", "verify"]
             }
           }
         ],
@@ -18621,7 +19033,7 @@
                           },
                           "purpose": {
                             "type": "string",
-                            "enum": ["triage", "draft"]
+                            "enum": ["triage", "draft", "verify"]
                           },
                           "ticketId": {
                             "anyOf": [
@@ -19138,7 +19550,9 @@
                                 "unsupported_citation",
                                 "unsupported_commitment",
                                 "credential_request",
-                                "suspicious_source"
+                                "suspicious_source",
+                                "contradicted_source",
+                                "unverified_policy"
                               ]
                             }
                           },
@@ -19165,7 +19579,9 @@
                                       "unsupported_commitment",
                                       "credential_request",
                                       "unexpected_link",
-                                      "injection_suspected"
+                                      "injection_suspected",
+                                      "contradicted",
+                                      "unverified_policy_claim"
                                     ]
                                   }
                                 }
@@ -19219,6 +19635,9 @@
                                 },
                                 "similarity": {
                                   "type": ["number", "null"]
+                                },
+                                "verified": {
+                                  "type": "boolean"
                                 }
                               },
                               "required": [
@@ -20232,7 +20651,9 @@
                               "unsupported_citation",
                               "unsupported_commitment",
                               "credential_request",
-                              "suspicious_source"
+                              "suspicious_source",
+                              "contradicted_source",
+                              "unverified_policy"
                             ]
                           }
                         },
@@ -20259,7 +20680,9 @@
                                     "unsupported_commitment",
                                     "credential_request",
                                     "unexpected_link",
-                                    "injection_suspected"
+                                    "injection_suspected",
+                                    "contradicted",
+                                    "unverified_policy_claim"
                                   ]
                                 }
                               }
@@ -20313,6 +20736,9 @@
                               },
                               "similarity": {
                                 "type": ["number", "null"]
+                              },
+                              "verified": {
+                                "type": "boolean"
                               }
                             },
                             "required": [
@@ -21194,7 +21620,9 @@
                           "unsupported_citation",
                           "unsupported_commitment",
                           "credential_request",
-                          "suspicious_source"
+                          "suspicious_source",
+                          "contradicted_source",
+                          "unverified_policy"
                         ]
                       }
                     },
@@ -21221,7 +21649,9 @@
                                 "unsupported_commitment",
                                 "credential_request",
                                 "unexpected_link",
-                                "injection_suspected"
+                                "injection_suspected",
+                                "contradicted",
+                                "unverified_policy_claim"
                               ]
                             }
                           }
@@ -21275,6 +21705,9 @@
                           },
                           "similarity": {
                             "type": ["number", "null"]
+                          },
+                          "verified": {
+                            "type": "boolean"
                           }
                         },
                         "required": [
@@ -27961,6 +28394,7 @@
                   "TOOL_NOT_CONFIGURED",
                   "DRAFT_NEEDS_REVIEW",
                   "DRAFT_STALE",
+                  "DRAFT_CONTRADICTS_SOURCE",
                   "WIDGET_DISABLED",
                   "IDENTITY_INVALID",
                   "IDENTITY_REQUIRED",

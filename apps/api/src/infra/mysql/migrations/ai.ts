@@ -99,6 +99,16 @@ export const addAiSettingsProviderConsents: Migration = {
   },
 };
 
+/** Domains drafts may link to (final check R1). */
+export const addAiSettingsLinkDomains: Migration = {
+  async up(db: Kysely<unknown>) {
+    await sql`ALTER TABLE ai_settings ADD COLUMN link_domains JSON NULL`.execute(db);
+  },
+  async down(db: Kysely<unknown>) {
+    await sql`ALTER TABLE ai_settings DROP COLUMN link_domains`.execute(db);
+  },
+};
+
 /** Per-workspace daily counters (AI operations and tokens); reservations are conditional updates. */
 export const createUsageCounters = createTable(
   'usage_counters',

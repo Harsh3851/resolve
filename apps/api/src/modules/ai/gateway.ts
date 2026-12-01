@@ -30,6 +30,7 @@ import {
 export const PURPOSE_BUDGET: Readonly<Record<AiPurpose, { budgetMs: number; firstMs?: number }>> = {
   triage: { budgetMs: 8_000, firstMs: 5_000 },
   draft: { budgetMs: 15_000 },
+  verify: { budgetMs: 8_000 },
 };
 
 export interface GatewaySettings {

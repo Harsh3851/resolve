@@ -57,6 +57,7 @@ export function toDraft(d: AiDraftDoc): AiDraft {
       anchor: c.anchor,
       snippet: c.snippet,
       similarity: c.similarity,
+      verified: c.verified ?? false,
     })),
     confidence: d.confidence,
     grounding: {

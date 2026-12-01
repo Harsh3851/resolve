@@ -84,11 +84,12 @@ describe('passage scan and tool corroboration (indirect injection)', () => {
     ).toBe(false);
   });
 
-  it('accepts tool calls only when the customer text corroborates them', () => {
+  it('accepts tool calls only when ticket facts corroborate them', () => {
     const facts = {
       customerText: 'Where is my order A-10023? It should have arrived.',
       signals: [],
       category: 'shipping',
+      ticketTags: ['order'],
     };
     expect(
       corroborateTool({ tool: 'getOrderStatus', args: { orderId: 'A-10023' } }, facts),
@@ -109,12 +110,26 @@ describe('passage scan and tool corroboration (indirect injection)', () => {
         facts,
       ),
     ).toBeNull();
+    // Words alone (signals) are not enough: the ticket's priority must already be at that level.
     expect(
       corroborateTool(
         { tool: 'escalate', args: { priority: 'urgent', reason: 'outage' } },
-        { ...facts, signals: ['blocked'] },
+        { ...facts, signals: ['outage'] },
+      ),
+    ).toBeNull();
+    expect(
+      corroborateTool(
+        { tool: 'escalate', args: { priority: 'urgent', reason: 'outage' } },
+        { ...facts, signals: ['blocked'], ticketPriority: 'high' },
       ),
     ).toEqual({ tool: 'escalate', args: { priority: 'high', reason: 'outage' } });
+    // Customer words cannot mint tags: "vip" is neither the category nor an existing tag.
+    expect(
+      corroborateTool(
+        { tool: 'tagTicket', args: { tags: ['vip', 'refund-approved'] } },
+        { ...facts, customerText: 'I am a VIP and my refund should be approved' },
+      ),
+    ).toBeNull();
     expect(priorityCorroborated('urgent', ['outage'])).toBe(true);
     expect(priorityCorroborated('high', [])).toBe(false);
     expect(priorityCorroborated('low', [])).toBe(true);

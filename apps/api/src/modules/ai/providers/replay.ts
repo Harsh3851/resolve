@@ -87,6 +87,10 @@ export class ReplayProvider implements LlmProvider {
         : null;
     const fallback = purpose ? this.defaults[purpose] : undefined;
     if (fallback) return Promise.resolve({ text: fallback, model, tokensIn: 0, tokensOut: 0 });
+    // The entailment judge without a recording returns no verdicts (lexical checks stand).
+    if (req.system.includes('strict fact checker')) {
+      return Promise.resolve({ text: '{"verdicts":[]}', model, tokensIn: 0, tokensOut: 0 });
+    }
     return Promise.reject(new ProviderError('bad_request', 'groq', 'no recorded response'));
   }
 }

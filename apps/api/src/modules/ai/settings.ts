@@ -3,6 +3,7 @@ import {
   DEFAULT_AI_CATEGORIES,
   type AiProvider,
   type AiSettings,
+  type AiVerifiedDocument,
   type OrderStatusTool,
   type UpdateAiSettingsRequest,
   type UpsertOrderStatusToolRequest,
@@ -21,7 +22,8 @@ import type { WorkspaceId } from '../../infra/tenancy/context.js';
 import type { AuditService } from '../audit/service.js';
 import { actorOf } from '../audit/service.js';
 import type { TenantContext } from '../context.js';
-import type { AiRepository } from './repository.js';
+import type { KbPort } from './drafts.js';
+import type { AiRepository, AiVerifiedDocumentDoc } from './repository.js';
 import {
   AI_OPS_METRIC,
   AI_TOKENS_IN_METRIC,
@@ -58,6 +60,8 @@ export interface EffectiveAiSettings {
   categories: string[];
   /** Admin-written priority guidance for triage (null: none). */
   priorityRubric: string | null;
+  /** Domains drafts may link to (admin list; workspace domains are added at check time). */
+  linkDomains: string[];
   updatedAt: Date | null;
 }
 
@@ -84,6 +88,7 @@ export const DEFAULT_SETTINGS: EffectiveAiSettings = {
   logRetentionDays: 30,
   categories: [...DEFAULT_AI_CATEGORIES],
   priorityRubric: null,
+  linkDomains: [],
   updatedAt: null,
 };
 
@@ -125,6 +130,7 @@ function fromRow(row: AiSettingsRow | undefined): EffectiveAiSettings {
       ...DEFAULT_SETTINGS,
       categories: [...DEFAULT_SETTINGS.categories],
       providerConsents: [],
+      linkDomains: [],
     };
   }
   const gemini = row.gemini_opt_in === 1;
@@ -151,6 +157,7 @@ function fromRow(row: AiSettingsRow | undefined): EffectiveAiSettings {
     logRetentionDays: row.log_retention_days,
     categories: categories.length >= 2 ? categories : [...DEFAULT_AI_CATEGORIES],
     priorityRubric: row.priority_rubric ?? null,
+    linkDomains: asList(row.link_domains),
     updatedAt: row.updated_at,
   };
 }
@@ -178,8 +185,95 @@ export class AiSettingsService {
       configuredProviders: () => AiProvider[];
       /** Production refuses http tool endpoints. */
       production: boolean;
+      /** The workspace's own domains from its settings (the widget's allowed origins). */
+      workspaceDomains?: (ws: WorkspaceId) => Promise<string[]>;
+      /** KB article lookup for the verified-policy marks. */
+      kb?: Pick<KbPort, 'document'>;
     },
   ) {}
+
+  /** Domains the workspace derives from its settings (lower-case hosts; none on failure). */
+  async workspaceDomains(ws: WorkspaceId): Promise<string[]> {
+    try {
+      return [...new Set((await this.deps.workspaceDomains?.(ws)) ?? [])].sort();
+    } catch (err) {
+      this.deps.logger.warn({ err, workspaceId: ws }, 'workspace domains unavailable');
+      return [];
+    }
+  }
+
+  /** Every domain drafts may link to: the admin list plus the workspace's own domains. */
+  async allowedLinkDomains(ws: WorkspaceId, s?: EffectiveAiSettings): Promise<string[]> {
+    const settings = s ?? (await this.effective(ws));
+    return [...new Set([...settings.linkDomains, ...(await this.workspaceDomains(ws))])];
+  }
+
+  // ---------------------------------------------------------------- verified policy articles
+
+  private verifiedView(
+    d: AiVerifiedDocumentDoc,
+    currentVersion: number | null,
+  ): AiVerifiedDocument {
+    return {
+      documentId: d.documentId,
+      title: d.title,
+      docVersion: d.docVersion,
+      current: currentVersion === d.docVersion,
+      uploaded: d.uploaded,
+      verifiedBy: d.verifiedBy,
+      verifiedAt: d.verifiedAt.toISOString(),
+    };
+  }
+
+  async listVerified(ctx: TenantContext): Promise<{ documents: AiVerifiedDocument[] }> {
+    const rows = await this.deps.calls.listVerified(ctx.workspaceId);
+    const documents = await Promise.all(
+      rows.map(async (r) => {
+        const doc = await this.deps.kb?.document(ctx.workspaceId, r.documentId);
+        return this.verifiedView(r, doc?.version ?? null);
+      }),
+    );
+    return { documents };
+  }
+
+  /** Marks a KB article as verified policy at its current version (audited). */
+  async verifyDocument(ctx: TenantContext, documentId: string): Promise<AiVerifiedDocument> {
+    const ws = ctx.workspaceId;
+    const doc = await this.deps.kb?.document(ws, documentId);
+    if (!doc) throw AppError.notFound('Article not found');
+    const saved = await this.deps.calls.upsertVerified(ws, {
+      documentId,
+      docVersion: doc.version,
+      title: doc.title,
+      uploaded: doc.uploaded,
+      verifiedBy: ctx.principal.kind === 'user' ? ctx.principal.userId : null,
+      verifiedAt: this.deps.clock.now(),
+    });
+    await this.deps.audit.record({
+      action: 'ai.document_verified',
+      workspaceId: ws,
+      actor: actorOf(ctx.principal),
+      target: { type: 'kb_document', id: documentId },
+      meta: { docVersion: doc.version, uploaded: doc.uploaded },
+      request: ctx.meta,
+    });
+    return this.verifiedView(saved, doc.version);
+  }
+
+  async unverifyDocument(ctx: TenantContext, documentId: string): Promise<void> {
+    const ws = ctx.workspaceId;
+    if (!(await this.deps.calls.deleteVerified(ws, documentId))) {
+      throw AppError.notFound('Article is not marked as verified');
+    }
+    await this.deps.audit.record({
+      action: 'ai.document_unverified',
+      workspaceId: ws,
+      actor: actorOf(ctx.principal),
+      target: { type: 'kb_document', id: documentId },
+      meta: {},
+      request: ctx.meta,
+    });
+  }
 
   /** The workspace's settings (defaults when never saved). Tenant scope required. */
   async effective(ws: WorkspaceId): Promise<EffectiveAiSettings> {
@@ -210,6 +304,8 @@ export class AiSettingsService {
       logRetentionDays: s.logRetentionDays,
       categories: s.categories,
       priorityRubric: s.priorityRubric,
+      linkDomains: [...s.linkDomains],
+      workspaceDomains: await this.workspaceDomains(ctx.workspaceId),
       usage: {
         day,
         used: usage[AI_OPS_METRIC] ?? 0,
@@ -291,6 +387,7 @@ export class AiSettingsService {
       gemini_opt_in: flag(geminiOptIn),
       workers_ai_opt_in: flag(workersAiOptIn),
       provider_consents: JSON.stringify(providerConsents),
+      link_domains: JSON.stringify(input.linkDomains ?? current.linkDomains),
       auto_triage: flag(input.autoTriage ?? current.autoTriage),
       drafts_enabled: flag(input.draftsEnabled ?? current.draftsEnabled),
       tools_enabled: flag(input.toolsEnabled ?? current.toolsEnabled),

@@ -12,7 +12,7 @@ import type { JobRunner } from '../../infra/jobs/runner.js';
 import type { Database } from '../../infra/mysql/db.js';
 import type { QuotaStore } from '../../infra/quota/quota-store.js';
 import { SecretBox, type EncryptionKey } from '../../infra/security/encryption.js';
-import { currentScope, toWorkspaceId } from '../../infra/tenancy/context.js';
+import { currentScope, toWorkspaceId, type WorkspaceId } from '../../infra/tenancy/context.js';
 import type { AuditService } from '../audit/service.js';
 import type { KbModule } from '../kb/compose.js';
 import type { TicketsService } from '../tickets/service.js';
@@ -95,7 +95,8 @@ export function providersFromConfig(config: AiConfig, fetchImpl: FetchLike = fet
 /**
  * Platform-wide daily request budget per provider (durable, shared by every instance), then the
  * workspace's fair share of it, so a few busy tenants cannot drain the free tier for everyone
- * (review M1). A refused share gives the platform unit back.
+ * (review M1), plus a shared busy pool that keeps a reserve for quiet workspaces. A refusal
+ * gives every unit it took back.
  */
 export function fairShareBudget(
   quotas: QuotaStore,
@@ -116,14 +117,27 @@ export function fairShareBudget(
           : `ai:provider:${provider}:${workspaceId}`;
       const limit =
         slice === 'widget' ? Math.max(1, Math.floor(share * WIDGET_SLICE_SHARE)) : share;
-      if (await quotas.reserve(key, DAY_MS, limit, at)) {
-        return true;
+      const used = await quotas.peek(key, DAY_MS, at);
+      if (!(await quotas.reserve(key, DAY_MS, limit, at))) {
+        await quotas.refund(`ai:provider:${provider}`, DAY_MS, at);
+        return false;
       }
+      // Beyond a light allowance, units also come from a shared "busy" pool capped below the
+      // total, so a reserve stays for quiet workspaces however many tenants are busy (final
+      // check M1: four workspaces at the 25 % share could otherwise drain a provider).
+      if (used < Math.max(1, Math.floor(total * LIGHT_SHARE))) return true;
+      const busyCap = Math.max(1, Math.floor(total * (1 - RESERVE_SHARE)));
+      if (await quotas.reserve(`ai:provider:${provider}:busy`, DAY_MS, busyCap, at)) return true;
+      await quotas.refund(key, DAY_MS, at);
       await quotas.refund(`ai:provider:${provider}`, DAY_MS, at);
       return false;
     },
   };
 }
+
+/** Units a workspace takes before counting as busy, and the share kept back for quiet ones. */
+export const LIGHT_SHARE = 0.02;
+export const RESERVE_SHARE = 0.2;
 
 /** Adapts the Phase 4 module: public passages only (drafts go to customers), with full text. */
 export function kbPortFromModule(kb: Pick<KbModule, 'search' | 'repo'>): KbPort {
@@ -137,6 +151,10 @@ export function kbPortFromModule(kb: Pick<KbModule, 'search' | 'repo'>): KbPort 
           { text: c.text, suspicious: c.suspicious === true },
         ]),
       ),
+    document: async (ws, documentId) => {
+      const d = await kb.repo.findDocument(ws, documentId);
+      return d ? { version: d.version, title: d.title, uploaded: d.file !== null } : null;
+    },
   };
 }
 
@@ -152,6 +170,8 @@ export function composeAi(deps: {
   runner: JobRunner;
   kb: KbPort;
   quotas: QuotaStore;
+  /** The workspace's own domains from its settings (default link allowlist for drafts). */
+  workspaceDomains?: (ws: WorkspaceId) => Promise<string[]>;
   options?: AiComposeOptions;
 }): AiModule {
   const opts = deps.options ?? {};
@@ -178,6 +198,8 @@ export function composeAi(deps: {
     logger,
     configuredProviders: () => chain.configured,
     production: opts.production === true,
+    kb: deps.kb,
+    ...(deps.workspaceDomains ? { workspaceDomains: deps.workspaceDomains } : {}),
   });
   const gateway = new AiGateway({
     chain,

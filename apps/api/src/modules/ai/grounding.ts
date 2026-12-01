@@ -1,5 +1,7 @@
 import type { AiDraftFlag } from '@resolve/shared';
-import { CREDENTIAL_REQUEST, supportedBy, unsupportedCommitments } from './policy.js';
+import { parse as parseDomain } from 'tldts';
+import { polarityConflict, type EntailmentPair, type EntailmentVerdict } from './entailment.js';
+import { CREDENTIAL_REQUEST, POLICY_CLAIM, supportedBy, unsupportedCommitments } from './policy.js';
 
 /*
  * Ground check for drafts (ARCHITECTURE 10, step 6), sentence by sentence. Every citation must
@@ -11,9 +13,42 @@ import { CREDENTIAL_REQUEST, supportedBy, unsupportedCommitments } from './polic
 
 const MARKER = /\[(\d{1,3})\]/g;
 const URL = /\b(?:https?:\/\/|www\.)[^\s<>()\]]+/gi;
-/** E-mail addresses, phone numbers and bare domains also count as "links" for the source check. */
-const CONTACT =
-  /[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63})+|\+?\d[\d ().-]{7,18}\d|\b[a-z0-9-]{2,63}\.(?:com|net|org|io|co|example|info|biz|app|dev|xyz|me|link|click)(?:\/[^\s<>()\]]*)?/gi;
+const EMAIL = /[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63})+/g;
+const PHONE = /\+?\d[\d ().-]{7,18}\d/g;
+/** Any `label.tld` shape (with an optional path); validated against the public suffix list. */
+const BARE_DOMAIN =
+  /(?<![\w@.-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}(?:\/[^\s<>()\]]*)?/gi;
+/** Reserved names used in documentation and tests count as domains too. */
+const RESERVED_TLD = /\.(?:example|test|invalid|localhost)$/i;
+
+/** Host of a URL, e-mail address or bare domain, or null when it is not a real domain. */
+export function linkHost(link: string): string | null {
+  const raw = link
+    .replace(/^[\w.+-]+@/, '')
+    .replace(/^(?:https?:\/\/)?/i, '')
+    .split(/[/?#:]/)[0]
+    ?.toLowerCase()
+    .replace(/\.+$/, '');
+  if (!raw?.includes('.')) return null;
+  if (RESERVED_TLD.test(raw)) return raw;
+  const p = parseDomain(raw);
+  return p.isIcann && p.domain ? raw : null;
+}
+
+/** True when the host is an allowlisted domain or one of its subdomains. */
+export function hostAllowed(host: string, domains: readonly string[]): boolean {
+  return domains.some((d) => host === d || host.endsWith(`.${d}`));
+}
+
+/** Links (URLs, e-mail addresses, bare domains) in a sentence, as hosts. */
+export function linkHosts(text: string): string[] {
+  const found = [
+    ...(text.match(URL) ?? []),
+    ...(text.match(EMAIL) ?? []),
+    ...(text.replace(URL, ' ').replace(EMAIL, ' ').match(BARE_DOMAIN) ?? []),
+  ];
+  return found.map(linkHost).filter((h): h is string => h !== null);
+}
 
 /** Sentences that state no fact: greetings, thanks, apologies, closings, hand-offs. */
 const NON_FACTUAL = [
@@ -115,7 +150,11 @@ export type SentenceIssueReason =
   | 'credential_request'
   | 'unexpected_link'
   /** Draft-level: the customer text or a passage looked like an injection (index 999). */
-  | 'injection_suspected';
+  | 'injection_suspected'
+  /** The entailment judge found the sentence contradicts its passage (blocked). */
+  | 'contradicted'
+  /** A policy-type claim (refund, approval, timeline, price, account action) without a verified source. */
+  | 'unverified_policy_claim';
 
 /** A sentence the checks held back from the body; the approver must review it. */
 export interface SentenceIssue {
@@ -132,7 +171,48 @@ const REASON_FLAG: Readonly<Record<SentenceIssueReason, AiDraftFlag>> = {
   credential_request: 'credential_request',
   unexpected_link: 'unexpected_link',
   injection_suspected: 'injection_suspected',
+  contradicted: 'contradicted_source',
+  unverified_policy_claim: 'unverified_policy',
 };
+
+/** Reasons that mean the claim itself failed the ground check (not just needs a second look). */
+export const isClaimFailure = (r: SentenceIssueReason): boolean =>
+  r === 'uncited' || r === 'unsupported_citation' || r === 'contradicted';
+
+export interface GroundingOptions {
+  /** Domains drafts may link to (subdomains included). Links elsewhere are held back. */
+  linkDomains?: readonly string[];
+  /** Source numbers whose article is a verified policy at the cited version. */
+  verifiedSources?: ReadonlySet<number>;
+  /** Entailment judge verdicts per sentence index (absent: judge not run or unavailable). */
+  verdicts?: ReadonlyMap<number, EntailmentVerdict>;
+}
+
+/** Sentences of a draft as the checks number them (markers moved into `sources`). */
+export function draftUnits(draft: string | readonly DraftSentence[]): DraftSentence[] {
+  return (typeof draft === 'string' ? sentencesFromReply(draft) : draft)
+    .map(normalise)
+    .filter((u) => u.text.length > 0);
+}
+
+/** The cited factual sentences of a draft with their passages: what the judge checks. */
+export function entailmentPairs(
+  draft: string | readonly DraftSentence[],
+  sources: readonly { n: number; text: string }[],
+): EntailmentPair[] {
+  const byNumber = new Map(sources.map((s) => [s.n, s.text]));
+  const pairs: EntailmentPair[] = [];
+  draftUnits(draft).forEach((u, index) => {
+    const passages = u.sources.flatMap((n) => {
+      const t = byNumber.get(n);
+      return t === undefined ? [] : [t];
+    });
+    if (passages.length > 0 && isFactualSentence(u.text)) {
+      pairs.push({ index, claim: u.text, passages });
+    }
+  });
+  return pairs;
+}
 
 /**
  * Ground check and output policy at sentence level (ARCHITECTURE 10, step 6). Each sentence
@@ -147,12 +227,17 @@ export function checkGrounding(
   sources: readonly { n: number; text: string }[],
   /** Text the reply may legitimately quote links from (the customer's messages). */
   customerText: string,
+  options: GroundingOptions = {},
 ): GroundingResult {
-  const units = (typeof draft === 'string' ? sentencesFromReply(draft) : draft)
-    .map(normalise)
-    .filter((u) => u.text.length > 0);
+  const units = draftUnits(draft);
   const byNumber = new Map(sources.map((s) => [s.n, s.text]));
-  const allowed = `${sources.map((s) => s.text).join('\n')}\n${customerText}`.toLowerCase();
+  const customerLower = customerText.toLowerCase();
+  const domains = options.linkDomains ?? [];
+  const verified = options.verifiedSources ?? new Set<number>();
+  const verifiedText = sources
+    .filter((s) => verified.has(s.n))
+    .map((s) => s.text)
+    .join('\n');
   let citationMarkers = 0;
   let validMarkers = 0;
   let factualSentences = 0;
@@ -172,17 +257,39 @@ export function checkGrounding(
       if (valid.length === 0) reasons.push('uncited');
       else {
         citedSentences++;
-        if (!supportedBy(u.text, passages)) reasons.push('unsupported_citation');
+        const verdict = options.verdicts?.get(index);
+        const conflict = polarityConflict(u.text, passages);
+        if (verdict === 'contradicted') reasons.push('contradicted');
+        else if (verdict === 'supported') {
+          // The judge rescues paraphrases and other languages, unless the heuristic disagrees.
+          if (conflict) reasons.push('unsupported_citation');
+        } else if (verdict === 'unsupported' || conflict || !supportedBy(u.text, passages)) {
+          reasons.push('unsupported_citation');
+        }
+        // High-risk claims need a verified policy article behind every cited passage (R1).
+        if (POLICY_CLAIM.test(u.text) && !valid.every((n) => verified.has(n))) {
+          reasons.push('unverified_policy_claim');
+        }
       }
     }
     if (unsupportedCommitments(u.text, passages).length > 0 && !reasons.includes('uncited')) {
       reasons.push('unsupported_commitment');
     }
     if (CREDENTIAL_REQUEST.test(u.text)) reasons.push('credential_request');
-    const links = [...(u.text.match(URL) ?? []), ...(u.text.match(CONTACT) ?? [])];
-    if (links.some((l) => !allowed.includes(l.toLowerCase().replace(/[.,;:!?)]+$/, '')))) {
-      reasons.push('unexpected_link');
-    }
+    // Links only to allowlisted workspace domains (or echoing the customer's own link); a link
+    // that merely appears in a passage is not enough (R1). Phone numbers: the customer's own or
+    // one in a verified policy article.
+    const hostsOk = linkHosts(u.text).every(
+      (h) => hostAllowed(h, domains) || customerLower.includes(h),
+    );
+    const phonesOk = (u.text.match(PHONE) ?? []).every((p) => {
+      const digits = p.replace(/\D/g, '');
+      return (
+        customerText.replace(/\D/g, '').includes(digits) ||
+        verifiedText.replace(/\D/g, '').includes(digits)
+      );
+    });
+    if (!hostsOk || !phonesOk) reasons.push('unexpected_link');
     if (reasons.length > 0) {
       issues.push({ index, text: u.text, reasons });
       for (const r of reasons) flags.add(REASON_FLAG[r]);
@@ -203,9 +310,7 @@ export function checkGrounding(
     issues,
     factualSentences,
     citedSentences,
-    removedSentences: issues.filter((i) =>
-      i.reasons.some((r) => r === 'uncited' || r === 'unsupported_citation'),
-    ).length,
+    removedSentences: issues.filter((i) => i.reasons.some(isClaimFailure)).length,
     citationMarkers,
     validMarkers,
     cited: [...cited].sort((a, b) => a - b),

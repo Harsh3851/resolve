@@ -282,6 +282,8 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
   });
   kb.register(bind);
 
+  // The widget is composed after the AI module; the AI layer reads its origins lazily.
+  const widgetRef: { current: WidgetModule | null } = { current: null };
   const ai = composeAi({
     mongo: opts.mongo,
     db,
@@ -293,6 +295,15 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     runner: ticketing.runner,
     kb: kbPortFromModule(kb),
     quotas,
+    // Default link allowlist for drafts: the hosts of the widget's allowed origins.
+    workspaceDomains: async (ws) =>
+      ((await widgetRef.current?.service.activeConfig(ws))?.allowedOrigins ?? []).flatMap((o) => {
+        try {
+          return [new URL(o).hostname.toLowerCase()];
+        } catch {
+          return [];
+        }
+      }),
     ...(opts.ai ? { options: opts.ai } : {}),
   });
   ai.register(bind);
@@ -335,6 +346,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     bound,
     ...(opts.widget ? { options: opts.widget } : {}),
   });
+  widgetRef.current = widget;
   widget.register(bind);
 
   const rawRoutes: RawRoute[] = [...ticketing.rawRoutes, ...widget.rawRoutes];

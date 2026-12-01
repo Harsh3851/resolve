@@ -24,6 +24,8 @@ export interface AiSettingsTable {
   priority_rubric: ColumnType<string | null, string | null | undefined, string | null>;
   /** JSON: [{ provider, by, at (ISO), version }] for the current opt-ins. */
   provider_consents: ColumnType<unknown, string | null | undefined, string | null>;
+  /** JSON array of domains drafts may link to. */
+  link_domains: ColumnType<unknown, string | null | undefined, string | null>;
   updated_by: ColumnType<string | null, string | null | undefined, string | null>;
   created_at: Timestamp;
   updated_at: Timestamp;

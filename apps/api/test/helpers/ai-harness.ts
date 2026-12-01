@@ -88,10 +88,15 @@ export function draftJson(
 
 export const isTriage = (req: LlmRequest) => req.system.includes('triage classifier');
 export const isDraft = (req: LlmRequest) => req.system.includes('You draft replies');
+export const isJudge = (req: LlmRequest) => req.system.includes('strict fact checker');
 
 /** A provider whose answers are scripted per call; every request is recorded. */
 export class ScriptedProvider implements LlmProvider {
   readonly requests: LlmRequest[] = [];
+  /** Entailment judge requests, kept apart so draft/triage scripts and counts are unaffected. */
+  readonly judgeRequests: LlmRequest[] = [];
+  /** Judge answer (default: no verdicts, so the lexical checks decide). */
+  judge: Responder = () => result('{"verdicts":[]}');
   readonly script: Responder[] = [];
   fallback: Responder = (req) => result(isDraft(req) ? draftJson({}, req) : triageJson());
 
@@ -107,6 +112,10 @@ export class ScriptedProvider implements LlmProvider {
   }
 
   complete(req: LlmRequest, signal: AbortSignal): Promise<LlmResult> {
+    if (isJudge(req)) {
+      this.judgeRequests.push(req);
+      return Promise.resolve(this.judge(req, signal));
+    }
     this.requests.push(req);
     const next = this.script.shift() ?? this.fallback;
     return Promise.resolve(next(req, signal));
@@ -119,6 +128,8 @@ export class ScriptedProvider implements LlmProvider {
 
   reset(): void {
     this.requests.length = 0;
+    this.judgeRequests.length = 0;
+    this.judge = () => result('{"verdicts":[]}');
     this.script.length = 0;
     this.fallback = (req) => result(isDraft(req) ? draftJson({}, req) : triageJson());
   }

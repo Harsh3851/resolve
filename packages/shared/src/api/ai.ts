@@ -80,6 +80,10 @@ export const aiSettingsSchema = z.object({
   categories: z.array(aiCategorySchema),
   /** Workspace guidance for triage priorities (e.g. "VIP customers are high"), or null. */
   priorityRubric: z.string().nullable(),
+  /** Domains drafts may link to (and their subdomains), set by an admin. */
+  linkDomains: z.array(z.string()),
+  /** Domains derived from workspace settings (the widget's allowed origins), also allowed. */
+  workspaceDomains: z.array(z.string()),
   /** Today's usage (UTC) against the workspace's daily quota of AI operations. */
   usage: z.object({
     day: z.string(),
@@ -123,6 +127,21 @@ export const updateAiSettingsRequestSchema = z
       .optional(),
     /** Plain-text priority guidance shown to the triage model (null clears it). */
     priorityRubric: z.string().trim().max(1_000).nullable().optional(),
+    /** Domains drafts may link to (subdomains included); replaces the list. */
+    linkDomains: z
+      .array(
+        z
+          .string()
+          .trim()
+          .toLowerCase()
+          .regex(
+            /^(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/,
+            'must be a domain',
+          ),
+      )
+      .max(50)
+      .refine((d) => new Set(d).size === d.length, 'domains must be unique')
+      .optional(),
   })
   .refine((v) => Object.keys(v).length > 0, 'provide at least one field');
 export type UpdateAiSettingsRequest = z.infer<typeof updateAiSettingsRequestSchema>;
@@ -222,6 +241,10 @@ export const AI_DRAFT_FLAGS = [
   'credential_request',
   /** A retrieved passage looked like an injection attempt and was not offered to the model. */
   'suspicious_source',
+  /** A cited sentence contradicts its passage (blocked: it cannot be sent as an AI reply). */
+  'contradicted_source',
+  /** A refund, credit, approval, timeline, price or account-action claim cites no verified policy. */
+  'unverified_policy',
 ] as const;
 export const aiDraftFlagSchema = z.enum(AI_DRAFT_FLAGS);
 export type AiDraftFlag = z.infer<typeof aiDraftFlagSchema>;
@@ -235,6 +258,8 @@ export const aiDraftCitationSchema = z.object({
   anchor: z.string().nullable(),
   snippet: z.string(),
   similarity: z.number().nullable(),
+  /** The article was marked "verified policy" by an admin at the cited version (always sent). */
+  verified: z.boolean().optional(),
 });
 
 export const aiDraftSchema = z.object({
@@ -261,6 +286,8 @@ export const aiDraftSchema = z.object({
           'credential_request',
           'unexpected_link',
           'injection_suspected',
+          'contradicted',
+          'unverified_policy_claim',
         ]),
       ),
     }),
@@ -446,7 +473,8 @@ export const upsertOrderStatusToolResponseSchema = z.object({
 
 // ------------------------------------------------------------------ AI call log
 
-export const AI_PURPOSES = ['triage', 'draft'] as const;
+/** `verify`: the entailment judge for cited draft sentences. */
+export const AI_PURPOSES = ['triage', 'draft', 'verify'] as const;
 export const aiPurposeSchema = z.enum(AI_PURPOSES);
 export type AiPurpose = z.infer<typeof aiPurposeSchema>;
 
@@ -555,7 +583,69 @@ const TICKET_AI = `${WS}/tickets/:ticketId/ai`;
  * Phase 5 routes. Signed-in members only (API keys cannot approve or configure AI). Viewers read;
  * agents approve drafts and actions; owners and admins configure AI and tools.
  */
+// ------------------------------------------------------------------ verified policy articles
+
+/** A KB article an admin marked "verified policy" (valid for the version that was verified). */
+export const aiVerifiedDocumentSchema = z.object({
+  documentId: z.string(),
+  title: z.string(),
+  /** Article version that was verified; a later edit makes it unverified again. */
+  docVersion: z.number().int(),
+  /** The article's current version still equals `docVersion`. */
+  current: z.boolean(),
+  /** The article came from an uploaded file (shown as provenance). */
+  uploaded: z.boolean(),
+  verifiedBy: ulidSchema.nullable(),
+  verifiedAt: isoDateTimeSchema,
+});
+export type AiVerifiedDocument = z.infer<typeof aiVerifiedDocumentSchema>;
+
+export const listAiVerifiedDocumentsResponseSchema = z.object({
+  documents: z.array(aiVerifiedDocumentSchema),
+});
+
+export const aiVerifiedDocumentParamsSchema = workspaceParamsSchema.extend({
+  documentId: z.string().regex(/^[a-f0-9]{24}$/),
+});
+
 export const AI_CONTRACTS = {
+  listAiVerifiedDocuments: contract({
+    operationId: 'listAiVerifiedDocuments',
+    method: 'get',
+    path: `${WS}/ai/verified-documents`,
+    summary:
+      'KB articles marked "verified policy": drafts may state refunds, credits, approvals, timelines, prices and account actions from these without a review flag.',
+    tag: 'ai',
+    auth: 'bearer',
+    permission: 'ai.configure',
+    params: workspaceParamsSchema,
+    responses: { 200: listAiVerifiedDocumentsResponseSchema },
+  }),
+  verifyAiDocument: contract({
+    operationId: 'verifyAiDocument',
+    method: 'put',
+    path: `${WS}/ai/verified-documents/:documentId`,
+    summary:
+      'Mark a KB article as verified policy at its current version (audited). Editing the article makes it unverified again.',
+    tag: 'ai',
+    auth: 'bearer',
+    permission: 'ai.configure',
+    params: aiVerifiedDocumentParamsSchema,
+    responses: { 200: aiVerifiedDocumentSchema },
+    errors: [404],
+  }),
+  unverifyAiDocument: contract({
+    operationId: 'unverifyAiDocument',
+    method: 'delete',
+    path: `${WS}/ai/verified-documents/:documentId`,
+    summary: 'Remove the verified-policy mark from a KB article (audited).',
+    tag: 'ai',
+    auth: 'bearer',
+    permission: 'ai.configure',
+    params: aiVerifiedDocumentParamsSchema,
+    responses: { 204: null },
+    errors: [404],
+  }),
   getAiSettings: contract({
     operationId: 'getAiSettings',
     method: 'get',

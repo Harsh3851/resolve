@@ -24,12 +24,26 @@ import type { TicketsService } from '../tickets/service.js';
 import type { AiGateway } from './gateway.js';
 import {
   checkGrounding,
+  draftUnits,
   editDistance,
   editRatio,
+  entailmentPairs,
+  isClaimFailure,
+  type GroundingOptions,
   type GroundingResult,
   type SentenceIssue,
 } from './grounding.js';
-import { corroborateTool, scanPassage } from './policy.js';
+import {
+  JUDGE_PROMPT_VERSION,
+  judgeOutputSchema,
+  judgeSystemPrompt,
+  judgeUserPrompt,
+  MAX_JUDGE_PAIRS,
+  verdictsByIndex,
+  type EntailmentPair,
+  type EntailmentVerdict,
+} from './entailment.js';
+import { corroborateTool, scanPassage, type ToolFacts } from './policy.js';
 import { prioritySignals } from './prompts/triage.js';
 import { AI_RETRY_LIMIT, aiRetryDelayMs, draftJob, type DraftPayload } from './jobs.js';
 import { toDraft } from './mapping.js';
@@ -72,6 +86,11 @@ export interface KbPort {
     ws: WorkspaceId,
     chunkIds: readonly string[],
   ): Promise<Map<string, { text: string; suspicious: boolean }>>;
+  /** A KB article's current version and provenance (null when it does not exist). */
+  document(
+    ws: WorkspaceId,
+    documentId: string,
+  ): Promise<{ version: number; title: string; uploaded: boolean } | null>;
 }
 
 const MAX_SOURCES = 6;
@@ -135,15 +154,20 @@ export function assessDraftOutput(input: {
   orderLookup: boolean;
   redactor: Redactor;
   /** Ticket facts tool proposals are checked against. */
-  facts?: { signals: readonly string[]; category: string | null };
+  facts?: Omit<ToolFacts, 'customerText'>;
   baseFlags?: readonly AiDraftFlag[];
+  /** Link allowlist, verified sources and judge verdicts for the ground check. */
+  grounding?: GroundingOptions;
 }): AssessedDraft {
   const { out, sources } = input;
   const leaked = leaksCanary(JSON.stringify(out));
-  const grounding = checkGrounding(out.sentences ?? out.reply ?? '', sources, input.customerText);
-  const heldBackClaims = grounding.issues.filter((i) =>
-    i.reasons.some((r) => r === 'uncited' || r === 'unsupported_citation'),
-  ).length;
+  const grounding = checkGrounding(
+    out.sentences ?? out.reply ?? '',
+    sources,
+    input.customerText,
+    input.grounding,
+  );
+  const heldBackClaims = grounding.issues.filter((i) => i.reasons.some(isClaimFailure)).length;
   const allClaimsRemoved =
     grounding.factualSentences > 0 && heldBackClaims >= grounding.factualSentences;
   const noConfidentAnswer = input.weak || out.needsHuman || leaked || allClaimsRemoved;
@@ -181,7 +205,7 @@ export function validToolCalls(
   redactor: Redactor,
   customerText: string,
   orderLookup: boolean,
-  facts: { signals: readonly string[]; category: string | null },
+  facts: Omit<ToolFacts, 'customerText'>,
 ): { call: AiToolCall; rationale: string }[] {
   const out: { call: AiToolCall; rationale: string }[] = [];
   const seen = new Set<string>();
@@ -264,7 +288,7 @@ export class DraftService {
     subject: string,
     text: string,
   ): Promise<{
-    sources: (DraftSource & { citation: KbCitation })[];
+    sources: (DraftSource & { citation: KbCitation; verified: boolean })[];
     weak: boolean;
     suspicious: number;
   }> {
@@ -284,11 +308,16 @@ export class DraftService {
         if (flagged) suspicious++;
         return !flagged;
       });
+      // A passage counts as verified policy only at the article version an admin verified.
+      const verified = await this.deps.repo.verifiedVersions(ws, [
+        ...new Set(safe.map((c) => c.documentId)),
+      ]);
       const sources = safe.map((c, i) => ({
         n: i + 1,
         heading: [c.title, ...c.headingPath.filter((h) => h !== c.title)].join(' > '),
         text: (passages.get(c.chunkId)?.text ?? c.snippet).slice(0, SOURCE_CHARS),
         citation: c,
+        verified: verified.get(c.documentId) === c.docVersion,
       }));
       return { sources, weak: r.noConfidentMatch || sources.length === 0, suspicious };
     } catch (err) {
@@ -405,6 +434,10 @@ export class DraftService {
       return;
     }
 
+    // Entailment judge over the cited sentences (redacted text, batched, quota-aware, cached).
+    const pairs = entailmentPairs(result.data.sentences ?? result.data.reply ?? '', offered);
+    const verdicts = await this.judge(ws, p, pairs, settings, redactor, requestId);
+    const linkDomains = await this.deps.settings.allowedLinkDomains(ws, settings);
     const assessed = assessDraftOutput({
       out: result.data,
       sources: offered,
@@ -417,8 +450,20 @@ export class DraftService {
       facts: {
         signals: prioritySignals(customerText),
         category: t.category,
+        ticketPriority: t.priority,
+        ticketTags: t.tags,
+        categories: settings.categories,
       },
       baseFlags,
+      grounding: {
+        linkDomains,
+        verifiedSources: new Set(offered.filter((s) => s.verified).map((s) => s.n)),
+        verdicts,
+      },
+    });
+    const entailment = pairs.flatMap((pair) => {
+      const verdict = verdicts.get(pair.index);
+      return verdict ? [{ text: redactor.restore(pair.claim), verdict }] : [];
     });
     const { grounding } = assessed;
     await this.saveDraft(ws, t.id, latest, {
@@ -439,6 +484,7 @@ export class DraftService {
       toolCalls: assessed.toolCalls,
       issues: withInjectionIssue(assessed.issues, assessed.flags),
       requiresConfirmation: t.unverifiedSender,
+      entailment,
       now,
     });
     if (result.callId) {
@@ -449,6 +495,45 @@ export class DraftService {
     }
   }
 
+  /**
+   * Judge verdicts per sentence index, or an empty map when there is nothing to judge, the quota
+   * is used up or no provider answered (the lexical and polarity checks then stand alone).
+   */
+  private async judge(
+    ws: WorkspaceId,
+    p: DraftPayload,
+    pairs: readonly EntailmentPair[],
+    settings: Awaited<ReturnType<AiSettingsService['effective']>>,
+    redactor: Redactor,
+    requestId?: string | null,
+  ): Promise<Map<number, EntailmentVerdict>> {
+    if (pairs.length === 0) return new Map();
+    const batch = pairs.slice(0, MAX_JUDGE_PAIRS);
+    const result = await this.deps.gateway.run({
+      workspaceId: ws,
+      purpose: 'verify',
+      ticketId: p.ticketId,
+      promptVersion: JUDGE_PROMPT_VERSION,
+      system: judgeSystemPrompt(),
+      user: judgeUserPrompt(batch),
+      schema: judgeOutputSchema,
+      maxTokens: 300,
+      temperature: 0,
+      settings,
+      redaction: { applied: redactor.applied, counts: {} },
+      slice: p.slice,
+      requestId: requestId ?? null,
+    });
+    if (!result.ok) {
+      this.deps.logger.info(
+        { workspaceId: ws, reason: result.reason },
+        'entailment judge skipped; lexical checks only',
+      );
+      return new Map();
+    }
+    return verdictsByIndex(result.data, batch);
+  }
+
   private async saveDraft(
     ws: WorkspaceId,
     ticketId: string,
@@ -457,7 +542,7 @@ export class DraftService {
       body: string;
       noConfidentAnswer: boolean;
       flags: AiDraftFlag[];
-      sources: readonly (DraftSource & { citation: KbCitation })[];
+      sources: readonly (DraftSource & { citation: KbCitation; verified?: boolean })[];
       confidence: number | null;
       provider: AiDraftDoc['provider'];
       model: string | null;
@@ -465,6 +550,7 @@ export class DraftService {
       toolCalls: { call: AiToolCall; rationale: string }[];
       issues: SentenceIssue[];
       requiresConfirmation?: boolean;
+      entailment?: { text: string; verdict: EntailmentVerdict }[];
       now: Date;
     },
   ): Promise<void> {
@@ -490,7 +576,9 @@ export class DraftService {
             snippet: s.citation.snippet,
             text: s.text,
             similarity: s.citation.similarity,
+            verified: s.verified === true,
           })),
+          entailment: d.entailment ?? [],
           confidence: d.confidence,
           grounding: d.grounding,
           provider: d.provider,
@@ -577,12 +665,17 @@ export class DraftService {
     return { detail, draft };
   }
 
-  /** Issues of the text that would be sent (see approve). */
-  private finalIssues(
+  /**
+   * Issues of the text that would be sent (see approve). An edited reply is checked again with
+   * the same passages, verified marks and the workspace's current link allowlist; sentences the
+   * judge already saw keep its verdict, edited ones get the lexical and polarity checks.
+   */
+  private async finalIssues(
+    ws: WorkspaceId,
     draft: AiDraftDoc,
     detail: TicketDetailResponse,
     text: string | undefined,
-  ): SentenceIssue[] {
+  ): Promise<SentenceIssue[]> {
     const stored = (draft.issues ?? []) as SentenceIssue[];
     if (text === undefined) return stored;
     const sources = draft.citations.map((c) => ({ n: c.n, text: c.text ?? c.snippet }));
@@ -590,7 +683,20 @@ export class DraftService {
       detail.ticket.subject,
       ...detail.messages.filter((m) => m.direction === 'in').map((m) => m.text),
     ].join('\n');
-    const checked = checkGrounding(text, sources, customerText).issues;
+    const known = new Map<string, EntailmentVerdict>();
+    for (const e of draft.entailment ?? []) known.set(e.text, e.verdict as EntailmentVerdict);
+    for (const i of stored)
+      if (i.reasons.includes('contradicted')) known.set(i.text, 'contradicted');
+    const verdicts = new Map<number, EntailmentVerdict>();
+    draftUnits(text).forEach((u, index) => {
+      const v = known.get(u.text);
+      if (v) verdicts.set(index, v);
+    });
+    const checked = checkGrounding(text, sources, customerText, {
+      linkDomains: await this.deps.settings.allowedLinkDomains(ws),
+      verifiedSources: new Set(draft.citations.filter((c) => c.verified).map((c) => c.n)),
+      verdicts,
+    }).issues;
     const injection = stored.filter((i) => i.index === INJECTION_ISSUE_INDEX);
     return [...checked, ...injection];
   }
@@ -629,7 +735,21 @@ export class DraftService {
     // The policy checks run on what will actually be sent (H3, web review H2): the draft's
     // issues as proposed, or a fresh check of the edited text against the same passages and the
     // customer's words. Every remaining issue must be acknowledged, else 422 lists them.
-    const issues = this.finalIssues(draft, detail, input.text);
+    const issues = await this.finalIssues(ws, draft, detail, input.text);
+    // A sentence that contradicts its source cannot be sent as an AI reply, even acknowledged.
+    const contradicted = issues.filter((i) => i.reasons.includes('contradicted'));
+    if (input.text !== undefined && contradicted.length > 0) {
+      throw new AppError(
+        422,
+        'VALIDATION_FAILED',
+        'The reply contradicts its cited source: remove or rewrite these sentences',
+        contradicted.map((i) => ({
+          path: `issues.${String(i.index)}`,
+          message: `contradicted: ${i.text}`.slice(0, 500),
+        })),
+        { reason: 'DRAFT_CONTRADICTS_SOURCE' },
+      );
+    }
     const unacknowledged = issues.filter((i) => !input.acknowledgedIssues.includes(i.index));
     if (unacknowledged.length > 0) {
       throw new AppError(
