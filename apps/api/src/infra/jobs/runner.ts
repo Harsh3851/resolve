@@ -44,8 +44,19 @@ export interface RunnerOptions {
   concurrency?: number;
   /** Slots only interactive jobs may use, so bulk work never starves triage (default 1). */
   interactiveReserve?: number;
-  /** Idle poll interval (default 500 ms); enqueues in this process wake the runner at once. */
+  /**
+   * Poll interval while there is work (default 500 ms). Enqueues in this process and finished
+   * jobs wake the runner at once, so this only bounds the latency of delayed jobs (retries,
+   * runAt) and of jobs enqueued by another process.
+   */
   pollMs?: number;
+  /**
+   * Idle backoff ceiling (default 16 x pollMs, so 8 s in production): every poll that finds
+   * nothing doubles the interval up to this, and a claimed job or a wake-up resets it. An idle
+   * instance then queries Mongo about once every 8 s instead of twice a second (Render and
+   * Atlas free-tier bandwidth).
+   */
+  maxIdlePollMs?: number;
   /** How often expired leases are reclaimed (default 15 s). */
   reclaimMs?: number;
 }
@@ -63,6 +74,9 @@ export class JobRunner {
   private readonly concurrency: number;
   private readonly reserve: number;
   private readonly pollMs: number;
+  private readonly maxIdlePollMs: number;
+  /** Current poll delay: pollMs after work, doubling while idle up to maxIdlePollMs. */
+  private nextPollMs: number;
   private readonly reclaimMs: number;
   private stopped = true;
   private timer: NodeJS.Timeout | undefined;
@@ -81,6 +95,8 @@ export class JobRunner {
     this.concurrency = Math.max(1, opts.concurrency ?? 2);
     this.reserve = Math.min(this.concurrency - 1, Math.max(0, opts.interactiveReserve ?? 1));
     this.pollMs = opts.pollMs ?? 500;
+    this.maxIdlePollMs = Math.max(this.pollMs, opts.maxIdlePollMs ?? this.pollMs * 16);
+    this.nextPollMs = this.pollMs;
     this.reclaimMs = opts.reclaimMs ?? 15_000;
     // Enqueues wake the runner from inside a request's tenant scope; the pump must not inherit
     // that scope (AsyncLocalStorage follows the call), or a job of another workspace would be
@@ -125,8 +141,15 @@ export class JobRunner {
     while (this.inFlight.size > 0) await Promise.allSettled([...this.inFlight]);
   }
 
+  /** Current idle poll delay (tests). */
+  get pollDelayMs(): number {
+    return this.nextPollMs;
+  }
+
   private kick(): void {
     if (this.stopped) return;
+    // Something happened (enqueue, finished job): poll at the fast rate again.
+    this.nextPollMs = this.pollMs;
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = undefined;
@@ -139,7 +162,7 @@ export class JobRunner {
     this.timer = setTimeout(() => {
       this.timer = undefined;
       void this.pump();
-    }, this.pollMs);
+    }, this.nextPollMs);
     this.timer.unref();
   }
 
@@ -149,6 +172,7 @@ export class JobRunner {
       return;
     }
     this.pumping = true;
+    let claimed = false;
     try {
       do {
         this.pumpAgain = false;
@@ -161,6 +185,7 @@ export class JobRunner {
             this.queue.claim(this.workerId, classes, [...this.handlers.keys()]),
           );
           if (!job) break;
+          claimed = true;
           this.launch(job);
         }
       } while (this.shouldPumpAgain());
@@ -168,6 +193,8 @@ export class JobRunner {
       this.logger.warn({ err }, 'job claim failed');
     } finally {
       this.pumping = false;
+      // Found work: keep polling fast. Found nothing (or the claim failed): back off.
+      this.nextPollMs = claimed ? this.pollMs : Math.min(this.maxIdlePollMs, this.nextPollMs * 2);
       this.schedule();
     }
   }

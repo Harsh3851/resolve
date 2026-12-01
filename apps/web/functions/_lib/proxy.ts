@@ -11,7 +11,10 @@ export interface ProxyEnv {
   PROXY_SHARED_SECRET?: string;
   /** Request body cap in bytes (default 12 MiB, matching nginx client_max_body_size). */
   MAX_BODY_BYTES?: string;
-  /** Time allowed until upstream response headers (default 45 s: covers a Render cold start). */
+  /**
+   * Time allowed until upstream response headers (default 75 s: a Render free cold start takes
+   * about a minute, measured; the browser's first request after 15 idle minutes waits for it).
+   */
   UPSTREAM_TIMEOUT_MS?: string;
 }
 
@@ -43,7 +46,7 @@ const SAFE_REQUEST_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 const OPERATOR_HEADER = 'x-resolve-operator-token';
 const OPERATOR_PATH = /^\/api\/v1\/ops(\/|$)/;
 const DEFAULT_MAX_BODY = 12 * 1024 * 1024;
-const DEFAULT_TIMEOUT_MS = 45_000;
+const DEFAULT_TIMEOUT_MS = 75_000;
 
 function envelope(status: number, code: string, message: string, requestId: string): Response {
   return new Response(JSON.stringify({ error: { code, message, requestId } }), {
@@ -128,6 +131,10 @@ export async function proxyToApi(
   headers.set('x-forwarded-proto', 'https');
   headers.set('x-forwarded-host', url.host);
   headers.set('x-request-id', requestId);
+  // Ask the API for gzip (it compresses JSON, never SSE): that is the leg billed against Render's
+  // bandwidth. fetch() decodes the body (Workers and Node alike), so the response below drops
+  // Content-Encoding/Content-Length and the edge re-encodes for the browser.
+  headers.set('accept-encoding', 'gzip');
 
   let tooLarge = false;
   // Read through a function: the flag is set asynchronously by the byte-limit stream.
@@ -172,8 +179,13 @@ export async function proxyToApi(
   }
 
   const responseHeaders = new Headers();
+  // fetch() already decoded a compressed body: forwarding its Content-Encoding (or the encoded
+  // Content-Length) would make the browser decode twice or truncate.
+  const decoded = upstream.headers.has('content-encoding');
   upstream.headers.forEach((value, name) => {
-    if (!HOP_BY_HOP.has(name.toLowerCase()) || name.toLowerCase() === 'content-length') {
+    const lower = name.toLowerCase();
+    if (decoded && (lower === 'content-encoding' || lower === 'content-length')) return;
+    if (!HOP_BY_HOP.has(lower) || lower === 'content-length') {
       responseHeaders.append(name, value);
     }
   });
