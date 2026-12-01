@@ -1,5 +1,15 @@
-import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
-import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  ElementRef,
+  Injector,
+  afterNextRender,
+  computed,
+  inject,
+} from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
+import { filter } from 'rxjs';
 import { type Permission, ROLES, ROLE_PERMISSIONS } from '@resolve/shared';
 import { AuthService } from '../../core/identity/auth.service';
 import { ROLE_LABELS } from '../../core/identity/roles';
@@ -67,6 +77,29 @@ function minimumRole(permission: Permission): string {
 })
 export class SettingsLayoutComponent {
   private readonly auth = inject(AuthService);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly injector = inject(Injector);
+
+  constructor() {
+    // Narrow screens show the sections as one sideways-scrolling row: keep the current one in
+    // view (it can sit past the right edge, e.g. Held mail at 375 px).
+    const reveal = (): void => {
+      afterNextRender(
+        () => {
+          const active = this.host.nativeElement.querySelector<HTMLElement>('.subnav .active');
+          active?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        },
+        { injector: this.injector },
+      );
+    };
+    reveal();
+    inject(Router)
+      .events.pipe(
+        filter((e) => e instanceof NavigationEnd),
+        takeUntilDestroyed(),
+      )
+      .subscribe(reveal);
+  }
 
   protected readonly accountLinks: readonly SettingsLink[] = [
     { path: 'account', label: 'Account and security', icon: 'shield-check' },

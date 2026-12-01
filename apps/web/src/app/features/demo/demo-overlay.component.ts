@@ -105,7 +105,6 @@ const MINUTE = 60_000;
         aria-modal="false"
         aria-labelledby="tour-title"
         aria-describedby="tour-text"
-        (keydown.escape)="closeTour()"
         data-testid="demo-tour"
       >
         <p class="count">Step {{ (step() ?? 0) + 1 }} of {{ steps.length }}</p>
@@ -151,6 +150,9 @@ const MINUTE = 60_000;
     }
   `,
   styleUrl: './demo-overlay.component.scss',
+  // Escape closes the tour wherever focus is (pages move focus to their heading on load),
+  // unless a dialog or menu is open and takes the key.
+  host: { '(document:keydown.escape)': 'onEscape($event)' },
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class DemoOverlayComponent {
@@ -226,6 +228,18 @@ export class DemoOverlayComponent {
     setTimeout(() => {
       this.focusTitle();
     });
+  }
+
+  protected onEscape(event: Event): void {
+    if (this.step() === null || event.defaultPrevented) return;
+    if (
+      this.doc.querySelector(
+        '.cdk-overlay-container [role="dialog"], [role="alertdialog"], [role="menu"]',
+      )
+    ) {
+      return;
+    }
+    this.closeTour();
   }
 
   protected closeTour(): void {

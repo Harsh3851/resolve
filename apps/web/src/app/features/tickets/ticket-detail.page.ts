@@ -48,6 +48,7 @@ import { MembersDirectory } from './data/members-directory';
 import { SlaClock } from './data/sla';
 import { domainOf, senderLabel, senderRisk } from './data/sender-risk';
 import { TicketApi } from './data/ticket-api';
+import { TicketCounts } from './data/ticket-counts';
 import { type LiveEvent, WorkspaceEvents } from './data/workspace-events';
 import { LiveIndicatorComponent } from './live-indicator.component';
 import { type ComposerDraft, ReplyComposerComponent } from './reply-composer.component';
@@ -142,6 +143,7 @@ export class TicketDetailPageComponent {
   /** Merge cue (RL2): the earlier ticket this one may continue, for its number and subject. */
   protected readonly duplicateOf = signal<Ticket | null>(null);
   private readonly router = inject(Router);
+  private readonly ticketCounts = inject(TicketCounts);
 
   protected readonly ticket = computed(() => {
     const t = this.base();
@@ -347,6 +349,8 @@ export class TicketDetailPageComponent {
   // ------------------------------------------------------------------ live updates
 
   private onLiveEvent(event: LiveEvent): void {
+    // Badge counts piggyback on this page's stream (they never open one of their own).
+    if (event.kind === 'reset' || event.type.startsWith('ticket.')) this.ticketCounts.schedule();
     const current = this.base();
     const ws = this.workspaceId();
     if (event.kind === 'reset') {

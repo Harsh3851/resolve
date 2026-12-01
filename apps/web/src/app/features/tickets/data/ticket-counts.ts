@@ -1,8 +1,7 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { type TicketCountsResponse } from '@resolve/shared';
-import { type Subscription, filter, firstValueFrom } from 'rxjs';
+import { firstValueFrom } from 'rxjs';
 import { TicketApi } from './ticket-api';
-import { WorkspaceEvents } from './workspace-events';
 
 /**
  * Refresh this long after a change: the API (and the browser, `max-age=5`) cache counts for
@@ -12,18 +11,17 @@ const EVENT_DEBOUNCE_MS = 6_000;
 const POLL_MS = 60_000;
 
 /**
- * Inbox badge counts (`/ticket-counts`) for the active workspace: loaded once, refreshed
- * after ticket events from the shared stream (debounced) and every minute as a fallback.
+ * Inbox badge counts (`/ticket-counts`) for the active workspace: loaded once, refreshed every
+ * minute, and soon after ticket events seen by the inbox or ticket page (`schedule()`). It never
+ * opens an event stream itself: streams are capped per account, and other pages need none.
  */
 @Injectable({ providedIn: 'root' })
 export class TicketCounts {
   private readonly api = inject(TicketApi);
-  private readonly live = inject(WorkspaceEvents);
   private readonly _counts = signal<TicketCountsResponse | null>(null);
   readonly counts = this._counts.asReadonly();
 
   private workspaceId: string | null = null;
-  private sub: Subscription | null = null;
   private poll: ReturnType<typeof setInterval> | null = null;
   private debounce: ReturnType<typeof setTimeout> | null = null;
 
@@ -34,18 +32,10 @@ export class TicketCounts {
     this._counts.set(null);
     if (!workspaceId) return;
     void this.refresh();
-    this.sub = this.live
-      .events(workspaceId)
-      .pipe(filter((e) => e.kind === 'reset' || e.type.startsWith('ticket.')))
-      .subscribe(() => {
-        this.schedule();
-      });
     this.poll = setInterval(() => void this.refresh(), POLL_MS);
   }
 
   stop(): void {
-    this.sub?.unsubscribe();
-    this.sub = null;
     if (this.poll) clearInterval(this.poll);
     if (this.debounce) clearTimeout(this.debounce);
     this.poll = null;
@@ -53,7 +43,7 @@ export class TicketCounts {
     this.workspaceId = null;
   }
 
-  /** After a local change (bulk, merge): refresh soon. */
+  /** After a ticket event or a local change: refresh once the API cache has expired. */
   schedule(): void {
     if (this.debounce) return;
     this.debounce = setTimeout(() => {

@@ -416,6 +416,8 @@ export class InboxPageComponent {
   // ------------------------------------------------------------------ live updates
 
   private onLiveEvent(event: LiveEvent): void {
+    // Badge counts piggyback on this page's stream (they never open one of their own).
+    if (event.kind === 'reset' || event.type.startsWith('ticket.')) this.ticketCounts.schedule();
     if (event.kind === 'reset') {
       this.reload();
       return;
