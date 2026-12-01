@@ -29,7 +29,13 @@ import {
   triagePayloadSchema,
 } from './jobs.js';
 import { GeminiProvider, GroqProvider, WorkersAiProvider } from './providers/adapters.js';
-import { ProviderChain, type ChainOptions, type ProviderBudget } from './providers/chain.js';
+import {
+  AUTH_ALERT_WINDOW_MS,
+  ProviderChain,
+  type ChainAlert,
+  type ChainOptions,
+  type ProviderBudget,
+} from './providers/chain.js';
 import { ReplayProvider } from './providers/replay.js';
 import type { FetchLike, LlmProvider } from './providers/types.js';
 import { AiRepository } from './repository.js';
@@ -100,12 +106,36 @@ export function providersFromConfig(config: AiConfig, fetchImpl: FetchLike = fet
  */
 export function fairShareBudget(
   quotas: QuotaStore,
-  config: Pick<AiConfig, 'dailyBudgets' | 'workspaceBudgetShare'>,
+  config: Pick<AiConfig, 'dailyBudgets' | 'workspaceBudgetShare' | 'dailyTokenBudgets'>,
   now: () => number,
+  alert?: ChainAlert,
 ): ProviderBudget {
+  const tokenKey = (provider: AiProvider) => `ai:tokens:${provider}`;
+  // Every refused call would otherwise log the same alert: once per provider per window.
+  const exhaustedAt = new Map<AiProvider, number>();
   return {
-    reserve: async (provider, workspaceId, slice = 'main') => {
+    reserve: async (provider, workspaceId, slice = 'main', estimatedTokens = 0) => {
       const at = now();
+      // Token budget (Groq free tier: ~200 000 tokens/day per organisation, besides ~1 000
+      // requests): a call that would not fit is not made, so the day ends below the provider's
+      // limit instead of in 429s. Concurrent calls can pass the check together and overshoot by
+      // at most their estimates; the default budget leaves that margin below the real limit.
+      const tokenBudget = config.dailyTokenBudgets?.[provider];
+      if (tokenBudget !== undefined) {
+        const used = await quotas.peek(tokenKey(provider), DAY_MS, at);
+        if (used + estimatedTokens > tokenBudget) {
+          const last = exhaustedAt.get(provider);
+          if (last === undefined || at - last >= AUTH_ALERT_WINDOW_MS) {
+            exhaustedAt.set(provider, at);
+            alert?.(
+              `ai:tokens:${provider}:exhausted`,
+              `AI provider ${provider}: daily token budget used up; its calls are skipped until 00:00 UTC`,
+              { provider, usedTokens: used, budgetTokens: tokenBudget },
+            );
+          }
+          return false;
+        }
+      }
       const total = config.dailyBudgets[provider];
       if (!(await quotas.reserve(`ai:provider:${provider}`, DAY_MS, total, at))) return false;
       if (!workspaceId) return true;
@@ -132,8 +162,25 @@ export function fairShareBudget(
       await quotas.refund(`ai:provider:${provider}`, DAY_MS, at);
       return false;
     },
+    spend: async (provider, tokens) => {
+      const tokenBudget = config.dailyTokenBudgets?.[provider];
+      if (tokenBudget === undefined || !(tokens > 0)) return;
+      const total = await quotas.add(tokenKey(provider), DAY_MS, tokens, now());
+      // One warning when the day crosses 80 % (the alerter also limits mail to one per hour).
+      const warnAt = Math.floor(tokenBudget * TOKEN_WARN_SHARE);
+      if (total >= warnAt && total - tokens < warnAt) {
+        alert?.(
+          `ai:tokens:${provider}:warn`,
+          `AI provider ${provider}: ${String(Math.round(TOKEN_WARN_SHARE * 100))} % of the daily token budget used`,
+          { provider, usedTokens: total, budgetTokens: tokenBudget },
+        );
+      }
+    },
   };
 }
+
+/** Share of a daily token budget at which operators are warned. */
+export const TOKEN_WARN_SHARE = 0.8;
 
 /** Units a workspace takes before counting as busy, and the share kept back for quiet ones. */
 export const LIGHT_SHARE = 0.02;
@@ -177,6 +224,8 @@ export function composeAi(deps: {
    * switch is off, and the demo provider wrapper serves them recorded responses instead.
    */
   isDemoWorkspace?: (ws: WorkspaceId) => Promise<boolean>;
+  /** Operator alerts (bad provider key, token budget): logged, mailed to ALERT_EMAIL hourly. */
+  alert?: ChainAlert;
   options?: AiComposeOptions;
 }): AiModule {
   const opts = deps.options ?? {};
@@ -209,7 +258,8 @@ export function composeAi(deps: {
   const chain = new ProviderChain({
     providers: opts.providers ?? providersFromConfig(config, opts.fetch),
     providerTimeoutMs: config.providerTimeoutMs,
-    budget: fairShareBudget(deps.quotas, config, () => clock.now().getTime()),
+    budget: fairShareBudget(deps.quotas, config, () => clock.now().getTime(), deps.alert),
+    ...(deps.alert ? { alert: deps.alert } : {}),
     ...opts.chain,
   });
   // https only, to ports 443/8443, in every environment; tests inject their own client (L3).

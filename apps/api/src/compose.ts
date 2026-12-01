@@ -397,6 +397,8 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     logger,
     audit,
     systemEvents: events,
+    // The account charged for a workspace (its embedding slice), read in the job's own scope.
+    ownerOf: async (ws) => (await workspaces.storageProfile(ws))?.ownerUserId ?? null,
     options: {
       ...opts.kb,
       queue: opts.kb?.queue ?? ticketing.queue,
@@ -420,6 +422,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     kb: kbPortFromModule(kb),
     quotas: demoGate.gate.wrapAiQuotas(quotas),
     isDemoWorkspace: async (ws) => (await demoGate.gate.sessionOfWorkspace(ws)) !== null,
+    alert: opsAlert,
     // Default link allowlist for drafts: the hosts of the widget's allowed origins.
     workspaceDomains: async (ws) =>
       ((await widgetRef.current?.service.activeConfig(ws))?.allowedOrigins ?? []).flatMap((o) => {

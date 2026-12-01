@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import * as z from 'zod';
+import { MemoryQuotaStore } from '../../src/infra/quota/quota-store.js';
+import { fairShareBudget } from '../../src/modules/ai/compose.js';
 import {
   GeminiProvider,
+  geminiThinkingConfig,
   GroqProvider,
   WorkersAiProvider,
 } from '../../src/modules/ai/providers/adapters.js';
 import {
+  estimateTokens,
   extractJson,
   ProviderChain,
   type ProviderBudget,
@@ -388,5 +392,178 @@ describe('provider chain', () => {
     expect(extractJson('```json\n{"a":1}\n```')).toEqual({ a: 1 });
     expect(extractJson('Sure! {"a":2} hope that helps')).toEqual({ a: 2 });
     expect(extractJson('no json')).toBeUndefined();
+  });
+});
+
+describe('Gemini thinking (functional audit: fallback timed out while the model thought)', () => {
+  it('asks Gemini 3 Flash/Flash-Lite for minimal thinking on every call', async () => {
+    const { calls, fetchImpl } = recorder(200, {
+      candidates: [{ content: { parts: [{ text: '{"a":2}' }] }, finishReason: 'STOP' }],
+    });
+    const p = new GeminiProvider('AQ.test-key-0123456789', 'gemini-3.1-flash-lite', fetchImpl);
+    await p.complete(REQ, signal());
+    await p.complete({ ...REQ, model: 'gemini-3-flash-preview' }, signal());
+    for (const c of calls) {
+      expect(c.body).toMatchObject({
+        generationConfig: { thinkingConfig: { thinkingLevel: 'minimal' } },
+      });
+    }
+  });
+
+  it('chooses the setting each model family accepts, and none for unknown models', () => {
+    expect(geminiThinkingConfig('gemini-3.1-flash-lite')).toEqual({ thinkingLevel: 'minimal' });
+    expect(geminiThinkingConfig('models/gemini-3-flash-preview')).toEqual({
+      thinkingLevel: 'minimal',
+    });
+    // Pro models do not accept minimal.
+    expect(geminiThinkingConfig('gemini-3.1-pro-preview')).toEqual({ thinkingLevel: 'low' });
+    // Gemini 2.5 Flash/Flash-Lite: a zero budget turns thinking off (thinkingLevel is an error).
+    expect(geminiThinkingConfig('gemini-2.5-flash-lite')).toEqual({ thinkingBudget: 0 });
+    expect(geminiThinkingConfig('gemini-2.5-flash')).toEqual({ thinkingBudget: 0 });
+    // 2.5 Pro cannot turn thinking off; older and unknown models get nothing (would be an error).
+    expect(geminiThinkingConfig('gemini-2.5-pro')).toBeUndefined();
+    expect(geminiThinkingConfig('gemini-2.0-flash')).toBeUndefined();
+    expect(geminiThinkingConfig('m')).toBeUndefined();
+  });
+
+  it('sends no thinkingConfig for a model without one', async () => {
+    const { calls, fetchImpl } = recorder(200, {
+      candidates: [{ content: { parts: [{ text: '{"a":2}' }] }, finishReason: 'STOP' }],
+    });
+    await new GeminiProvider('AQ.test-key-0123456789', 'gemini-2.0-flash', fetchImpl).complete(
+      REQ,
+      signal(),
+    );
+    expect(JSON.stringify(must(calls[0]).body)).not.toContain('thinking');
+  });
+});
+
+describe('rejected provider credentials (functional audit: a bad key was silent)', () => {
+  it('does not try the same provider’s other model after a 401, and reports it once per window', async () => {
+    let at = 1_000_000;
+    const alerts: { key: string; details: Record<string, unknown> }[] = [];
+    const groq = new Fake('groq', [err('auth_error', 401), err('auth_error', 401)]);
+    const gemini = new Fake('gemini', [ok('{"v":2}'), ok('{"v":3}'), ok('{"v":4}')]);
+    const { chain: c } = chain([groq, gemini], unlimited, {
+      now: () => at,
+      alert: (key: string, _subject: string, details: Record<string, unknown>) => {
+        alerts.push({ key, details });
+      },
+    });
+    const models = { groq: ['groq-big'] };
+    const r = await c.run(['groq', 'gemini'], REQ, schema, { budgetMs: 5_000, models });
+    expect(r).toMatchObject({ ok: true, provider: 'gemini' });
+    // One call on the preferred model only; the default model was skipped (same key).
+    expect(groq.requests.map((q) => q.model)).toEqual(['groq-big']);
+    expect(r.attempts.filter((a) => a.outcome === 'auth_error')).toHaveLength(1);
+    expect(alerts).toEqual([
+      { key: 'ai:auth:groq', details: expect.objectContaining({ status: 401 }) as unknown },
+    ]);
+    // Within the window: no second report. After it: reported again.
+    at += 60_000;
+    await c.run(['groq', 'gemini'], REQ, schema, { budgetMs: 5_000 });
+    expect(alerts).toHaveLength(1);
+    at += 15 * 60_000;
+    groq.requests.length = 0;
+    const third = new Fake('groq', [err('auth_error', 403)]);
+    const c2 = chain([third, gemini], unlimited, {
+      now: () => at,
+      alert: (key: string, _s: string, details: Record<string, unknown>) => {
+        alerts.push({ key, details });
+      },
+    }).chain;
+    await c2.run(['groq', 'gemini'], REQ, schema, { budgetMs: 5_000 });
+    expect(alerts.map((a) => a.key)).toEqual(['ai:auth:groq', 'ai:auth:groq']);
+    // No secret material in what is reported.
+    expect(JSON.stringify(alerts)).not.toMatch(/gsk_|AQ\./);
+  });
+
+  it('keeps trying the next model after errors that are not about the key', async () => {
+    const groq = new Fake('groq', [err('bad_request', 400), ok('{"v":5}')]);
+    const { chain: c } = chain([groq]);
+    const r = await c.run(['groq'], REQ, schema, {
+      budgetMs: 5_000,
+      models: { groq: ['groq-big'] },
+    });
+    expect(r).toMatchObject({ ok: true, data: { v: 5 } });
+    expect(groq.requests.map((q) => q.model)).toEqual(['groq-big', 'groq-m']);
+  });
+});
+
+describe('daily token budget (Groq free tier: ~200 000 tokens/day)', () => {
+  const config = {
+    dailyBudgets: { groq: 1_000, gemini: 1_000, 'workers-ai': 1_000 },
+    workspaceBudgetShare: 1,
+    dailyTokenBudgets: { groq: 1_000 },
+  };
+
+  it('estimates a request from its text and completion cap', () => {
+    expect(
+      estimateTokens({
+        system: 'x'.repeat(400),
+        messages: [{ role: 'user', content: 'y'.repeat(400) }],
+        maxTokens: 50,
+      }),
+    ).toBe(250);
+  });
+
+  it('counts actual prompt + completion tokens and skips the provider when a call would not fit', async () => {
+    const quotas = new MemoryQuotaStore();
+    const alerts: string[] = [];
+    const budget = fairShareBudget(
+      quotas,
+      config,
+      () => 0,
+      (key) => alerts.push(key),
+    );
+    // Each scripted answer reports 10 + 5 tokens; REQ estimates 7 + 100 tokens.
+    const groq = new Fake('groq', []);
+    const gemini = new Fake('gemini', []);
+    const { chain: c } = chain([groq, gemini], budget);
+    const r = await c.run(['groq', 'gemini'], REQ, schema, { budgetMs: 5_000, workspaceId: 'W1' });
+    expect(r).toMatchObject({ ok: true, provider: 'groq' });
+    expect(await quotas.peek('ai:tokens:groq', 86_400_000, 0)).toBe(15);
+    // Gemini has no token budget: not counted.
+    expect(await quotas.peek('ai:tokens:gemini', 86_400_000, 0)).toBe(0);
+
+    // Near the budget: the next call (estimate 107) would pass it, so Groq is skipped.
+    expect(alerts).toEqual([]);
+    await budget.spend?.('groq', 900);
+    expect(alerts).toEqual(['ai:tokens:groq:warn']);
+    const r2 = await c.run(['groq', 'gemini'], REQ, schema, { budgetMs: 5_000, workspaceId: 'W1' });
+    expect(r2).toMatchObject({ ok: true, provider: 'gemini' });
+    expect(r2.attempts[0]).toMatchObject({ provider: 'groq', outcome: 'budget_exhausted' });
+    expect(alerts).toContain('ai:tokens:groq:exhausted');
+    // The refused call took no request unit.
+    expect(await quotas.peek('ai:provider:groq', 86_400_000, 0)).toBe(1);
+
+    // Groq only: the work degrades to "unavailable" (needs a human), no provider call.
+    const before = groq.requests.length;
+    const r3 = await c.run(['groq'], REQ, schema, { budgetMs: 5_000, workspaceId: 'W1' });
+    expect(r3).toMatchObject({ ok: false, reason: 'unavailable' });
+    expect(groq.requests.length).toBe(before);
+    // The exhaustion alert is not repeated for every refused call.
+    expect(alerts.filter((a) => a === 'ai:tokens:groq:exhausted')).toHaveLength(1);
+  });
+
+  it('a new UTC day starts a new token count', async () => {
+    const quotas = new MemoryQuotaStore();
+    let at = 0;
+    const budget = fairShareBudget(quotas, config, () => at);
+    await quotas.add('ai:tokens:groq', 86_400_000, 1_000, at);
+    expect(await budget.reserve('groq', 'W1', 'main', 10)).toBe(false);
+    at += 86_400_000;
+    expect(await budget.reserve('groq', 'W1', 'main', 10)).toBe(true);
+  });
+
+  it('the call budget still applies on its own', async () => {
+    const quotas = new MemoryQuotaStore();
+    const budget = fairShareBudget(
+      quotas,
+      { ...config, dailyBudgets: { ...config.dailyBudgets, groq: 1 } },
+      () => 0,
+    );
+    expect(await budget.reserve('groq', undefined, 'main', 1)).toBe(true);
+    expect(await budget.reserve('groq', undefined, 'main', 1)).toBe(false);
   });
 });

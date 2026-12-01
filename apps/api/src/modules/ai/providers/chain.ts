@@ -54,10 +54,32 @@ export type ChainResult<T> =
       attempts: ChainAttempt[];
     };
 
-/** Platform-wide daily request budget per provider (kept below the free tiers). */
+/** Platform-wide daily request (and token) budget per provider (kept below the free tiers). */
 export interface ProviderBudget {
-  /** One request of `provider` today, platform-wide AND within the workspace's fair share. */
-  reserve(provider: AiProvider, workspaceId?: string, slice?: 'main' | 'widget'): Promise<boolean>;
+  /**
+   * One request of `provider` today, platform-wide AND within the workspace's fair share; false
+   * as well when the provider's daily token budget cannot fit `estimatedTokens` more.
+   */
+  reserve(
+    provider: AiProvider,
+    workspaceId?: string,
+    slice?: 'main' | 'widget',
+    estimatedTokens?: number,
+  ): Promise<boolean>;
+  /** Records the tokens one call actually used (prompt + completion, as the provider reports). */
+  spend?(provider: AiProvider, tokens: number): Promise<void>;
+}
+
+/** Operator signal (observability/alerts.ts): logged, and mailed at most hourly per key. */
+export type ChainAlert = (key: string, subject: string, details: Record<string, unknown>) => void;
+
+/** How long one provider's credential failure stays reported before it is reported again. */
+export const AUTH_ALERT_WINDOW_MS = 15 * 60_000;
+
+/** Rough token count of a request (4 characters a token) plus its completion cap. */
+export function estimateTokens(req: Pick<LlmRequest, 'system' | 'messages' | 'maxTokens'>): number {
+  const chars = req.system.length + req.messages.reduce((n, m) => n + m.content.length, 0);
+  return Math.ceil(chars / 4) + req.maxTokens;
 }
 
 export interface ChainOptions {
@@ -71,6 +93,11 @@ export interface ChainOptions {
   now?: () => number;
   random?: () => number;
   sleep?: (ms: number) => Promise<unknown>;
+  /**
+   * Rejected credentials (401/403: a bad, revoked or expired key) take AI down for every tenant;
+   * they are reported here once per provider per AUTH_ALERT_WINDOW_MS.
+   */
+  alert?: ChainAlert;
 }
 
 export interface RunOptions {
@@ -142,6 +169,8 @@ export class ProviderChain {
   private readonly random: () => number;
   private readonly sleep: (ms: number) => Promise<unknown>;
   private readonly maxRetryWaitMs: number;
+  /** Last time a credential failure was reported, per provider. */
+  private readonly authReported = new Map<AiProvider, number>();
 
   constructor(private readonly opts: ChainOptions) {
     this.byId = new Map(opts.providers.map((p) => [p.id, p]));
@@ -215,7 +244,12 @@ export class ProviderChain {
     let tokensOut = 0;
     const ladder = this.ladder(allowed, opts.models);
 
+    // A provider whose key was rejected in this run is not tried again with another model: the
+    // key is per provider, so a second model can only fail the same way (wasted call).
+    const rejected = new Set<AiProvider>();
+
     for (const [index, { provider, model }] of ladder.entries()) {
+      if (rejected.has(provider.id)) continue;
       const breaker = this.breaker(provider.id, model);
       let retries = 1;
       let repairs = 1;
@@ -240,7 +274,10 @@ export class ProviderChain {
           record('circuit_open', started);
           break;
         }
-        if (!(await this.opts.budget.reserve(provider.id, opts.workspaceId, opts.slice))) {
+        const estimate = estimateTokens({ system: req.system, messages, maxTokens: req.maxTokens });
+        if (
+          !(await this.opts.budget.reserve(provider.id, opts.workspaceId, opts.slice, estimate))
+        ) {
           record('budget_exhausted', started);
           break;
         }
@@ -280,6 +317,7 @@ export class ProviderChain {
           if (result instanceof ClientRefusal) throw result.error;
           tokensIn += result.tokensIn;
           tokensOut += result.tokensOut;
+          await this.spend(provider.id, result.tokensIn + result.tokensOut);
           text = result.text;
         } catch (raw) {
           const err = raw instanceof ShortRetry ? raw.inner : raw;
@@ -293,6 +331,11 @@ export class ProviderChain {
           }
           const outcome: AttemptOutcome = err.kind === 'bad_response' ? 'invalid_output' : err.kind;
           record(outcome, started, err.status);
+          if (err.kind === 'auth_error') {
+            rejected.add(provider.id);
+            this.reportAuthError(provider.id, err.status);
+            break;
+          }
           // A timeout already used its slice of the budget: go straight to the next provider.
           if (err.transient && err.kind !== 'timeout' && retries > 0) {
             retries--;
@@ -334,6 +377,33 @@ export class ProviderChain {
       }
     }
     return { ok: false, reason: this.failureReason(attempts), tokensIn, tokensOut, attempts };
+  }
+
+  /** Token accounting never breaks a call (the budget errs towards allowing). */
+  private async spend(provider: AiProvider, tokens: number): Promise<void> {
+    if (!(tokens > 0) || !this.opts.budget.spend) return;
+    try {
+      await this.opts.budget.spend(provider, tokens);
+    } catch {
+      // A failed counter write only makes the token budget a little generous for the day.
+    }
+  }
+
+  /** Reports a provider's rejected credentials, at most once per window (bad or revoked key). */
+  private reportAuthError(provider: AiProvider, status: number | null): void {
+    const at = this.now();
+    const last = this.authReported.get(provider);
+    if (last !== undefined && at - last < AUTH_ALERT_WINDOW_MS) return;
+    this.authReported.set(provider, at);
+    this.opts.alert?.(
+      `ai:auth:${provider}`,
+      `AI provider ${provider} rejected the API key; AI is unavailable on it for every workspace`,
+      {
+        provider,
+        status: status ?? 'none',
+        action: `check or rotate the ${provider} API key (Render environment), then redeploy`,
+      },
+    );
   }
 
   private failureReason(attempts: readonly ChainAttempt[]): 'unavailable' | 'invalid_output' {

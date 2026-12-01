@@ -190,6 +190,17 @@ node scripts/smoke-prod.mjs --base http://127.0.0.1:8788 --api http://127.0.0.1:
 -H "X-Resolve-Client-IP: <your IP>"`.
 
 - **Operator alerts** (runbook, ADR-0018). Mailed to `ALERT_EMAIL` with the subject below.
+  - _AI provider groq rejected the API key; AI is unavailable on it for every workspace_: a 401
+    or 403 from the provider (key revoked, expired, mistyped). Logged and mailed once per 15
+    minutes per provider; the chain no longer retries the provider's other model with the same
+    key. Rotate the key in the Render environment (`GROQ_API_KEY`, `GEMINI_API_KEY` or
+    `CLOUDFLARE_API_TOKEN`) and redeploy; tickets meanwhile show "AI unavailable".
+  - _AI provider groq: 80 % of the daily token budget used_ / _daily token budget used up_:
+    Groq is counted in tokens as well as requests (`AI_DAILY_TOKEN_BUDGET_GROQ`, 180 000, below
+    the free tier's ~200 000 tokens/day). When a call would not fit, Groq is skipped like an open
+    circuit and AI work degrades to "AI unavailable" until 00:00 UTC (retry jobs pick it up).
+    Check `ai_calls` for the workspaces using the most tokens; lower `AI_WORKSPACE_BUDGET_SHARE`
+    if one tenant dominates.
   - _Outbound mail: daily send budget exhausted_: a shared pool is empty, so customer replies
     wait until the next UTC day.
     1. Render logs: search `workspace reply volume high` and `mail refused` to find which
@@ -240,7 +251,12 @@ node scripts/smoke-prod.mjs --base http://127.0.0.1:8788 --api http://127.0.0.1:
     which workspaces write the most. Purge abandoned demo or deleted workspaces (they are purged
     automatically after 30 days), lower `STORAGE_QUOTA_*` if one tier is the cause, or move to a
     paid cluster. The guard clears itself on the next check once usage falls (_back to normal_).
-  - Embeddings have a platform-wide daily cap besides the per-workspace one (`modules/kb`).
+  - Embeddings have three daily caps (chunks), all below the Workers AI free allocation of 10 000
+    neurons/day (about 15 500 chunks): per workspace `KB_EMBED_DAILY_CHUNKS` (3 000), per owner
+    account across its workspaces `KB_EMBED_OWNER_DAILY_CHUNKS` (4 000) and platform-wide
+    `KB_EMBED_PLATFORM_DAILY_CHUNKS` (12 000). The remaining headroom is for interactive query
+    embeddings (searches and drafts), which are short and not counted. A document over a cap
+    fails with a clear "re-index tomorrow" error; refused batches give their units back.
 - **Pages Functions quota** (RS-M5). Each request through the proxy is one Function invocation
   against the free daily quota (100 000, reset 00:00 UTC); static files are not (`_routes.json`
   limits the Function to `/api/*` and `/health`). The API counts proxied requests per UTC day and
