@@ -166,6 +166,9 @@ statements only under the system-scope reason `audit retention`, and rejects REP
 **Production step (TiDB, DevOps):** run the API as a DB user with only `INSERT, SELECT` on
 `audit_logs` (`GRANT INSERT, SELECT ON resolve.audit_logs TO 'resolve_app'`; full DML elsewhere)
 and run retention under a separate user, so even raw SQL in the app cannot rewrite the trail.
+Implemented (release security RS-M4): `npm run db:grants` prints the per-table grants for
+`resolve_app` and `resolve_migrate`; `db:migrate` uses `MIGRATION_MYSQL_USER`; audit retention is
+`npm run db:migrate -- retention` (`infra/retention/audit-retention.ts`).
 Lists are ordered in SQL with keyset pagination (indexes `(workspace_id, id)` on invites and
 api_keys) (`WHERE workspace_id = ? AND id < ? ORDER BY id
 DESC LIMIT n+1`): audit log, invites and API keys take `before` + `limit` and return
@@ -205,8 +208,10 @@ infra code under a system scope.
 | `widget_visitors`      | _id (visitor ULID), keyVersion, tokenVersion, ticketId (the one conversation), email (verified only), name, origin, lastSeenAt, expiresAt (Phase 7, 7.8)                                                                                                                                                                                                                  | {ws,createdAt:-1}; TTL expiresAt                                                                                                                 |
 
 Cross-store rules: MySQL is authoritative for "does this workspace/user/membership exist".
-Workspace deletion is a soft delete in MySQL plus a `workspace.purge` job that deletes Mongo
-data in batches. Writes that must be atomic with an event (ticket change + `events` insert,
+Workspace deletion is a soft delete in MySQL; after a 30-day grace period the daily retention
+sweep (`infra/retention/sweeper.ts`, release security RS-M3) purges every Mongo document with the
+workspace's id (collections discovered at run time), its quarantined mail and storage ledger,
+and every MySQL tenant row except the append-only audit log, then the workspace row. Writes that must be atomic with an event (ticket change + `events` insert,
 job enqueue) use a Mongo transaction (outbox pattern), which is why Mongo is always a
 replica set (ADR-0004).
 
@@ -759,7 +764,8 @@ lockedUntil<now`) are reclaimed.
   Handlers must be idempotent (idempotency keys on side effects).
 - Indexes: `{status, priorityClass, runAt}` (claim), `{status, lockedUntil}` (reclaim).
 - Job types: `ticket.triage`, `draft.generate`, `kb.ingest`, `kb.embed`, `action.execute`,
-  `webhook.deliver`, `mail.send`, `workspace.purge`, `analytics.rollup`. The job runner enters
+  `webhook.deliver`, `mail.send`, `analytics.rollup` (workspace purge is the retention sweep,
+  not a job). The job runner enters
   the tenant scope from the job's `workspaceId`; `requestId` and `workspaceId` propagate into
   job logs.
 

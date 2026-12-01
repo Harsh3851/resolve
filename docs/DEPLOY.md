@@ -51,13 +51,18 @@ Pages variables: `NODE_VERSION=22`, `API_ORIGIN` (https Render URL), `PROXY_SHAR
 Render free has no shell or pre-deploy hook, so migrations run from a laptop with the production
 database settings. Create `.env.production` (git-ignored) with at least the production values of
 `NODE_ENV=production`, `MYSQL_*`, and the other variables production validation requires (copy
-them from Render; they are only used to load the config), then:
+them from Render; they are only used to load the config), plus the DDL user
+`MIGRATION_MYSQL_USER` / `MIGRATION_MYSQL_PASSWORD` (`<prefix>.resolve_migrate`, DEPLOY-SETUP.md
+section 2). The API's own `MYSQL_USER` (`<prefix>.resolve_app`) has no DDL rights, so migrations
+cannot run as it (release security RS-M4). Then:
 
 ```
 npm run build:shared
 ENV_FILE=$PWD/.env.production npm run db:migrate -- status
 ENV_FILE=$PWD/.env.production npm run db:migrate -- latest
 ```
+
+The log line `connecting for migrations` says `"user":"migration"` when the DDL user is used.
 
 Mongo collections and indexes need no step: the API creates them at startup (`api.init()`)
 before it listens.
@@ -83,7 +88,9 @@ The smoke script checks:
 - direct API: `/ready` is ready, and unproxied or forged-secret calls get 403;
 - login cookies (Secure, HttpOnly, SameSite=Strict, host-only);
 - SSE first frame through the proxy (not buffered);
-- widget origin rules.
+- widget origin rules;
+- the operator API through the proxy: 404 without a token; with `OPERATOR_TOKEN=<token>` in the
+  environment (never as an argument), 200 with it and 404 with a wrong one (RS-M2).
 
 It is read-only unless `--signup`.
 
@@ -114,6 +121,10 @@ MYSQL_TEST_DATABASE=resolve_test_check MYSQL_TEST_SSL=verify-identity \
   npm run test:integration -w @resolve/api -- test/integration/mysql.test.ts test/integration/auth.test.ts test/integration/workspaces.test.ts
 # then: DROP DATABASE resolve_test_check;
 ```
+
+Then check the grants of the API user (RS-M4) in the SQL editor:
+`SHOW GRANTS FOR '<prefix>.resolve_app';` must list only `SELECT, INSERT, UPDATE, DELETE` per
+table and `SELECT, INSERT` on `audit_logs`, with no `ALL PRIVILEGES`, `CREATE`, `ALTER` or `DROP`.
 
 Local reproduction without an account (user space, no sudo):
 
@@ -158,7 +169,11 @@ node scripts/smoke-prod.mjs --base http://127.0.0.1:8788 --api http://127.0.0.1:
 
   `scope` can also be `workspace` or `account`, with `targetId`. `DELETE .../mail-pauses/<id>`
   lifts it. Replies wait; nothing is dropped. Without a valid token every `/api/v1/ops` request
-  is 404 (checked before anything else); the audit log records the operator's label.
+  is 404 (checked before anything else); the audit log records the operator's label. The Pages
+  proxy forwards `X-Resolve-Operator-Token` only on `/api/v1/ops/*` and strips it everywhere
+  else (RS-M2). If the proxy itself is down, the same call works directly against the Render URL
+  with the proxy headers: `-H "X-Resolve-Proxy-Secret: <PROXY_SHARED_SECRET>"
+-H "X-Resolve-Client-IP: <your IP>"`.
 
 - **Operator alerts** (runbook, ADR-0018). Mailed to `ALERT_EMAIL` with the subject below.
   - _Outbound mail: daily send budget exhausted_: a shared pool is empty, so customer replies
@@ -179,6 +194,53 @@ node scripts/smoke-prod.mjs --base http://127.0.0.1:8788 --api http://127.0.0.1:
     (`harsh:<hash>,alice:<hash>`) and keep the token in your password manager. To revoke or
     rotate, remove or replace the pair (saving restarts the service).
 
+- **Storage** (release security RS-H2). Atlas M0 holds 512 MB for every tenant, and a full M0
+  refuses writes cluster-wide. Two layers:
+  - Per-workspace quotas by tier, counted on every insert (tickets, messages, customers, AI
+    drafts/triage/call logs, agent actions, webhook deliveries, widget visitors, KB documents,
+    versions and chunks, quarantined mail payloads): demo 2 MB, unverified owner 2 MB, verified
+    owner 25 MB (`STORAGE_QUOTA_*_MB`). Over it: 413 `STORAGE_QUOTA_EXCEEDED`. A daily
+    reconciliation recounts the real bytes, so deletes and expiries are given back within a day.
+  - The platform guard reads `dbStats` every 5 minutes. From 80 % of `STORAGE_PLATFORM_LIMIT_MB`
+    (_Platform storage admission control_ alert): only verified workspaces may store content;
+    sign-ups, new workspaces and demos are refused (503 `STORAGE_PLATFORM_FULL`). From 95 %
+    (_Platform storage READ-ONLY_): every counted write is refused with `Retry-After`; logins,
+    sessions, jobs and the outbox keep working.
+  - On the alert: Atlas → Collections → sort by size; Render logs `storage quota reached` show
+    which workspaces write the most. Purge abandoned demo or deleted workspaces (they are purged
+    automatically after 30 days), lower `STORAGE_QUOTA_*` if one tier is the cause, or move to a
+    paid cluster. The guard clears itself on the next check once usage falls (_back to normal_).
+  - Embeddings have a platform-wide daily cap besides the per-workspace one (`modules/kb`).
+- **Pages Functions quota** (RS-M5). Each request through the proxy is one Function invocation
+  against the free daily quota (100 000, reset 00:00 UTC); static files are not (`_routes.json`
+  limits the Function to `/api/*` and `/health`). The API counts proxied requests per UTC day and
+  mails _Pages Functions quota at N % today_ at 70 % and 90 % of `PAGES_FUNCTIONS_DAILY_LIMIT`.
+  On the alert: check Cloudflare → Workers & Pages → the project → Metrics for the source; a
+  single client cannot be rate-limited on `*.pages.dev` (no zone). Options, in order: a custom
+  domain with one Cloudflare rate-limiting rule on `/api/*` (the free plan allows one), Workers
+  Paid (10 million requests a month), or pausing the widget for the noisiest workspace. Past the
+  quota every API call fails until the reset; the static site keeps working.
+- **Data retention and deletion** (RS-M3). A daily sweep in the API, plus TTL indexes:
+
+  | Data                                         | Kept                                      | How                                    |
+  | -------------------------------------------- | ----------------------------------------- | -------------------------------------- |
+  | Deleted workspace (all Mongo and MySQL data) | 30 days after deletion, then purged       | daily sweep (`infra/retention`)        |
+  | Account (`DELETE /api/v1/auth/me`)           | deleted at once; solo workspaces as above | API (sole owners must transfer first)  |
+  | Refresh tokens (IP, user agent)              | 30 days after expiry or revocation        | daily sweep                            |
+  | Email verification and reset tokens          | 7 days after use or expiry                | daily sweep                            |
+  | Dead jobs / finished jobs                    | 30 days / 1 day                           | daily sweep / TTL                      |
+  | AI call logs / AI cache                      | 90 days / 7 days                          | TTL                                    |
+  | Quarantined inbound mail                     | 7 days                                    | TTL                                    |
+  | Webhook delivery log / inbound receipts      | 30 days                                   | TTL                                    |
+  | Outbox events                                | 24 hours                                  | TTL                                    |
+  | Demo workspaces                              | their lifetime (60 minutes by default)    | demo sweeper                           |
+  | Audit log                                    | 400 days                                  | monthly, as the migration user (below) |
+
+  The audit log is append-only for the API user, so its retention runs from a laptop with the
+  migration user once a month: `ENV_FILE=$PWD/.env.production npm run db:migrate -- retention`
+  (`AUDIT_RETENTION_DAYS`, default 400). The audit trail keeps user ids, never emails, after an
+  account is deleted. Tickets themselves follow the workspace (there is no per-ticket delete yet).
+
 - **Secret rotation**:
   - Access-token secret: put the old value in `ACCESS_TOKEN_PREVIOUS_SECRET`, set a new
     `ACCESS_TOKEN_SECRET`, and remove the previous one after 15 minutes.
@@ -197,7 +259,8 @@ node scripts/smoke-prod.mjs --base http://127.0.0.1:8788 --api http://127.0.0.1:
 - **Cold start** about 30-45 s after 15 idle minutes (keep-warm ping; the proxy waits 45 s for
   headers).
 - **Shared limits**: about 500 Gmail mails a day (400 budgeted), Groq/Gemini free quotas,
-  Workers AI free neurons, Pages Functions 100 000 requests a day.
+  Workers AI free neurons, Pages Functions 100 000 requests a day (alerted at 70 % and 90 %,
+  see "Pages Functions quota" in section 8).
 - **Alerts still to wire** (Phase 9 items):
   - an email or webhook on `mail refused: daily send budget exhausted`, on `workspace reply
 volume high` and on AI provider budget exhaustion or breaker open;

@@ -58,9 +58,26 @@ the end lists them.
      bundled roots. So the API uses `MYSQL_SSL_CA=system` with `MYSQL_SSL_MODE=verify-identity`
      (chain and hostname verified); no file to download.
 3. Create the database: left menu **SQL Editor** → run `CREATE DATABASE resolve;`.
-4. Network: Starter's public endpoint accepts TLS connections from anywhere (the default; Render
+4. Create two least-privilege users (release security RS-M4). The `root` user stays for
+   break-glass only and is never put on Render:
+   - On your laptop: `npm run db:grants -w @resolve/api -- --prefix <prefix> --database resolve`
+     (`<prefix>` is the part before `.root` in the user name). It prints the SQL.
+   - Replace `<MIGRATE_PASSWORD>` and `<APP_PASSWORD>` with two new long random passwords
+     **[keep: TIDB_MIGRATE_PASSWORD, TIDB_APP_PASSWORD]**. Run the `resolve_migrate` lines in the
+     SQL editor, then run the first migration (DEPLOY.md section 3), then run the remaining
+     `resolve_app` lines: they grant per table, so the tables must exist.
+   - `<prefix>.resolve_app` gets SELECT/INSERT/UPDATE/DELETE per table, and only SELECT/INSERT on
+     `audit_logs` (the trail cannot be rewritten, even by raw SQL in the API). This is the
+     `MYSQL_USER` on Render **[keep: TIDB_APP_USER]**.
+   - `<prefix>.resolve_migrate` has DDL on `resolve.*`. It is only used from a laptop as
+     `MIGRATION_MYSQL_USER`/`MIGRATION_MYSQL_PASSWORD` for `db:migrate` **[keep: TIDB_MIGRATE_USER]**.
+   - After a migration that adds a table, re-run `db:grants` and apply the new `GRANT` line.
+   - Verified on TiDB v8.5.1: as `resolve_app`, DML on tenant tables and INSERT/SELECT on
+     `audit_logs` work; UPDATE/DELETE on `audit_logs`, CREATE/ALTER/DROP, the migration tables and
+     other databases are refused.
+5. Network: Starter's public endpoint accepts TLS connections from anywhere (the default; Render
    has no static IPs). Protection is TLS plus the generated password.
-5. Compatibility is verified locally against TiDB v8.5.1 (see DEPLOY.md, "TiDB check"); re-run
+6. Compatibility is verified locally against TiDB v8.5.1 (see DEPLOY.md, "TiDB check"); re-run
    the check against your cluster with the command there before the first deploy.
 
 ## 3. Cloudflare: Pages project, Workers AI token, account id
