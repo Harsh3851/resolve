@@ -109,6 +109,70 @@ export class WorkspacesService {
     this.admissionCheck = check;
   }
 
+  /**
+   * Account deletion, workspace side (release security RS-M3), inside the caller's transaction:
+   * a workspace where the user is the only member is soft-deleted (purged after the grace
+   * period); elsewhere the membership is removed. A sole owner of a workspace with other members
+   * must transfer ownership first (409 LAST_OWNER; the transaction rolls back).
+   */
+  async prepareAccountDeletion(
+    trx: Kysely<Database>,
+    userId: string,
+    meta: RequestMeta,
+    now = new Date(),
+  ): Promise<{ deletedWorkspaces: string[]; leftWorkspaces: string[] }> {
+    const deletedWorkspaces: string[] = [];
+    const leftWorkspaces: string[] = [];
+    for (const w of await workspacesSystemRepository.listWorkspacesOfUser(this.db, userId)) {
+      const ws = toWorkspaceId(w.id);
+      await runInTenant({ workspaceId: ws, userId }, async () => {
+        const rows = await repo.lockMemberships(trx, ws);
+        const mine = rows.find((r) => r.user_id === userId);
+        if (!mine) return;
+        if (rows.length === 1) {
+          await repo.updateWorkspace(trx, ws, { deleted_at: now, updated_at: now });
+          await repo.revokePendingInvites(trx, ws, now);
+          await this.apiKeys.revokeAllForWorkspace(trx, ws, now);
+          await this.audit.record(
+            {
+              action: 'workspace.deleted',
+              workspaceId: ws,
+              actor: { type: 'user', id: userId },
+              target: { type: 'workspace', id: ws },
+              meta: { slug: w.slug, name: w.name, reason: 'account_deleted' },
+              request: meta,
+            },
+            trx,
+          );
+          deletedWorkspaces.push(ws);
+          return;
+        }
+        if (mine.role === 'owner' && ownerCount(rows) === 1) {
+          throw AppError.withReason(
+            409,
+            'CONFLICT',
+            'LAST_OWNER',
+            `You are the only owner of "${w.name}": transfer ownership or delete it first`,
+          );
+        }
+        await repo.deleteMembership(trx, ws, userId);
+        await this.audit.record(
+          {
+            action: 'member.left',
+            workspaceId: ws,
+            actor: { type: 'user', id: userId },
+            target: { type: 'user', id: userId },
+            meta: { reason: 'account_deleted' },
+            request: meta,
+          },
+          trx,
+        );
+        leftWorkspaces.push(ws);
+      });
+    }
+    return { deletedWorkspaces, leftWorkspaces };
+  }
+
   /** Plan and owner verification, for storage tiers (RS-H2). Undefined for deleted workspaces. */
   async storageProfile(
     workspaceId: string,

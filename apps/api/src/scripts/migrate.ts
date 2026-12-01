@@ -10,10 +10,16 @@ import {
   migrateToLatest,
   MigrationFailedError,
 } from '../infra/mysql/migrator.js';
+import { pruneAuditLog } from '../infra/retention/audit-retention.js';
 import { setSystemScopeAuditor } from '../infra/tenancy/context.js';
 import { createLogger } from '../observability/logger.js';
 
-/** Usage: npm run db:migrate [-- latest|down|status]   (default: latest) */
+/**
+ * Usage: npm run db:migrate [-- latest|down|status|retention]   (default: latest)
+ * `retention` deletes audit log entries older than 400 days (AUDIT_RETENTION_DAYS). The API user
+ * cannot: the audit log is append-only for it (release security RS-M3/RS-M4), so this runs with
+ * the migration user, monthly (DEPLOY.md, "Data retention").
+ */
 const command = process.argv[2] ?? 'latest';
 loadEnvFile(process.env['ENV_FILE'] ?? fileURLToPath(new URL('../../../../.env', import.meta.url)));
 function bootConfig(): Config {
@@ -68,8 +74,14 @@ try {
       { database: config.mysql.database, total: Object.keys(migrations).length },
       'status',
     );
+  } else if (command === 'retention') {
+    const days = Number(process.env['AUDIT_RETENTION_DAYS'] ?? 400);
+    if (!Number.isInteger(days) || days < 30) throw new Error('AUDIT_RETENTION_DAYS must be >= 30');
+    const cutoff = new Date(Date.now() - days * 86_400_000);
+    const deleted = await pruneAuditLog(db, cutoff);
+    logger.info({ deleted, olderThanDays: days }, 'audit log retention applied');
   } else {
-    logger.error({ command }, 'unknown command; use latest, down or status');
+    logger.error({ command }, 'unknown command; use latest, down, status or retention');
     process.exitCode = 2;
   }
 } catch (err) {

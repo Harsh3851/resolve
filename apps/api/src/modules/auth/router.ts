@@ -110,6 +110,12 @@ export function registerAuthRoutes(bind: Bind, auth: AuthService, limits: AuthLi
     res.status(204).end();
   });
 
+  bind(CONTRACTS.deleteAccount, limits.sensitive, async ({ body }, req, res) => {
+    await auth.deleteAccount(userContext(req, res), body);
+    clearSessionCookies(res);
+    res.status(204).end();
+  });
+
   bind(CONTRACTS.listSessions, [], async (_input, req, res) => {
     noStore(res).json(await auth.listSessions(userContext(req, res)));
   });

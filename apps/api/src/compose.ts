@@ -29,6 +29,7 @@ import {
 } from './infra/storage/governance.js';
 import { PlatformStorageFullError } from './infra/storage/storage-quota.js';
 import { EdgeUsageMonitor, type EdgeUsageOptions } from './observability/edge-usage.js';
+import { RetentionSweeper, type RetentionPolicy } from './infra/retention/sweeper.js';
 import { mailTemplates } from './infra/mail/templates.js';
 import { createMongoQuotaStore } from './infra/mongo/quota-store.js';
 import type { QuotaStore } from './infra/quota/quota-store.js';
@@ -128,6 +129,11 @@ export interface ComposeOptions {
   storage?: StorageGovernanceOptions;
   /** Pages Functions daily quota monitor (release security RS-M5); production behind the proxy. */
   edgeUsage?: EdgeUsageOptions;
+  /**
+   * Daily retention sweep (release security RS-M3): purge of soft-deleted workspaces after the
+   * grace period, expired tokens, dead jobs. Off when omitted (tests); main.ts turns it on.
+   */
+  retention?: Partial<RetentionPolicy>;
 }
 
 export interface ComposedApi {
@@ -155,6 +161,8 @@ export interface ComposedApi {
   storage: StorageGovernance | null;
   /** Counts proxied requests per UTC day (pass `count` to createApp's onEdgeRequest). */
   edgeUsage: EdgeUsageMonitor | null;
+  /** The retention sweeper; null when not configured (tests build their own). */
+  retention: RetentionSweeper | null;
   /**
    * Creates every module's Mongo collections and indexes (unique/idempotency indexes included).
    * Await it after Mongo has connected and before `start` and listening; it rejects on failure.
@@ -232,6 +240,29 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
         options: opts.storage,
       })
     : null;
+  const retention = opts.retention
+    ? new RetentionSweeper(
+        {
+          connection: opts.mongo,
+          db,
+          logger,
+          onPurged: (ws) => {
+            storage?.quota.forgetTier(ws);
+            void audit
+              .record({
+                action: 'workspace.purged',
+                workspaceId: ws,
+                actor: { type: 'system' },
+                target: { type: 'workspace', id: ws },
+              })
+              .catch((err: unknown) => {
+                logger.warn({ err, workspaceId: ws }, 'purge audit entry not written');
+              });
+          },
+        },
+        opts.retention,
+      )
+    : null;
   const edgeUsage = opts.edgeUsage
     ? new EdgeUsageMonitor(opts.mongo, opts.edgeUsage, logger, opsAlert)
     : null;
@@ -256,6 +287,9 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
       workspaces.provision(trx, ownerId, name, meta),
     listWorkspaces: (userId) => workspaces.summariesForUser(userId),
     revokeUserApiKeys: (trx, userId, meta) => apiKeys.revokeAllKeysOfUser(trx, userId, meta),
+    // Account deletion, workspace side (RS-M3).
+    prepareAccountDeletion: (trx, userId, meta, now) =>
+      workspaces.prepareAccountDeletion(trx, userId, meta, now),
     publishApiKeysRevoked: (keys) => apiKeys.publishRevoked(keys),
     // RL5 follow-up: owners learn which integrations a member's password reset cut off.
     notifyKeysRevokedByReset: async (keys) => {
@@ -499,6 +533,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     demo,
     storage,
     edgeUsage,
+    retention,
     init: async () => {
       await ticketing.ready();
       await kb.ready();
@@ -517,9 +552,11 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
       demo.start();
       storage?.start();
       edgeUsage?.start();
+      retention?.start();
     },
     stop: async () => {
       storage?.stop();
+      retention?.stop();
       await edgeUsage?.stop().catch(() => undefined);
       widget.stop();
       await ticketing.stop();

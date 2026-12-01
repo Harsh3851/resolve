@@ -14,6 +14,7 @@
     "test:unit": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
     "db:migrate": "tsx src/scripts/migrate.ts",
+    "db:grants": "tsx src/scripts/db-grants.ts",
     "openapi": "tsx src/scripts/openapi.ts && prettier --write openapi.json",
     "eval:retrieval": "tsx evals/retrieval/run.ts",
     "eval:ai": "tsx evals/ai/run.ts",

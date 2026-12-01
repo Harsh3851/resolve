@@ -1,5 +1,6 @@
 import type {
   ChangePasswordRequest,
+  DeleteAccountRequest,
   LoginRequest,
   MeResponse,
   SessionListResponse,
@@ -97,6 +98,16 @@ export interface AuthServiceDeps {
   ) => Promise<void>;
   /** Networks an account signed in from (exempt from the per-account lockout, review M3). */
   knownNetworks?: KnownNetworks;
+  /**
+   * Account deletion, workspace side (RS-M3): soft-deletes solo workspaces, leaves the others,
+   * refuses (throws) for a sole owner of a shared workspace. Runs in the deletion transaction.
+   */
+  prepareAccountDeletion?: (
+    trx: Kysely<Database>,
+    userId: string,
+    meta: RequestMeta,
+    now: Date,
+  ) => Promise<{ deletedWorkspaces: string[]; leftWorkspaces: string[] }>;
 }
 
 export function toUser(row: UserRow): User {
@@ -771,6 +782,79 @@ export class AuthService {
   }
 
   // ---------------------------------------------------------------- account state
+
+  /**
+   * Deletes the caller's account (release security RS-M3): typed email + password, then in one
+   * transaction the workspace side (solo workspaces soft-deleted and purged after the grace
+   * period, memberships elsewhere removed), the user's API keys revoked, their sessions and email
+   * tokens deleted and the user row deleted. The audit trail keeps the user id only (no email).
+   */
+  async deleteAccount(ctx: UserContext, input: DeleteAccountRequest): Promise<void> {
+    const user = await authRepository.findUserById(this.db, ctx.userId);
+    if (!user) throw sessionRevoked();
+    if (input.confirmEmail.trim().toLowerCase() !== user.email) {
+      throw AppError.withReason(
+        400,
+        'BAD_REQUEST',
+        'CONFIRMATION_MISMATCH',
+        'Type your email address exactly to confirm',
+      );
+    }
+    if (!(await this.deps.credentials.verifyPassword(ctx.userId, input.password))) {
+      await this.deps.audit.record({
+        action: 'auth.login_failed',
+        actor: { type: 'user', id: ctx.userId },
+        target: { type: 'user', id: ctx.userId },
+        meta: { during: 'account_delete' },
+        request: ctx.meta,
+      });
+      throw AppError.withReason(403, 'FORBIDDEN', 'INVALID_CREDENTIALS', 'Password is incorrect');
+    }
+    const now = new Date();
+    const { outcome, keys } = await withTransaction(this.db, async (trx) => {
+      const outcome = this.deps.prepareAccountDeletion
+        ? await this.deps.prepareAccountDeletion(trx, ctx.userId, ctx.meta, now)
+        : { deletedWorkspaces: [], leftWorkspaces: [] };
+      const keys = await this.deps.revokeUserApiKeys(trx, ctx.userId, ctx.meta);
+      await trx
+        .deleteFrom('refresh_tokens')
+        .where('refresh_tokens.user_id', '=', ctx.userId)
+        .execute();
+      await trx.deleteFrom('email_tokens').where('email_tokens.user_id', '=', ctx.userId).execute();
+      await this.deps.audit.record(
+        {
+          action: 'user.deleted',
+          actor: { type: 'user', id: ctx.userId },
+          target: { type: 'user', id: ctx.userId },
+          meta: {
+            deletedWorkspaces: outcome.deletedWorkspaces.length,
+            leftWorkspaces: outcome.leftWorkspaces.length,
+          },
+          request: ctx.meta,
+        },
+        trx,
+      );
+      await trx.deleteFrom('users').where('users.id', '=', ctx.userId).execute();
+      return { outcome, keys };
+    });
+    await this.deps.events.publish({ type: 'user.disabled', userId: ctx.userId });
+    await this.deps.events.publish({
+      type: 'sessions.revoked',
+      userId: ctx.userId,
+      familyIds: 'all',
+    });
+    for (const ws of outcome.deletedWorkspaces) {
+      await this.deps.events.publish({ type: 'workspace.deleted', workspaceId: ws });
+    }
+    for (const ws of outcome.leftWorkspaces) {
+      await this.deps.events.publish({
+        type: 'membership.changed',
+        workspaceId: ws,
+        userId: ctx.userId,
+      });
+    }
+    if (keys.length > 0) await this.deps.publishApiKeysRevoked(keys);
+  }
 
   /** Disables an account: sign-in is refused, every session is revoked, caches evicted everywhere. */
   async disableUser(userId: string, meta: RequestMeta): Promise<void> {

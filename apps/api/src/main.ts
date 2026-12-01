@@ -89,6 +89,8 @@ const api = composeApi({
   },
   // Behind the Pages Function proxy: count its invocations against the daily quota (RS-M5).
   ...(config.proxySecret ? { edgeUsage: { dailyLimit: config.pagesFunctionsDailyLimit } } : {}),
+  // Retention (RS-M3): purge deleted workspaces after 30 days, expired tokens, dead jobs.
+  retention: {},
 });
 
 let draining = false;

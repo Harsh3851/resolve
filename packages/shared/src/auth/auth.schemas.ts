@@ -85,6 +85,16 @@ export const changePasswordRequestSchema = z.object({
 });
 export type ChangePasswordRequest = z.infer<typeof changePasswordRequestSchema>;
 
+/**
+ * Deleting one's own account (release security RS-M3) needs the typed email and the password.
+ * Workspaces where the user is the only member are deleted with it (purged after 30 days).
+ */
+export const deleteAccountRequestSchema = z.object({
+  confirmEmail: z.string().trim().min(3).max(254),
+  password: presentedPasswordSchema,
+});
+export type DeleteAccountRequest = z.infer<typeof deleteAccountRequestSchema>;
+
 /** One signed-in device: a refresh-token family. */
 export const sessionSchema = z.object({
   id: ulidSchema,

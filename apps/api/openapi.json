@@ -546,6 +546,85 @@
             }
           }
         }
+      },
+      "delete": {
+        "operationId": "deleteAccount",
+        "summary": "Delete the caller’s account (typed email + password). Workspaces where the caller is the only member are deleted and purged after 30 days; a sole owner of a shared workspace must transfer ownership first (409 LAST_OWNER).",
+        "tags": ["auth"],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "204": {
+            "description": "Success (no content)"
+          },
+          "400": {
+            "description": "Validation failed (`VALIDATION_FAILED`, with field paths in `details`) or bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired, tampered or revoked credentials (`UNAUTHENTICATED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict with current state (`CONFLICT`; see `reason`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited (`RATE_LIMITED`); honour `Retry-After`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "confirmEmail": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 254
+                  },
+                  "password": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  }
+                },
+                "required": ["confirmEmail", "password"]
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/auth/email/verify": {
@@ -3616,9 +3695,11 @@
                 "auth.password_reset",
                 "auth.password_changed",
                 "user.disabled",
+                "user.deleted",
                 "workspace.created",
                 "workspace.updated",
                 "workspace.deleted",
+                "workspace.purged",
                 "workspace.ownership_transferred",
                 "member.role_changed",
                 "member.removed",
@@ -3721,9 +3802,11 @@
                               "auth.password_reset",
                               "auth.password_changed",
                               "user.disabled",
+                              "user.deleted",
                               "workspace.created",
                               "workspace.updated",
                               "workspace.deleted",
+                              "workspace.purged",
                               "workspace.ownership_transferred",
                               "member.role_changed",
                               "member.removed",

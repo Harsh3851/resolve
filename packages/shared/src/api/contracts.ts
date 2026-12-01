@@ -1,6 +1,7 @@
 import type * as z from 'zod';
 import {
   changePasswordRequestSchema,
+  deleteAccountRequestSchema,
   forgotPasswordRequestSchema,
   loginRequestSchema,
   meResponseSchema,
@@ -227,6 +228,18 @@ export const CONTRACTS = {
     auth: 'bearer',
     body: changePasswordRequestSchema,
     responses: { 204: null },
+  }),
+  deleteAccount: contract({
+    operationId: 'deleteAccount',
+    method: 'delete',
+    path: `${V1}/auth/me`,
+    summary:
+      'Delete the caller’s account (typed email + password). Workspaces where the caller is the only member are deleted and purged after 30 days; a sole owner of a shared workspace must transfer ownership first (409 LAST_OWNER).',
+    tag: 'auth',
+    auth: 'bearer',
+    body: deleteAccountRequestSchema,
+    responses: { 204: null },
+    errors: [409],
   }),
   listSessions: contract({
     operationId: 'listSessions',
