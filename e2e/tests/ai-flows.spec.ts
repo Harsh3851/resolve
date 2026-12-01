@@ -67,12 +67,15 @@ async function draftFor(
 async function tickAll(scope: ReturnType<Page['locator']>): Promise<void> {
   // The list may still be (re)rendering, e.g. right after a live event: wait until it is usable.
   await expect(scope.locator('input[type="checkbox"]').first()).toBeEnabled();
-  // Locators are lazy: ticking one shrinks the "unchecked" set, so always take the first.
+  // A refetch (live event, 409) can re-render the list and clear ticks mid-way: retry until every
+  // open item is ticked. Locators are lazy, so always take the first unchecked box.
   const open = scope.locator('input[type="checkbox"]:not(:disabled):not(:checked)');
-  for (let left = await open.count(); left > 0; left--) {
-    await open.first().check();
-  }
-  await expect(open).toHaveCount(0);
+  await expect(async () => {
+    for (let left = await open.count(); left > 0; left--) {
+      await open.first().check({ timeout: 2_000 });
+    }
+    await expect(open).toHaveCount(0, { timeout: 1_000 });
+  }).toPass({ timeout: 20_000 });
 }
 
 async function refundDesk(name: string): Promise<{ desk: Desk; owner: TestAccount }> {
@@ -182,6 +185,104 @@ test('Insert into composer keeps the gate, never overwrites typed text, and reco
   await expect(page.getByTestId('composer-text')).toHaveValue('');
   await expectMail('ticket_reply', customer, 'Hello Sam');
   await expect.poll(() => draftOutcome(desk, ticket.id)).toBe('edited');
+  await desk.api.dispose();
+});
+
+test('policy claims are held back until an admin marks the article verified; an edit lapses it', async ({
+  page,
+}) => {
+  test.setTimeout(240_000);
+  const owner = await createAccount({ workspaceName: 'AI Policy Desk' });
+  const desk = await openDesk(owner);
+  const article = await publishRefundArticle(desk, { verified: false });
+  await enableAi(desk);
+  const ticket = await createTicket(desk, { subject: 'Refund question', text: REFUND_ASK });
+  await signIn(page, owner);
+
+  await test.step('without a verified policy the refund window is held back for review', async () => {
+    await draftFor(page, ticket.id, null);
+    const review = panel(page).getByTestId('ai-review');
+    await expect(review).toContainText('policy claim without a verified policy article');
+    await expect(review).toContainText('14 days');
+  });
+
+  await test.step('an admin marks the article as verified policy (confirmed, audited)', async () => {
+    await page.goto(`/knowledge/${article.id}`);
+    await expect(page.getByTestId('kb-verify-state')).toContainText('Not verified');
+    await page.getByTestId('kb-verify-toggle').click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Mark as verified policy' }).click();
+    await expect(page.getByTestId('kb-verified-badge')).toHaveText('Verified policy');
+    await expect(page.getByTestId('kb-verify-state')).toContainText('Editing it removes the mark');
+  });
+
+  await test.step('a new draft states it, and its source chip carries the verified mark', async () => {
+    await draftFor(page, ticket.id);
+    await expect(
+      panel(page).getByRole('button', { name: 'Source 1: Refund policy (verified policy)' }),
+    ).toBeVisible();
+    await panel(page).getByTestId('ai-cite').first().click();
+    await expect(panel(page).getByTestId('ai-source-verified')).toHaveText('Verified policy');
+  });
+
+  await test.step('editing the article lapses the mark, and the page says why', async () => {
+    await page.goto(`/knowledge/${article.id}`);
+    await page.getByTestId('kb-edit').click();
+    await page.getByTestId('kb-body').press('End');
+    await page.getByTestId('kb-body').pressSequentially(' Updated.');
+    await page.getByTestId('kb-save').click();
+    await expect(page.getByTestId('kb-verified-badge')).toHaveText('Verification lapsed');
+    await expect(page.getByTestId('kb-verify-state')).toContainText('edited since');
+    await expect(page.getByTestId('kb-verify-toggle')).toHaveText('Verify this version');
+  });
+  await desk.api.dispose();
+});
+
+test('a sentence that contradicts its source can be held back, but never sent in an edit', async ({
+  page,
+}) => {
+  test.setTimeout(240_000);
+  // Replay has no recorded entailment verdicts, so the judge's "contradicted" issue is added to
+  // the real draft as the API would return it; the gate itself is the web app's.
+  const contradicted = 'Monthly plans are refundable at any time.';
+  await page.route('**/api/v1/workspaces/*/tickets/*/ai', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const res = await route.fetch();
+    const body = (await res.json()) as {
+      drafts?: { issues?: unknown[]; flags: string[]; status: string }[];
+    };
+    for (const d of body.drafts ?? []) {
+      if (d.status !== 'proposed') continue;
+      d.issues = [
+        ...(d.issues ?? []),
+        { index: 90, text: contradicted, reasons: ['contradicted'] },
+      ];
+      d.flags = [...d.flags, 'contradicted_source'];
+    }
+    return route.fulfill({ response: res, json: body });
+  });
+  const { desk, owner } = await refundDesk('AI Contradiction Desk');
+  const ticket = await createTicket(desk, { subject: 'Refund?', text: REFUND_ASK });
+  await signIn(page, owner);
+  await draftFor(page, ticket.id);
+  await page.reload();
+  const review = panel(page).getByTestId('ai-review');
+  await expect(review).toContainText(`Held back: ${contradicted}`);
+  await expect(review).toContainText('contradicts its source');
+
+  const editor = panel(page).getByTestId('ai-draft-editor');
+  await panel(page).getByTestId('ai-edit').click();
+  const original = await editor.inputValue();
+  await editor.press('End');
+  await editor.pressSequentially(` ${contradicted}`);
+  const blocked = review.getByTestId('ai-review-blocked');
+  await expect(blocked).toContainText(contradicted);
+  await tickAll(review);
+  await expect(panel(page).getByTestId('ai-approve')).toBeDisabled();
+
+  await editor.fill(original);
+  await expect(blocked).toHaveCount(0);
+  await tickAll(review);
+  await expect(panel(page).getByTestId('ai-approve')).toBeEnabled();
   await desk.api.dispose();
 });
 
@@ -320,6 +421,14 @@ test('Settings > AI: consent before enabling, provider opt-in confirmation, taxo
   await page.getByLabel('New category').fill('warranty');
   await page.getByLabel('New category').press('Enter');
   await expect(page.getByTestId('ai-categories')).toContainText('warranty');
+
+  // Link allowlist: a pasted URL is stored as its host; removing it empties the list again.
+  const domain = page.getByLabel('Domain drafts may link to');
+  await domain.fill('https://Help.Example.com/refunds');
+  await domain.press('Enter');
+  await expect(page.getByTestId('ai-link-domains')).toContainText('help.example.com');
+  await page.getByRole('button', { name: 'Remove domain help.example.com' }).click();
+  await expect(page.getByTestId('ai-link-domains')).toContainText('No extra domains yet');
 
   await page.getByTestId('ai-tool-url').fill('https://example.com/api/orders/status');
   await page.getByTestId('ai-tool-save').click();
