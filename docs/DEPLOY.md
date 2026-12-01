@@ -208,6 +208,12 @@ node scripts/smoke-prod.mjs --base http://127.0.0.1:8788 --api http://127.0.0.1:
     (`harsh:<hash>,alice:<hash>`) and keep the token in your password manager. To revoke or
     rotate, remove or replace the pair (saving restarts the service).
 
+- **Tenant AI switch** (RS-M6). `AI_TENANT_ENABLE_ALLOWED` stays `false` (render.yaml) until
+  `docs/legal/subprocessors.md` has passed legal review. While it is false no workspace can turn
+  AI on, no provider is called for any tenant, and the live demo serves recorded responses. Turning
+  it on (after the sign-off) restarts the service; workspaces that had enabled AI resume without
+  new consent. To stop all tenant AI at once (a provider incident, a terms change), set it back to
+  `false`.
 - **Storage** (release security RS-H2). Atlas M0 holds 512 MB for every tenant, and a full M0
   refuses writes cluster-wide. Two layers:
   - Per-workspace quotas by tier, counted on every insert (tickets, messages, customers, AI

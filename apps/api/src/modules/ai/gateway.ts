@@ -104,6 +104,11 @@ export class AiGateway {
       logger: Logger;
       /** Models tried first per purpose and provider (drafts: gpt-oss-120b before 20b). */
       purposeModels?: Partial<Record<AiPurpose, Partial<Record<AiProvider, readonly string[]>>>>;
+      /**
+       * Operator switch (RS-M6), checked again here so no caller can reach a provider while
+       * tenant AI is off, even with settings read before the switch changed.
+       */
+      operatorAllows?: (ws: WorkspaceId) => Promise<boolean>;
     },
   ) {}
 
@@ -130,6 +135,9 @@ export class AiGateway {
   async run<T>(req: GatewayRequest<T>): Promise<GatewayResult<T>> {
     if (!req.settings.enabled) return { ok: false, reason: 'disabled', callId: null };
     const ws = req.workspaceId;
+    if (this.deps.operatorAllows && !(await this.deps.operatorAllows(ws))) {
+      return { ok: false, reason: 'disabled', callId: null };
+    }
     const started = performance.now();
     const models = this.deps.purposeModels?.[req.purpose];
     const ladder = this.deps.chain.ladder(req.settings.providers, models);

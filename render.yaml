@@ -125,6 +125,11 @@ services:
         value: '90'
       - key: AI_PROVIDER_TIMEOUT_MS
         value: '12000'
+      # Operator switch for tenant AI (RS-M6): stays 'false' until docs/legal/subprocessors.md has
+      # passed legal review. Off: no workspace can enable AI and no provider is called for tenants;
+      # the live demo answers with recorded responses only.
+      - key: AI_TENANT_ENABLE_ALLOWED
+        value: 'false'
       - key: ROLE
         value: all
       # Phase 9 (DEPLOY.md): every variable the API reads is listed here (config completeness

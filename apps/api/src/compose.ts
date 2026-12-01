@@ -407,6 +407,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     runner: ticketing.runner,
     kb: kbPortFromModule(kb),
     quotas: demoGate.gate.wrapAiQuotas(quotas),
+    isDemoWorkspace: async (ws) => (await demoGate.gate.sessionOfWorkspace(ws)) !== null,
     // Default link allowlist for drafts: the hosts of the widget's allowed origins.
     workspaceDomains: async (ws) =>
       ((await widgetRef.current?.service.activeConfig(ws))?.allowedOrigins ?? []).flatMap((o) => {
@@ -420,6 +421,8 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
       ...opts.ai,
       providers: demoGate.gate.wrapProviders(
         opts.ai?.providers ?? providersFromConfig(aiConfig, opts.ai?.fetch),
+        // RS-M6: while tenant AI is off, demo workspaces get recorded responses only.
+        { live: aiConfig.tenantEnableAllowed ?? opts.ai?.production !== true },
       ),
       http: demoGate.gate.guardHttp(
         opts.ai?.http ?? new SafeHttpClient({ allowHttp: false, defaultTimeoutMs: 5_000 }),

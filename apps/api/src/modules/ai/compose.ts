@@ -172,6 +172,11 @@ export function composeAi(deps: {
   quotas: QuotaStore;
   /** The workspace's own domains from its settings (default link allowlist for drafts). */
   workspaceDomains?: (ws: WorkspaceId) => Promise<string[]>;
+  /**
+   * Live-demo workspaces (sandboxed, ADR-0010 notes): they keep the AI pipeline while the operator
+   * switch is off, and the demo provider wrapper serves them recorded responses instead.
+   */
+  isDemoWorkspace?: (ws: WorkspaceId) => Promise<boolean>;
   options?: AiComposeOptions;
 }): AiModule {
   const opts = deps.options ?? {};
@@ -196,6 +201,11 @@ export function composeAi(deps: {
   }
   const geminiPermitted =
     geminiConfigured && (opts.production !== true || config.geminiPaidTier === true);
+  // RS-M6: the operator switch for tenant AI (AI_TENANT_ENABLE_ALLOWED). A programmatic config
+  // without it is treated as off in production.
+  const tenantAiAllowed = config.tenantEnableAllowed ?? opts.production !== true;
+  const operatorAllows = async (ws: WorkspaceId): Promise<boolean> =>
+    tenantAiAllowed || (await deps.isDemoWorkspace?.(ws)) === true;
   const chain = new ProviderChain({
     providers: opts.providers ?? providersFromConfig(config, opts.fetch),
     providerTimeoutMs: config.providerTimeoutMs,
@@ -215,6 +225,7 @@ export function composeAi(deps: {
     configuredProviders: () => chain.configured,
     production: opts.production === true,
     geminiPermitted: () => geminiPermitted,
+    operatorAllows,
     kb: deps.kb,
     ...(deps.workspaceDomains ? { workspaceDomains: deps.workspaceDomains } : {}),
   });
@@ -225,6 +236,7 @@ export function composeAi(deps: {
     clock,
     logger,
     purposeModels: { draft: opts.draftModels ?? config.draftModels },
+    operatorAllows,
   });
   const triage = new TriageService({
     gateway,

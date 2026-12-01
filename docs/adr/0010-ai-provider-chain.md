@@ -116,3 +116,14 @@ share (default 25 %) of each provider's daily budget. The cache is skipped when 
 Client refusals do not open breakers. Tool calls are https-only on ports 443/8443. AI counts as
 enabled only with the current consent version. `AI_REPLAY_CASSETTES` (test only) replays recorded
 output through the real code paths.
+
+**Release fixes (01-12-2026, release security RS-M6).** The "legal review before real tenants"
+rule is a server switch, not a document: `AI_TENANT_ENABLE_ALLOWED` (default false in production,
+true in dev/test). Off, enabling AI answers 403 `AI_DISABLED_BY_OPERATOR`, the effective settings
+read by every AI entry point say disabled (the stored consent is kept, so turning the switch on
+resumes AI without a new consent), and the gateway refuses before cache or provider. Demo
+workspaces are exempt from the settings gate because their data is synthetic and they are purged
+after the TTL, but their provider wrapper serves only labelled recorded responses while the
+switch is off; visitor-typed text never leaves the platform. Rejected: hiding the toggle in the
+UI only (an API call bypasses it), and refusing demo AI entirely (the demo would lose its main
+flow for no privacy gain, since recorded responses make no network call).

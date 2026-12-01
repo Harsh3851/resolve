@@ -37,6 +37,11 @@ log retention depends on its plan and is an open item for the reviewer.
 Controls that apply to every row (ADR-0010, ARCHITECTURE 9; corrected after the Phase 5 review,
 docs/reviews/phase-5.md M8):
 
+- Until this register has passed legal review, the deployment keeps tenant AI off with the server
+  switch `AI_TENANT_ENABLE_ALLOWED=false` (the production default, RS-M6): enabling AI is refused
+  (403 `AI_DISABLED_BY_OPERATOR`), no provider is called for any tenant (including workspaces that
+  enabled AI before), and the live demo answers with recorded responses only, so visitor-typed
+  text never reaches a provider. Only the operator turns it on, after the sign-off.
 - AI is off per workspace until an owner or admin enables it with the current consent version;
   actor, time and version are stored and audited (`ai.consent_recorded`). A new consent version
   switches AI off until it is accepted again. Opting into Gemini or Workers AI is recorded as its

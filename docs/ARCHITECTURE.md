@@ -794,7 +794,14 @@ AiService (purpose-level API: triage, draft, planTools)
   never called, not even as a fallback. In production, paid or no-training tiers are used
   where offered. Each provider's data-use and retention terms are recorded in a subprocessor
   register (`docs/legal/subprocessors.md`, created in Phase 5). Legal review is required
-  before AI is enabled for real tenants.
+  before AI is enabled for real tenants, and the server enforces it (RS-M6): the operator switch
+  `AI_TENANT_ENABLE_ALLOWED` (default false in production, true in dev/test) is checked when a
+  workspace enables AI (403 `AI_DISABLED_BY_OPERATOR`), in `AiSettingsService.effective()` that
+  every AI entry point reads (triage, drafts, actions, manual requests), and again in the
+  gateway before any cache lookup or provider call. A workspace that enabled AI earlier keeps
+  its consent record but gets no provider call; `GET /ai/settings` reports `operatorAllowed`.
+  Live-demo workspaces (synthetic data, sandboxed) keep the pipeline, but with the switch off
+  the demo provider wrapper answers with labelled recorded responses and never calls a provider.
 - PII minimisation runs before every provider call: quoted reply history and signatures are
   stripped; email addresses, phone numbers, card-like numbers (Luhn-checked), IBANs and postal
   codes are replaced with typed placeholders (`[EMAIL_1]`, `[PHONE_1]`, ...). A server-side
