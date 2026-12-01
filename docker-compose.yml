@@ -132,13 +132,18 @@ services:
       MYSQL_USER: resolve
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
-      # Read by mysqladmin in the healthcheck, so the password never appears on a command line.
-      MYSQL_PWD: ${MYSQL_PASSWORD}
     command: ['--character-set-server=utf8mb4', '--collation-server=utf8mb4_0900_ai_ci']
     volumes:
       - mysql-data:/var/lib/mysql
     healthcheck:
-      test: ['CMD-SHELL', 'mysqladmin ping -h 127.0.0.1 -uresolve --silent']
+      # MYSQL_PWD is set for mysqladmin only, so the password never appears on a command line.
+      # Never set it on the container: the image's first-boot init runs the mysql client as root
+      # (empty password at that point), picks MYSQL_PWD up and fails with "Access denied for root".
+      test:
+        [
+          'CMD-SHELL',
+          'MYSQL_PWD="$$MYSQL_PASSWORD" mysqladmin ping -h 127.0.0.1 -uresolve --silent',
+        ]
       interval: 5s
       timeout: 5s
       retries: 30
