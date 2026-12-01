@@ -41,6 +41,14 @@ test('signed-out visitors get the landing page: content, sections, theme, mobile
     'content',
     'summary_large_image',
   );
+  // The share image: an absolute URL for crawlers, and the file itself is served.
+  await expect(page.locator('meta[property="og:image"]')).toHaveAttribute(
+    'content',
+    /^https:\/\/.+\/og-image\.png$/,
+  );
+  const image = await page.request.get('/og-image.png');
+  expect(image.status()).toBe(200);
+  expect(image.headers()['content-type']).toContain('image/png');
 
   await test.step('section links scroll and move focus to the section', async () => {
     await page.getByRole('navigation', { name: 'Page sections' }).getByText('Architecture').click();
