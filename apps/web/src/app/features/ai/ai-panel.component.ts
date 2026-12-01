@@ -331,6 +331,10 @@ export class AiPanelComponent {
             this.toast.error('The reply still needs review', {
               description: this.needsReview(error),
             });
+          } else if (error.reason === 'DRAFT_CONTRADICTS_SOURCE') {
+            this.toast.error('The reply contradicts its source', {
+              description: this.contradicts(error),
+            });
           } else throw err;
         }
       },
@@ -348,6 +352,20 @@ export class AiPanelComponent {
     if (items.length === 0) return error.message;
     const shown = items.slice(0, 3).join(' · ');
     return `Not sent: ${items.length === 1 ? 'one sentence needs' : `${items.length} sentences need`} review. ${shown}`;
+  }
+
+  /**
+   * 422 `DRAFT_CONTRADICTS_SOURCE`: an edited reply still contains a sentence that contradicts
+   * the article it cites. No acknowledgement can send it; it has to be removed or rewritten.
+   */
+  private contradicts(error: AppError): string {
+    this.scheduleRefetch();
+    const items = error.details.map((d) => d.message.replace(/^contradicted:\s*/, ''));
+    const shown = items
+      .slice(0, 2)
+      .map((t) => `"${t}"`)
+      .join(' · ');
+    return `Not sent. Remove or rewrite ${items.length === 1 ? 'this sentence' : 'these sentences'}: ${shown || error.message}`;
   }
 
   /** Out of date: never send silently; show what the customer wrote since (review M2). */
@@ -382,6 +400,7 @@ export class AiPanelComponent {
         return 'This AI draft is out of date: the conversation moved on. Regenerate it, or review the new messages first.';
       }
       if (error.reason === 'DRAFT_NEEDS_REVIEW') return this.needsReview(error);
+      if (error.reason === 'DRAFT_CONTRADICTS_SOURCE') return this.contradicts(error);
       return `Not sent. ${error.message}`;
     }
   }

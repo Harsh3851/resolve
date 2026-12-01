@@ -183,6 +183,15 @@
         <rs-badge [tone]="indexState[d.index.state].tone" data-testid="kb-doc-index">{{
           indexLabel(d)
         }}</rs-badge>
+        @if (verification() === 'current') {
+          <rs-badge tone="success" icon="shield-check" data-testid="kb-verified-badge"
+            >Verified policy</rs-badge
+          >
+        } @else if (verification() === 'lapsed') {
+          <rs-badge tone="warning" icon="shield-check" data-testid="kb-verified-badge"
+            >Verification lapsed</rs-badge
+          >
+        }
         <span class="muted">v{{ d.version }} · updated {{ formatDateTime(d.updatedAt) }}</span>
       </div>
       @if (canWrite()) {
@@ -233,6 +242,71 @@
         </div>
       }
     </header>
+
+    @let mark = verifiedMark();
+    @if (verification() !== null) {
+      <section class="verify" aria-labelledby="verify-title" data-testid="kb-verify">
+        <div>
+          <h2 id="verify-title" class="verify-title">
+            <rs-icon name="shield-check" [size]="16" /> Verified policy
+          </h2>
+          @switch (verification()) {
+            @case ('current') {
+              <p class="muted" data-testid="kb-verify-state">
+                Verified by {{ verifiedBy() }} on {{ formatDateTime(mark?.verifiedAt) }} at v{{
+                  mark?.docVersion
+                }}. AI drafts may state refunds, credits, approvals, timelines, prices and account
+                actions from this article. Editing it removes the mark.
+              </p>
+            }
+            @case ('lapsed') {
+              <p class="warn" data-testid="kb-verify-state">
+                Verified at v{{ mark?.docVersion }}, but the article was edited since (now v{{
+                  d.version
+                }}). Until someone verifies this version, drafts that state a policy from it are
+                held back for an agent to check.
+              </p>
+            }
+            @default {
+              <p class="muted" data-testid="kb-verify-state">
+                Not verified. Draft sentences that state a refund, credit, approval, timeline, price
+                or account action from this article are held back for an agent to check.
+                @if (d.kind !== 'article') {
+                  It came from an uploaded file: check the source before verifying it.
+                }
+              </p>
+            }
+          }
+        </div>
+        <div class="verify-actions">
+          @if (verification() === 'current') {
+            <button
+              type="button"
+              rsButton
+              size="sm"
+              variant="ghost"
+              [loading]="busy() === 'verify'"
+              (click)="setVerified(false)"
+              data-testid="kb-unverify"
+            >
+              Remove mark
+            </button>
+          } @else {
+            <button
+              type="button"
+              rsButton
+              size="sm"
+              variant="secondary"
+              [loading]="busy() === 'verify'"
+              (click)="setVerified(true)"
+              data-testid="kb-verify-toggle"
+            >
+              {{ verification() === 'lapsed' ? 'Verify this version' : 'Mark as verified policy' }}
+            </button>
+          }
+        </div>
+      </section>
+    }
 
     @if (d.index.state === 'failed' && d.index.error) {
       <rs-callout tone="danger" heading="Indexing failed" data-testid="kb-index-error">

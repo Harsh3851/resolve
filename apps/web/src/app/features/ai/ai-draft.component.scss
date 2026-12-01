@@ -143,3 +143,23 @@
     font: var(--rs-text-body-strong);
   }
 }
+
+.cite.verified {
+  gap: 2px;
+  grid-auto-flow: column;
+  border-color: var(--rs-success-border);
+  color: var(--rs-success-fg);
+}
+
+.verified-badge {
+  display: inline-flex;
+  gap: var(--rs-space-1);
+  align-items: center;
+  margin-left: var(--rs-space-2);
+  padding: 0 var(--rs-space-1-5);
+  border-radius: var(--rs-radius-full);
+  background: var(--rs-success-bg);
+  color: var(--rs-success-fg);
+  font: var(--rs-text-caption);
+  font-weight: 600;
+}

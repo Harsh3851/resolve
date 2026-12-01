@@ -11,6 +11,8 @@ import {
   aiSettingsSchema,
   aiToolListResponseSchema,
   aiTriageSchema,
+  aiVerifiedDocumentSchema,
+  listAiVerifiedDocumentsResponseSchema,
   approveDraftResponseSchema,
   ticketAiResponseSchema,
   upsertOrderStatusToolResponseSchema,
@@ -25,6 +27,26 @@ const queuedSchema = z.object({ queued: z.literal(true) });
 @Injectable({ providedIn: 'root' })
 export class AiApi {
   private readonly api = inject(ApiClient);
+
+  /** KB articles marked "verified policy" (owner/admin, `ai.configure`). */
+  verifiedDocuments(workspaceId: string) {
+    return this.api.get(
+      endpoint('listAiVerifiedDocuments', { workspaceId }),
+      listAiVerifiedDocumentsResponseSchema,
+    );
+  }
+
+  verifyDocument(workspaceId: string, documentId: string) {
+    return this.api.put(
+      endpoint('verifyAiDocument', { workspaceId, documentId }),
+      {},
+      aiVerifiedDocumentSchema,
+    );
+  }
+
+  unverifyDocument(workspaceId: string, documentId: string) {
+    return this.api.send('delete', endpoint('unverifyAiDocument', { workspaceId, documentId }));
+  }
 
   ticket(workspaceId: string, ticketId: string) {
     return this.api.get(endpoint('getTicketAi', { workspaceId, ticketId }), ticketAiResponseSchema);

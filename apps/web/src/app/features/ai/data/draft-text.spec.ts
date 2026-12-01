@@ -8,6 +8,7 @@ const cite = (n: number) => ({
   anchor: null,
   snippet: 'snippet',
   similarity: 0.8,
+  verified: false,
 });
 
 describe('draft text', () => {

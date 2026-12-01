@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, computed, input, model } from '@angular/core';
-import { REASON_LABELS, type ReviewItem, unresolved } from './data/review';
+import { REASON_LABELS, type ReviewItem, blocking, unresolved } from './data/review';
 
 /** True when every unresolved item, the injection check and the sender check are ticked. */
 export function reviewComplete(state: {
@@ -12,7 +12,9 @@ export function reviewComplete(state: {
   confirmed: boolean;
 }): boolean {
   return (
-    state.items.every((i) => !unresolved(i, state.text) || state.acks.has(i.key)) &&
+    state.items.every(
+      (i) => !blocking(i, state.text) && (!unresolved(i, state.text) || state.acks.has(i.key)),
+    ) &&
     (!state.injection || state.injectionAck) &&
     (!state.unverified || state.confirmed)
   );
@@ -31,24 +33,33 @@ export function reviewComplete(state: {
         <legend>Tick each item to enable sending (or edit the reply)</legend>
         @for (item of items(); track item.key) {
           @let open = isOpen(item);
-          <label class="rs-check" [class.done]="!open">
-            <input
-              type="checkbox"
-              [checked]="!open || acks().has(item.key)"
-              [disabled]="!open"
-              (change)="toggle(item.key, $any($event.target).checked)"
-              data-testid="ai-review-item"
-            />
-            <span>
-              @if (item.heldBack) {
-                <strong>Held back:</strong>
-              }
-              {{ item.text }}
+          @if (isBlocking(item)) {
+            <p class="blocked" role="alert" data-testid="ai-review-blocked">
+              <strong>Remove or rewrite:</strong> {{ item.text }}
               <span class="reasons"
-                >({{ labels(item) }}){{ open ? '' : ' · resolved by your edit' }}</span
+                >(contradicts its source, so it cannot be sent; ticking does not change that)</span
               >
-            </span>
-          </label>
+            </p>
+          } @else {
+            <label class="rs-check" [class.done]="!open">
+              <input
+                type="checkbox"
+                [checked]="!open || acks().has(item.key)"
+                [disabled]="!open"
+                (change)="toggle(item.key, $any($event.target).checked)"
+                data-testid="ai-review-item"
+              />
+              <span>
+                @if (item.heldBack) {
+                  <strong>Held back:</strong>
+                }
+                {{ item.text }}
+                <span class="reasons"
+                  >({{ labels(item) }}){{ open ? '' : ' · resolved by your edit' }}</span
+                >
+              </span>
+            </label>
+          }
         }
         @if (injection()) {
           <label class="rs-check">
@@ -104,6 +115,14 @@ export function reviewComplete(state: {
     .done {
       opacity: 0.7;
     }
+    .blocked {
+      margin: 0;
+      padding: var(--rs-space-1-5) var(--rs-space-2);
+      border-radius: var(--rs-radius-sm);
+      background: var(--rs-danger-bg);
+      color: var(--rs-danger-fg);
+      font: var(--rs-text-body-sm);
+    }
     .reasons {
       color: var(--rs-text-muted);
       font: var(--rs-text-caption);
@@ -126,6 +145,10 @@ export class AiReviewComponent {
 
   protected isOpen(item: ReviewItem): boolean {
     return unresolved(item, this.text());
+  }
+
+  protected isBlocking(item: ReviewItem): boolean {
+    return blocking(item, this.text());
   }
 
   protected labels(item: ReviewItem): string {

@@ -16,6 +16,7 @@ import { takeUntilDestroyed, toObservable, toSignal } from '@angular/core/rxjs-i
 import { DomSanitizer } from '@angular/platform-browser';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import {
+  type AiVerifiedDocument,
   KB_LIMITS,
   type KbChunk,
   type KbDocument,
@@ -35,7 +36,9 @@ import { ErrorStateComponent } from '../../ui/error-state/error-state.component'
 import { IconComponent } from '../../ui/icon/icon.component';
 import { SkeletonComponent } from '../../ui/skeleton/skeleton.component';
 import { ToastService } from '../../ui/toast/toast.service';
+import { AiApi } from '../ai/data/ai-api';
 import { hardenLinks } from '../tickets/data/message-html';
+import { MembersDirectory } from '../tickets/data/members-directory';
 import { WorkspaceEvents } from '../tickets/data/workspace-events';
 import { KbApi } from './data/kb-api';
 import { INDEX_STATE, formatBytes, indexLabel, isStale } from './data/kb-ui';
@@ -95,6 +98,27 @@ export class KbArticlePageComponent {
   protected readonly canWrite = computed(() => {
     this.auth.role();
     return this.auth.can('kb.write');
+  });
+  /** Owners and admins mark articles as "verified policy" (`ai.configure`). */
+  protected readonly canVerify = computed(() => {
+    this.auth.role();
+    return this.auth.can('ai.configure');
+  });
+  private readonly aiApi = inject(AiApi);
+  private readonly directory = inject(MembersDirectory);
+  /** The verified-policy mark of this article (null: none; undefined: not loaded). */
+  protected readonly verifiedMark = signal<AiVerifiedDocument | null | undefined>(undefined);
+  /** none, current (this version is verified) or lapsed (edited after it was verified). */
+  protected readonly verification = computed<'none' | 'current' | 'lapsed' | null>(() => {
+    const mark = this.verifiedMark();
+    const d = this.doc();
+    if (mark === undefined || !d) return null;
+    if (!mark) return 'none';
+    return mark.current && mark.docVersion === d.version ? 'current' : 'lapsed';
+  });
+  protected readonly verifiedBy = computed(() => {
+    const by = this.verifiedMark()?.verifiedBy ?? null;
+    return by ? (this.directory.find(by) ?? 'a former member') : 'an admin';
   });
   protected readonly creating = computed(() => this.id() === 'new');
 
@@ -213,6 +237,7 @@ export class KbArticlePageComponent {
       this.doc.set(d);
       void this.loadChunks(ws, id);
       if (this.canWrite()) void this.loadVersions(ws, id);
+      void this.loadVerified(ws, id);
       this.afterRender();
     } catch (err: unknown) {
       const e = toAppError(err);
@@ -242,6 +267,53 @@ export class KbArticlePageComponent {
       if (!this.editing()) this.afterRender();
     } catch {
       // Deleted or no longer visible: the next action will say so.
+    }
+  }
+
+  private async loadVerified(ws: string, id: string): Promise<void> {
+    this.verifiedMark.set(undefined);
+    if (!this.canVerify()) return;
+    void this.directory.load(ws);
+    try {
+      const { documents } = await firstValueFrom(this.aiApi.verifiedDocuments(ws));
+      if (id === this.id())
+        this.verifiedMark.set(documents.find((v) => v.documentId === id) ?? null);
+    } catch {
+      // Without the list the toggle is hidden; nothing else depends on it.
+    }
+  }
+
+  /**
+   * "Verified policy": drafts may state refunds, credits, approvals, timelines, prices and
+   * account actions from this article without a review flag. Bound to the current version.
+   */
+  protected async setVerified(on: boolean): Promise<void> {
+    const ws = this.workspaceId();
+    const d = this.doc();
+    if (!ws || !d || this.busy()) return;
+    if (on) {
+      const ok = await this.confirm.ask({
+        title: `Mark "${d.title}" as verified policy?`,
+        message:
+          'AI drafts may then state refunds, credits, approvals, timelines, prices and account actions from this article without asking an agent to check them. The mark covers this version (v' +
+          String(d.version) +
+          '); any later edit removes it until someone verifies it again. The change is audited.',
+        confirmLabel: 'Mark as verified policy',
+      });
+      if (!ok) return;
+    }
+    this.busy.set('verify');
+    try {
+      if (on) this.verifiedMark.set(await firstValueFrom(this.aiApi.verifyDocument(ws, d.id)));
+      else {
+        await firstValueFrom(this.aiApi.unverifyDocument(ws, d.id));
+        this.verifiedMark.set(null);
+      }
+      this.toast.success(on ? 'Marked as verified policy' : 'Verified-policy mark removed');
+    } catch (err: unknown) {
+      this.toast.error('The mark was not changed', { description: toAppError(err).message });
+    } finally {
+      this.busy.set(null);
     }
   }
 

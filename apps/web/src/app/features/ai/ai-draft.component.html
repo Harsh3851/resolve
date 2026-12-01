@@ -68,6 +68,7 @@
                     type="button"
                     class="cite"
                     [class.invalid]="!part.citation"
+                    [class.verified]="part.citation?.verified"
                     [class.open]="openSource() === part.n"
                     [attr.aria-label]="citeLabel(part.n, part.citation)"
                     [attr.aria-expanded]="openSource() === part.n"
@@ -76,6 +77,9 @@
                     data-testid="ai-cite"
                   >
                     {{ part.n }}
+                    @if (part.citation?.verified) {
+                      <rs-icon name="shield-check" [size]="10" class="verified-mark" />
+                    }
                   </button>
                 }
               }
@@ -92,6 +96,11 @@
       <aside class="source" aria-live="polite" data-testid="ai-source">
         <p class="source-title">
           <span class="cite static" aria-hidden="true">{{ c.n }}</span> {{ c.title }}
+          @if (c.verified) {
+            <span class="verified-badge" data-testid="ai-source-verified"
+              ><rs-icon name="shield-check" [size]="12" /> Verified policy</span
+            >
+          }
         </p>
         <blockquote class="snippet">{{ c.snippet }}</blockquote>
         <a

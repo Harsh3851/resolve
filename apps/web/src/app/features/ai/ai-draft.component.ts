@@ -190,6 +190,7 @@ export class AiDraftComponent {
   }
 
   protected citeLabel(n: number, c: AiCitation | null): string {
-    return c ? `Source ${n}: ${c.title}` : `Source ${n} is missing`;
+    if (!c) return `Source ${n} is missing`;
+    return `Source ${n}: ${c.title}${c.verified ? ' (verified policy)' : ''}`;
   }
 }

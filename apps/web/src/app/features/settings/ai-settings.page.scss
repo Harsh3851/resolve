@@ -125,3 +125,15 @@ h2 rs-badge {
   font: var(--rs-text-mono);
   overflow-wrap: anywhere;
 }
+
+.hint {
+  margin: 0 0 var(--rs-space-1-5);
+  color: var(--rs-text-muted);
+  font: var(--rs-text-body-sm);
+}
+
+.muted-chip {
+  padding-right: var(--rs-space-2-5);
+  border: 1px dashed var(--rs-border-strong);
+  background: none;
+}

@@ -46,6 +46,8 @@ const PROVIDER_INFO: Record<AiProvider, { label: string; text: string }> = {
   },
 };
 
+/** The API's rule for `linkDomains` entries (a bare host with a dot and a TLD). */
+const DOMAIN = /^(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const CATEGORY = /^[a-z][a-z0-9_]{1,39}$/;
 
 /**
@@ -87,6 +89,8 @@ export class AiSettingsPageComponent implements OnInit {
   protected readonly consentChecked = signal(false);
   protected readonly categoryDraft = signal('');
   protected readonly categoryError = signal<string | null>(null);
+  protected readonly domainDraft = signal('');
+  protected readonly domainError = signal<string | null>(null);
   protected readonly rubric = signal('');
   protected readonly retention = signal('');
   protected readonly tool = signal<OrderStatusTool | null>(null);
@@ -291,6 +295,45 @@ export class AiSettingsPageComponent implements OnInit {
     this.categoryError.set(null);
     this.categoryDraft.set('');
     void this.save('categories', { categories: [...s.categories, value] }, 'Categories saved');
+  }
+
+  /** Accepts "help.example.com", a pasted URL or "*.example.com"; stores the bare host. */
+  protected addLinkDomain(event: Event): void {
+    event.preventDefault();
+    const s = this.settings();
+    if (!s) return;
+    const value = this.domainDraft()
+      .trim()
+      .toLowerCase()
+      .replace(/^[a-z]+:\/\//, '')
+      .replace(/^\*\./, '')
+      .replace(/[/?#:].*$/, '')
+      .replace(/\.$/, '');
+    if (!DOMAIN.test(value)) {
+      this.domainError.set('Enter a domain such as help.example.com.');
+      return;
+    }
+    if (s.linkDomains.includes(value)) {
+      this.domainError.set('That domain is already allowed.');
+      return;
+    }
+    if (s.linkDomains.length >= 50) {
+      this.domainError.set('At most 50 domains.');
+      return;
+    }
+    this.domainError.set(null);
+    this.domainDraft.set('');
+    void this.save('links', { linkDomains: [...s.linkDomains, value] }, `${value} allowed`);
+  }
+
+  protected removeLinkDomain(domain: string): void {
+    const s = this.settings();
+    if (!s) return;
+    void this.save(
+      'links',
+      { linkDomains: s.linkDomains.filter((d) => d !== domain) },
+      `${domain} removed`,
+    );
   }
 
   protected removeCategory(category: string): void {

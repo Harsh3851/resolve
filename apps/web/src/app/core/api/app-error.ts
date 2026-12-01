@@ -75,6 +75,8 @@ export const REASON_MESSAGES: Partial<Record<ErrorReason, string>> = {
     'Some sentences of this reply still need review. Fix them or tick each one, then send again.',
   DRAFT_STALE:
     'The conversation changed since this draft was written. Review the new messages or regenerate it.',
+  DRAFT_CONTRADICTS_SOURCE:
+    'A sentence in this reply contradicts the article it cites. Remove or rewrite it, then send again.',
   DRAFT_NOT_PENDING: 'This draft was already sent or discarded.',
   ACTION_NOT_PENDING: 'This action was already approved or rejected.',
   UNVERIFIED_SENDER_CONFIRMATION_REQUIRED:

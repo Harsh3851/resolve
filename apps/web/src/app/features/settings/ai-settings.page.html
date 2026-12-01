@@ -192,6 +192,63 @@
     </div>
   </section>
 
+  <section class="section" aria-labelledby="ai-links-title" data-testid="ai-links">
+    <div class="section-head">
+      <div>
+        <h2 id="ai-links-title">Links in drafts</h2>
+        <p>
+          Drafts may only link to these domains (and their subdomains), your widget's sites, or a
+          link the customer wrote. Any other link is held back for an agent to check.
+        </p>
+      </div>
+    </div>
+    <div class="section-body">
+      @if (s.workspaceDomains.length) {
+        <p class="hint">From your chat widget's allowed sites (change them in Chat widget):</p>
+        <ul class="chips" role="list" data-testid="ai-workspace-domains">
+          @for (d of s.workspaceDomains; track d) {
+            <li class="chip muted-chip">{{ d }}</li>
+          }
+        </ul>
+      }
+      <ul class="chips" role="list" data-testid="ai-link-domains">
+        @for (d of s.linkDomains; track d) {
+          <li class="chip">
+            {{ d }}
+            <button
+              type="button"
+              [attr.aria-label]="'Remove domain ' + d"
+              (click)="removeLinkDomain(d)"
+            >
+              <rs-icon name="x" [size]="12" />
+            </button>
+          </li>
+        } @empty {
+          <li class="hint">No extra domains yet.</li>
+        }
+      </ul>
+      <form class="inline" (submit)="addLinkDomain($event)">
+        <label class="rs-visually-hidden" for="ai-link-domain-new">Domain drafts may link to</label>
+        <input
+          id="ai-link-domain-new"
+          class="rs-input"
+          maxlength="253"
+          placeholder="e.g. help.example.com"
+          autocomplete="off"
+          spellcheck="false"
+          [value]="domainDraft()"
+          [attr.aria-invalid]="!!domainError()"
+          [attr.aria-describedby]="domainError() ? 'ai-link-domain-error' : null"
+          (input)="domainDraft.set($any($event.target).value)"
+        />
+        <button type="submit" rsButton size="sm" [loading]="saving() === 'links'">Add</button>
+      </form>
+      @if (domainError(); as e) {
+        <p id="ai-link-domain-error" class="error" role="alert">{{ e }}</p>
+      }
+    </div>
+  </section>
+
   <section class="section" aria-labelledby="ai-taxonomy-title">
     <div class="section-head">
       <div>

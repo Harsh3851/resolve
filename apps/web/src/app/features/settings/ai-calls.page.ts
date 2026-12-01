@@ -72,7 +72,7 @@ const OUTCOME_TONES: Record<AiCall['outcome'], BadgeTone> = {
               <li class="row call" data-testid="ai-call-row">
                 <div class="row-main">
                   <span class="row-title">
-                    {{ c.purpose === 'triage' ? 'Triage' : 'Draft' }}
+                    {{ purposeLabels[c.purpose] }}
                     <rs-badge size="sm" [tone]="tones[c.outcome]">{{ c.outcome }}</rs-badge>
                     @if (c.ticketId) {
                       <a [routerLink]="['/tickets', c.ticketId]">ticket</a>
@@ -134,10 +134,17 @@ export class AiCallsPageComponent implements OnInit {
     { value: '', label: 'All purposes' },
     { value: 'triage', label: 'Triage' },
     { value: 'draft', label: 'Drafts' },
+    { value: 'verify', label: 'Source checks' },
   ];
   protected readonly calls = signal<readonly AiCall[] | null>(null);
   protected readonly loadError = signal<AppError | null>(null);
   protected readonly purpose = signal('');
+  /** `verify`: the entailment judge that checks cited draft sentences against their passages. */
+  protected readonly purposeLabels: Record<AiPurpose, string> = {
+    triage: 'Triage',
+    draft: 'Draft',
+    verify: 'Source check',
+  };
   protected readonly nextBefore = signal<string | null>(null);
   protected readonly loadingMore = signal(false);
 
