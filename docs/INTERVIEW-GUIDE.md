@@ -521,6 +521,39 @@ a changed prompt template both fail it (38 metrics passing on the clean run).
 - _How do you avoid flaky gates?_ Timing-based assertions moved to the nightly job; CI asserts
   order and outcomes, not wall-clock time.
 
+### 3.12 AI-first chat with human handover (ADR-0019)
+
+**Problem.** Widget visitors want an answer now; most questions are already in the help centre.
+But this is the one place where AI text reaches a customer with no person approving it, on a free
+tier, from anonymous visitors.
+
+**What I built.**
+
+- Gates cheapest first, in code: explicit request for a person (English, Hinglish, Devanagari),
+  sensitive topics, injection, frustration and the turn cap cost zero tokens; then budgets, then a
+  retrieval floor, then one model call that may only write cited sentences and signals.
+- All-or-nothing output checks: every sentence must cite an offered passage, pass the ground check
+  and output policy (verified policy articles, link allowlist, no credential requests), and be
+  judged `supported` by a separate entailment call. If the judge is down, the AI does not answer.
+- Handover always works: reasons from a fixed enum (Zomato's lesson), sticky once a person has the
+  chat, SLA starting at handover (`slaStartedAt`), an AI summary card for the agent, and AI
+  messages never counting as a first response.
+- Conditional writes on the chat state and the latest visitor message, so a newer message, an agent
+  reply or a take-over always beats a running job; a watchdog hands over if a job dies.
+
+**Key decision and trade-off.** Answer rate for safety: dropping one bad sentence (as drafts do)
+could flip the meaning of a policy, so chat sends everything or nothing. Disclosure is UI chrome,
+not model text, so a prompt injection cannot remove the AI label.
+
+**Measured.** The chat eval (`npm run eval:chat`) gates zero unsupported sentences sent and 100 %
+handover on human requests, injections and sensitive topics; see `evals/ai/chat-baseline.json`.
+
+**Follow-ups.**
+
+- _Why not stream tokens?_ Every sentence must pass the checks before the visitor sees anything.
+- _What can still go wrong?_ True, supported sentences in a misleading combination; mitigated by
+  tenant-only sources and the article links shown, recorded as a known limit.
+
 ## 4. Numbers you can quote
 
 All from `docs/PROGRESS.md` unless noted. Say the date and conditions with them.
@@ -668,6 +701,13 @@ There is no public deployment yet, so demo from a local stack. Prepare it before
 | 2:45-3:45 | Edit the draft to add "We will refund you today." Approve. The API refuses with the issue listed.                                        | "Approval re-runs the checks on the final text. An unsupported promise needs an explicit, recorded acknowledgement." |
 | 3:45-4:30 | Send a human-acknowledged version; show the reply arriving in the widget.                                                                | "A human always sends; the AI never does."                                                                           |
 | 4:30-5:00 | Settings > AI (consent record, quota) or the architecture diagram.                                                                       | "Free-tier constraints: no Redis, no vector DB, 512 MB. Here is how the pieces fit."                                 |
+
+**AI-first chat variant (ADR-0019).** In Settings > Chat widget, turn on "Let the AI assistant
+answer first" (needs AI enabled and the article marked verified in Settings > AI). Ask the refund
+question in the widget: the AI answers with the AI chip and an article button; click "Yes, thanks"
+and show the chat under the inbox's "AI conversations" filter as resolved by AI. Then type "agent se
+baat karni hai": it hands over without a model call, the inbox shows an "AI handover" snackbar and
+the summary card, and the agent's reply appears in the widget without an AI chip.
 
 **If something fails live:** AI unavailable shows manual mode (that is a feature: AI never blocks
 ticket intake; say so). If the widget fails, create a ticket from New ticket in the inbox. Keep the

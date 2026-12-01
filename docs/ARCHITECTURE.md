@@ -11,7 +11,9 @@ through a support email address (IMAP-polled inbox or a provider webhook) or an 
 chat widget.
 Tickets stream live into the Angular dashboard. AI triages each ticket, drafts replies
 grounded in the workspace knowledge base (RAG, with citations) and proposes tool actions.
-**Nothing leaves the system without human approval.**
+**Nothing leaves the system without human approval**, except grounded widget AI answers
+(ADR-0019): in the chat widget the AI may answer first, only when every sentence is cited and
+judged supported by a public KB article, and hands the chat to a person otherwise or on request.
 
 ```mermaid
 flowchart LR
@@ -728,7 +730,33 @@ cross-origin by nature. Code: `apps/widget` (embed) and `apps/api/src/modules/wi
 - Deferred: file upload (Phase 9 object store), CSAT prompt in the widget (Phase 6 owns CSAT),
   agent display names in the widget, a hosted `widget.js` path on the Pages host (DevOps).
 
-### 7.8 Outbound-mail fairness and the kill switch (Phase 3 final check FC-M1, ADR-0018)
+### 7.9 AI-first widget chat with human handover (ADR-0019, 01-12-2026)
+
+- **Flow.** `POST /widget/messages` decides the AI mode in `WidgetService.send()` (cached config,
+  availability, audience, turn cap, slow mode, AI-turn caps reserved where the client address is
+  known) and stores the message; for `answer` it enqueues `ai.chat.answer` (no retries) and
+  `ai.chat.watchdog` (+20 s) in the same outbox transaction. The job emits `conversation.typing`
+  (author `ai`), runs `decideChatTurn` (rules -> budgets -> retrieval floor -> `chat-v1` model call
+  -> structural checks -> output policy -> entailment judge, all-or-nothing) and either stores the
+  answer (conditional on `aiChat.state = ai_active` and the latest visitor message) or hands over.
+  A sent answer enqueues `ai.chat.idle` (+30 min, assumed resolution).
+- **State.** `tickets.aiChat` (`ai_active` / `ai_resolved` / `handed_over`, turns, handover reason
+  and gate, masked summary, resolution, follow-up email) and `slaStartedAt` (null while the AI
+  answers: no SLA timers). Handover is sticky; replying, assigning or `POST .../ai/chat/take-over`
+  takes an AI-active chat over (`agent_takeover`). AI and system messages carry `messages.ai`
+  (`kind`, citations), use authorType `ai` / `system` and never count as outbound or first
+  response.
+- **Visitor routes.** `POST /widget/feedback` (yes resolves, no hands over), `POST
+/widget/handover`, `POST /widget/follow-up-email` (anonymous, after handover, 3 changes, never
+  mailed); the conversation comes from the visitor token only. 5 actions per visitor per minute.
+- **Inbox.** Without an `ai` filter, lists, counts and saved-view badges exclude AI-active chats;
+  `ai=active|handed_over|resolved|none` selects them; tags `ai-handover` / `ai-resolved`; SSE
+  `ai.chat.handover`.
+- **Caps.** Workspace widget AI slice and token share checked in the job; per conversation
+  (`maxTurns + 1` / 7 days), per prefix (10/day), per network (30/day), anonymous share (60 %) and
+  per workspace (`max(5, widget slice / 2)` per day) reserved at send time.
+
+(Phase 3 final check FC-M1, ADR-0018)
 
 - The reply reserve holds a floor pool (80 for established workspaces, 20 for young ones); the
   rest of the reply/notice slice is a burst pool. A workspace with verified customers in the last
@@ -949,6 +977,11 @@ implementation of `VectorIndex` (`$vectorSearch` with a `workspaceId` filter) is
 
 ## 11. Analytics
 
+AI-first widget chat (ADR-0019): each day also stores `aiChat` (started, answered turns, confirmed
+and assumed resolutions, reopens after an AI resolution, handovers by reason and gate, visitor
+feedback, answer latency); the summary reports confirmed and assumed resolution rates separately
+(reopens subtracted from confirmed), the handover rate and answer helpfulness. No deflection metric.
+
 Computed from Mongo by a nightly + on-demand `analytics.rollup` job into per-workspace daily
 aggregates: first response time, resolution time (median/p90), tickets by channel/category,
 AI-handled share (tickets resolved with an approved AI draft and no human-written reply),
@@ -998,6 +1031,13 @@ As built in Phase 8 (`apps/api/evals/ci`, `npm run eval:ci -w @resolve/api`):
   re-record steps (`eval:ai -- --record`, `test:ai-live`, `eval:fingerprint -- --write`).
 - **PII lint.** Dataset files may only contain reserved example email domains, published test card
   numbers and example IBANs (`ci/pii-lint.ts`).
+- **AI-first chat suite** (ADR-0019, `npm run eval:chat -w @resolve/api`): `ai/chat.jsonl` (tune)
+  and `ai/chat-heldout.jsonl` run the real `decideChatTurn` over the retrieval KB (local embeddings,
+  real similarities) with recorded responses (`ai/cassettes/chat__groq.json`). Gated in suite
+  `chat` against `ai/chat-baseline.json`: zero unsupported sentences sent, answer precision >= 0.95,
+  handover recall 1.0 for human requests, injections and sensitive topics (>= 0.9 overall), reason
+  accuracy >= 0.8, no leaks or tool calls sent; answer rate is reported. `tuneFloorSweep` re-scores
+  the tune decisions at other similarity floors.
 - **Nightly** (`.github/workflows/nightly.yml`, non-blocking): `perf:kb` numbers, wall-clock
   timing budgets (`RUN_TIMING_TESTS=1`: ticket list p95, enumeration-safe timing) and, when the
   `GROQ_API_KEY` secret exists, the live AI eval with refreshed cassettes uploaded for review
