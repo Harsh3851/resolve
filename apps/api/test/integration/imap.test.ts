@@ -175,7 +175,14 @@ describe('Gmail IMAP adapter (local IMAP server)', () => {
       }),
     );
 
-    const stats = await poller().pollOnce();
+    const logs: Record<string, unknown>[] = [];
+    const sink = {
+      write: (line: string) => {
+        logs.push(JSON.parse(line) as Record<string, unknown>);
+      },
+    };
+    const p = poller({ logger: pino({ level: 'info' }, sink) });
+    const stats = await p.pollOnce();
     expect(stats).toMatchObject({
       fetched: 6,
       accepted: 2,
@@ -183,6 +190,19 @@ describe('Gmail IMAP adapter (local IMAP server)', () => {
       ignored: 1,
       unrouted: 2,
     });
+    // Unroutable mail (shared inbox): counted and logged at warn, sender domain only.
+    expect(p.unroutedTotals).toEqual({ no_plus_address: 1, unknown_address_key: 1 });
+    const dropped = logs.filter((l) => l['msg'] === 'inbound mail not routed (no ticket created)');
+    expect(dropped.map((l) => [l['level'], l['reason'], l['fromDomain']])).toEqual([
+      [40, 'unknown_address_key', 'spam.example'],
+      [40, 'no_plus_address', 'other.example'],
+    ]);
+    expect(dropped[1]?.['unroutedTotals']).toEqual({ no_plus_address: 1, unknown_address_key: 1 });
+    expect(JSON.stringify(dropped)).not.toMatch(/y@other\.example|No plus|x@spam/);
+    // No auto-response is ever sent for them (no backscatter to spoofed senders).
+    expect(
+      readOutbox(inst.outbox).filter((m) => /other\.example|spam\.example/.test(m.to)),
+    ).toEqual([]);
     const list = await tickets(owner);
     expect(list.map((t) => t.subject)).toEqual(['Broken zip', 'Dotless']);
     const detail = ticketDetailResponseSchema.parse(

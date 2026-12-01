@@ -542,6 +542,36 @@ describe('CSAT link', () => {
     expect(d?.csat).toMatchObject({ responses: 1, average: 4, distribution: [0, 0, 0, 1, 0] });
   });
 
+  it('threads the survey into the conversation with the ticket’s plus-addressed Reply-To', async () => {
+    const owner = await createUser(inst);
+    const ticketId = await emailTicket(owner, 'csat-thread');
+    const replied = await request(inst.app)
+      .post(`${ws(owner)}/tickets/${ticketId}/replies`)
+      .set(bearer(owner.accessToken))
+      .send({ text: 'Fixed, sorry about that.' });
+    expect(replied.status).toBe(201);
+    await settle(['mail.send'], true);
+    const agentMail = readOutbox(inst.outbox)
+      .filter((m) => m.tag === 'ticket_reply' && m.to === 'ann@customer.example')
+      .at(-1);
+    expect(agentMail?.threading?.replyTo).toMatch(/^resolve\.support\.demo\+.+@gmail\.com$/);
+    expect(await resolveAndSurvey(owner, ticketId)).not.toBeNull();
+    const survey = readOutbox(inst.outbox)
+      .filter((m) => m.tag === 'csat_request' && m.to === 'ann@customer.example')
+      .at(-1);
+    const threading = survey?.threading;
+    // Same routing token as the agent's replies: an answer to the survey reaches this ticket.
+    expect(threading?.replyTo).toBe(agentMail?.threading?.replyTo);
+    expect(threading?.messageId).toMatch(/@resolve\.test$/);
+    expect(threading?.messageId).not.toBe(agentMail?.threading?.messageId);
+    // In-Reply-To: the latest message (the agent's reply); References: the whole conversation.
+    expect(threading?.inReplyTo).toBe(agentMail?.threading?.messageId);
+    expect(threading?.references).toEqual([
+      expect.stringMatching(/^csat-thread\.\d+@customer\.example$/),
+      agentMail?.threading?.messageId,
+    ]);
+  });
+
   it('links expire; disabled surveys, API tickets and unverified customers get none', async () => {
     const owner = await createUser(inst);
     const ticketId = await emailTicket(owner, 'csat-expiry');

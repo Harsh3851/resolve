@@ -37,6 +37,22 @@ function requireWorkspace(workspaceId: string | null) {
   return toWorkspaceId(workspaceId);
 }
 
+/**
+ * Reply-To of mail about a ticket: the shared inbox plus-addressed with the channel key and the
+ * ticket's reply token, so the customer's answer routes back to this ticket even when their
+ * client drops In-Reply-To/References; else the channel's own provider address.
+ */
+export function replyToAddress(
+  inboundAddress: string | null,
+  channel: { addressKey: string; providerAddress: string | null } | null,
+  replyToken: string,
+): string | undefined {
+  if (inboundAddress && channel) {
+    return plusAddress(inboundAddress, `${channel.addressKey}.${replyToken}`);
+  }
+  return channel?.providerAddress ?? undefined;
+}
+
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
 /** Longest provider-advised wait honoured as a deferral (Gmail's daily limit resets in < 24 h). */
@@ -79,10 +95,7 @@ export function mailSendHandler(deps: TicketJobDeps): JobHandler {
     const email = message.email;
     if (!email) return;
     const channel = await deps.channels.replyChannel(ws, ticket.channelId);
-    const replyTo =
-      deps.inboundAddress && channel
-        ? plusAddress(deps.inboundAddress, `${channel.addressKey}.${ticket.replyToken}`)
-        : (channel?.providerAddress ?? undefined);
+    const replyTo = replyToAddress(deps.inboundAddress, channel, ticket.replyToken);
     const html = message.htmlSanitized ?? textToHtml(message.text);
     try {
       await deps.mailer.send({

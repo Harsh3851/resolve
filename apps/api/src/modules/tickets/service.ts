@@ -1218,6 +1218,26 @@ export class TicketsService {
 
   // ---------------------------------------------------------------- outbound delivery (job)
 
+  /**
+   * The conversation's Message-IDs and reply token, for platform mail about a ticket that must
+   * thread like a reply (the CSAT survey): null when the ticket does not exist.
+   */
+  async mailThreadIds(
+    workspaceId: WorkspaceId,
+    ticketId: string,
+  ): Promise<{
+    channelId: string | null;
+    replyToken: string;
+    references: string[];
+    lastInbound: string | null;
+  } | null> {
+    const repo = this.repo(workspaceId);
+    const t = await repo.findTicket(this.parseId(ticketId));
+    if (!t) return null;
+    const thread = await repo.threadEmailIds(t._id);
+    return { channelId: t.channelId, replyToken: t.replyToken, ...thread };
+  }
+
   async loadForDelivery(
     workspaceId: WorkspaceId,
     messageId: string,
