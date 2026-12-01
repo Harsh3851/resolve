@@ -555,6 +555,11 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     edgeUsage,
     retention,
     init: async () => {
+      // The timing dummy for unknown-account logins, before the first request (RH1). A failure
+      // is not fatal: the first unknown-account login creates it instead.
+      await passwords.warmUp().catch((err: unknown) => {
+        logger.warn({ err }, 'password hasher warm-up failed; the dummy hash is created on demand');
+      });
       await ticketing.ready();
       await kb.ready();
       await ai.repo.ensureIndexes();
@@ -583,6 +588,8 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
       await events.stop();
       await kb.stop();
       await background.drain();
+      // Native argon2 work must finish before the environment goes away (Napi::Error abort).
+      await passwords.drain();
     },
   };
 }
