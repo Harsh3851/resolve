@@ -44,7 +44,7 @@ beforeEach(async () => {
   await resetDatabase(stores.db);
 });
 
-const MAILGUN_KEY = 'key-0123456789abcdef0123456789abcdef';
+const MAILGUN_KEY = 'test-mailgun-signing-key-not-a-real-secret';
 let seq = 0;
 const msgId = () => `m${String(Date.now())}.${String(++seq)}@mail.example.com`;
 const basic = (c: CreatedChannel) =>
