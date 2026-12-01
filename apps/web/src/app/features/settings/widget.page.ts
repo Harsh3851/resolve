@@ -32,6 +32,7 @@ import { IconComponent } from '../../ui/icon/icon.component';
 import { PageHeaderComponent } from '../../ui/page-header/page-header.component';
 import { SkeletonComponent } from '../../ui/skeleton/skeleton.component';
 import { ToastService } from '../../ui/toast/toast.service';
+import { WidgetAiAnswersComponent } from './widget-ai-answers.component';
 
 /** WCAG relative luminance of #rrggbb. */
 function luminance(hex: string): number {
@@ -80,6 +81,7 @@ export function normaliseOrigin(raw: string): string | null {
     IconComponent,
     PageHeaderComponent,
     SkeletonComponent,
+    WidgetAiAnswersComponent,
   ],
   templateUrl: './widget.page.html',
   styleUrls: ['./settings.shared.scss', './widget.page.scss'],
@@ -154,6 +156,11 @@ const signature = crypto
     } catch (err: unknown) {
       this.loadError.set(toAppError(err));
     }
+  }
+
+  /** Settings saved by a child section (AI answers). */
+  protected applySaved(s: WidgetSettings): void {
+    this.apply(s);
   }
 
   private apply(s: WidgetSettings): void {
