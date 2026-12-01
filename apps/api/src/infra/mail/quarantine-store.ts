@@ -7,6 +7,7 @@ import {
   type InboundQuarantineDoc,
 } from '../mongo/models/ticketing.js';
 import { op } from '../mongo/trusted.js';
+import { storageQuotaFor } from '../storage/storage-quota.js';
 
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
@@ -187,14 +188,21 @@ export function inboundQuarantine(
           (await records({ ...withPayload, createdAt: op({ $gte: hourAgo }) })) <
             limits.payloadPerHour &&
           (await payloadBytesToday(dayAgo)) + bytes <= limits.payloadBytesPerDay;
-        if (!keep) {
+        // The payload also counts against the routed workspace's storage quota (RS-H2); over it,
+        // only the metadata is kept (the message can still be inspected, not released).
+        const quota = storageQuotaFor(connection);
+        const charged =
+          !keep || !ws || !quota ? true : await quota.tryReserve(ws, bytes, 'quarantine');
+        if (!keep || !charged) {
           raw = null;
           email = null;
           payload = 'none';
           bytes = 0;
           opts.logger?.warn(
             { workspaceId: ws, reason: r.reason },
-            'inbound quarantine payload budget reached; keeping metadata only',
+            keep
+              ? 'workspace storage quota reached; keeping quarantine metadata only'
+              : 'inbound quarantine payload budget reached; keeping metadata only',
           );
         }
       }

@@ -22,6 +22,12 @@ import { createMailer, type Mailer } from './infra/mail/mailer.js';
 import { MailPauses } from './infra/mail/mail-pauses.js';
 import { operatorGate, registerOpsRoutes } from './modules/ops/router.js';
 import { createOpsAlerter } from './observability/alerts.js';
+import {
+  createStorageGovernance,
+  type StorageGovernance,
+  type StorageGovernanceOptions,
+} from './infra/storage/governance.js';
+import { PlatformStorageFullError } from './infra/storage/storage-quota.js';
 import { mailTemplates } from './infra/mail/templates.js';
 import { createMongoQuotaStore } from './infra/mongo/quota-store.js';
 import type { QuotaStore } from './infra/quota/quota-store.js';
@@ -114,6 +120,11 @@ export interface ComposeOptions {
   widget?: WidgetComposeOptions;
   /** Live demo limits (Phase 9; tests); production reads `DEMO_*` from the environment. */
   demo?: DemoComposeOptions;
+  /**
+   * Storage governance (release security RS-H2): per-workspace byte quotas and the platform
+   * guard. Off when omitted (tests); main.ts always passes the configured limits.
+   */
+  storage?: StorageGovernanceOptions;
 }
 
 export interface ComposedApi {
@@ -137,6 +148,8 @@ export interface ComposedApi {
   integrations: IntegrationsModule;
   widget: WidgetModule;
   demo: DemoModule;
+  /** Storage quotas and the platform guard; null when not configured (tests). */
+  storage: StorageGovernance | null;
   /**
    * Creates every module's Mongo collections and indexes (unique/idempotency indexes included).
    * Await it after Mongo has connected and before `start` and listening; it rejects on failure.
@@ -174,6 +187,12 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
   // Operator kill switch for outbound mail (Phase 3 final check FC-M1).
   const mailPauses = new MailPauses(opts.mongo);
   const transport = opts.mailer ?? createMailer(config.mail, logger);
+  const opsAlert = createOpsAlerter({
+    to: config.alertEmail,
+    mailer: transport,
+    logger,
+    env: config.env,
+  });
   const mailer = demoGate.gate.wrapMailer(
     new GuardedMailer(
       transport,
@@ -182,7 +201,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
       logger,
       mailPauses,
       // Budget/abuse alerts reach a human (FC2-L2), through the raw transport.
-      createOpsAlerter({ to: config.alertEmail, mailer: transport, logger, env: config.env }),
+      opsAlert,
     ),
   );
   const knownNetworks = new KnownNetworks(quotas);
@@ -197,6 +216,22 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
   const credentials = new CredentialsService(db, passwords);
   const apiKeys = new ApiKeysService(db, audit, cache, events, logger);
   const workspaces = new WorkspacesService(db, credentials, audit, cache, events, apiKeys);
+  // Storage governance (RS-H2): every insert into a charged collection is reserved against the
+  // workspace's tier quota; near the platform limit new tenants are refused.
+  const storage = opts.storage
+    ? createStorageGovernance({
+        connection: opts.mongo,
+        profile: (ws) => workspaces.storageProfile(ws),
+        logger,
+        alert: opsAlert,
+        options: opts.storage,
+      })
+    : null;
+  if (storage) {
+    workspaces.setAdmissionCheck(() => {
+      if (!storage.guard.admitsNewTenants()) throw new PlatformStorageFullError();
+    });
+  }
   const auth = new AuthService({
     db,
     credentials,
@@ -454,6 +489,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     widget,
     integrations,
     demo,
+    storage,
     init: async () => {
       await ticketing.ready();
       await kb.ready();
@@ -470,8 +506,10 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
       widget.start();
       integrations.start();
       demo.start();
+      storage?.start();
     },
     stop: async () => {
+      storage?.stop();
       widget.stop();
       await ticketing.stop();
       await events.stop();

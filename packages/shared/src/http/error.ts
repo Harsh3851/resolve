@@ -84,6 +84,10 @@ export const ERROR_REASONS = [
   /** AI: enabling AI needs the current consent version. */
   'AI_CONSENT_REQUIRED',
   'AI_PROVIDER_NOT_PERMITTED',
+  /** Storage: the workspace has used its storage allowance (tier limit, release security RS-H2). */
+  'STORAGE_QUOTA_EXCEEDED',
+  /** Storage: the platform is near its storage limit; writes are restricted for now (503). */
+  'STORAGE_PLATFORM_FULL',
   /** AI: the draft was already approved, sent or discarded. */
   'DRAFT_NOT_PENDING',
   /** AI: the action was already decided. */

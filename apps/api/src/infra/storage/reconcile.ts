@@ -1,0 +1,51 @@
+import type { Connection } from 'mongoose';
+import type { Logger } from 'pino';
+import { CHARGED_COLLECTIONS, type StorageQuota } from './storage-quota.js';
+
+/**
+ * Recounts the real BSON bytes of every charged collection per workspace and writes the totals
+ * to the ledger (release security RS-H2). Inserts are charged when they happen; deletes, TTL
+ * expiry, merges and rolled-back transactions are only seen here, so the ledger drifts upward at
+ * worst (the safe direction) until the next run. Raw driver access stays in infra (ADR-0007).
+ *
+ * A write that lands between the aggregation and the `$set` can be lost from the ledger until the
+ * next run; that window is seconds a day and only ever errs by one document.
+ */
+export async function reconcileStorage(
+  connection: Connection,
+  quota: StorageQuota,
+  logger?: Logger,
+): Promise<{ workspaces: number; bytes: number }> {
+  const db = connection.db;
+  if (!db) throw new Error('mongo not connected');
+  const totals = new Map<string, number>();
+  const existing = new Set(
+    (await db.listCollections({}, { nameOnly: true }).toArray()).map((c) => c.name),
+  );
+  for (const name of CHARGED_COLLECTIONS) {
+    if (!existing.has(name)) continue;
+    const rows = await db
+      .collection(name)
+      .aggregate<{ _id: unknown; bytes: number }>(
+        [
+          { $match: { workspaceId: { $type: 'string' } } },
+          { $group: { _id: '$workspaceId', bytes: { $sum: { $bsonSize: '$$ROOT' } } } },
+        ],
+        { allowDiskUse: false },
+      )
+      .toArray();
+    for (const r of rows) {
+      if (typeof r._id !== 'string') continue;
+      totals.set(r._id, (totals.get(r._id) ?? 0) + r.bytes);
+    }
+  }
+  const at = new Date();
+  for (const id of await quota.ledgerIds()) if (!totals.has(id)) totals.set(id, 0);
+  let bytes = 0;
+  for (const [workspaceId, b] of totals) {
+    bytes += b;
+    await quota.setUsage(workspaceId, b, at);
+  }
+  logger?.info({ workspaces: totals.size, bytes }, 'storage ledger reconciled');
+  return { workspaces: totals.size, bytes };
+}

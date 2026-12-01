@@ -29,6 +29,9 @@ const RENDER_EXCLUDED: Readonly<Record<string, string>> = {
   CORS_ALLOW_HTTP: 'plain-http origins are for the local compose stack only',
   MONGO_ALLOW_PLAINTEXT: 'Atlas requires TLS',
   MYSQL_ALLOW_PLAINTEXT: 'TiDB requires TLS',
+  MIGRATION_MYSQL_USER:
+    'migrations run separately with the DDL user, never on the API host (RS-M4)',
+  MIGRATION_MYSQL_PASSWORD: 'migrations run separately with the DDL user, never on the API host',
 };
 /** Secrets: never a committed value (render: sync: false; compose: from .env). */
 const SECRETS = [

@@ -99,6 +99,29 @@ export class WorkspacesService {
     private readonly apiKeys: ApiKeysService,
   ) {}
 
+  private admissionCheck: () => void = () => undefined;
+
+  /**
+   * Platform admission control (release security RS-H2): called before every new workspace
+   * (sign-up, create, demo); it throws while platform storage is restricted.
+   */
+  setAdmissionCheck(check: () => void): void {
+    this.admissionCheck = check;
+  }
+
+  /** Plan and owner verification, for storage tiers (RS-H2). Undefined for deleted workspaces. */
+  async storageProfile(
+    workspaceId: string,
+  ): Promise<{ plan: string; verifiedOwner: boolean } | undefined> {
+    const ws = toWorkspaceId(workspaceId);
+    return runInTenant({ workspaceId: ws }, async () => {
+      const row = await repo.findWorkspace(this.db, ws);
+      if (!row) return undefined;
+      const profile = await repo.outboundProfile(this.db, ws);
+      return { plan: row.plan, verifiedOwner: profile?.verifiedOwner === true };
+    });
+  }
+
   // ---------------------------------------------------------------- tenancy lookups
 
   /** Role of a user in a live workspace (cached 30 s); undefined for non-members. Tenant scope. */
@@ -163,6 +186,7 @@ export class WorkspacesService {
     meta: RequestMeta,
     requestedSlug?: string,
   ): Promise<string> {
+    this.admissionCheck();
     const id = toWorkspaceId(ulid());
     return runInTenant({ workspaceId: id, userId: ownerId }, async () => {
       const now = new Date();

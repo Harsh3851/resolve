@@ -57,6 +57,10 @@ export const errorHandler: ErrorRequestHandler = (err, req, res, next) => {
   if (err instanceof CapacityError) {
     // Overload (bounded queues): tell clients when to retry instead of letting latency grow.
     res.set('Retry-After', String(err.retryAfterSeconds));
+  } else if (err instanceof AppError && err.status === 503) {
+    // Client-safe 503s may say when to retry (platform storage guard, RS-H2).
+    const after = (err as { retryAfterSeconds?: unknown }).retryAfterSeconds;
+    if (typeof after === 'number') res.set('Retry-After', String(after));
   }
   const known =
     err instanceof CapacityError

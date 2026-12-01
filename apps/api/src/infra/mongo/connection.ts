@@ -1,6 +1,7 @@
 import mongoose, { type Connection } from 'mongoose';
 import type { Logger } from 'pino';
 import type { ReadinessCheck } from '../readiness.js';
+import { storageAccountingPlugin } from '../storage/storage-quota.js';
 import { tenancyPlugin } from './tenancy-plugin.js';
 
 // Unknown filter keys and unknown document fields THROW instead of being silently stripped:
@@ -12,6 +13,9 @@ mongoose.set('sanitizeFilter', true);
 // Tenancy guard on every top-level schema (ADR-0007). Sub-document schemas are not models.
 mongoose.set('applyPluginsToChildSchemas', false);
 mongoose.plugin(tenancyPlugin);
+// Storage accounting on charged collections (release security RS-H2); a no-op until a
+// StorageQuota is registered for the connection.
+mongoose.plugin(storageAccountingPlugin);
 
 export interface MongoOptions {
   uri: string;

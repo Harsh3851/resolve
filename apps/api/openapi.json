@@ -28658,6 +28658,8 @@
                   "AI_DISABLED",
                   "AI_CONSENT_REQUIRED",
                   "AI_PROVIDER_NOT_PERMITTED",
+                  "STORAGE_QUOTA_EXCEEDED",
+                  "STORAGE_PLATFORM_FULL",
                   "DRAFT_NOT_PENDING",
                   "ACTION_NOT_PENDING",
                   "UNVERIFIED_SENDER_CONFIRMATION_REQUIRED",

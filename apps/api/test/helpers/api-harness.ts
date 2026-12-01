@@ -1,3 +1,4 @@
+import type { StorageGovernanceOptions } from '../../src/infra/storage/governance.js';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -148,6 +149,8 @@ export function startInstance(
     integrations?: IntegrationsComposeOptions;
     /** Phase 7 widget limits and token lifetime. */
     widget?: WidgetComposeOptions;
+    /** Storage quotas and the platform guard (release security RS-H2); off by default. */
+    storage?: StorageGovernanceOptions;
   } = {},
 ): Instance {
   const outbox = join(s.outboxDir, `outbox-${String(++instanceCounter)}.jsonl`);
@@ -180,6 +183,7 @@ export function startInstance(
     ...(opts.widget ? { widget: opts.widget } : {}),
     ...(opts.integrations ? { integrations: opts.integrations } : {}),
     ...(opts.quotas ? { quotas: opts.quotas } : {}),
+    ...(opts.storage ? { storage: opts.storage } : {}),
     // Production per-recipient caps; a large global budget so suites never share it by accident.
     // No reply reserve unless a suite asks for one: budget tests use tiny daily budgets.
     mailLimits: {

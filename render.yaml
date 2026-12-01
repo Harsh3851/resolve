@@ -175,6 +175,22 @@ services:
         value: '500'
       - key: SSE_MAX_PER_INSTANCE
         value: '2000'
+      # Storage governance (release security RS-H2): per-workspace quotas and the platform guard
+      # over the Atlas M0 quota (512 MB). Operator alerts go to ALERT_EMAIL.
+      - key: STORAGE_QUOTA_VERIFIED_MB
+        value: '25'
+      - key: STORAGE_QUOTA_UNVERIFIED_MB
+        value: '2'
+      - key: STORAGE_QUOTA_DEMO_MB
+        value: '2'
+      - key: STORAGE_PLATFORM_LIMIT_MB
+        value: '512'
+      - key: STORAGE_ADMISSION_PERCENT
+        value: '80'
+      - key: STORAGE_READ_ONLY_PERCENT
+        value: '95'
+      - key: STORAGE_CHECK_INTERVAL_MS
+        value: '300000'
       # Phase 4 knowledge base: embeddings from Cloudflare Workers AI (production refuses the
       # in-process model). Token scope: Account > Workers AI > Read (DEPLOY-SETUP.md).
       - key: EMBEDDINGS_PROVIDER

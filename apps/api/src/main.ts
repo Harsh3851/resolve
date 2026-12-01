@@ -77,6 +77,16 @@ const api = composeApi({
     encryptionKeys: config.encryptionKeys,
     production: config.env === 'production',
   },
+  // Per-workspace byte quotas and the platform storage guard (release security RS-H2).
+  storage: {
+    limits: { tiers: config.storage.tiers },
+    platform: {
+      platformBytes: config.storage.platformBytes,
+      admissionRatio: config.storage.admissionRatio,
+      readOnlyRatio: config.storage.readOnlyRatio,
+      checkIntervalMs: config.storage.checkIntervalMs,
+    },
+  },
 });
 
 let draining = false;

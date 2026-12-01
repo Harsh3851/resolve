@@ -216,6 +216,23 @@ const envSchema = z
     SSE_MAX_PER_USER: positiveInt.default(5),
     SSE_MAX_PER_WORKSPACE: positiveInt.default(500),
     SSE_MAX_PER_INSTANCE: positiveInt.default(2_000),
+    /**
+     * Platform storage governance (release security RS-H2): per-workspace byte quotas by tier
+     * and the platform guard over the Mongo database size (Atlas M0: 512 MB).
+     */
+    STORAGE_QUOTA_VERIFIED_MB: positiveInt.max(100_000).default(25),
+    STORAGE_QUOTA_UNVERIFIED_MB: positiveInt.max(100_000).default(2),
+    STORAGE_QUOTA_DEMO_MB: positiveInt.max(100_000).default(2),
+    STORAGE_PLATFORM_LIMIT_MB: positiveInt.max(10_000_000).default(512),
+    STORAGE_ADMISSION_PERCENT: positiveInt.max(100).default(80),
+    STORAGE_READ_ONLY_PERCENT: positiveInt.max(100).default(95),
+    STORAGE_CHECK_INTERVAL_MS: positiveInt.min(10_000).default(300_000),
+    /**
+     * Least-privilege database users (release security RS-M4): the API connects as MYSQL_USER
+     * (DML only); `npm run db:migrate` connects as MIGRATION_MYSQL_USER (DDL) when it is set.
+     */
+    MIGRATION_MYSQL_USER: z.string().min(1).optional(),
+    MIGRATION_MYSQL_PASSWORD: z.string().optional(),
   })
   .superRefine((env, ctx) => {
     if (env.MAIL_TRANSPORT === 'smtp' && Boolean(env.SMTP_USER) !== Boolean(env.SMTP_PASSWORD)) {
@@ -329,6 +346,9 @@ const envSchema = z
       issue('ENCRYPTION_KEYS', 'required in production (kid:<base64 32-byte key>)');
     }
     if (env.MYSQL_PASSWORD.length === 0) issue('MYSQL_PASSWORD', 'required in production');
+    if (env.STORAGE_ADMISSION_PERCENT >= env.STORAGE_READ_ONLY_PERCENT) {
+      issue('STORAGE_ADMISSION_PERCENT', 'must be below STORAGE_READ_ONLY_PERCENT');
+    }
     if (!env.PROXY_SHARED_SECRET) {
       issue('PROXY_SHARED_SECRET', 'required in production (the API only accepts proxied traffic)');
     }
@@ -442,6 +462,16 @@ export interface Config {
   kb: KbConfig;
   /** AI providers and platform budgets (Phase 5, see ai-config.ts). */
   ai: AiConfig;
+  /** Storage governance (release security RS-H2), bytes. */
+  storage: {
+    tiers: { verified: number; unverified: number; demo: number };
+    platformBytes: number;
+    admissionRatio: number;
+    readOnlyRatio: number;
+    checkIntervalMs: number;
+  };
+  /** Credentials `npm run db:migrate` uses instead of `mysql.user` (RS-M4); undefined: same user. */
+  migrationMysql: { user: string; password: string } | undefined;
 }
 
 /** Phase 3 settings (tickets, inbound/outbound mail, realtime). */
@@ -615,5 +645,21 @@ export function loadConfig(source: NodeJS.ProcessEnv): Config {
     },
     kb: kb.config,
     ai: ai.config,
+    storage: {
+      tiers: {
+        verified: e.STORAGE_QUOTA_VERIFIED_MB * MIB,
+        unverified: e.STORAGE_QUOTA_UNVERIFIED_MB * MIB,
+        demo: e.STORAGE_QUOTA_DEMO_MB * MIB,
+      },
+      platformBytes: e.STORAGE_PLATFORM_LIMIT_MB * MIB,
+      admissionRatio: e.STORAGE_ADMISSION_PERCENT / 100,
+      readOnlyRatio: e.STORAGE_READ_ONLY_PERCENT / 100,
+      checkIntervalMs: e.STORAGE_CHECK_INTERVAL_MS,
+    },
+    migrationMysql: e.MIGRATION_MYSQL_USER
+      ? { user: e.MIGRATION_MYSQL_USER, password: e.MIGRATION_MYSQL_PASSWORD ?? '' }
+      : undefined,
   };
 }
+
+const MIB = 1024 * 1024;
