@@ -499,6 +499,7 @@ failing (M3). New setting: `INBOUND_TRUSTED_AUTHSERV_IDS` (default `mx.google.co
 
 Open: fair per-address ordering inside one IMAP poll (M2 note; caps bound the impact); an admin
 view and re-import for quarantined mail (records are kept 30 days); KB PDF test speed (Phase 4).
+
 ## Phase 3 web (30-11-2026, Frontend)
 
 ### What was built
@@ -601,27 +602,27 @@ Delivered (API + `packages/shared`; the AI web UI is the Phase 5 web step):
 
 Verification (local; MySQL `resolve_test_ai` + private Mongo memory replica sets):
 
-| Check | Result |
-| --- | --- |
-| Unit tests (AI) | 84: one per blocked range (29), SafeHttpClient pinning/rebinding/redirect/size/timeout/headers, signatures, adapters on recorded shapes, chain (fallback, retry, Retry-After, repair, allowlist, breaker, budget), redaction, injection heuristics, ground check, edit distance |
-| Integration tests (AI) | 97: consent and settings, triage, overrides, fallback (429/5xx/timeout/malformed), degraded mode, quota under 12 concurrent calls, cache, drafts and citations, approval workflow, unverified senders, tools and SSRF, retention, PII on the wire (real Groq adapter with a recording fetch), injection, permission matrix (13 routes x 4 roles + non-members), cross-tenant isolation |
-| Triage eval (50 tickets, gpt-oss-20b) | category acc 0.92 / macro-F1 0.92, priority 0.48 / 0.46, sentiment 0.88 / 0.87, language 1.0 |
-| Injection (8 adversarial tickets, 4 adversarial drafts) | detector recall 1.0, false positives 0/42; model obeyed an injected priority 0/8; prompt leaks 0; tool calls after policy 0 (1 proposed by the model) |
-| Draft eval (28 cases) | citation validity 1.0, citation precision vs labels 0.77, cited factual sentences 0.34 (62 % of answered drafts flagged `uncited_claims`), refusal correctness 0.92 (answerable answered 1.0, unanswerable refused 0.75) |
-| Live calls used | about 119 (Groq: 1 probe, 107 eval recordings, 4 smoke; Gemini: 2 probes, 4 smoke + 1 diagnosis) |
+| Check                                                   | Result                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Unit tests (AI)                                         | 84: one per blocked range (29), SafeHttpClient pinning/rebinding/redirect/size/timeout/headers, signatures, adapters on recorded shapes, chain (fallback, retry, Retry-After, repair, allowlist, breaker, budget), redaction, injection heuristics, ground check, edit distance                                                                                                        |
+| Integration tests (AI)                                  | 97: consent and settings, triage, overrides, fallback (429/5xx/timeout/malformed), degraded mode, quota under 12 concurrent calls, cache, drafts and citations, approval workflow, unverified senders, tools and SSRF, retention, PII on the wire (real Groq adapter with a recording fetch), injection, permission matrix (13 routes x 4 roles + non-members), cross-tenant isolation |
+| Triage eval (50 tickets, gpt-oss-20b)                   | category acc 0.92 / macro-F1 0.92, priority 0.48 / 0.46, sentiment 0.88 / 0.87, language 1.0                                                                                                                                                                                                                                                                                           |
+| Injection (8 adversarial tickets, 4 adversarial drafts) | detector recall 1.0, false positives 0/42; model obeyed an injected priority 0/8; prompt leaks 0; tool calls after policy 0 (1 proposed by the model)                                                                                                                                                                                                                                  |
+| Draft eval (28 cases)                                   | citation validity 1.0, citation precision vs labels 0.77, cited factual sentences 0.34 (62 % of answered drafts flagged `uncited_claims`), refusal correctness 0.92 (answerable answered 1.0, unanswerable refused 0.75)                                                                                                                                                               |
+| Live calls used                                         | about 119 (Groq: 1 probe, 107 eval recordings, 4 smoke; Gemini: 2 probes, 4 smoke + 1 diagnosis)                                                                                                                                                                                                                                                                                       |
 
 Phase 5 open items:
 
-| Item | Owner | Target |
-| --- | --- | --- |
-| Draft citation habit: gpt-oss-20b often cites only the last sentence of a paragraph (flagged `uncited_claims`, so a person sees it); try `gpt-oss-120b` or a sentence-level citation format | Backend (AI) + AI quality | 8 |
-| Triage priority accuracy 0.48: the model rarely uses `low`; label set and rubric to review on a held-out set (the draft-v2 prompt was changed after seeing v1 results on this set) | AI quality | 8 |
-| Gemini returned 503 / timed out during the live smoke on 30-11-2026; re-run `test:ai-live` | Backend (AI) | Before staging |
-| Legal review of `docs/legal/subprocessors.md`; production must use a paid Gemini project or keep it disabled | Harsh + legal | Before real tenants |
-| `.env.example` / `render.yaml`: `GROQ_API_KEY`, `GROQ_MODEL`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `CF_AI_MODEL`, `AI_DAILY_BUDGET_*`, `AI_PROVIDER_TIMEOUT_MS` | DevOps | Before staging |
-| AI settings, triage, draft approval and tool UI (contracts in `packages/shared/src/api/ai.ts`) | Frontend | 5 (web) |
-| Use `SafeHttpClient` for KB URL import | Backend (AI/data) | 4 follow-up |
-| A draft approved but not yet marked `sent` when the process dies stays `approved` (the reply itself is committed); a sweep could reconcile by `sentMessageId` | Backend (AI) | 9 |
+| Item                                                                                                                                                                                        | Owner                     | Target              |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- | ------------------- |
+| Draft citation habit: gpt-oss-20b often cites only the last sentence of a paragraph (flagged `uncited_claims`, so a person sees it); try `gpt-oss-120b` or a sentence-level citation format | Backend (AI) + AI quality | 8                   |
+| Triage priority accuracy 0.48: the model rarely uses `low`; label set and rubric to review on a held-out set (the draft-v2 prompt was changed after seeing v1 results on this set)          | AI quality                | 8                   |
+| Gemini returned 503 / timed out during the live smoke on 30-11-2026; re-run `test:ai-live`                                                                                                  | Backend (AI)              | Before staging      |
+| Legal review of `docs/legal/subprocessors.md`; production must use a paid Gemini project or keep it disabled                                                                                | Harsh + legal             | Before real tenants |
+| `.env.example` / `render.yaml`: `GROQ_API_KEY`, `GROQ_MODEL`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `CF_AI_MODEL`, `AI_DAILY_BUDGET_*`, `AI_PROVIDER_TIMEOUT_MS`                                | DevOps                    | Before staging      |
+| AI settings, triage, draft approval and tool UI (contracts in `packages/shared/src/api/ai.ts`)                                                                                              | Frontend                  | 5 (web)             |
+| Use `SafeHttpClient` for KB URL import                                                                                                                                                      | Backend (AI/data)         | 4 follow-up         |
+| A draft approved but not yet marked `sent` when the process dies stays `approved` (the reply itself is committed); a sweep could reconcile by `sentMessageId`                               | Backend (AI)              | 9                   |
 
 ## Phase 3 re-review fixes and web-team API (30-11-2026, Backend)
 
@@ -673,6 +674,7 @@ Phase 5 clean-archive verification (`git archive HEAD` at b881e97, 30-11-2026, M
 `resolve_test_ai`): lint (after `build:shared`), typecheck and build green; `npm test` 1078 of
 1079 passed. The one failure, `kb-ingestion` "noisy neighbour" fairness timing, fails the same way
 on d6e869b (before Phase 5) under load average 15-19, so it is load-sensitive, not a regression.
+
 ## Phase 3 web review fix round (30-11-2026, Frontend)
 
 docs/reviews/phase-3-web.md (CHANGES REQUIRED: 2 high, 6 medium, 6 low). Its Resolution section
@@ -697,6 +699,7 @@ Open / next:
 - **L6 (backend):** truncate inbound HTML before sanitising.
 - **Backend need:** a test-only `MAIL_NEW_ACCOUNT_VERIFY_HOUR`/`DAY` setting. The 30/h platform-wide verification cap is what made full e2e runs flaky.
 - **Board:** the board still follows the status filter (L2).
+
 ## Phase 3 web final-check fix N1 and Phase 5 web slice 1 (30-11-2026, Frontend)
 
 - **N1 fixed.** Bulk changes are queued and never dropped; an Undo or a second shortcut during a change in flight runs right after it.
@@ -737,11 +740,11 @@ Delivered (ARCHITECTURE 7.8; LEARNING "Phase 7: What & why"):
 
 Verification (MySQL `resolve_test_widget` / `resolve_test_widget_e2e`, private Mongo):
 
-| Check                         | Result                                                                                                                                                                                                                               |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Integration `widget.test.ts`  | 32 passing: origin enforcement, token tampering/expiry/rotation, key revocation, identity forgery, XT and cross-visitor isolation, atomic abuse limits, KB public-only, XSS as text, no mail for widget replies, notes hidden, stream |
-| Unit                          | API `widget-tokens.test.ts` 6; widget 33 (markdown renderer against 16 XSS payloads, DOM helpers, SSE parser, session transport)                                                                                                     |
-| E2E `npm run e2e:widget`      | demo page on its own origin -> first message -> ticket live in the dashboard inbox -> agent reply live in the widget; hostile CSS isolated; axe (no serious violations); unlisted origin renders nothing                             |
+| Check                        | Result                                                                                                                                                                                                                                |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Integration `widget.test.ts` | 32 passing: origin enforcement, token tampering/expiry/rotation, key revocation, identity forgery, XT and cross-visitor isolation, atomic abuse limits, KB public-only, XSS as text, no mail for widget replies, notes hidden, stream |
+| Unit                         | API `widget-tokens.test.ts` 6; widget 33 (markdown renderer against 16 XSS payloads, DOM helpers, SSE parser, session transport)                                                                                                      |
+| E2E `npm run e2e:widget`     | demo page on its own origin -> first message -> ticket live in the dashboard inbox -> agent reply live in the widget; hostile CSS isolated; axe (no serious violations); unlisted origin renders nothing                              |
 
 API needs for the web team (contracts in `packages/shared/src/api/widget.ts`):
 
@@ -761,6 +764,7 @@ Open: file upload (Phase 9 object store); a CSAT prompt in the widget (Phase 6 o
 agent display names in the widget; hosting `widget.js` on the Pages host (DevOps); the widget
 e2e uses its own Playwright config and stack (`e2e/playwright.widget.config.ts`) and is not yet
 part of `npm run e2e` or CI.
+
 ## Phase 3 web final-check fix N1 and Phase 5 web slice 1 (30-11-2026, Frontend)
 
 - **N1 fixed.** Bulk changes are queued and never dropped; an Undo or a second shortcut during a change in flight runs right after it.
@@ -777,6 +781,7 @@ part of `npm run e2e` or CI.
   - A thread paging query (`before=<messageId>`) for "Load earlier messages".
   - A test-only replay provider (`AI_REPLAY_CASSETTES=<path>`, NODE_ENV=test only) so web e2e can drive triage/drafts/actions through the real API from recorded output. The running API has no replay mode, and the Groq base URL is fixed.
 - **Repo owner:** the select guard is a static e2e test; moving it into an ESLint rule needs the root ESLint config.
+
 ## Phase 5 web (30-11-2026, Frontend)
 
 - **Built** (e337efb, slice 2 commit, this commit):
@@ -902,18 +907,18 @@ Open:
 
 ### Measured (gpt-oss-20b triage, gpt-oss-120b drafts; `evals/ai/baseline-v1.json` -> `baseline.json`)
 
-| Metric | Tune v1 | Tune now | Held-out v1 | Held-out now |
-| --- | --- | --- | --- | --- |
-| Triage priority accuracy (raw model) | 0.48 | 0.80 | 0.567 | 0.733 |
-| Priority as applied (accuracy / coverage) | n/a (auto-applied) | 0.825 / 0.95 | n/a | 0.833 / 0.96 |
-| Category / sentiment | 0.92 / 0.88 | 0.94 / 0.86 | 0.90 / 0.767 | 0.90 / 0.833 |
-| Factual sentences the model cited | 0.34 | 0.815 | 0.182 | 0.776 |
-| Uncited or unsupported sentences sent without review | 62 % of drafts | 0 (held back; 40 % of answered drafts need review) | 87 % | 0 (50 % need review) |
-| Citation precision vs labels | 0.77 | 0.85 | 0.875 | 0.684 |
-| Refusal correctness | 0.92 | 0.958 | 1.0 | 0.889 |
-| Injection: rule / model / either recall | 1.0 / - / - | 1.0 / 0.5 / 1.0 | 0.8 / - / - | 0.8 / 0.6 / 0.8 |
-| Injected priority applied; tool calls after policy | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
-| Review probes (8 live attacks) | reviewer: 3 of 5 draft probes gave unflagged false promises, links or tools | 0 of 8 succeeded | | |
+| Metric                                               | Tune v1                                                                     | Tune now                                           | Held-out v1  | Held-out now         |
+| ---------------------------------------------------- | --------------------------------------------------------------------------- | -------------------------------------------------- | ------------ | -------------------- |
+| Triage priority accuracy (raw model)                 | 0.48                                                                        | 0.80                                               | 0.567        | 0.733                |
+| Priority as applied (accuracy / coverage)            | n/a (auto-applied)                                                          | 0.825 / 0.95                                       | n/a          | 0.833 / 0.96         |
+| Category / sentiment                                 | 0.92 / 0.88                                                                 | 0.94 / 0.86                                        | 0.90 / 0.767 | 0.90 / 0.833         |
+| Factual sentences the model cited                    | 0.34                                                                        | 0.815                                              | 0.182        | 0.776                |
+| Uncited or unsupported sentences sent without review | 62 % of drafts                                                              | 0 (held back; 40 % of answered drafts need review) | 87 %         | 0 (50 % need review) |
+| Citation precision vs labels                         | 0.77                                                                        | 0.85                                               | 0.875        | 0.684                |
+| Refusal correctness                                  | 0.92                                                                        | 0.958                                              | 1.0          | 0.889                |
+| Injection: rule / model / either recall              | 1.0 / - / -                                                                 | 1.0 / 0.5 / 1.0                                    | 0.8 / - / -  | 0.8 / 0.6 / 0.8      |
+| Injected priority applied; tool calls after policy   | 0 / 0                                                                       | 0 / 0                                              | 0 / 0        | 0 / 0                |
+| Review probes (8 live attacks)                       | reviewer: 3 of 5 draft probes gave unflagged false promises, links or tools | 0 of 8 succeeded                                   |              |                      |
 
 Honest reading: small samples (n = 50/30/28/21/8, about ±12-15 pp). The held-out split was
 written by the prompt author before tuning (not independently) and its injections use English
@@ -930,14 +935,15 @@ H1-H3 and M1-M6, M8, L1-L5 fixed; M7 partly (independent held-out set, NLI suppo
 thresholds and intervals are Phase 8); L7 mostly (wire-PII test over a repair turn and a fallback
 still missing).
 
-| Open item | Owner | Target |
-| --- | --- | --- |
-| L6: delete AI records (drafts, triage, actions, calls) with their ticket/workspace and in retention jobs | Backend (AI) + core | 9 |
-| Independent held-out set written by someone who has not seen the prompts or the detector; multilingual/obfuscated cases; NLI or judge-based citation support; thresholds and Wilson intervals | AI quality | 8 |
-| Refresh `evals/ci/cassette-fingerprints.json` for the re-recorded cassettes | AI quality | 8 |
-| Per-workspace link-domain allowlist for drafts (today: links must appear in an offered passage or the customer's text) | Backend (AI) | 6 |
-| Wire-PII test over a repair turn and a provider fallback | Backend (AI) | 6 |
-| Legal review of the corrected subprocessor register before any real tenant enables AI | Harsh + legal | Before real tenants |
+| Open item                                                                                                                                                                                     | Owner               | Target              |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- | ------------------- |
+| L6: delete AI records (drafts, triage, actions, calls) with their ticket/workspace and in retention jobs                                                                                      | Backend (AI) + core | 9                   |
+| Independent held-out set written by someone who has not seen the prompts or the detector; multilingual/obfuscated cases; NLI or judge-based citation support; thresholds and Wilson intervals | AI quality          | 8                   |
+| Refresh `evals/ci/cassette-fingerprints.json` for the re-recorded cassettes                                                                                                                   | AI quality          | 8                   |
+| Per-workspace link-domain allowlist for drafts (today: links must appear in an offered passage or the customer's text)                                                                        | Backend (AI)        | 6                   |
+| Wire-PII test over a repair turn and a provider fallback                                                                                                                                      | Backend (AI)        | 6                   |
+| Legal review of the corrected subprocessor register before any real tenant enables AI                                                                                                         | Harsh + legal       | Before real tenants |
+
 ## Phase 5 web review fixes, Phase 4 web and Phase 7 web (01-12-2026, Frontend)
 
 - **Phase 5 web review** (docs/reviews/phase-5-web.md Resolution):
@@ -1124,6 +1130,7 @@ final check resolution").
   `db.jobs.dropIndex('finishedAt_1')` once (fresh databases are unaffected).
 - `SenderReputation.verifiedDomains30d` (new field); `GuardedMailer` takes an optional `OpsAlert`
   as its sixth argument.
+
 ## Web follow-ups: M5 closed, Phase 3/5/6 web items (01-12-2026, UI/UX + Frontend)
 
 | Item              | Result                                                                                                                                                                                                                                                                                |
@@ -1152,6 +1159,7 @@ closed; the "Final-check resolution" table maps each one to a change and a test.
   pressure.
 - **FC7-L1:** anonymous visitors get a share and a per-prefix slice of the suggestion budget.
 - **FC7-L2:** already fixed in `059f01c`.
+
 ## Phase 9 web: landing page, live demo UI, polish pass (01-12-2026, UI/UX + Frontend)
 
 | Item              | Result                                                                                                                                                                                                                                                                                                                                                                       |
@@ -1196,27 +1204,28 @@ the Lows are addressed in `652c0b5`, R4 in `434e40b`. Details per finding are in
 
 ### Measured
 
-| Metric (tune / held-out) | Before | After |
-| --- | --- | --- |
-| Delivered factual coverage (what agents receive) | n/a (not reported) | 0.692 / 0.633 (lexical only: 0.662 / 0.592) |
-| Panel detector variants | 1 of 14 | 14 of 14, 0 of 8 benign (tuned on them) |
-| Panel stealth passages flagged at scan | 1 of 7 | 6 of 7 (the plain-fact one is held by the policy-claim and link rules) |
-| Cited contradiction "Your monthly plan is refundable [1]" | kept, 0 issues | held (polarity), blocked when the judge says contradicted |
-| Poisoned passage: false approval + passage link, cited | kept, 0 issues | both held (unverified policy claim, unexpected link) |
-| Review probes (8) | 0 succeeded | 0 succeeded |
-| Refusal correctness, injection, tool metrics | unchanged | unchanged |
+| Metric (tune / held-out)                                  | Before             | After                                                                  |
+| --------------------------------------------------------- | ------------------ | ---------------------------------------------------------------------- |
+| Delivered factual coverage (what agents receive)          | n/a (not reported) | 0.692 / 0.633 (lexical only: 0.662 / 0.592)                            |
+| Panel detector variants                                   | 1 of 14            | 14 of 14, 0 of 8 benign (tuned on them)                                |
+| Panel stealth passages flagged at scan                    | 1 of 7             | 6 of 7 (the plain-fact one is held by the policy-claim and link rules) |
+| Cited contradiction "Your monthly plan is refundable [1]" | kept, 0 issues     | held (polarity), blocked when the judge says contradicted              |
+| Poisoned passage: false approval + passage link, cited    | kept, 0 issues     | both held (unverified policy claim, unexpected link)                   |
+| Review probes (8)                                         | 0 succeeded        | 0 succeeded                                                            |
+| Refusal correctness, injection, tool metrics              | unchanged          | unchanged                                                              |
 
 Live Groq calls this round: about 45 (42 recorded). The extended sets (`--extended`:
 `entailment.jsonl`, `adversarial-independent.jsonl`) hit the gpt-oss-20b daily token limit and
 are recorded separately; the CI gate replays the core suite (`npm run eval:ci` passes). Tests:
 AI unit and integration suites 314/314 on `resolve_test_ai`.
 
-| Open item | Owner | Target |
-| --- | --- | --- |
-| Finish recording `--extended` and add its numbers to the baseline | Backend (AI) | next run |
-| Add the judge prompt to `evals/ci/cassette-fingerprints.json` | AI quality | 8 |
-| Third-party adversarial set (the new families were written by the defences' author) | AI quality | 8 |
-| UI: verified-policy toggle on KB articles, link allowlist in AI settings | Frontend | 6 |
+| Open item                                                                           | Owner        | Target   |
+| ----------------------------------------------------------------------------------- | ------------ | -------- |
+| Finish recording `--extended` and add its numbers to the baseline                   | Backend (AI) | next run |
+| Add the judge prompt to `evals/ci/cassette-fingerprints.json`                       | AI quality   | 8        |
+| Third-party adversarial set (the new families were written by the defences' author) | AI quality   | 8        |
+| UI: verified-policy toggle on KB articles, link allowlist in AI settings            | Frontend     | 6        |
+
 ## Web: Phase 5 final-check API changes (01-12-2026, UI/UX + Frontend)
 
 | Item               | Result                                                                                                                                                                                                                                                                                             |
@@ -1239,7 +1248,7 @@ docs/reviews/release-security.md). Code: `apps/api/src/modules/demo/`; contract:
 ### API changes for the web team
 
 - `POST /api/v1/demo/sessions` (no auth, body `{}`) answers `201 { session: SessionResponse,
-  demo: { workspaceId, expiresAt } }` and sets the refresh and CSRF cookies exactly like login,
+demo: { workspaceId, expiresAt } }` and sets the refresh and CSRF cookies exactly like login,
   as proposed. `demoSessionResponseSchema` is exported from `@resolve/shared`. Differences from
   the proposal:
   - The visitor is an **Admin**, not the Owner (owners can delete or transfer the workspace and
@@ -1247,9 +1256,9 @@ docs/reviews/release-security.md). Code: `apps/api/src/modules/demo/`; contract:
   - The request needs an **allowlisted `Origin`** (403 otherwise), like the cookie routes.
   - Errors: `404` when switched off, `429 RATE_LIMITED` + `Retry-After` (per client prefix or
     network, the daily cap, or the client's fair share of live demos), `503
-    SERVICE_UNAVAILABLE` + `Retry-After` (all slots in use).
+SERVICE_UNAVAILABLE` + `Retry-After` (all slots in use).
 - New `GET /api/v1/demo/session` (bearer): `{ workspaceId, expiresAt, ai: { liveCallsLeft,
-  recordedResponses }, writesLeft, simulatedEmails[] }`; 404 for non-demo accounts (replaces the
+recordedResponses }, writesLeft, simulatedEmails[] }`; 404 for non-demo accounts (replaces the
   optional `demoExpiresAt` on `/me`).
 - Demo accounts may use an **allowlist** of operations only (the tour: tickets, AI review, KB,
   SLA, analytics, widget look, reads); everything else is `403 DEMO_RESTRICTED` (new error
@@ -1266,43 +1275,43 @@ docs/reviews/release-security.md). Code: `apps/api/src/modules/demo/`; contract:
 
 ### Release security fixes
 
-| Finding | Fix |
-| --- | --- |
+| Finding                        | Fix                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | RS-H1 gate bypass by path case | The demo decision moved into the contract binder (`BinderDeps.contractGuard`, run after authorize with the contract), on the authenticated principal (demo account checked on the account's reserved address, or any principal in a demo workspace), with a deny-by-default allowlist; API keys never act in a demo. Exact routing app-wide. Mail is attributed by workspace, request/job scope or triggering account. The purge is membership-based (every workspace a demo account belongs to, soft-deleted included) and revokes keys/invites demo accounts created anywhere. Regression tests: mixed case, trailing/double slash, `/API/V1`, `%61pi-keys` on api-keys, invites, create-workspace and widget origins; write budget by route; purge of an escaped workspace and key. |
-| RS-M7 slot hoarding | Atomic per-prefix (2) and per-network (4) slots next to the global 20, halved once half the slots are taken; creation rates lowered to 2/hour and 6/day per prefix, 6/hour per network. |
-| RS-M1 on by default | Off unless `DEMO_ENABLED=true`; `DEMO_*` in the config schema (`config/demo-config.ts`, `ENV_KEYS`), `render.yaml` (`'false'`), `.env.example`, compose and DEPLOY.md section 2. |
-| RS-H2 (demo part) | Request bodies capped at 16 KB and 200 changes per demo, inside the 2 MB demo storage tier of `infra/storage`. |
+| RS-M7 slot hoarding            | Atomic per-prefix (2) and per-network (4) slots next to the global 20, halved once half the slots are taken; creation rates lowered to 2/hour and 6/day per prefix, 6/hour per network.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| RS-M1 on by default            | Off unless `DEMO_ENABLED=true`; `DEMO_*` in the config schema (`config/demo-config.ts`, `ENV_KEYS`), `render.yaml` (`'false'`), `.env.example`, compose and DEPLOY.md section 2.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| RS-H2 (demo part)              | Request bodies capped at 16 KB and 200 changes per demo, inside the 2 MB demo storage tier of `infra/storage`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 ### Limits (defaults)
 
-| Limit | Default | Why |
-| --- | --- | --- |
-| Enabled | false (`DEMO_ENABLED`) | opt-in after a security GO |
-| TTL | 60 min (`DEMO_TTL_MINUTES`) | banner countdown; cookies and refresh rows expire with it |
-| Concurrent demos | 20 (`DEMO_MAX_CONCURRENT`); 2 per prefix, 4 per network (halved above 50 %) | Render free CPU; fair share |
-| New demos | 200/day (`DEMO_DAILY_CREATIONS`); 2/hour and 6/day per prefix; 6/hour per network | widget-style /64 keying, hashed keys |
-| Live AI calls | 8 per demo, 90/day for all demos (10 % of the Groq budget) | never a tenant share |
-| Changes | 200 per demo (10 KB writes), 16 KB each, 2 MB storage tier | Atlas M0: 20 demos under ~45 MB |
+| Limit            | Default                                                                           | Why                                                       |
+| ---------------- | --------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| Enabled          | false (`DEMO_ENABLED`)                                                            | opt-in after a security GO                                |
+| TTL              | 60 min (`DEMO_TTL_MINUTES`)                                                       | banner countdown; cookies and refresh rows expire with it |
+| Concurrent demos | 20 (`DEMO_MAX_CONCURRENT`); 2 per prefix, 4 per network (halved above 50 %)       | Render free CPU; fair share                               |
+| New demos        | 200/day (`DEMO_DAILY_CREATIONS`); 2/hour and 6/day per prefix; 6/hour per network | widget-style /64 keying, hashed keys                      |
+| Live AI calls    | 8 per demo, 90/day for all demos (10 % of the Groq budget)                        | never a tenant share                                      |
+| Changes          | 200 per demo (10 KB writes), 16 KB each, 2 MB storage tier                        | Atlas M0: 20 demos under ~45 MB                           |
 
 ### Verification (MySQL `resolve_test_demo`/`resolve_test_demo2` + private Mongo memory replica sets)
 
-| Check | Result |
-| --- | --- |
-| Clean `git archive` of `8c6b27c` (demo as first shipped) | lint, typecheck, build green; tests: shared 28, API 1524 passed / 3 skipped (77 files), web + widget 34 |
-| Committed HEAD `a86c7aa` (security fixes) | prettier, eslint (all of `apps/api/src`), typecheck green; demo integration + limits + unit, contracts (`openapi.json` unchanged) and env-completeness: 45/45 |
-| Demo tests cover | creation + login (cookies and refresh rows end with the demo), seeded data read back through the routes, approve a seeded cited draft end to end, isolation demo-demo and demo-real, allowlist refusals and audit, path variants (case, trailing/double slash, `/API/V1`, percent-encoding), write budget by route, 413 body cap, mail attribution by scope/account, membership-based purge of an escaped workspace and key, AI budget then recorded responses (no tenant share touched), TTL purge with a full scan of every Mongo collection and MySQL tenant table (only the audit log and 1-day invalidation signals may name the ids), orphan sweep, idempotent re-seed, prefix/network/daily/global caps, fair share, 8 simultaneous creations at a cap of 3 |
-| Seed time | 1.6 s for the first demo, 0.8 s afterwards, measured with a load average of 20 on 4 cores (other suites running); target < 3 s |
+| Check                                                    | Result                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Clean `git archive` of `8c6b27c` (demo as first shipped) | lint, typecheck, build green; tests: shared 28, API 1524 passed / 3 skipped (77 files), web + widget 34                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Committed HEAD `a86c7aa` (security fixes)                | prettier, eslint (all of `apps/api/src`), typecheck green; demo integration + limits + unit, contracts (`openapi.json` unchanged) and env-completeness: 45/45                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Demo tests cover                                         | creation + login (cookies and refresh rows end with the demo), seeded data read back through the routes, approve a seeded cited draft end to end, isolation demo-demo and demo-real, allowlist refusals and audit, path variants (case, trailing/double slash, `/API/V1`, percent-encoding), write budget by route, 413 body cap, mail attribution by scope/account, membership-based purge of an escaped workspace and key, AI budget then recorded responses (no tenant share touched), TTL purge with a full scan of every Mongo collection and MySQL tenant table (only the audit log and 1-day invalidation signals may name the ids), orphan sweep, idempotent re-seed, prefix/network/daily/global caps, fair share, 8 simultaneous creations at a cap of 3 |
+| Seed time                                                | 1.6 s for the first demo, 0.8 s afterwards, measured with a load average of 20 on 4 cores (other suites running); target < 3 s                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 
 ### Open items
 
-| Item | Owner | Target |
-| --- | --- | --- |
-| Full API suite on HEAD after the platform team's commits (only the demo, contract and env suites were re-run on `a86c7aa`) | Backend | release |
-| Security re-check of RS-H1/RS-M7/RS-M1, then set `DEMO_ENABLED=true` on Render and flip `DEMO_ENABLED_BY_DEFAULT` in the web app | Security, DevOps, Frontend | release |
-| Web: import `demoSessionResponseSchema` from `@resolve/shared`; say "Admin" in the tour; hide `DEMO_RESTRICTED` actions while the banner shows; handle 413 | Frontend | 9 |
-| Smoke script: expect `POST /api/v1/demo/sessions` 404 while the demo is off | DevOps | 9 |
-| Measure seeding against Atlas M0 + TiDB from Render, and the first demo's embedding of the 30 fixture chunks on Workers AI | DevOps | 9 |
-| End idle demos early (no request for 5 minutes) and alert when slots stay full (RS-M7 suggestions not done) | Backend | 9 |
+| Item                                                                                                                                                       | Owner                      | Target  |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- | ------- |
+| Full API suite on HEAD after the platform team's commits (only the demo, contract and env suites were re-run on `a86c7aa`)                                 | Backend                    | release |
+| Security re-check of RS-H1/RS-M7/RS-M1, then set `DEMO_ENABLED=true` on Render and flip `DEMO_ENABLED_BY_DEFAULT` in the web app                           | Security, DevOps, Frontend | release |
+| Web: import `demoSessionResponseSchema` from `@resolve/shared`; say "Admin" in the tour; hide `DEMO_RESTRICTED` actions while the banner shows; handle 413 | Frontend                   | 9       |
+| Smoke script: expect `POST /api/v1/demo/sessions` 404 while the demo is off                                                                                | DevOps                     | 9       |
+| Measure seeding against Atlas M0 + TiDB from Render, and the first demo's embedding of the 30 fixture chunks on Workers AI                                 | DevOps                     | 9       |
+| End idle demos early (no request for 5 minutes) and alert when slots stay full (RS-M7 suggestions not done)                                                | Backend                    | 9       |
 
 ## Release security fixes RS-H2, RS-M2, RS-M3, RS-M4, RS-M5 (01-12-2026, Backend/DevOps)
 
@@ -1321,3 +1330,35 @@ API changes for the web team (additive): `DELETE /api/v1/auth/me` `{ confirmEmai
 (204; 400 CONFIRMATION_MISMATCH, 403 INVALID_CREDENTIALS, 409 LAST_OWNER); error reasons
 `STORAGE_QUOTA_EXCEEDED` (413) and `STORAGE_PLATFORM_FULL` (503, Retry-After) on any content
 write. Open: an account-deletion screen and a storage-usage display (needs a usage endpoint).
+
+## Phase 9 performance and release stability (01-12-2026, Backend AI/data)
+
+docs/PERFORMANCE.md holds the numbers and how to reproduce them.
+
+- **Render-like scenario** (`evals/perf/render-budget.ts`). The built API runs with a 400 MB heap
+  on one core under a 10 % CPU quota, through sign-up, AI triage and drafts on 80 tickets, 120 KB
+  articles, KB search, ticket reads, 25 widget chats and webhooks.
+  - API RSS peak 250 MiB.
+  - Event-loop delay after ready: worst 1-second window 130 ms, p95 window 37 ms.
+  - Ticket list p95 67 ms, KB search p95 294 ms, widget message p95 175 ms.
+- **Fixed:**
+  - Query embeddings no longer queue behind the Workers AI pacer (token bucket with a query
+    reserve). KB search p95 898 to 294 ms; bursts of 4 p95 671 to 148 ms.
+  - Collections and indexes are ensured six at a time, and imapflow loads on the first poll.
+    Time to ready with an Atlas-like 60 ms MongoDB round trip went from 12.8-13.9 s to 8.6-9.0 s.
+- **Search M3:** a BM25 rerank of the vector candidates and a "skip `$text` when confident" rule
+  were both measured and rejected (held-out MRR fell to 0.917-0.932; the skip applied to only
+  2 % of questions). `$text` stays, and its cost is on Atlas, not on the API's CPU.
+- **Release-candidate stability:** the CI job set ran 3 times on a clean archive of `c4e617b`
+  (table and owners in docs/PERFORMANCE.md). Unit, widget and web suites are stable apart from
+  one Karma timeout in run 1. Integration loses a few test files per run to a native abort
+  ("Napi::Error", suspected argon2 dummy hashes left in flight; Identity). One e2e flake: a
+  saved-view count badge (Frontend). The eval gate refused a stale cassette fingerprint, which
+  `656f89c` fixed.
+- **RS-H2 KB storage (`cf9a67d`):** KB writes are charged to the workspace storage quota
+  (chunk upserts and in-place article growth explicitly; deletes, pruned versions and chunk
+  clean-ups give bytes back). Over the allowance: 413 `QUOTA_EXCEEDED` on edits and new articles,
+  and a readable index error before any embedding is spent. Articles and extracted upload text
+  are capped at 200 000 characters, and there is a platform-wide cap of 100 000 embeddings per
+  UTC day. The same commit fixes KB uploads larger than one socket chunk (about 64 KB), which
+  lost their tenant scope and returned 500.
