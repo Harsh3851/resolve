@@ -4,9 +4,21 @@ import type {
   WidgetMessage,
   WidgetPublicConfig,
 } from '@resolve/shared';
+import {
+  announcementFor,
+  assistantName,
+  canAskForPerson,
+  endsAiWait,
+  feedbackTarget,
+  followUpState,
+  isValidEmail,
+  modeAfter,
+  SLOW_ANSWER_MS,
+  subtitleFor,
+} from './ai.js';
 import { ApiError, type Identity, type WidgetApi } from './api.js';
 import { h, renderMarkdown, renderText, textOn } from './dom.js';
-import { strings, type Strings } from './i18n.js';
+import { fill, strings, type Strings } from './i18n.js';
 import type { SseFrame } from './sse.js';
 import { WIDGET_CSS } from './styles.js';
 
@@ -14,6 +26,10 @@ import { WIDGET_CSS } from './styles.js';
  * Launcher + panel inside a shadow root. Three views: home (greeting, first message, KB
  * suggestions), article, and the conversation. Live updates come from the visitor stream with
  * catch-up by message id; after repeated stream failures it polls while the panel is open.
+ * AI-first chats (ADR-0019): AI answers carry a fixed chip and label with source buttons, the
+ * latest one asks for feedback, "Talk to a person" stays one tap away while the AI answers, and
+ * after a handover the chat is with the team for good (optional follow-up email for anonymous
+ * visitors). Every AI or system wording comes from the server or from i18n, never from a model.
  */
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -71,6 +87,12 @@ export class ChatWidget {
   private readonly composer: HTMLTextAreaElement;
   private readonly composerSend: HTMLButtonElement;
   private readonly announcer: HTMLElement;
+  private readonly subtitleEl: HTMLElement;
+  private readonly talkBtn: HTMLButtonElement;
+  private readonly slowEl: HTMLElement;
+  private readonly slowBtn: HTMLButtonElement;
+  private readonly followUpEl: HTMLElement;
+  private readonly articleBack: HTMLButtonElement;
 
   private isOpen = false;
   private loaded = false;
@@ -87,6 +109,21 @@ export class ChatWidget {
   private pollTimer: ReturnType<typeof setInterval> | undefined;
   private catchUp: Promise<void> | null = null;
   private catchUpAgain = false;
+  /** Every message shown, oldest first (feedback placement). */
+  private readonly messages: WidgetMessage[] = [];
+  private readonly messageEls = new Map<string, HTMLElement>();
+  private feedbackRow: { id: string; el: HTMLElement } | null = null;
+  private feedbackPending = false;
+  private talkPending = false;
+  private slowTimer: ReturnType<typeof setTimeout> | undefined;
+  private followUpKey = '';
+  private followUpEditing = false;
+  private followUpPending = false;
+  private readyFrames = 0;
+  private articleReturn: { view: 'home' | 'chat'; opener: HTMLElement | null } = {
+    view: 'home',
+    opener: null,
+  };
 
   constructor(private readonly opts: WidgetOptions) {
     const { doc, config } = opts;
@@ -151,6 +188,15 @@ export class ChatWidget {
       'div',
       { className: 'body' },
       config.greeting ? h(doc, 'p', { className: 'greeting' }, config.greeting) : null,
+      config.ai.enabled
+        ? h(
+            doc,
+            'p',
+            { className: 'ai-notice', attrs: { 'data-testid': 'ai-notice' } },
+            h(doc, 'span', { className: 'chip', attrs: { 'aria-hidden': 'true' } }, t.aiChip),
+            fill(t.aiNotice, { name: assistantName(config, t) }),
+          )
+        : null,
       h(doc, 'label', { className: 'label', attrs: { for: firstId } }, t.helpLabel),
       this.firstInput,
       this.firstSend,
@@ -158,26 +204,21 @@ export class ChatWidget {
     );
 
     this.articleBody = h(doc, 'div', { className: 'article md' });
-    this.articleView = h(
+    this.articleBack = h(
       doc,
-      'div',
-      { className: 'body' },
-      h(
-        doc,
-        'button',
-        {
-          className: 'link-btn',
-          attrs: { type: 'button' },
-          on: {
-            click: () => {
-              this.show('home');
-            },
+      'button',
+      {
+        className: 'link-btn',
+        attrs: { type: 'button' },
+        on: {
+          click: () => {
+            this.closeArticle();
           },
         },
-        t.back,
-      ),
-      this.articleBody,
+      },
+      t.back,
     );
+    this.articleView = h(doc, 'div', { className: 'body' }, this.articleBack, this.articleBody);
     this.articleView.hidden = true;
 
     const composerId = uid('composer');
@@ -207,11 +248,36 @@ export class ChatWidget {
       },
       t.send,
     );
+    this.slowBtn = h(
+      doc,
+      'button',
+      {
+        className: 'secondary',
+        attrs: { type: 'button' },
+        on: { click: () => void this.askForPerson() },
+      },
+      t.talkToPerson,
+    );
+    this.slowEl = h(
+      doc,
+      'div',
+      { className: 'notice', attrs: { 'data-testid': 'ai-slow' } },
+      h(doc, 'span', {}, t.slowAnswer),
+      this.slowBtn,
+    );
+    this.slowEl.hidden = true;
+    this.followUpEl = h(doc, 'div', {
+      className: 'follow-up',
+      attrs: { 'data-testid': 'follow-up' },
+    });
+    this.followUpEl.hidden = true;
     this.chatView = h(
       doc,
       'div',
       { className: 'body chat' },
       this.log,
+      this.slowEl,
+      this.followUpEl,
       this.typingEl,
       h(
         doc,
@@ -226,6 +292,22 @@ export class ChatWidget {
 
     this.statusEl = h(doc, 'div', { className: 'status', attrs: { role: 'status' } });
     this.announcer = h(doc, 'div', { className: 'sr', attrs: { 'aria-live': 'polite' } });
+    const subtitleId = uid('subtitle');
+    this.subtitleEl = h(doc, 'p', {
+      className: 'subtitle',
+      attrs: { id: subtitleId, 'data-testid': 'subtitle' },
+    });
+    this.talkBtn = h(
+      doc,
+      'button',
+      {
+        className: 'talk',
+        attrs: { type: 'button', 'aria-describedby': subtitleId },
+        on: { click: () => void this.askForPerson() },
+      },
+      t.talkToPerson,
+    );
+    this.talkBtn.hidden = true;
     const closeBtn = h(
       doc,
       'button',
@@ -256,7 +338,14 @@ export class ChatWidget {
         doc,
         'div',
         { className: 'header' },
-        h(doc, 'h2', { className: 'title', attrs: { id: titleId } }, config.title),
+        h(
+          doc,
+          'div',
+          { className: 'head-text' },
+          h(doc, 'h2', { className: 'title', attrs: { id: titleId } }, config.title),
+          this.subtitleEl,
+        ),
+        this.talkBtn,
         closeBtn,
       ),
       this.statusEl,
@@ -282,6 +371,7 @@ export class ChatWidget {
     opts.api.onSessionReset = () => {
       this.resetConversation();
     };
+    this.refreshAi();
   }
 
   mount(): void {
@@ -356,7 +446,9 @@ export class ChatWidget {
   private onPanelKey(e: KeyboardEvent): void {
     if (e.key === 'Escape') {
       e.preventDefault();
-      this.close();
+      // In an article, Escape goes back to where it was opened from (and its button).
+      if (!this.articleView.hidden) this.closeArticle();
+      else this.close();
       return;
     }
     // Full-screen on small screens: keep Tab inside the panel (focus trap).
@@ -396,6 +488,7 @@ export class ChatWidget {
       if (res.conversation) {
         this.conversation = res.conversation;
         this.appendMessages(res.messages, false);
+        this.refreshAi();
         this.show('chat');
         this.startLive();
       }
@@ -410,54 +503,455 @@ export class ChatWidget {
     this.conversation = null;
     this.seen.clear();
     this.lastId = null;
+    this.messages.length = 0;
+    this.messageEls.clear();
+    this.feedbackRow = null;
+    this.followUpEditing = false;
+    this.clearSlow();
     this.log.replaceChildren();
+    this.refreshAi();
     this.show('home');
   }
 
   private appendMessages(messages: readonly WidgetMessage[], announce: boolean): void {
+    let added = false;
     for (const m of messages) {
       if (this.seen.has(m.id)) continue;
       this.seen.add(m.id);
       this.lastId = m.id;
-      const body = h(this.doc, 'div', { className: m.author === 'agent' ? 'md' : '' });
-      if (m.author === 'agent') renderMarkdown(this.doc, body, m.text);
-      else renderText(this.doc, body, m.text);
-      const when = new Date(m.createdAt);
-      const time = h(
-        this.doc,
-        'time',
-        { attrs: { datetime: m.createdAt } },
-        Number.isNaN(when.getTime())
-          ? ''
-          : when.toLocaleTimeString(this.opts.config.locale, {
-              hour: '2-digit',
-              minute: '2-digit',
-            }),
-      );
-      this.log.appendChild(
-        h(
-          this.doc,
-          'div',
-          { className: `msg ${m.author}` },
-          h(
-            this.doc,
-            'span',
-            { className: 'sr' },
-            `${m.author === 'agent' ? this.t.support : this.t.you}: `,
-          ),
-          body,
-          time,
-        ),
-      );
-      if (m.author === 'agent') {
-        this.hideTyping();
-        if (announce && !this.isOpen) {
+      this.messages.push(m);
+      added = true;
+      const el = this.renderMessage(m);
+      this.messageEls.set(m.id, el);
+      this.log.appendChild(el);
+      if (this.conversation) {
+        const mode = modeAfter(this.conversation.mode, m);
+        if (mode !== this.conversation.mode) {
+          this.conversation = { ...this.conversation, mode };
+          // The handover reason and follow-up email come with the conversation.
+          void this.resync();
+        }
+      }
+      if (m.author !== 'visitor') {
+        if (m.author === 'agent' || m.author === 'ai') this.hideTyping();
+        if (endsAiWait(m)) this.clearSlow();
+        const text = announcementFor(m, this.t);
+        if (announce && !this.isOpen && text) {
           this.badge.hidden = false;
-          this.announcer.textContent = this.t.newMessage;
+          this.announcer.textContent = text;
         }
       }
     }
+    if (added) this.refreshAi();
     this.log.scrollTop = this.log.scrollHeight;
+  }
+
+  private timeEl(m: WidgetMessage): HTMLElement {
+    const when = new Date(m.createdAt);
+    return h(
+      this.doc,
+      'time',
+      { attrs: { datetime: m.createdAt } },
+      Number.isNaN(when.getTime())
+        ? ''
+        : when.toLocaleTimeString(this.opts.config.locale, { hour: '2-digit', minute: '2-digit' }),
+    );
+  }
+
+  private renderMessage(m: WidgetMessage): HTMLElement {
+    const doc = this.doc;
+    const t = this.t;
+    if (m.author === 'system') {
+      // Fixed copy written by code on the server; focusable so actions can move focus to it.
+      const line = h(doc, 'p', {
+        className: 'sys',
+        attrs: { tabindex: '-1', 'data-kind': m.kind ?? 'notice', 'data-testid': 'system-line' },
+      });
+      renderText(doc, line, m.text);
+      return line;
+    }
+    if (m.author === 'ai') {
+      const body = h(doc, 'div', { className: 'md' });
+      renderMarkdown(doc, body, m.text);
+      const citations = (m.citations ?? []).slice(0, 3);
+      return h(
+        doc,
+        'article',
+        {
+          className: 'msg ai',
+          attrs: { 'aria-label': t.aiAnswerLabel, 'data-testid': 'ai-answer' },
+        },
+        h(
+          doc,
+          'div',
+          { className: 'ai-head' },
+          h(doc, 'span', { className: 'chip', attrs: { 'aria-hidden': 'true' } }, t.aiChip),
+          h(doc, 'span', { attrs: { 'aria-hidden': 'true' } }, assistantName(this.opts.config, t)),
+        ),
+        h(doc, 'span', { className: 'sr' }, `${t.aiAssistant}: `),
+        body,
+        citations.length
+          ? h(
+              doc,
+              'div',
+              { className: 'sources' },
+              h(doc, 'p', { className: 'sources-label' }, t.sources),
+              h(
+                doc,
+                'ul',
+                { attrs: { 'aria-label': t.sources } },
+                ...citations.map((c) =>
+                  h(
+                    doc,
+                    'li',
+                    {},
+                    h(
+                      doc,
+                      'button',
+                      {
+                        className: 'source',
+                        attrs: { type: 'button' },
+                        on: {
+                          click: (e) => void this.openArticle(c.documentId, e.currentTarget),
+                        },
+                      },
+                      c.title,
+                    ),
+                  ),
+                ),
+              ),
+            )
+          : null,
+        this.timeEl(m),
+      );
+    }
+    const body = h(doc, 'div', { className: m.author === 'agent' ? 'md' : '' });
+    if (m.author === 'agent') renderMarkdown(doc, body, m.text);
+    else renderText(doc, body, m.text);
+    return h(
+      doc,
+      'div',
+      { className: `msg ${m.author}` },
+      h(doc, 'span', { className: 'sr' }, `${m.author === 'agent' ? t.support : t.you}: `),
+      body,
+      this.timeEl(m),
+    );
+  }
+
+  // ---------------------------------------------------------------- AI answers (ADR-0019)
+
+  /** Header subtitle, "Talk to a person", the feedback row and the follow-up email form. */
+  private refreshAi(): void {
+    const c = this.conversation;
+    const subtitle = subtitleFor(this.opts.config, c, this.t);
+    this.subtitleEl.textContent = subtitle;
+    this.subtitleEl.hidden = subtitle === '';
+    const canAsk = canAskForPerson(c);
+    this.talkBtn.hidden = !canAsk;
+    if (!canAsk) this.clearSlow();
+    this.placeFeedback();
+    this.renderFollowUp();
+  }
+
+  private placeFeedback(): void {
+    const target = this.conversation ? feedbackTarget(this.messages, this.conversation.mode) : null;
+    if (this.feedbackRow?.id === target) return;
+    this.feedbackRow?.el.remove();
+    this.feedbackRow = null;
+    if (!target) return;
+    const host = this.messageEls.get(target);
+    if (!host) return;
+    const t = this.t;
+    const status = h(this.doc, 'p', { className: 'err', attrs: { role: 'status' } });
+    const choose = (helpful: boolean) => () => void this.sendFeedback(helpful, row, status);
+    const row = h(
+      this.doc,
+      'div',
+      {
+        className: 'feedback',
+        attrs: { role: 'group', 'aria-label': t.feedbackGroup, 'data-testid': 'ai-feedback' },
+      },
+      h(this.doc, 'p', {}, t.feedbackPrompt),
+      h(
+        this.doc,
+        'div',
+        { className: 'feedback-actions' },
+        h(
+          this.doc,
+          'button',
+          { className: 'secondary', attrs: { type: 'button' }, on: { click: choose(true) } },
+          t.feedbackYes,
+        ),
+        h(
+          this.doc,
+          'button',
+          { className: 'secondary', attrs: { type: 'button' }, on: { click: choose(false) } },
+          t.feedbackNo,
+        ),
+      ),
+      status,
+    );
+    host.appendChild(row);
+    this.feedbackRow = { id: target, el: row };
+  }
+
+  private async sendFeedback(
+    helpful: boolean,
+    row: HTMLElement,
+    status: HTMLElement,
+  ): Promise<void> {
+    const target = this.feedbackRow;
+    if (target?.el !== row || this.feedbackPending) return;
+    this.feedbackPending = true;
+    const buttons = [...row.querySelectorAll('button')];
+    for (const b of buttons) b.disabled = true;
+    status.textContent = '';
+    try {
+      const res = await this.opts.api.feedback(target.id, helpful);
+      this.applyConversation(res.conversation);
+      this.retireFeedback();
+      await this.afterAction();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        // The conversation moved on (answered, handed over or closed): show what it is now.
+        this.retireFeedback();
+        await this.resync();
+        this.focusLatestSystem();
+        return;
+      }
+      status.textContent =
+        err instanceof ApiError && err.status === 429 ? this.t.rateLimited : this.t.actionFailed;
+      for (const b of buttons) b.disabled = false;
+    } finally {
+      this.feedbackPending = false;
+    }
+  }
+
+  /** The row goes once the server has the answer; the AI answer it belonged to keeps no row. */
+  private retireFeedback(): void {
+    const row = this.feedbackRow;
+    if (!row) return;
+    const m = this.messages.find((x) => x.id === row.id);
+    if (m) m.askFeedback = false;
+    row.el.remove();
+    this.feedbackRow = null;
+  }
+
+  private async askForPerson(): Promise<void> {
+    if (this.talkPending || !canAskForPerson(this.conversation)) return;
+    this.talkPending = true;
+    for (const b of [this.talkBtn, this.slowBtn]) {
+      b.disabled = true;
+      b.textContent = this.t.connecting;
+    }
+    try {
+      const res = await this.opts.api.requestHuman();
+      this.setStatus('');
+      this.applyConversation(res.conversation);
+      await this.afterAction();
+    } catch (err) {
+      if (err instanceof ApiError && err.reason === 'CONVERSATION_CLOSED') {
+        this.opts.api.dropSession();
+        this.resetConversation();
+        this.setStatus(this.t.conversationEnded);
+      } else if (err instanceof ApiError && err.status === 409) {
+        await this.resync();
+      } else {
+        this.setStatus(
+          err instanceof ApiError && err.status === 429 ? this.t.rateLimited : this.t.actionFailed,
+        );
+      }
+    } finally {
+      this.talkPending = false;
+      for (const b of [this.talkBtn, this.slowBtn]) {
+        b.disabled = false;
+        b.textContent = this.t.talkToPerson;
+      }
+    }
+  }
+
+  /** After a visitor action: fetch the system line it produced and move focus to it. */
+  private async afterAction(): Promise<void> {
+    try {
+      await this.fetchNew();
+    } catch {
+      // The stream or the next poll delivers it.
+    }
+    this.focusLatestSystem();
+  }
+
+  private focusLatestSystem(): void {
+    const lines = this.log.querySelectorAll<HTMLElement>('.sys');
+    const last = lines[lines.length - 1];
+    if (last && this.isOpen) {
+      last.focus({ preventScroll: true });
+      this.log.scrollTop = this.log.scrollHeight;
+    } else if (this.isOpen && !this.chatView.hidden) {
+      this.composer.focus();
+    }
+  }
+
+  private applyConversation(c: WidgetConversation): void {
+    const wasAi = this.conversation?.mode === 'ai';
+    this.conversation = c;
+    if (wasAi && c.mode === 'human') this.hideTyping();
+    this.refreshAi();
+  }
+
+  /** Re-reads the conversation (mode, handover reason, follow-up email) and any missed message. */
+  private async resync(): Promise<void> {
+    try {
+      const res = await this.opts.api.conversation();
+      if (!res.conversation || res.conversation.id !== this.conversation?.id) return;
+      this.applyConversation(res.conversation);
+      this.appendMessages(res.messages, true);
+    } catch {
+      // Best effort: the stream keeps delivering frames.
+    }
+  }
+
+  private startSlow(): void {
+    this.clearSlow();
+    if (!canAskForPerson(this.conversation)) return;
+    this.slowTimer = setTimeout(() => {
+      if (canAskForPerson(this.conversation)) this.slowEl.hidden = false;
+    }, SLOW_ANSWER_MS);
+  }
+
+  private clearSlow(): void {
+    clearTimeout(this.slowTimer);
+    this.slowTimer = undefined;
+    this.slowEl.hidden = true;
+  }
+
+  private renderFollowUp(): void {
+    const state = followUpState(this.conversation, !this.opts.api.identified);
+    const key = state.show
+      ? `${state.saved ?? ''}|${String(state.canChange)}|${String(this.followUpEditing)}`
+      : '';
+    if (key === this.followUpKey) return;
+    this.followUpKey = key;
+    this.followUpEl.hidden = !state.show;
+    if (!state.show) {
+      this.followUpEl.replaceChildren();
+      return;
+    }
+    const t = this.t;
+    const doc = this.doc;
+    if (state.saved !== null && !this.followUpEditing) {
+      const saved = h(
+        doc,
+        'p',
+        { className: 'saved', attrs: { tabindex: '-1' } },
+        fill(t.followUpSaved, { email: state.saved }),
+      );
+      const change = state.canChange
+        ? h(
+            doc,
+            'button',
+            {
+              className: 'link-btn',
+              attrs: { type: 'button' },
+              on: {
+                click: () => {
+                  this.followUpEditing = true;
+                  this.renderFollowUp();
+                  this.followUpEl.querySelector('input')?.focus();
+                },
+              },
+            },
+            t.followUpChange,
+          )
+        : null;
+      this.followUpEl.replaceChildren(...(change ? [saved, change] : [saved]));
+      return;
+    }
+    const inputId = uid('fu-email');
+    const hintId = uid('fu-hint');
+    const errorId = uid('fu-error');
+    const input = h(doc, 'input', {
+      attrs: {
+        id: inputId,
+        type: 'email',
+        autocomplete: 'email',
+        inputmode: 'email',
+        maxlength: '254',
+        'aria-describedby': hintId,
+        ...(state.saved ? { value: state.saved } : {}),
+      },
+    });
+    const error = h(doc, 'p', { className: 'err', attrs: { id: errorId, role: 'alert' } });
+    const save = h(
+      doc,
+      'button',
+      { className: 'secondary', attrs: { type: 'submit' } },
+      t.followUpSave,
+    );
+    const form = h(
+      doc,
+      'form',
+      {
+        attrs: { novalidate: '' },
+        on: {
+          submit: (e) => {
+            e.preventDefault();
+            void this.saveFollowUp(input, error, save, hintId, errorId);
+          },
+        },
+      },
+      h(doc, 'p', { className: 'fu-title' }, t.followUpTitle),
+      h(doc, 'label', { attrs: { for: inputId } }, t.followUpEmail),
+      h(doc, 'div', { className: 'fu-row' }, input, save),
+      h(doc, 'p', { className: 'hint', attrs: { id: hintId } }, t.followUpHint),
+      error,
+    );
+    this.followUpEl.replaceChildren(form);
+  }
+
+  private async saveFollowUp(
+    input: HTMLInputElement,
+    error: HTMLElement,
+    save: HTMLButtonElement,
+    hintId: string,
+    errorId: string,
+  ): Promise<void> {
+    if (this.followUpPending) return;
+    const email = input.value.trim();
+    const invalid = (text: string) => {
+      error.textContent = text;
+      input.setAttribute('aria-invalid', 'true');
+      input.setAttribute('aria-describedby', `${hintId} ${errorId}`);
+      input.focus();
+    };
+    if (!isValidEmail(email)) {
+      invalid(this.t.followUpInvalid);
+      return;
+    }
+    input.removeAttribute('aria-invalid');
+    input.setAttribute('aria-describedby', hintId);
+    error.textContent = '';
+    this.followUpPending = true;
+    save.disabled = true;
+    try {
+      const res = await this.opts.api.followUpEmail(email);
+      this.followUpEditing = false;
+      this.applyConversation(res.conversation);
+      this.followUpEl.querySelector<HTMLElement>('.saved')?.focus({ preventScroll: true });
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 400 || err.status === 422)) {
+        invalid(this.t.followUpInvalid);
+      } else if (err instanceof ApiError && err.status === 409) {
+        error.textContent = this.t.followUpLimit;
+        this.followUpEditing = false;
+        await this.resync();
+      } else {
+        error.textContent =
+          err instanceof ApiError && err.status === 429 ? this.t.rateLimited : this.t.actionFailed;
+      }
+    } finally {
+      this.followUpPending = false;
+      save.disabled = false;
+    }
   }
 
   /** Whether another catch-up was requested while one ran (read through a call: async state). */
@@ -524,7 +1018,9 @@ export class ChatWidget {
       const first = !this.conversation;
       this.conversation = res.conversation;
       this.appendMessages([res.message], false);
+      this.refreshAi();
       if (first) this.startLive();
+      if (res.conversation.mode === 'ai') this.startSlow();
       return true;
     } catch (err) {
       if (err instanceof ApiError && err.reason === 'CONVERSATION_CLOSED') {
@@ -600,16 +1096,27 @@ export class ChatWidget {
     this.suggestionList.hidden = items.length === 0;
   }
 
-  private async openArticle(documentId: string): Promise<void> {
+  private async openArticle(documentId: string, opener: EventTarget | null = null): Promise<void> {
     try {
       const a = await this.opts.api.article(documentId);
       const body = h(this.doc, 'div', {});
       renderMarkdown(this.doc, body, a.body);
       this.articleBody.replaceChildren(h(this.doc, 'h3', {}, a.title), body);
+      this.articleReturn = {
+        view: this.chatView.hidden ? 'home' : 'chat',
+        opener: opener instanceof HTMLElement ? opener : null,
+      };
       this.show('article');
     } catch (err) {
       this.showError(err);
     }
+  }
+
+  /** Back to the view the article was opened from, with focus on the button that opened it. */
+  private closeArticle(): void {
+    const { view, opener } = this.articleReturn;
+    this.show(view);
+    if (opener?.isConnected && this.isOpen) opener.focus();
   }
 
   // ---------------------------------------------------------------- live updates
@@ -618,6 +1125,7 @@ export class ChatWidget {
     if (this.live || !this.conversation) return;
     const controller = new AbortController();
     this.live = controller;
+    this.readyFrames = 0;
     void this.runStream(controller);
   }
 
@@ -686,18 +1194,29 @@ export class ChatWidget {
     const obj = typeof data === 'object' && data !== null ? (data as Record<string, unknown>) : {};
     switch (frame.event) {
       case 'ready':
+        // After a reconnect the mode may have changed while the stream was down.
+        if (++this.readyFrames > 1) void this.resync();
+        else this.fetchNew().catch(() => undefined);
+        return;
       case 'message':
         this.fetchNew().catch(() => undefined);
         return;
       case 'typing':
-        if (obj['author'] === 'agent') this.showTyping();
+        if (obj['author'] === 'agent') this.showTyping(this.t.agentTyping);
+        else if (obj['author'] === 'ai' && this.conversation?.mode === 'ai')
+          this.showTyping(fill(this.t.aiTyping, { name: assistantName(this.opts.config, this.t) }));
         return;
       case 'conversation':
         if (this.conversation && typeof obj['status'] === 'string') {
-          this.conversation = {
+          const mode = obj['mode'] === 'human' || obj['mode'] === 'ai' ? obj['mode'] : null;
+          const next: WidgetConversation = {
             ...this.conversation,
             status: obj['status'] as WidgetConversation['status'],
+            ...(mode ? { mode } : {}),
           };
+          const flipped = next.mode !== this.conversation.mode;
+          this.applyConversation(next);
+          if (flipped) void this.resync();
         }
         return;
       default:
@@ -721,8 +1240,8 @@ export class ChatWidget {
     this.pollTimer = undefined;
   }
 
-  private showTyping(): void {
-    this.typingEl.textContent = this.t.typing;
+  private showTyping(text: string): void {
+    this.typingEl.textContent = text;
     clearTimeout(this.typingTimer);
     this.typingTimer = setTimeout(() => {
       this.hideTyping();

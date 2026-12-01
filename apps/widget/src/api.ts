@@ -1,4 +1,5 @@
 import type {
+  WidgetActionResponse,
   WidgetArticleSuggestion,
   WidgetConversation,
   WidgetConversationResponse,
@@ -261,6 +262,31 @@ export class WidgetApi {
       conversation: WidgetConversation;
       message: WidgetMessage;
     };
+  }
+
+  /** "Did this answer your question?" on the latest AI answer (409 FEEDBACK_NOT_ALLOWED). */
+  async feedback(messageId: string, helpful: boolean): Promise<WidgetActionResponse> {
+    return (await this.visitor('POST', '/widget/feedback', {
+      messageId,
+      helpful,
+    })) as WidgetActionResponse;
+  }
+
+  /** "Talk to a person": the AI stops and the support team gets the conversation. */
+  async requestHuman(): Promise<WidgetActionResponse> {
+    return (await this.visitor('POST', '/widget/handover', {})) as WidgetActionResponse;
+  }
+
+  /** Optional follow-up email after an AI handover (anonymous visitors, limited changes). */
+  async followUpEmail(email: string): Promise<WidgetActionResponse> {
+    return (await this.visitor('POST', '/widget/follow-up-email', {
+      email,
+    })) as WidgetActionResponse;
+  }
+
+  /** True when the host page passed a signed-in identity (the server verifies it). */
+  get identified(): boolean {
+    return freshIdentity(this.identity) !== undefined;
   }
 
   async typing(): Promise<void> {
