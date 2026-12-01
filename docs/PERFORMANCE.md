@@ -106,8 +106,8 @@ every collection costs two round trips, which is why ensuring six at a time save
   processes started per job, the local embedding model is never loaded in production, and IMAP
   loads on the first poll.
 - Keep-warm: `.github/workflows/keep-warm.yml` pings every 10 minutes (DevOps, ADR-0016;
-  cron-job.org is the recommended pinger). The Pages proxy waits up to 45 s for upstream headers,
-  which covers a cold start.
+  cron-job.org is the recommended pinger). The Pages proxy waits up to 75 s for upstream headers,
+  which covers a cold start (about a minute on Render free).
 
 ## Release-candidate stability
 

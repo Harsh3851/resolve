@@ -1,0 +1,62 @@
+# ADR-0020: Outbound mail over the Gmail API (HTTPS) on Render free
+
+Status: Accepted (01-12-2026, launch blocker P0). Supersedes the outbound half of ADR-0016 item 6.
+
+**Context.** ADR-0016 sent production mail through Gmail SMTP (port 465) with an app password,
+Brevo SMTP as fallback. Render's free web services block outbound traffic on ports 25, 465 and
+587 (render.com/docs/free), so every verification mail, reply and alert would time out after
+deploy. The support mailbox is a free Gmail account (`resolve.support.demo@gmail.com`); the
+hosting must stay free and card-free. Inbound mail (IMAPS, port 993) is not blocked and stays as
+it is.
+
+**Options.**
+
+1. Gmail API `users.messages.send` over HTTPS with OAuth 2.0 (refresh token, scope
+   `gmail.send`). Same mailbox, same From address, same ~500/day limit, no new vendor.
+2. A transactional mail API (Brevo, Resend, Mailjet) over HTTPS. A new subprocessor and DNS
+   work for a custom domain; a `gmail.com` From address cannot be authenticated by them (DMARC).
+3. SMTP on a non-blocked port (Brevo offers 2525). Works, but still a second vendor, and the
+   From address problem of option 2.
+4. A paid Render instance (SMTP ports open). Not free.
+
+**Decision.** Option 1, as `MAIL_TRANSPORT=gmail_api` (`apps/api/src/infra/mail/gmail-api.ts`):
+
+- **Same message bytes.** The RFC 822 message is built by nodemailer (its stream transport:
+  MailComposer plus the same Mailer pipeline as SMTP) from the shared `nodemailerMessage()`, so
+  Message-ID, Date, In-Reply-To/References, From display name, plus-addressed Reply-To and the
+  `X-Resolve-Mailer` loop marker are identical to what the SMTP transport sends. The message is
+  composed once per send, so retries post the same Message-ID.
+- **Auth.** OAuth client id + secret and a refresh token (`GMAIL_CLIENT_ID`,
+  `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN`). The access token is cached until 60 s before
+  expiry, refreshed once when a send gets 401, and concurrent sends share one refresh. The token
+  response must carry `gmail.send`. The refresh token is obtained once with
+  `scripts/gmail-refresh-token.mjs` (loopback flow with PKCE, gmail.send only). The OAuth
+  consent screen must be **In production**: a "Testing" app's refresh tokens expire after 7
+  days.
+- **Timeouts and retries.** 15 s per request. Connection errors, 5xx and rate limits are retried
+  in-process (3 attempts, equal-jitter backoff from 500 ms, a provider `Retry-After` honoured up
+  to 10 s); beyond that the error goes to the job queue, whose own backoff and dead letter apply
+  (ADR-0009). A send that timed out is not retried in-process (the outcome is unknown); the
+  queue's later retry resends the same Message-ID, which receiving mailboxes collapse.
+- **Failure classes** (`MailTransportError.kind`): `permanent` (400, 413, other 4xx: this message
+  can never be sent) dead-letters the reply at once; `quota` (429, 403 rate-limit reasons) with
+  a reset time defers the reply to that time without spending an attempt, like our own budget
+  (ADR-0018); `auth` (revoked refresh token, missing scope, 401 after a refresh) is not the
+  message's fault, so it is retried and logged at error with a configuration hint; `transient`
+  (network, timeout, 5xx) is retried.
+- **No secrets in logs or errors.** Only Gmail's status and machine-readable reason are logged
+  and stored in delivery errors; Gmail's free text (which may echo addresses) is dropped.
+- **Config.** `gmail_api` requires the three variables in every environment; production accepts
+  `gmail_api` or `smtp` (self-hosting; on Render a boot warning names the port block). The
+  optional `SMTP_FALLBACK_*` relay still applies behind the Gmail API (Brevo's port 2525 is not
+  blocked). `render.yaml` sets `gmail_api`; local development, tests and the compose stack keep
+  `outbox`/`smtp`.
+
+**Consequences.** Mail works on Render free with the existing mailbox and From address; Gmail's
+sending limit (about 500 a day for a free account, shared by everything that mailbox sends) and
+our 400/day budget are unchanged. New operational duties: the Google Cloud project and OAuth
+client (DEPLOY-SETUP.md section 5); a revoked or expired refresh token stops outbound mail until
+a new one is set (the error log names it; fatal alerts cannot be mailed through the same broken
+transport, so Render's own notifications and the readiness monitor cover that window). Google
+may require app verification for sensitive scopes; for a single mailbox owned by the developer,
+an unverified "In production" app works with a warning screen at consent time.
