@@ -412,12 +412,26 @@ export class DemoService {
     return this.vectorMemo;
   }
 
-  /** Background warm-up at start: the first demo after a cold start seeds without embedding. */
+  /**
+   * Background warm-up at start: loads vectors already in the Mongo cache into memory. It never
+   * calls the embeddings provider (that would load the local model in every dev/test process);
+   * the first demo after a deploy embeds the fixture chunks once and caches them.
+   */
   warm(): void {
     if (!this.deps.limits.enabled) return;
-    this.fixtureVectors().catch((err: unknown) => {
-      this.deps.logger.warn({ err }, 'demo: fixture vectors not warmed (first demo embeds them)');
-    });
+    const model = this.deps.embeddings.model;
+    const chunks = fixtureChunks();
+    this.deps.sys
+      .vectorsFor(chunks.map((c) => `${model}:${c.hash}`))
+      .then((stored) => {
+        for (const c of chunks) {
+          const v = stored.get(`${model}:${c.hash}`);
+          if (v) this.vectorMemo.set(c.hash, v);
+        }
+      })
+      .catch((err: unknown) => {
+        this.deps.logger.warn({ err }, 'demo: fixture vectors not warmed (first demo loads them)');
+      });
   }
 
   // ---------------------------------------------------------------- status
