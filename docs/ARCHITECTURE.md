@@ -1045,6 +1045,16 @@ docker-compose.yml -f docker-compose.ci.yml up -d --wait`, the `migrate` service
 
 ## 14. Security baseline
 
+- Payment card data at rest (release fixes, 01-12-2026): every message (API, mail, widget,
+  replies, notes) passes `TicketsRepository.insertMessage`, which masks Luhn-valid card numbers
+  with a real issuer prefix and length to `•••• •••• •••• 1111` and security codes after a label
+  (CVV, CVC, CID, CSC, "security code") to `•••` in the text, the sanitised HTML and the mail
+  subject, and records `redactions: { cards, cvv }` on the message. Ticket subjects (create and
+  edit) and quarantined mail payloads are masked the same way; numbers next to order, invoice,
+  tracking or phone labels (without card words nearby) and `+`-prefixed numbers are left alone.
+  Model prompts also redact security codes (`SECRET`). Not covered: attachments, raw MIME of
+  unparseable (poison) mail in the quarantine, and messages stored before this change (no
+  migration; they age out with the workspace or can be masked by a one-off script).
 - API: helmet (JSON-only CSP `default-src 'none'`, HSTS); CORS allowlist with credentials only
   for listed origins (origins validated on the parsed URL: scheme + host + port only, https in
   production); zod on every input via `route({ body, query, params, headers }, handler)`, which infers the handler's input types from the schemas; JSON body 1 MB

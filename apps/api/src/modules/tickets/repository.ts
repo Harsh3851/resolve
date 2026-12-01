@@ -11,6 +11,7 @@ import {
 } from '../../infra/mongo/models/ticketing.js';
 import { allocateSequence } from '../../infra/mongo/outbox.js';
 import { op } from '../../infra/mongo/trusted.js';
+import { maskOptional, maskPaymentCards } from '../../infra/privacy/card-mask.js';
 
 /*
  * Tenant-bound access to tickets, messages, customers and inbound receipts (ADR-0007). A
@@ -98,7 +99,9 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
       doc: Omit<TicketDoc, '_id' | 'workspaceId'> & { _id?: ObjectId },
       session?: ClientSession,
     ): Promise<TicketDoc> {
-      const [created] = await m.tickets.create([{ ...doc, ...ws }], opts(session));
+      // Card numbers never reach storage, the subject included (card-mask.ts).
+      const subject = maskPaymentCards(doc.subject).text;
+      const [created] = await m.tickets.create([{ ...doc, subject, ...ws }], opts(session));
       if (!created) throw new Error('ticket insert returned nothing');
       return created.toObject();
     },
@@ -197,7 +200,21 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
       doc: Omit<MessageDoc, '_id' | 'workspaceId'> & { _id?: ObjectId },
       session?: ClientSession,
     ): Promise<MessageDoc> {
-      const [created] = await m.messages.create([{ ...doc, ...ws }], opts(session));
+      // Every channel (API, mail, widget, replies, notes) stores messages through here: full card
+      // numbers and security codes are masked before the write, and the message is flagged.
+      const text = maskPaymentCards(doc.text);
+      const html = maskOptional(doc.htmlSanitized);
+      const subject = maskOptional(doc.email?.subject);
+      const cards = text.cards + html.cards + subject.cards;
+      const cvv = text.cvv + html.cvv + subject.cvv;
+      const masked = {
+        ...doc,
+        text: text.text,
+        htmlSanitized: html.value,
+        ...(doc.email ? { email: { ...doc.email, subject: subject.value ?? null } } : {}),
+        ...(cards + cvv > 0 ? { redactions: { cards, cvv } } : {}),
+      };
+      const [created] = await m.messages.create([{ ...masked, ...ws }], opts(session));
       if (!created) throw new Error('message insert returned nothing');
       return created.toObject();
     },
