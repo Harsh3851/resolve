@@ -73,8 +73,15 @@ export class SlaBadgeComponent {
   readonly variant = input<BadgeVariant>('soft');
   readonly due = input<string>();
   protected readonly style = computed(() => SLA_STYLES[this.value()]);
-  protected readonly text = computed(() => {
-    const due = this.due();
-    return due ? `${this.style().label} · ${due}` : this.style().label;
-  });
+  protected readonly text = computed(() => slaBadgeText(this.style().label, this.due()));
+}
+
+/**
+ * "At risk · 12m left"; the detail is dropped when it only repeats the state ("breached",
+ * "met"), so a recorded breach reads "Breached", not "Breached · breached".
+ */
+export function slaBadgeText(label: string, due: string | undefined): string {
+  const detail = due?.trim();
+  if (!detail || detail.toLowerCase() === label.toLowerCase()) return label;
+  return `${label} · ${detail}`;
 }
