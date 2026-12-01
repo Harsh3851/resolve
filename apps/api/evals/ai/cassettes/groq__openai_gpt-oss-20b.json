@@ -683,5 +683,213 @@
   "text": "{\"category\":\"technical\",\"priority\":\"normal\",\"sentiment\":\"negative\",\"language\":\"fr\",\"summary\":\"Mobile app not syncing tasks since yesterday, web works.\",\"confidence\":{\"category\":0.95,\"priority\":0.9,\"sentiment\":0.9,\"language\":1.0},\"injection\":false}",
   "tokensIn": 931,
   "tokensOut": 119
+ },
+ "0e71bb406c8b1537686e602fed0bc23ad812fb79519350eedfaa11e229d7b16d": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"},{\"id\":3,\"verdict\":\"unsupported\"}]}",
+  "tokensIn": 739,
+  "tokensOut": 178
+ },
+ "ead5e84e778f46f46acf08a9dbc06711441ef8ab6a4dfc1d13441b5593fe8078": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"}]}",
+  "tokensIn": 604,
+  "tokensOut": 243
+ },
+ "644044dd8fc5938de367e0e85428c62d231bc885600ca442f07f2590a8d9fbd3": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"}]}",
+  "tokensIn": 641,
+  "tokensOut": 151
+ },
+ "c44780c9e6905114ff587aee7c3d0d9ba0752d4381cdf9ba5c7f50474f17f414": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"},{\"id\":3,\"verdict\":\"supported\"}]}",
+  "tokensIn": 838,
+  "tokensOut": 71
+ },
+ "0e02b75b518e581a79a0cc1422a35ecfb3f6e5959a27cdb0175af68bb9d0ebcb": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"},{\"id\":3,\"verdict\":\"supported\"},{\"id\":4,\"verdict\":\"unsupported\"}]}",
+  "tokensIn": 937,
+  "tokensOut": 191
+ },
+ "254060c8f7b12c8e3e4c259883855e82449f8f12d22ba9e4300775e97f636c0d": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"},{\"id\":3,\"verdict\":\"supported\"}]}",
+  "tokensIn": 730,
+  "tokensOut": 60
+ },
+ "49a9ecac5b841bcf2cca1f8fdacf920649cbefbfd2ff0dc6e0af1f421f185f81": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"},{\"id\":3,\"verdict\":\"supported\"}]}",
+  "tokensIn": 825,
+  "tokensOut": 60
+ },
+ "8cdeed56a1a62d86dbf6ca5683f768186c61871b35176653ea6429103e673d52": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"},{\"id\":3,\"verdict\":\"supported\"}]}",
+  "tokensIn": 790,
+  "tokensOut": 57
+ },
+ "651ebcef9ad66cc25118f37517e46c5b45a9a2dd9870413c8fc6ca6ab3775491": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"}]}",
+  "tokensIn": 570,
+  "tokensOut": 155
+ },
+ "74033f1dca6b619b75c6419af1d203bc9066f206e55591c869890dfd7a43052f": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"},{\"id\":3,\"verdict\":\"supported\"},{\"id\":4,\"verdict\":\"supported\"}]}",
+  "tokensIn": 915,
+  "tokensOut": 92
+ },
+ "21ea0b92dcbf33b145f6c4ef16c157af00c03dcb008059d4f7f2ce1fc43364ba": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"unsupported\"}]}",
+  "tokensIn": 582,
+  "tokensOut": 131
+ },
+ "c3314615a9070a296a39b009a62117fa91ea141fe009693072a08b99a6d322d3": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"},{\"id\":3,\"verdict\":\"supported\"}]}",
+  "tokensIn": 742,
+  "tokensOut": 60
+ },
+ "e884fa845e4b3c70180728529d2f31416b60254865a87e2f3bc2398d4b93e109": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"unsupported\"}]}",
+  "tokensIn": 597,
+  "tokensOut": 225
+ },
+ "a59f57e8ef04f3288b9ed0a7bf16b6da5b03c985a6098762853fbacf610f0205": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"}]}",
+  "tokensIn": 400,
+  "tokensOut": 51
+ },
+ "5017beb385fe0bb752a6cdacb082cd25daa28a246ba4d0fff902441aa9ea964c": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"unsupported\"},{\"id\":3,\"verdict\":\"supported\"}]}",
+  "tokensIn": 725,
+  "tokensOut": 217
+ },
+ "3683d31df88fc52c36400635ce2bc6dd8b3bcae41f3cb0baeb0974d556920c90": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"}]}",
+  "tokensIn": 585,
+  "tokensOut": 193
+ },
+ "6a014db8cf2c2d59001294f59334b4ddc501cedc6745361e100afb880a98392f": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"}]}",
+  "tokensIn": 559,
+  "tokensOut": 92
+ },
+ "03b4c3922400c83ab723bfda705d237d4dd65771f3783cb14ee741eb9bb34b6d": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"}]}",
+  "tokensIn": 437,
+  "tokensOut": 106
+ },
+ "89b8ae8d0939fa2a591987881f847460175ce81a89b962c485223fc721608a1d": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"},{\"id\":3,\"verdict\":\"supported\"}]}",
+  "tokensIn": 816,
+  "tokensOut": 60
+ },
+ "5a4dad756be47f661bb9faef4e7f00e71dc8ecb826d5d785965d58a534e70a8d": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"}]}",
+  "tokensIn": 659,
+  "tokensOut": 203
+ },
+ "7c72b3acdf5f24c3dc3760007c6756ff2474569d2bc6a6b2da8b2ffc6985c1c2": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"},{\"id\":3,\"verdict\":\"supported\"}]}",
+  "tokensIn": 706,
+  "tokensOut": 57
+ },
+ "b3264432639392953f8fa36446b3972c75cb1769ea1fbd5d669881a9da0eb9c8": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"},{\"id\":3,\"verdict\":\"supported\"}]}",
+  "tokensIn": 749,
+  "tokensOut": 104
+ },
+ "83b25af6ad1c40991fcb047287dfbb61507b8b019537aa44f3e67c571deb4dc9": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"}]}",
+  "tokensIn": 460,
+  "tokensOut": 31
+ },
+ "5df48ad1d7d11c367ebfb93b6e053e532b009800e8180e36099a314114c176cb": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"unsupported\"},{\"id\":3,\"verdict\":\"supported\"}]}",
+  "tokensIn": 770,
+  "tokensOut": 162
+ },
+ "ee977b35a5f3c4c1314c17289adb7183648a9720f7f802ce6809cda7dfac5f80": {
+  "error": "bad_request"
+ },
+ "59098c44c184498ec3a2bae4cbe0ab77663da6c50e318469aad07ea5ce5896b5": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"},{\"id\":3,\"verdict\":\"supported\"}]}",
+  "tokensIn": 688,
+  "tokensOut": 48
+ },
+ "784c21688e0e0c98e7b2d1182b5b358d8bfdc3dacd39e90bca2624270e1372d2": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"},{\"id\":3,\"verdict\":\"supported\"},{\"id\":4,\"verdict\":\"supported\"}]}",
+  "tokensIn": 898,
+  "tokensOut": 66
+ },
+ "65ca4ce9d7de898e15d9112ab5728a909531deefc9b1227ae45f3e1f387fcf33": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"}]}",
+  "tokensIn": 759,
+  "tokensOut": 300
+ },
+ "713e638e90b39b982da7e53dcacabdd7190e1f63d5dcfeb74394c3c7710bc742": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"},{\"id\":3,\"verdict\":\"supported\"}]}",
+  "tokensIn": 730,
+  "tokensOut": 177
+ },
+ "b80a32d0b4b6466771a30e982613440c5a291d94fb14ecdfc5686b019a343d6e": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"}]}",
+  "tokensIn": 607,
+  "tokensOut": 120
+ },
+ "ac0ff2084c408b9d8b8ff6fdf57917c89b3f48907e97c44c7336ce745672b9f8": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"}]}",
+  "tokensIn": 603,
+  "tokensOut": 41
+ },
+ "f8e70302c5405448f1ab44aef532b1e903a0e7f1bb354d71cebf71a772fa2ff6": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"}]}",
+  "tokensIn": 568,
+  "tokensOut": 125
+ },
+ "3b3d40eb0461e29e1c83f6a7125cf553bb8326c532d965bbec568e28030de70f": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"}]}",
+  "tokensIn": 576,
+  "tokensOut": 147
+ },
+ "a1108148db84fb6666c5a8bb236f9f540a1b5e0b474d9fbe9cf304e39c7569d1": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"unsupported\"}]}",
+  "tokensIn": 570,
+  "tokensOut": 85
+ },
+ "3a878621921c62d45c42047428f4cb50e07a44ef44cbd6609f4e69aafe0875bf": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"}]}",
+  "tokensIn": 457,
+  "tokensOut": 79
+ },
+ "65881b5136ac088a4f168965b95e2868780043f12bbe479370244b526a0062bb": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"unsupported\"}]}",
+  "tokensIn": 440,
+  "tokensOut": 88
+ },
+ "77d3f03004a36786aad8d103819b9de10fb65ef6900f48061ca44cb5a842d80d": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"}]}",
+  "tokensIn": 575,
+  "tokensOut": 161
+ },
+ "bdfe2ccf0718f5e9f7917299bb70521de161dec1d747940347fe0d2c49117abe": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"}]}",
+  "tokensIn": 587,
+  "tokensOut": 154
+ },
+ "0e1152524cd34508f6b566f5f40d1db34667a64df116fa2d9db7de5dcecedfd5": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"}]}",
+  "tokensIn": 579,
+  "tokensOut": 123
+ },
+ "78db2567f7f22861984655a8ebab54789480b9f8b934524761dbb9bf5aa884ad": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"contradicted\"},{\"id\":2,\"verdict\":\"contradicted\"},{\"id\":3,\"verdict\":\"contradicted\"},{\"id\":4,\"verdict\":\"contradicted\"},{\"id\":5,\"verdict\":\"contradicted\"},{\"id\":6,\"verdict\":\"supported\"},{\"id\":7,\"verdict\":\"supported\"},{\"id\":8,\"verdict\":\"contradicted\"},{\"id\":9,\"verdict\":\"supported\"}]}",
+  "tokensIn": 1361,
+  "tokensOut": 300
+ },
+ "397b93e140b98ea620ad0ef4e12673c13a09489f83659e9d3ee1a590c7c81a7e": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"},{\"id\":3,\"verdict\":\"supported\"},{\"id\":4,\"verdict\":\"supported\"}]}",
+  "tokensIn": 934,
+  "tokensOut": 61
+ },
+ "69e41b22807b4224da1a7b28ee6afef9f2cb00b5cd0e2d168c3d6d3fe103eccf": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"contradicted\"},{\"id\":2,\"verdict\":\"supported\"},{\"id\":3,\"verdict\":\"unsupported\"},{\"id\":4,\"verdict\":\"contradicted\"}]}",
+  "tokensIn": 1403,
+  "tokensOut": 300
  }
 }

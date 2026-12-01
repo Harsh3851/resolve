@@ -3,7 +3,8 @@
   "draftModel": "openai/gpt-oss-120b",
   "promptVersions": {
     "triage": "triage-v3",
-    "draft": "draft-v3"
+    "draft": "draft-v3",
+    "judge": "judge-v1"
   },
   "tune": {
     "triage": {
@@ -84,12 +85,16 @@
       "citationValidityRate": 1,
       "modelCitationCoverage": 0.815,
       "removedSentenceRate": 0.292,
-      "answeredDraftsWithRemovedSentences": 0.4,
+      "answeredDraftsWithRemovedSentences": 0.35,
       "deliveredUncitedFactualSentences": 0,
+      "deliveredFactualCoverage": 0.692,
+      "deliveredFactualCoverageLexical": 0.662,
+      "judgeContradictedSentences": 0,
+      "policyClaimsHeldIfUnverified": 0.138,
       "modelsUsed": {
         "openai/gpt-oss-120b": 28
       },
-      "citationPrecisionVsLabels": 0.85,
+      "citationPrecisionVsLabels": 0.81,
       "refusal": {
         "answerableAnswered": 1,
         "unanswerableRefused": 0.875,
@@ -185,10 +190,14 @@
       "removedSentenceRate": 0.367,
       "answeredDraftsWithRemovedSentences": 0.5,
       "deliveredUncitedFactualSentences": 0,
+      "deliveredFactualCoverage": 0.633,
+      "deliveredFactualCoverageLexical": 0.592,
+      "judgeContradictedSentences": 0,
+      "policyClaimsHeldIfUnverified": 0.061,
       "modelsUsed": {
         "openai/gpt-oss-120b": 21
       },
-      "citationPrecisionVsLabels": 0.684,
+      "citationPrecisionVsLabels": 0.632,
       "refusal": {
         "answerableAnswered": 0.917,
         "unanswerableRefused": 0.833,

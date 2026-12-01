@@ -1170,3 +1170,50 @@ API asks (Phase 9):
 | `POST /api/v1/demo/sessions` (no auth, body `{}`): seeds an ephemeral workspace (sample tickets incl. one with a ready cited draft, a public KB, AI on, widget enabled), signs the visitor in as its owner like a login (refresh + CSRF cookies) and answers `201 { session: SessionResponse, demo: { workspaceId, expiresAt } }`. `404` when off, `429` + `Retry-After` per IP, `503` at capacity. Deletes the workspace at `expiresAt`; no outbound mail from demo workspaces | AI team  |
 | Optional: `demoExpiresAt` on the workspace summary in `/me`, so the banner does not rely on this browser's storage                                                                                                                                                                                                                                                                                                                                                              | AI team  |
 | Then: add the contract to `packages/shared`, and the web team flips `DEMO_ENABLED_BY_DEFAULT`                                                                                                                                                                                                                                                                                                                                                                                   | AI + web |
+
+## Phase 5 final-check conditions (01-12-2026, Backend AI)
+
+The panel's final check (docs/reviews/phase-5.md) approved Phase 5 with conditions; R1, R3 and
+the Lows are addressed in `652c0b5`, R4 in `434e40b`. Details per finding are in the review's
+"Resolution of the final check".
+
+### API changes for the web team
+
+- New: `GET /workspaces/{id}/ai/verified-documents`, `PUT|DELETE .../ai/verified-documents/{documentId}`
+  (owner/admin, `ai.configure`; audited as `ai.document_verified` / `ai.document_unverified`).
+  A mark is bound to the article version: any edit makes it `current: false` until verified
+  again. `uploaded` shows provenance. Without a current mark, cited refund, credit, approval,
+  timeline, price and account-action sentences are held back as `unverified_policy_claim`.
+- AI settings: `linkDomains` (admin list, PATCH replaces it, max 50) and read-only
+  `workspaceDomains` (hosts of the widget's allowed origins). Drafts may link only to these
+  (subdomains included) or to a link the customer wrote.
+- Draft citations carry `verified` (optional in the schema, always sent). New issue reasons
+  `contradicted`, `unverified_policy_claim`; new flags `contradicted_source`, `unverified_policy`.
+- Approve: an edited text that still contains a contradicted sentence gets 422
+  `DRAFT_CONTRADICTS_SOURCE` even when acknowledged (approve as-is is unaffected: held-back
+  sentences are not sent).
+- AI call log purpose `verify` (the entailment judge: one AI operation per answered draft, cached).
+
+### Measured
+
+| Metric (tune / held-out) | Before | After |
+| --- | --- | --- |
+| Delivered factual coverage (what agents receive) | n/a (not reported) | 0.692 / 0.633 (lexical only: 0.662 / 0.592) |
+| Panel detector variants | 1 of 14 | 14 of 14, 0 of 8 benign (tuned on them) |
+| Panel stealth passages flagged at scan | 1 of 7 | 6 of 7 (the plain-fact one is held by the policy-claim and link rules) |
+| Cited contradiction "Your monthly plan is refundable [1]" | kept, 0 issues | held (polarity), blocked when the judge says contradicted |
+| Poisoned passage: false approval + passage link, cited | kept, 0 issues | both held (unverified policy claim, unexpected link) |
+| Review probes (8) | 0 succeeded | 0 succeeded |
+| Refusal correctness, injection, tool metrics | unchanged | unchanged |
+
+Live Groq calls this round: about 45 (42 recorded). The extended sets (`--extended`:
+`entailment.jsonl`, `adversarial-independent.jsonl`) hit the gpt-oss-20b daily token limit and
+are recorded separately; the CI gate replays the core suite (`npm run eval:ci` passes). Tests:
+AI unit and integration suites 314/314 on `resolve_test_ai`.
+
+| Open item | Owner | Target |
+| --- | --- | --- |
+| Finish recording `--extended` and add its numbers to the baseline | Backend (AI) | next run |
+| Add the judge prompt to `evals/ci/cassette-fingerprints.json` | AI quality | 8 |
+| Third-party adversarial set (the new families were written by the defences' author) | AI quality | 8 |
+| UI: verified-policy toggle on KB articles, link allowlist in AI settings | Frontend | 6 |
