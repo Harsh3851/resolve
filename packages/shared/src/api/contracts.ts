@@ -10,6 +10,8 @@ import {
   sessionListResponseSchema,
   sessionResponseSchema,
   signupRequestSchema,
+  updateProfileRequestSchema,
+  updateProfileResponseSchema,
   verifyEmailRequestSchema,
 } from '../auth/auth.schemas.js';
 import type { Permission } from '../auth/rbac.js';
@@ -176,6 +178,17 @@ export const CONTRACTS = {
     tag: 'auth',
     auth: 'bearer',
     responses: { 200: meResponseSchema },
+  }),
+  updateMe: contract({
+    operationId: 'updateMe',
+    method: 'patch',
+    path: `${V1}/auth/me`,
+    summary:
+      "Change the caller's display name (1-80 characters, at least one letter or digit). Members lists and open dashboards show the new name; the change is audited.",
+    tag: 'auth',
+    auth: 'bearer',
+    body: updateProfileRequestSchema,
+    responses: { 200: updateProfileResponseSchema },
   }),
   verifyEmail: contract({
     operationId: 'verifyEmail',

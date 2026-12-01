@@ -547,6 +547,105 @@
           }
         }
       },
+      "patch": {
+        "operationId": "updateMe",
+        "summary": "Change the caller's display name (1-80 characters, at least one letter or digit). Members lists and open dashboards show the new name; the change is audited.",
+        "tags": ["auth"],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "user": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+                          "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+                        },
+                        "email": {
+                          "type": "string"
+                        },
+                        "displayName": {
+                          "type": "string"
+                        },
+                        "emailVerified": {
+                          "type": "boolean"
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        }
+                      },
+                      "required": ["id", "email", "displayName", "emailVerified", "createdAt"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["user"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed (`VALIDATION_FAILED`, with field paths in `details`) or bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired, tampered or revoked credentials (`UNAUTHENTICATED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited (`RATE_LIMITED`); honour `Retry-After`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "displayName": {
+                    "type": "string"
+                  }
+                },
+                "required": ["displayName"]
+              }
+            }
+          }
+        }
+      },
       "delete": {
         "operationId": "deleteAccount",
         "summary": "Delete the caller’s account (typed email + password). Workspaces where the caller is the only member are deleted and purged after 30 days; a sole owner of a shared workspace must transfer ownership first (409 LAST_OWNER).",
@@ -3695,6 +3794,7 @@
                 "auth.password_reset",
                 "auth.password_changed",
                 "user.disabled",
+                "user.profile_updated",
                 "user.deleted",
                 "workspace.created",
                 "workspace.updated",
@@ -3802,6 +3902,7 @@
                               "auth.password_reset",
                               "auth.password_changed",
                               "user.disabled",
+                              "user.profile_updated",
                               "user.deleted",
                               "workspace.created",
                               "workspace.updated",

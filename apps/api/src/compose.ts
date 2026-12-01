@@ -36,6 +36,7 @@ import type { QuotaStore } from './infra/quota/quota-store.js';
 import { createSystemEventBus, type SystemEventBus } from './infra/mongo/system-events.js';
 import type { MysqlDb } from './infra/mysql/db.js';
 import { PasswordHasher } from './infra/security/passwords.js';
+import { runInTenant, toWorkspaceId } from './infra/tenancy/context.js';
 import { registerApiKeyRoutes } from './modules/api-keys/router.js';
 import { ApiKeysService } from './modules/api-keys/service.js';
 import { registerAuditRoutes } from './modules/audit/router.js';
@@ -309,6 +310,23 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
       }
     },
     knownNetworks,
+    // A renamed member is renamed live on the dashboards of each of their workspaces.
+    onProfileChanged: async (userId, displayName) => {
+      for (const w of await workspaces.summariesForUser(userId)) {
+        const workspaceId = toWorkspaceId(w.id);
+        try {
+          await runInTenant({ workspaceId }, () =>
+            ticketing.publisher.publish(
+              'member.updated',
+              { userId, displayName },
+              { type: 'user', id: userId },
+            ),
+          );
+        } catch (err) {
+          logger.warn({ err, workspaceId }, 'member.updated event not published');
+        }
+      }
+    },
   });
   const invites = new InvitesService(
     db,

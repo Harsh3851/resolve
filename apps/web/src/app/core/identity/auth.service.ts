@@ -175,6 +175,11 @@ export class AuthService {
     this._status.set('authenticated');
   }
 
+  /** Takes the user returned by a profile change (no reload needed). */
+  applyUser(user: User): void {
+    if (this._user()?.id === user.id) this._user.set(user);
+  }
+
   /** Reloads the user and workspace list (after verify, accept, create, leave, delete...). */
   async loadMe(): Promise<MeResponse> {
     const me = await firstValueFrom(this.api.me());

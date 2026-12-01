@@ -357,6 +357,10 @@ export class TicketDetailPageComponent {
       if (ws) void this.load(ws, this.id(), true);
       return;
     }
+    if (event.type === 'member.updated') {
+      this.directory.rename(event.data.userId, event.data.displayName);
+      return;
+    }
     if (!current || !ws) return;
     switch (event.type) {
       case 'ticket.created':

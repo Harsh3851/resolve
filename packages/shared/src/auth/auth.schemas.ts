@@ -86,6 +86,23 @@ export const changePasswordRequestSchema = z.object({
 export type ChangePasswordRequest = z.infer<typeof changePasswordRequestSchema>;
 
 /**
+ * A display name a signed-in user sets for themselves (Settings > Account): trimmed, NFC,
+ * 1-80 characters, no control or bidi-override characters, and at least one letter or digit in
+ * any script, so a name cannot be blank-looking (only spaces or zero-width characters).
+ */
+export const profileDisplayNameSchema = labelSchema(80).refine(
+  (value) => /[\p{L}\p{N}]/u.test(value),
+  'must contain a letter or digit',
+);
+
+/** PATCH /auth/me. Only the display name can change here (email change is a separate flow). */
+export const updateProfileRequestSchema = z.object({ displayName: profileDisplayNameSchema });
+export type UpdateProfileRequest = z.infer<typeof updateProfileRequestSchema>;
+
+export const updateProfileResponseSchema = z.object({ user: userSchema });
+export type UpdateProfileResponse = z.infer<typeof updateProfileResponseSchema>;
+
+/**
  * Deleting one's own account (release security RS-M3) needs the typed email and the password.
  * Workspaces where the user is the only member are deleted with it (purged after 30 days).
  */

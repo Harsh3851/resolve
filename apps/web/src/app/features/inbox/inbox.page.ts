@@ -434,6 +434,9 @@ export class InboxPageComponent {
       case 'ticket.merged':
         this.page.update((p) => (p ? removeTickets(p, event.data.sourceIds) : p));
         break;
+      case 'member.updated':
+        this.directory.rename(event.data.userId, event.data.displayName);
+        break;
       case 'sla.breached': {
         const ticket = this.page()?.tickets.find((t) => t.id === event.data.ticketId);
         if (!ticket) break;

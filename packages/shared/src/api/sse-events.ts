@@ -1,6 +1,6 @@
 import * as z from 'zod';
 import type { Permission } from '../auth/rbac.js';
-import { isoDateTimeSchema } from '../common/primitives.js';
+import { isoDateTimeSchema, ulidSchema } from '../common/primitives.js';
 import { kbIndexStateSchema } from '../kb/kb.schemas.js';
 import { aiActionEventSchema, aiDraftEventSchema, aiTriageEventSchema } from './ai.js';
 import {
@@ -34,6 +34,7 @@ export const SSE_EVENT_TYPES = [
   'ai.action.changed',
   'conversation.typing',
   'csat.received',
+  'member.updated',
 ] as const;
 export const sseEventTypeSchema = z.enum(SSE_EVENT_TYPES);
 export type SseEventType = z.infer<typeof sseEventTypeSchema>;
@@ -54,6 +55,7 @@ export const SSE_EVENT_PERMISSIONS: Readonly<Record<SseEventType, Permission>> =
   'ai.action.changed': 'drafts.read',
   'conversation.typing': 'tickets.read',
   'csat.received': 'tickets.read',
+  'member.updated': 'members.read',
 };
 
 export const SSE_EVENT_DATA = {
@@ -115,6 +117,8 @@ export const SSE_EVENT_DATA = {
     rating: z.number().int().min(1).max(5),
     hasComment: z.boolean(),
   }),
+  /** A member changed their display name (Settings > Account); lists rename them in place. */
+  'member.updated': z.object({ userId: ulidSchema, displayName: z.string() }),
 } as const satisfies Record<SseEventType, z.ZodType>;
 
 export type SseEventData<T extends SseEventType> = z.infer<(typeof SSE_EVENT_DATA)[T]>;

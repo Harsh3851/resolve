@@ -16,6 +16,7 @@ export const AUDIT_ACTIONS = [
   'auth.password_reset',
   'auth.password_changed',
   'user.disabled',
+  'user.profile_updated',
   'user.deleted',
   'workspace.created',
   'workspace.updated',
