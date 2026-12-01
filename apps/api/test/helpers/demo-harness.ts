@@ -34,7 +34,10 @@ export interface DemoInstance extends Instance {
 
 /** Limits that only the suites testing them reach. */
 export const ROOMY: Partial<DemoLimits> = {
+  enabled: true,
   maxConcurrent: 50,
+  perPrefixConcurrent: 1_000,
+  perNetworkConcurrent: 1_000,
   dailyCreations: 10_000,
   perPrefixHour: 1_000,
   perPrefixDay: 1_000,

@@ -110,6 +110,19 @@ services:
         value: '450'
       - key: AI_DAILY_BUDGET_WORKERS_AI
         value: '1000'
+      # Live demo (modules/demo): OFF until the release security sweep says GO (RS-M1).
+      - key: DEMO_ENABLED
+        value: 'false'
+      - key: DEMO_TTL_MINUTES
+        value: '60'
+      - key: DEMO_MAX_CONCURRENT
+        value: '20'
+      - key: DEMO_DAILY_CREATIONS
+        value: '200'
+      - key: DEMO_AI_CALLS_PER_DEMO
+        value: '8'
+      - key: DEMO_AI_CALLS_PER_DAY
+        value: '90'
       - key: AI_PROVIDER_TIMEOUT_MS
         value: '12000'
       - key: ROLE

@@ -298,7 +298,7 @@ describe('restricted actions', () => {
       }),
     );
     expectRestricted(await send('patch', '/ai/settings', { geminiOptIn: true }));
-    expectRestricted(await send('patch', '/', { name: 'Mine now' }));
+    expectRestricted(await send('patch', '', { name: 'Mine now' }));
     expectRestricted(await send('patch', '/widget', { allowedOrigins: ['https://evil.example'] }));
     const greeting = await send('patch', '/widget', { greeting: 'Hello from the demo' });
     expect(greeting.status).toBe(200);
@@ -387,6 +387,139 @@ describe('AI budget', () => {
     expect(quotaIds.map((q) => String(q._id)).some((id) => id.includes(':busy'))).toBe(false);
     const exhausted = await get(demo, '/audit-logs?action=demo.ai_budget_exhausted');
     expect(exhausted.body.entries).toHaveLength(1);
+  });
+});
+
+describe('containment cannot be routed around (release security RS-H1)', () => {
+  let demo: DemoVisitor;
+  beforeAll(async () => {
+    demo = await createDemo(inst);
+  });
+
+  it('path variants (case, trailing or double slash, encoding) never reach a refused route', async () => {
+    const ws = demo.workspaceId;
+    const variants: [string, string, object][] = [
+      ['post', `${API}/workspaces/${ws}/api-keys`, { name: 'k', scopes: ['tickets.read'] }],
+      ['post', `${API}/Workspaces/${ws}/api-keys`, { name: 'k', scopes: ['tickets.read'] }],
+      ['post', `${API}/workspaces/${ws}/API-KEYS`, { name: 'k', scopes: ['tickets.read'] }],
+      ['post', `${API}/workspaces/${ws}/api-keys/`, { name: 'k', scopes: ['tickets.read'] }],
+      ['post', `${API}/workspaces/${ws}//api-keys`, { name: 'k', scopes: ['tickets.read'] }],
+      ['post', `/API/V1/workspaces/${ws}/api-keys`, { name: 'k', scopes: ['tickets.read'] }],
+      ['post', `${API}/workspaces/${ws}/%61pi-keys`, { name: 'k', scopes: ['tickets.read'] }],
+      ['post', `${API}/Workspaces/${ws}/invites`, { email: 'outsider@example.com', role: 'agent' }],
+      [
+        'post',
+        `${API}/workspaces/${ws}/Invites/`,
+        { email: 'outsider@example.com', role: 'agent' },
+      ],
+      ['post', `${API}/Workspaces`, { name: 'Escaped' }],
+      ['post', `${API}/workspaces/`, { name: 'Escaped' }],
+      ['post', `${API}/workspaces`, { name: 'Escaped' }],
+      ['patch', `${API}/Workspaces/${ws}/widget`, { allowedOrigins: ['https://evil.example'] }],
+    ];
+    for (const [method, path, body] of variants) {
+      const res = await (request(inst.app) as any)
+        [method](path)
+        .set(bearer(demo.accessToken))
+        .send(body);
+      expect([403, 404], `${method} ${path}`).toContain(res.status);
+      if (res.status === 403) expect(res.body.error.reason).toBe('DEMO_RESTRICTED');
+    }
+    // Nothing was created, and no mail left for the outsider.
+    expect((await get(demo, '/api-keys')).body.apiKeys).toEqual([]);
+    const me = await request(inst.app).get(`${API}/auth/me`).set(bearer(demo.accessToken));
+    expect(me.body.workspaces.map((w: any) => w.id)).toEqual([demo.workspaceId]);
+    expect(readOutbox(inst.outbox).some((m) => m.to === 'outsider@example.com')).toBe(false);
+  });
+
+  it('the write budget follows the route, not its spelling', async () => {
+    const before = (await inst.api.demo.sys.byWorkspace(demo.workspaceId))?.writes ?? 0;
+    await request(inst.app)
+      .post(`${wsPath(demo)}/views`)
+      .set(bearer(demo.accessToken))
+      .send({ name: 'Mine', scope: 'personal', filters: {} });
+    await request(inst.app)
+      .post(`${API}/Workspaces/${demo.workspaceId}/views`)
+      .set(bearer(demo.accessToken))
+      .send({ name: 'Mine', scope: 'personal', filters: {} });
+    const after = (await inst.api.demo.sys.byWorkspace(demo.workspaceId))?.writes ?? 0;
+    expect(after - before).toBe(1); // the mixed-case request matched no route at all
+  });
+
+  it('caps the size of each change', async () => {
+    const t = (await get(demo, '/tickets?limit=1')).body.tickets[0];
+    const big = await request(inst.app)
+      .post(`${wsPath(demo)}/tickets/${t.id}/notes`)
+      .set(bearer(demo.accessToken))
+      .send({ text: 'x'.repeat(40_000) });
+    expect(big.status).toBe(413);
+  });
+
+  it('mail from a demo scope or a demo account never reaches the transport, even without a workspace id', async () => {
+    const sent: string[] = [];
+    const mailer = inst.api.demo.gate.wrapMailer({
+      send: (m) => {
+        sent.push(m.to);
+        return Promise.resolve();
+      },
+    });
+    const invite = {
+      to: 'outsider@example.com',
+      subject: 'Join',
+      text: 'x',
+      html: 'x',
+      tag: 'invite' as const,
+    };
+    await runInTenant({ workspaceId: toWorkspaceId(demo.workspaceId) }, () => mailer.send(invite));
+    await runInTenant({ workspaceId: toWorkspaceId(real.workspaceId), userId: demo.userId }, () =>
+      mailer.send(invite),
+    );
+    await mailer.send({ ...invite, senderUserId: demo.userId });
+    expect(sent).toEqual([]);
+    await runInTenant({ workspaceId: toWorkspaceId(real.workspaceId), userId: real.userId }, () =>
+      mailer.send(invite),
+    );
+    expect(sent).toEqual(['outsider@example.com']);
+  });
+
+  it('the purge takes every workspace a demo account belongs to and revokes keys it created', async () => {
+    const victim = await createDemo(inst);
+    const session = await inst.api.demo.sys.byWorkspace(victim.workspaceId);
+    const userIds = session?.userIds ?? [];
+    // As if a demo account had escaped: a workspace of its own and a key in a real workspace.
+    const escaped = await inst.api.services.workspaces.create(
+      {
+        userId: victim.userId,
+        sessionId: 'x',
+        emailVerified: true,
+        meta: { ip: null, userAgent: null },
+      },
+      { name: 'Escaped desk' },
+    );
+    const keyId = '01JDZ8Q6V3C2M4X7Y9B0N1P2KK';
+    await runAsSystem('test', () =>
+      sql`INSERT INTO api_keys (id, workspace_id, kind, name, prefix, key_hash, scopes, allowed_origins, created_by, created_at)
+          VALUES (${keyId}, ${real.workspaceId}, 'server', 'escaped', 'rs_sk_test', ${Buffer.alloc(32, 9)},
+                  '["tickets.read"]', '[]', ${victim.userId}, NOW(3))`.execute(stores.db),
+    );
+    await inst.api.demo.service.purge(session?._id ?? '', 'test', { final: true });
+    const rows = await runAsSystem('test', () =>
+      sql<{
+        n: string | number;
+      }>`SELECT COUNT(*) AS n FROM workspaces WHERE id = ${escaped.workspace.id}`.execute(
+        stores.db,
+      ),
+    );
+    expect(Number(rows.rows[0]?.n ?? '0')).toBe(0);
+    const key = await runAsSystem('test', () =>
+      sql<{ revoked_at: Date | null }>`SELECT revoked_at FROM api_keys WHERE id = ${keyId}`.execute(
+        stores.db,
+      ),
+    );
+    expect(key.rows[0]?.revoked_at).not.toBeNull();
+    const after = await leftovers(stores, { workspaceId: escaped.workspace.id, userIds });
+    expect(Object.keys(after.mongo).filter((c) => c !== 'system_events')).toEqual([]);
+    expect(Object.keys(after.mysql).filter((t) => t !== 'audit_logs')).toEqual([]);
   });
 });
 

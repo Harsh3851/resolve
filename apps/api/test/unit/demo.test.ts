@@ -11,7 +11,8 @@ import {
 } from '../../src/modules/demo/config.js';
 import { DEMO_ARTICLES } from '../../src/modules/demo/fixtures/kb.js';
 import { DEMO_TICKETS } from '../../src/modules/demo/fixtures/tickets.js';
-import { operationOf } from '../../src/modules/demo/gate.js';
+import { CONTRACTS, type ApiContract, type ContractName } from '@resolve/shared';
+import { DEMO_ALLOWED } from '../../src/modules/demo/gate.js';
 import { seededObjectId } from '../../src/modules/demo/ids.js';
 import { renderFixtureMarkdown } from '../../src/modules/demo/markdown.js';
 import { RECORDED_LABEL, recordedResponse } from '../../src/modules/demo/recorded.js';
@@ -133,14 +134,35 @@ describe('recorded AI responses', () => {
 });
 
 describe('demo gate helpers', () => {
-  it('maps requests to contract operations', () => {
-    const ws = '/api/v1/workspaces/01JDZ8Q6V3C2M4X7Y9B0N1P2R4';
-    expect(operationOf('POST', `${ws}/invites`)).toBe('createInvite');
-    expect(operationOf('GET', `${ws}/invites`)).toBe('listInvites');
-    expect(operationOf('POST', `${ws}/api-keys`)).toBe('createApiKey');
-    expect(operationOf('PATCH', ws)).toBe('updateWorkspace');
-    expect(operationOf('POST', '/api/v1/workspaces')).toBe('createWorkspace');
-    expect(operationOf('GET', '/api/v1/nothing')).toBeNull();
+  it('demo principals may use an allowlist only: every other authenticated route is refused', () => {
+    const refused = (Object.keys(CONTRACTS) as ContractName[]).filter((name) => {
+      const c = CONTRACTS[name] as ApiContract;
+      return (c.auth === 'bearer' || c.auth === 'bearerOrApiKey') && !DEMO_ALLOWED.has(name);
+    });
+    for (const dangerous of [
+      'createWorkspace',
+      'updateWorkspace',
+      'deleteWorkspace',
+      'transferOwnership',
+      'createInvite',
+      'createApiKey',
+      'createChannel',
+      'createWebhookEndpoint',
+      'testWebhookEndpoint',
+      'upsertOrderStatusTool',
+      'updateAiSettings',
+      'uploadKbDocument',
+      'reindexKb',
+      'changePassword',
+      'resendVerification',
+      'updateMemberRole',
+      'rebuildAnalytics',
+      'createMailPause',
+    ] as ContractName[]) {
+      expect(DEMO_ALLOWED.has(dangerous), dangerous).toBe(false);
+    }
+    expect(refused.length).toBeGreaterThan(20);
+    for (const name of DEMO_ALLOWED) expect(CONTRACTS[name], name).toBeDefined();
   });
 
   it('keys clients by IPv6 /64 and IPv4 /32, networks by /48 and /24', () => {
@@ -166,8 +188,11 @@ describe('demo gate helpers', () => {
 
   it('reads limits from the environment and fails fast on bad values', () => {
     expect(demoLimitsFromEnv({})).toEqual(DEFAULT_DEMO_LIMITS);
-    expect(demoLimitsFromEnv({ DEMO_ENABLED: 'false', DEMO_MAX_CONCURRENT: '5' })).toMatchObject({
-      enabled: false,
+    // Off unless explicitly enabled (release security RS-M1).
+    expect(demoLimitsFromEnv({}).enabled).toBe(false);
+    expect(demoLimitsFromEnv({ DEMO_ENABLED: 'true' }).enabled).toBe(true);
+    expect(demoLimitsFromEnv({ DEMO_ENABLED: 'true', DEMO_MAX_CONCURRENT: '5' })).toMatchObject({
+      enabled: true,
       maxConcurrent: 5,
     });
     expect(() => demoLimitsFromEnv({ DEMO_MAX_CONCURRENT: 'many' })).toThrow(/demo configuration/);

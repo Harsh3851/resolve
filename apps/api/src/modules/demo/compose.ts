@@ -12,7 +12,6 @@ import type { QuotaStore } from '../../infra/quota/quota-store.js';
 import type { AiSettingsService } from '../ai/settings.js';
 import type { AnalyticsService } from '../analytics/service.js';
 import type { AuditService } from '../audit/service.js';
-import type { AccessTokens } from '../auth/access-tokens.js';
 import type { AuthService } from '../auth/service.js';
 import type { EmbeddingProvider } from '../kb/embeddings/provider.js';
 import type { SlaService } from '../sla/service.js';
@@ -46,7 +45,6 @@ export function createDemoGate(deps: {
   db: MysqlDb;
   quotas: QuotaStore;
   clock: Clock;
-  tokens: AccessTokens;
   audit: AuditService;
   logger: Logger;
   providerBudgets: Readonly<Record<AiProvider, number>>;
@@ -59,7 +57,6 @@ export function createDemoGate(deps: {
     limits,
     quotas: deps.quotas,
     clock: deps.clock,
-    tokens: deps.tokens,
     audit: deps.audit,
     logger: deps.logger.child({ module: 'demo' }),
     providerBudgets: deps.providerBudgets,

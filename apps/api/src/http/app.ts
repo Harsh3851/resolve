@@ -40,6 +40,9 @@ export function createApp(deps: AppDeps): Express {
   app.disable('x-powered-by');
   app.set('trust proxy', deps.config.trustProxy);
   app.set('etag', false);
+  // One spelling per route: `/API/v1/Workspaces/` is not `/api/v1/workspaces` (release RS-H1).
+  app.set('case sensitive routing', true);
+  app.set('strict routing', true);
 
   app.use(requestContext(deps.logger));
   app.use(securityHeaders());
@@ -72,7 +75,7 @@ export function createApp(deps: AppDeps): Express {
 
   app.use(express.json({ limit: JSON_BODY_LIMIT }));
 
-  const api = express.Router();
+  const api = express.Router({ caseSensitive: true, strict: true });
   for (const r of deps.routes ?? []) api.use(r.path, r.router);
   app.use('/api/v1', api);
 

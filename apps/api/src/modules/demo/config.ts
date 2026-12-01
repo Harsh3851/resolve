@@ -1,31 +1,38 @@
 import { DEMO_TTL_MINUTES } from '@resolve/shared';
-import * as z from 'zod';
+import { parseDemoEnv } from '../../config/demo-config.js';
 
 /*
  * Demo limits (ARCHITECTURE 15 memory/storage budget). Sizing for the free hosting plan
  * (docs/SCHEDULE.md): one Render instance (512 MB, 0.1 CPU), Atlas M0 (512 MB storage), Groq's
  * free tier.
  *
- * - A seeded demo is about 250 KB in Mongo (25 tickets, ~70 messages, 10 articles with ~25
- *   384-dim vectors, 30 analytics days) plus at most `writesPerDemo` changes of a few KB each:
- *   under 2 MB per demo even when a visitor uses every write, so 20 concurrent demos stay under
- *   40 MB (8 % of M0) and their vector matrices under 1 MB of the 64 MB cache.
+ * - Storage is bounded by bytes, not only by counts (release security RS-H2): a seeded demo is
+ *   about 250 KB, and a visitor may add at most `writesPerDemo` changes of at most
+ *   `maxBodyBytes` each, inside the demo storage tier (STORAGE_QUOTA_DEMO_MB, 2 MB, enforced by
+ *   infra/storage), so 20 concurrent demos stay under about 45 MB (under 9 % of M0), and their
+ *   vector matrices under 1 MB of the 64 MB cache.
  * - CPU is the scarce resource on Render free: 20 concurrent visitors is what one instance can
  *   serve next to real tenants without the p95 budgets slipping.
+ * - Fair share of the slots (RS-M7): one client prefix holds at most 2 demos at a time and one
+ *   network 4; once half the slots are taken, 1 and 2.
  * - AI: Groq's platform budget is 900 calls a day (AI_DAILY_BUDGET_GROQ); demos may use at most
  *   90 of them (10 %), 8 per demo, so real tenants keep 90 % whatever the demo traffic.
  */
 export interface DemoLimits {
+  /** Off unless DEMO_ENABLED=true (RS-M1). Demo accounts stay contained either way. */
   enabled: boolean;
   ttlMs: number;
   /** Demo workspaces alive at the same time (slots). */
   maxConcurrent: number;
+  /** Live demos one client prefix / network may hold at once (halved above half the slots). */
+  perPrefixConcurrent: number;
+  perNetworkConcurrent: number;
   /** New demos per UTC day, platform-wide. */
   dailyCreations: number;
-  /** Per client prefix (IPv6 /64, IPv4 /32): per hour and per day. */
+  /** New demos per client prefix (IPv6 /64, IPv4 /32): per hour and per day. */
   perPrefixHour: number;
   perPrefixDay: number;
-  /** Per client network (IPv6 /48, IPv4 /24) per hour (rotating addresses in one network). */
+  /** New demos per client network (IPv6 /48, IPv4 /24) per hour (rotating addresses). */
   perNetworkHour: number;
   /** Live model calls per demo; afterwards recorded responses are served. */
   aiCallsPerDemo: number;
@@ -34,6 +41,8 @@ export interface DemoLimits {
   /** Mutating requests per demo (storage guard), and of those the KB writes (embeddings). */
   writesPerDemo: number;
   kbWritesPerDemo: number;
+  /** Largest request body a demo may send (JSON bytes). */
+  maxBodyBytes: number;
   /** Sweeper period (expired and orphaned demos). */
   sweepIntervalMs: number;
   /** Delay before the second purge pass that catches writes racing the first one. */
@@ -43,47 +52,31 @@ export interface DemoLimits {
 const MINUTE = 60_000;
 
 export const DEFAULT_DEMO_LIMITS: DemoLimits = {
-  enabled: true,
+  enabled: false,
   ttlMs: DEMO_TTL_MINUTES * MINUTE,
   maxConcurrent: 20,
+  perPrefixConcurrent: 2,
+  perNetworkConcurrent: 4,
   dailyCreations: 200,
-  perPrefixHour: 3,
-  perPrefixDay: 8,
-  perNetworkHour: 10,
+  perPrefixHour: 2,
+  perPrefixDay: 6,
+  perNetworkHour: 6,
   aiCallsPerDemo: 8,
   aiCallsPerDay: 90,
-  writesPerDemo: 300,
+  writesPerDemo: 200,
   kbWritesPerDemo: 10,
+  maxBodyBytes: 16_384,
   sweepIntervalMs: 5 * MINUTE,
   finalPassDelayMs: 2 * MINUTE,
 };
 
-const bool = z
-  .enum(['true', 'false', '1', '0'])
-  .transform((v) => v === 'true' || v === '1')
-  .optional();
-const positive = z.coerce.number().int().positive().optional();
-
-const envSchema = z.object({
-  DEMO_ENABLED: bool,
-  DEMO_TTL_MINUTES: z.coerce.number().int().min(5).max(240).optional(),
-  DEMO_MAX_CONCURRENT: z.coerce.number().int().min(1).max(200).optional(),
-  DEMO_DAILY_CREATIONS: positive,
-  DEMO_AI_CALLS_PER_DEMO: z.coerce.number().int().min(0).max(100).optional(),
-  DEMO_AI_CALLS_PER_DAY: z.coerce.number().int().min(0).optional(),
-});
-
 /**
- * Limits from the environment (all optional; invalid values fail at boot like the main config).
- * `DEMO_ENABLED=false` is the kill switch: the endpoints answer 404 and nothing is seeded.
+ * Limits from the environment (`config/demo-config.ts`; invalid values fail at boot like the main
+ * config). The demo is OFF unless `DEMO_ENABLED=true` (release security RS-M1): when off, the
+ * endpoints answer 404 and nothing is seeded, while any remaining demo accounts stay contained.
  */
 export function demoLimitsFromEnv(env: NodeJS.ProcessEnv): DemoLimits {
-  const parsed = envSchema.safeParse(env);
-  if (!parsed.success) {
-    const issues = parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`);
-    throw new Error(`Invalid demo configuration: ${issues.join('; ')}`);
-  }
-  const e = parsed.data;
+  const e = parseDemoEnv(env);
   return {
     ...DEFAULT_DEMO_LIMITS,
     ...(e.DEMO_ENABLED !== undefined ? { enabled: e.DEMO_ENABLED } : {}),

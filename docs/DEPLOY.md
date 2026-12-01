@@ -43,6 +43,20 @@ validation refuses to boot (exit 1, readable message in the Render log) on:
 - Gemini enabled without a paid tier;
 - test-only switches (`AUTH_RATE_LIMIT_SCALE`, `MAIL_NEW_ACCOUNT_SCALE`, `AI_REPLAY_CASSETTES`).
 
+**Live demo (`DEMO_*`).** `POST /api/v1/demo/sessions` hands out temporary accounts and
+workspaces without sign-up, so it is **off** (`DEMO_ENABLED=false`, also the default) until the
+release security sweep says GO; when off it answers 404 and existing demo accounts stay contained.
+When on, the defaults are sized for the free plan: 20 concurrent demos (`DEMO_MAX_CONCURRENT`),
+200 a day (`DEMO_DAILY_CREATIONS`), 60 minutes each (`DEMO_TTL_MINUTES`); per client prefix
+(IPv6 /64, IPv4 /32) 2 new demos an hour and 6 a day, per network (/48, /24) 6 an hour; at most 2
+live demos per prefix and 4 per network (1 and 2 once half the slots are taken); 200 changes of
+at most 16 KB per demo, inside the demo storage tier (`STORAGE_QUOTA_DEMO_MB`, 2 MB), so 20 demos
+stay under about 45 MB (under 9 % of Atlas M0); 8 live AI calls per demo and 90 a day for all
+demos (`DEMO_AI_CALLS_PER_*`), never from a tenant's share. Demos never send mail or call external URLs; everything but the audit
+trail is deleted at expiry (job + 5-minute sweeper). Turning it on: set `DEMO_ENABLED=true` on
+Render, then the web flag `DEMO_ENABLED_BY_DEFAULT`; check `POST /api/v1/demo/sessions` (with
+the app's Origin) answers 201, and 404 again after switching it off.
+
 Pages variables: `NODE_VERSION=22`, `API_ORIGIN` (https Render URL), `PROXY_SHARED_SECRET`
 (encrypted, same value as on Render), optional `UPSTREAM_TIMEOUT_MS` (45 000), `MAX_BODY_BYTES`.
 

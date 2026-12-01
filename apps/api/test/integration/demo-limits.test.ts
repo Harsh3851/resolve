@@ -93,6 +93,29 @@ describe('demo abuse limits', () => {
     expect((await startDemo(inst)).status).toBe(201);
   });
 
+  it('fair share: a prefix and a network hold only their share of the slots (RS-M7)', async () => {
+    const inst = instance({
+      limits: { maxConcurrent: 6, perPrefixConcurrent: 2, perNetworkConcurrent: 4 },
+    });
+    await purgeAllDemos(inst);
+    expect((await startDemo(inst, '192.0.2.10')).status).toBe(201);
+    expect((await startDemo(inst, '192.0.2.10')).status).toBe(201);
+    // A third demo from the same address: refused although global slots remain.
+    const third = await startDemo(inst, '192.0.2.10');
+    expect(third.status).toBe(429);
+    expect(Number(third.headers['retry-after'])).toBeGreaterThanOrEqual(30);
+    // Half the slots (3 of 6) are now taken: the network's share drops from 4 to 2, so a
+    // neighbour in the same /24 is refused while another network still gets in.
+    expect((await startDemo(inst, '192.0.3.10')).status).toBe(201);
+    expect((await startDemo(inst, '192.0.2.11')).status).toBe(429);
+    expect((await startDemo(inst, '192.0.4.10')).status).toBe(201);
+    const held = await inst.api.demo.sys.sessions
+      .find({ slot: op({ $type: 'number' }) })
+      .lean()
+      .exec();
+    expect(held).toHaveLength(4);
+  });
+
   it('caps writes per demo, so one visitor cannot fill the shared free-tier storage', async () => {
     const inst = instance({ limits: { writesPerDemo: 3 } });
     await purgeAllDemos(inst);

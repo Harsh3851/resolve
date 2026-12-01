@@ -33,6 +33,11 @@ export interface DemoSessionDoc {
   userIds: string[];
   /** Hash of the client prefix that created it (abuse investigation, never the address). */
   clientKey: string;
+  /** Hash of the client's network (IPv6 /48, IPv4 /24). */
+  networkKey: string;
+  /** Slot among the demos of the same prefix / network (fair share, RS-M7); released with `slot`. */
+  prefixSlot: number | null;
+  networkSlot: number | null;
   createdAt: Date;
   expiresAt: Date;
   liveAiCalls: number;
@@ -62,6 +67,9 @@ const sessionSchema = markSystemSchema(
       visitorUserId: { type: String, default: null },
       userIds: { type: [String], default: [] },
       clientKey: { type: String, required: true },
+      networkKey: { type: String, default: '' },
+      prefixSlot: { type: Number, default: null },
+      networkSlot: { type: Number, default: null },
       createdAt: { type: Date, required: true },
       expiresAt: { type: Date, required: true },
       liveAiCalls: { type: Number, default: 0 },
@@ -83,6 +91,15 @@ const sessionSchema = markSystemSchema(
 sessionSchema.index(
   { slot: 1 },
   { unique: true, partialFilterExpression: { slot: { $type: 'number' } } },
+);
+// Fair share (RS-M7): the same atomic slot claim per client prefix and per network.
+sessionSchema.index(
+  { clientKey: 1, prefixSlot: 1 },
+  { unique: true, partialFilterExpression: { prefixSlot: { $type: 'number' } } },
+);
+sessionSchema.index(
+  { networkKey: 1, networkSlot: 1 },
+  { unique: true, partialFilterExpression: { networkSlot: { $type: 'number' } } },
 );
 sessionSchema.index({ demoWorkspaceId: 1 });
 sessionSchema.index({ userIds: 1 });
@@ -151,43 +168,71 @@ export class DemoSystemRepository {
   // ---------------------------------------------------------------- registry
 
   /**
-   * Inserts the session holding a free slot. Slots in use are read first and the free ones are
-   * tried in random order; a concurrent winner of the same slot makes the insert fail on the
-   * unique index and the next one is tried. Returns false when every slot is taken.
+   * Inserts the session holding three slots at once: a global one (0..maxConcurrent-1), one
+   * among its client prefix's demos and one among its network's. Each is a unique partial index,
+   * so parallel creations can never exceed any of the caps (no read-then-write race): a
+   * concurrent winner makes the insert fail and other free slots are tried. Once half the global
+   * slots are taken, a prefix and a network may only use half their allowance (fair share).
+   * Returns `global`, `prefix` or `network` for the cap that refused, or null when claimed.
    */
   async claimSlot(
-    doc: Omit<DemoSessionDoc, 'slot'>,
-    maxConcurrent: number,
+    doc: Omit<DemoSessionDoc, 'slot' | 'prefixSlot' | 'networkSlot'>,
+    caps: { global: number; prefix: number; network: number },
     random: () => number = Math.random,
-  ): Promise<boolean> {
-    for (let round = 0; round < 3; round++) {
-      const used = new Set(
-        (
-          await this.sessions
-            .find({ slot: op({ $type: 'number' }) }, { slot: 1 })
-            .lean<{ slot: number }[]>()
-            .exec()
-        ).map((d) => d.slot),
-      );
-      const free = [...Array(maxConcurrent).keys()].filter((s) => !used.has(s));
-      if (free.length === 0) return false;
-      // Random order, so parallel creations rarely race for the same slot.
-      const order = free
-        .map((slot) => ({ slot, key: random() }))
+  ): Promise<'global' | 'prefix' | 'network' | null> {
+    const shuffled = (values: number[]) =>
+      values
+        .map((v) => ({ v, key: random() }))
         .sort((a, b) => a.key - b.key)
-        .map((e) => e.slot);
-      for (const slot of order) {
-        try {
-          await this.sessions.create([{ ...doc, slot }]);
-          return true;
-        } catch (err) {
-          if (!isDuplicate(err)) throw err;
-          // Slot taken meanwhile (or the session id exists: a retry of the same session).
-          if (await this.sessions.exists({ _id: doc._id })) return true;
-        }
+        .map((e) => e.v);
+    const free = (used: readonly (number | null)[], cap: number) =>
+      shuffled([...Array(cap).keys()].filter((n) => !used.includes(n)));
+    let refused: 'global' | 'prefix' | 'network' = 'global';
+    for (let round = 0; round < 6; round++) {
+      const held = await this.sessions
+        .find(
+          { slot: op({ $type: 'number' }) },
+          { slot: 1, clientKey: 1, networkKey: 1, prefixSlot: 1, networkSlot: 1 },
+        )
+        .lean<
+          Pick<DemoSessionDoc, 'slot' | 'clientKey' | 'networkKey' | 'prefixSlot' | 'networkSlot'>[]
+        >()
+        .exec();
+      const busy = held.length * 2 >= caps.global;
+      const prefixCap = busy ? Math.max(1, Math.floor(caps.prefix / 2)) : caps.prefix;
+      const networkCap = busy ? Math.max(1, Math.floor(caps.network / 2)) : caps.network;
+      const mine = held.filter((h) => h.clientKey === doc.clientKey);
+      const neighbours = held.filter((h) => h.networkKey === doc.networkKey);
+      const globals = free(
+        held.map((h) => h.slot),
+        caps.global,
+      );
+      // Indices span the full allowance (that hard cap is atomic on the unique index); the
+      // halved share applies to how many a prefix or network already holds.
+      const prefixes = free(
+        mine.map((h) => h.prefixSlot),
+        caps.prefix,
+      );
+      const networks = free(
+        neighbours.map((h) => h.networkSlot),
+        caps.network,
+      );
+      if (globals.length === 0) return 'global';
+      if (prefixes.length === 0 || mine.length >= prefixCap) return 'prefix';
+      if (networks.length === 0 || neighbours.length >= networkCap) return 'network';
+      try {
+        await this.sessions.create([
+          { ...doc, slot: globals[0], prefixSlot: prefixes[0], networkSlot: networks[0] },
+        ]);
+        return null;
+      } catch (err) {
+        if (!isDuplicate(err)) throw err;
+        // A slot was taken meanwhile (or the session id exists: a retry of the same session).
+        if (await this.sessions.exists({ _id: doc._id })) return null;
+        refused = 'global';
       }
     }
-    return false;
+    return refused;
   }
 
   /** The earliest expiry among sessions holding a slot (Retry-After at capacity). */
@@ -282,6 +327,8 @@ export class DemoSystemRepository {
           $set: {
             status: 'purged',
             slot: null,
+            prefixSlot: null,
+            networkSlot: null,
             purgedAt: now,
             purgeLockedUntil: null,
             lastError: null,
@@ -373,6 +420,60 @@ export class DemoSystemRepository {
       await ticketingModels(this.connection)
         .quarantine.deleteMany({ routedWorkspaceId: workspaceId })
         .exec();
+    });
+  }
+
+  /**
+   * Every workspace the accounts are members of, soft-deleted ones included (the purge is
+   * membership-based: anything a demo account created or joined goes with it, RS-H1).
+   */
+  async workspacesOfUsers(userIds: readonly string[]): Promise<string[]> {
+    if (userIds.length === 0) return [];
+    return runAsSystem('demo purge: workspaces of demo accounts', async () => {
+      const rows = await this.db
+        .selectFrom('memberships')
+        .select('memberships.workspace_id')
+        .where('memberships.user_id', 'in', [...userIds])
+        .execute();
+      return [...new Set(rows.map((r) => r.workspace_id))];
+    });
+  }
+
+  /**
+   * Revokes what demo accounts created outside their own workspaces, should anything get there:
+   * API keys they minted and invites they sent, in any workspace (defence in depth; demo
+   * accounts are refused both operations, RS-H1).
+   */
+  async revokeCreatedBy(
+    userIds: readonly string[],
+    now: Date,
+  ): Promise<{ workspaceId: string; keyId: string }[]> {
+    if (userIds.length === 0) return [];
+    return runAsSystem('demo purge: keys and invites created by demo accounts', async () => {
+      const keys = await this.db
+        .selectFrom('api_keys')
+        .select(['api_keys.id', 'api_keys.workspace_id'])
+        .where('api_keys.created_by', 'in', [...userIds])
+        .where('api_keys.revoked_at', 'is', null)
+        .execute();
+      if (keys.length > 0) {
+        await this.db
+          .updateTable('api_keys')
+          .set({ revoked_at: now })
+          .where(
+            'api_keys.id',
+            'in',
+            keys.map((k) => k.id),
+          )
+          .execute();
+      }
+      await this.db
+        .updateTable('invites')
+        .set({ revoked_at: now })
+        .where('invites.invited_by', 'in', [...userIds])
+        .where('invites.revoked_at', 'is', null)
+        .execute();
+      return keys.map((k) => ({ workspaceId: k.workspace_id, keyId: k.id }));
     });
   }
 

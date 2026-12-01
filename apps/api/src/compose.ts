@@ -1,4 +1,4 @@
-import { buildOpenApiDocument } from '@resolve/shared';
+import { buildOpenApiDocument, type ApiContract } from '@resolve/shared';
 import { Router } from 'express';
 import type { Connection } from 'mongoose';
 import type { Logger } from 'pino';
@@ -190,7 +190,6 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     db,
     quotas,
     clock: opts.ticketing?.clock ?? systemClock,
-    tokens,
     audit,
     logger,
     providerBudgets: aiConfig.dailyBudgets,
@@ -337,15 +336,21 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     },
   );
   const guards = createAuthGuards({ tokens, auth, apiKeys, workspaces });
-  const router = Router();
-  // Before every route: a demo workspace's accounts meet its restrictions first (Phase 9).
-  router.use(demoGate.gate.guard);
+  // Paths are matched exactly (case and trailing slash): one spelling per route.
+  const router = Router({ caseSensitive: true, strict: true });
+  // Demo accounts are recognised on the account itself (their reserved address).
+  demoGate.gate.useAccountLookup(async (id) => {
+    const user = await auth.findUser(id);
+    return user ? { email: user.email } : undefined;
+  });
   const bound = new Set<string>();
   const binderDeps = {
     guards,
     principalLimiter: limiters.principal,
     workspaceLimiter: limiters.workspace,
     originCheck: requireAllowedOrigin(config.corsOrigins),
+    // The live demo's containment runs on every authenticated route (Phase 9, RS-H1).
+    contractGuard: (contract: ApiContract) => demoGate.gate.contractGuard(contract),
   };
   const bind = createBinder(router, binderDeps, bound);
   registerAuthRoutes(bind, auth, limiters);

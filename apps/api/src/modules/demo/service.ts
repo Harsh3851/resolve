@@ -168,7 +168,7 @@ export class DemoService {
 
     const sessionId = ulid(at);
     const expiresAt = new Date(at + limits.ttlMs);
-    const claimed = await this.deps.sys.claimSlot(
+    const refusedBy = await this.deps.sys.claimSlot(
       {
         _id: sessionId,
         status: 'provisioning',
@@ -177,6 +177,7 @@ export class DemoService {
         visitorUserId: null,
         userIds: [],
         clientKey: prefix,
+        networkKey: network,
         createdAt: now,
         expiresAt,
         liveAiCalls: 0,
@@ -190,9 +191,22 @@ export class DemoService {
         attempts: 0,
         lastError: null,
       },
-      limits.maxConcurrent,
+      {
+        global: limits.maxConcurrent,
+        prefix: limits.perPrefixConcurrent,
+        network: limits.perNetworkConcurrent,
+      },
     );
-    if (!claimed) {
+    if (refusedBy === 'prefix' || refusedBy === 'network') {
+      // Fair share (RS-M7): this client (or its network) already holds its share of the slots.
+      await refund();
+      const earliest = await this.deps.sys.earliestExpiry();
+      throw new DemoRefusal(
+        rateLimited('Your network already has live demos open; finish one or try again later'),
+        Math.min(3_600, Math.max(30, earliest ? Math.ceil((earliest.getTime() - at) / 1000) : 60)),
+      );
+    }
+    if (refusedBy === 'global') {
       await refund();
       const earliest = await this.deps.sys.earliestExpiry();
       const wait = earliest ? Math.ceil((earliest.getTime() - at) / 1000) : 60;
@@ -525,7 +539,11 @@ export class DemoService {
 
   // ---------------------------------------------------------------- purge
 
-  /** Workspace and accounts of a session, also when it crashed before recording them. */
+  /**
+   * Accounts of a session (also when it crashed before recording them) and EVERY workspace those
+   * accounts belong to, soft-deleted ones included: whatever a demo account created goes with it
+   * (release security RS-H1).
+   */
   private async footprint(session: DemoSessionDoc) {
     const userIds = new Set(session.userIds);
     if (userIds.size < MEMBERS.length) {
@@ -535,16 +553,14 @@ export class DemoService {
       }
     }
     const workspaces = new Set<string>(session.demoWorkspaceId ? [session.demoWorkspaceId] : []);
-    if (workspaces.size === 0) {
-      for (const u of userIds) {
-        for (const w of await this.deps.workspaces.summariesForUser(u)) workspaces.add(w.id);
-      }
-    }
+    for (const w of await this.deps.sys.workspacesOfUsers([...userIds])) workspaces.add(w);
     return { userIds: [...userIds], workspaceIds: [...workspaces] };
   }
 
   private async wipe(workspaceIds: readonly string[], userIds: readonly string[]) {
     const { repo, sys, events } = this.deps;
+    // Keys and invites the accounts created anywhere are revoked first (defence in depth).
+    const keys = await sys.revokeCreatedBy(userIds, this.now());
     // MySQL first: the accounts and sessions die before anything else.
     if (workspaceIds.length === 0) await repo.purgeMysql(null, userIds);
     for (const [i, ws] of workspaceIds.entries()) {
@@ -558,6 +574,7 @@ export class DemoService {
     for (const userId of userIds) {
       await events.publish({ type: 'sessions.revoked', userId, familyIds: 'all' });
     }
+    for (const k of keys) await events.publish({ type: 'api_key.revoked', ...k });
   }
 
   /**
@@ -652,10 +669,7 @@ export class DemoService {
     }
     for (const [sid, userIds] of bySession) {
       if (!sid.startsWith('unknown:') && (await this.deps.sys.find(sid))) continue;
-      const workspaces = new Set<string>();
-      for (const u of userIds) {
-        for (const w of await this.deps.workspaces.summariesForUser(u)) workspaces.add(w.id);
-      }
+      const workspaces = new Set(await this.deps.sys.workspacesOfUsers(userIds));
       await this.wipe([...workspaces], userIds);
       await this.deps.audit.record({
         action: 'demo.session_deleted',

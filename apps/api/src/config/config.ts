@@ -3,6 +3,7 @@ import { isIP } from 'node:net';
 import * as z from 'zod';
 import { parseEncryptionKeys, type EncryptionKey } from '../infra/security/encryption.js';
 import { AI_ENV_KEYS, parseAiConfig, type AiConfig } from './ai-config.js';
+import { DEMO_ENV_KEYS } from './demo-config.js';
 import { KB_ENV_KEYS, parseKbConfig, type KbConfig } from './kb-config.js';
 import { DEFAULT_MAIL_LIMITS } from '../infra/mail/guarded-mailer.js';
 
@@ -514,7 +515,7 @@ export class ConfigError extends Error {
 /** Parses and validates configuration. Throws ConfigError listing every problem (never values). */
 /** Every environment variable the API reads (config completeness test, Phase 9). */
 export const ENV_KEYS: readonly string[] = [
-  ...new Set([...Object.keys(envSchema.shape), ...AI_ENV_KEYS, ...KB_ENV_KEYS]),
+  ...new Set([...Object.keys(envSchema.shape), ...AI_ENV_KEYS, ...KB_ENV_KEYS, ...DEMO_ENV_KEYS]),
 ];
 
 export function loadConfig(source: NodeJS.ProcessEnv): Config {

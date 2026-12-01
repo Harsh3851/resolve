@@ -22,6 +22,12 @@ export interface BinderDeps {
   workspaceLimiter: RequestHandler;
   /** Mandatory allowlisted Origin for cookie routes. */
   originCheck: RequestHandler;
+  /**
+   * Per-route policy on the authenticated principal, run after authorize (or after authenticate
+   * on account routes) with the contract itself, so it applies to the matched route whatever
+   * the request path looked like (the live demo's containment, release security RS-H1).
+   */
+  contractGuard?: (contract: ApiContract) => RequestHandler | undefined;
 }
 
 export type Bind = <C extends ApiContract>(
@@ -35,8 +41,8 @@ export type Bind = <C extends ApiContract>(
  * `:workspaceId` and `contract.permission`, and the inputs are validated with the contract's
  * schemas, so the implementation cannot drift from the documented (OpenAPI) behaviour.
  * Order: authenticate -> principal limit -> resolveTenant -> workspace limit -> authorize ->
- * route-specific middleware -> validation -> handler. Validation runs after authorization, so
- * unauthorised callers learn nothing from validation errors.
+ * contract guard -> route-specific middleware -> validation -> handler. Validation runs after
+ * authorization, so unauthorised callers learn nothing from validation errors.
  */
 export function createBinder(router: Router, deps: BinderDeps, bound: Set<string>): Bind {
   return (contract, extra, handler) => {
@@ -60,6 +66,8 @@ export function createBinder(router: Router, deps: BinderDeps, bound: Set<string
         deps.guards.authorize(contract.permission),
       );
     }
+    const policy = deps.contractGuard?.(contract);
+    if (policy) chain.push(policy);
     chain.push(...extra);
     const schemas = {
       ...(contract.body ? { body: contract.body } : {}),

@@ -1,5 +1,5 @@
-import { CONTRACTS, type AiProvider, type ContractName } from '@resolve/shared';
-import type { Request, RequestHandler } from 'express';
+import { CONTRACTS, type AiProvider, type ApiContract, type ContractName } from '@resolve/shared';
+import type { Request, RequestHandler, Response } from 'express';
 import type { Logger } from 'pino';
 import { AppError } from '../../http/errors.js';
 import { requestMeta } from '../../http/middleware/auth.js';
@@ -11,7 +11,7 @@ import { currentScope } from '../../infra/tenancy/context.js';
 import { TtlCache } from '../../infra/ttl-cache.js';
 import type { LlmProvider, LlmRequest, LlmResult } from '../ai/providers/types.js';
 import type { AuditService } from '../audit/service.js';
-import type { AccessTokens } from '../auth/access-tokens.js';
+import type { Principal, TenantContext } from '../context.js';
 import { isDemoAddress, type DemoLimits } from './config.js';
 import { recordedResponse } from './recorded.js';
 import type { DemoSessionDoc, DemoSystemRepository } from './system-repository.js';
@@ -20,55 +20,115 @@ import type { DemoSessionDoc, DemoSystemRepository } from './system-repository.j
  * The demo gate: every control that keeps a demo workspace harmless, wired around the existing
  * modules at the composition root instead of inside them.
  *
- * - Requests: a router-level guard in front of every route. For the demo's own accounts it
- *   answers 404 once the demo expired, 403 DEMO_RESTRICTED for actions a demo may not take
- *   (invites, API keys, channels, webhooks, tool endpoints, AI provider settings, uploads...),
- *   and 429 when the demo's write or KB budget is used up. Everyone else passes untouched:
- *   anonymous callers still get 401 and non-members 404 from the normal guards.
- * - Mail: the outermost mail transport. Mail for a demo workspace is never handed to SMTP; it is
- *   recorded and marked on the ticket instead. Mail to a demo account address is dropped.
+ * - Requests: a guard the contract binder runs on every authenticated route, after the
+ *   principal and the workspace are resolved, with the route's operationId (release security
+ *   RS-H1: the decision is bound to the matched route and the authenticated principal, never to
+ *   a re-parsed path, so case, encoding or slashes cannot route around it). A demo principal is
+ *   a demo account (reserved `.invalid` address, checked on the account itself) or any principal
+ *   inside a demo workspace. It may use ONLY the operations in DEMO_ALLOWED (deny by default:
+ *   a new route is refused to demos until someone lists it), never with an API key, only in its
+ *   own live workspace (404 after expiry), within its write, KB-write and body-size budgets.
+ * - Mail: the outermost mail transport. Mail sent for a demo workspace, inside a demo scope or by
+ *   a demo account is never handed to SMTP; it is recorded and marked on the ticket instead.
+ *   Mail to a demo account address is dropped.
  * - Outbound HTTP (webhooks, agent tools): refused inside a demo workspace's scope.
  * - AI: provider calls in a demo scope spend the demo's live budget (per demo and per day, plus
  *   the platform's provider budget), never a tenant's share; past it, a labelled recorded
  *   response is served without any network call or budget.
  */
 
-/** Operations a demo workspace's members may not use (on top of their role's permissions). */
-const DENIED_IN_DEMO: ReadonlySet<ContractName> = new Set<ContractName>([
-  'updateWorkspace',
-  'deleteWorkspace',
-  'transferOwnership',
-  'leaveWorkspace',
-  'updateMemberRole',
-  'removeMember',
-  'createInvite',
-  'createApiKey',
-  'createChannel',
-  'rotateChannelSecrets',
-  'deleteChannel',
-  'releaseInboundQuarantine',
-  'createWebhookEndpoint',
-  'updateWebhookEndpoint',
-  'rotateWebhookSecret',
-  'testWebhookEndpoint',
-  'redeliverWebhook',
-  'updateAiSettings',
-  'upsertOrderStatusTool',
-  'rotateWidgetKey',
-  'rotateWidgetIdentitySecret',
-  'deleteWidgetIdentitySecret',
-  'updateAnalyticsSettings',
-  'rebuildAnalytics',
-  'uploadKbDocument',
-  'reindexKb',
-]);
-
-/** Account-level operations a demo account may not use (it must stay inside its demo). */
-const DENIED_FOR_DEMO_ACCOUNTS: ReadonlySet<ContractName> = new Set<ContractName>([
-  'createWorkspace',
-  'acceptInvite',
-  'changePassword',
-  'resendVerification',
+/**
+ * The only operations a demo principal may use: the product tour (tickets, AI review, KB,
+ * analytics, SLA, widget look) and reads. Everything else, including every route added later,
+ * answers 403 DEMO_RESTRICTED: creating workspaces, invites, API keys, channels, webhooks,
+ * tool endpoints, AI provider settings, uploads, rebuilds, password or role changes.
+ */
+export const DEMO_ALLOWED: ReadonlySet<ContractName> = new Set<ContractName>([
+  // account
+  'me',
+  'logoutAll',
+  'listSessions',
+  'revokeSession',
+  'getDemoSession',
+  // workspace (reads)
+  'listWorkspaces',
+  'getWorkspace',
+  'switchWorkspace',
+  'listMembers',
+  'listInvites',
+  'listApiKeys',
+  'listAuditLogs',
+  // tickets, SLA, realtime
+  'listTickets',
+  'createTicket',
+  'getTicket',
+  'updateTicket',
+  'replyToTicket',
+  'addTicketNote',
+  'assignTicket',
+  'mergeTickets',
+  'bulkUpdateTickets',
+  'listTicketMessages',
+  'getTicketMessage',
+  'countTickets',
+  'listSavedViews',
+  'createSavedView',
+  'updateSavedView',
+  'deleteSavedView',
+  'retryMessageDelivery',
+  'sendTicketTyping',
+  'streamEvents',
+  'listSlaPolicies',
+  'upsertSlaPolicy',
+  'deleteSlaPolicy',
+  'listChannels',
+  'listInboundQuarantine',
+  // AI review
+  'getTicketAi',
+  'runTicketTriage',
+  'overrideTicketTriage',
+  'generateDraft',
+  'approveDraft',
+  'rejectDraft',
+  'approveAction',
+  'rejectAction',
+  'getAiSettings',
+  'listAiTools',
+  'listAiCalls',
+  'listAiVerifiedDocuments',
+  'verifyAiDocument',
+  'unverifyAiDocument',
+  // knowledge base (no uploads, no full re-index)
+  'listKbCollections',
+  'createKbCollection',
+  'updateKbCollection',
+  'deleteKbCollection',
+  'listKbDocuments',
+  'createKbArticle',
+  'previewKbMarkdown',
+  'getKbDocument',
+  'updateKbDocument',
+  'deleteKbDocument',
+  'publishKbDocument',
+  'unpublishKbDocument',
+  'listKbDocumentVersions',
+  'getKbDocumentVersion',
+  'listKbDocumentChunks',
+  'reindexKbDocument',
+  'getKbStatus',
+  'searchKb',
+  'debugKbSearch',
+  // widget (look and feel only: origins and identity are refused below) and integrations reads
+  'getWidgetSettings',
+  'updateWidgetSettings',
+  'listWebhookEndpoints',
+  'listWebhookDeliveries',
+  'getWebhookDelivery',
+  'getAnalyticsSettings',
+  'listAnalyticsDays',
+  'getAnalyticsSummary',
+  'exportAnalyticsDays',
+  'exportCsatResponses',
 ]);
 
 /** Writes that re-embed KB content (Workers AI quota): their own, smaller budget. */
@@ -88,29 +148,12 @@ const WRITE_EXEMPT: ReadonlySet<ContractName> = new Set<ContractName>([
 /** Widget fields that would put a demo's widget on other sites. */
 const WIDGET_LOCKED_FIELDS = ['allowedOrigins', 'identityMode'] as const;
 
-interface CompiledRoute {
-  name: ContractName;
-  method: string;
-  pattern: RegExp;
-}
+/** Contract key by operationId (the binder passes contracts). */
+const NAME_OF: ReadonlyMap<string, ContractName> = new Map(
+  (Object.keys(CONTRACTS) as ContractName[]).map((name) => [CONTRACTS[name].operationId, name]),
+);
 
-const ROUTES: readonly CompiledRoute[] = (Object.keys(CONTRACTS) as ContractName[]).map((name) => {
-  const c = CONTRACTS[name];
-  const source = c.path
-    .split('/')
-    .map((part) => (part.startsWith(':') ? '[^/]+' : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
-    .join('/');
-  return { name, method: c.method.toUpperCase(), pattern: new RegExp(`^${source}/?$`) };
-});
-
-/** The contract a request targets (null for unknown paths). */
-export function operationOf(method: string, path: string): ContractName | null {
-  const m = method.toUpperCase();
-  return ROUTES.find((r) => r.method === m && r.pattern.test(path))?.name ?? null;
-}
-
-const WORKSPACE_PATH = /^\/api\/v1\/workspaces\/([0-9A-HJKMNP-TV-Z]{26})(?:\/|$)/;
-const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+const WRITE_METHODS = new Set(['post', 'put', 'patch', 'delete']);
 const DAY_MS = 86_400_000;
 
 export interface DemoGateDeps {
@@ -118,12 +161,14 @@ export interface DemoGateDeps {
   limits: DemoLimits;
   quotas: QuotaStore;
   clock: Clock;
-  tokens: AccessTokens;
   audit: AuditService;
   logger: Logger;
   /** Platform daily request budget per provider (AI config): live demo calls count against it. */
   providerBudgets: Readonly<Record<AiProvider, number>>;
 }
+
+/** The account behind a user id (set once the auth service exists). */
+export type AccountLookup = (userId: string) => Promise<{ email: string } | undefined>;
 
 /** Called for every mail a demo workspace would have sent (set by the demo service). */
 export type SimulatedMailHandler = (session: DemoSessionDoc, message: MailMessage) => Promise<void>;
@@ -139,12 +184,33 @@ const restricted = () =>
 export class DemoGate {
   private readonly byWorkspace: TtlCache<DemoSessionDoc | null>;
   private readonly byUser: TtlCache<DemoSessionDoc | null>;
+  private readonly accounts: TtlCache<boolean>;
   private simulated: SimulatedMailHandler | null = null;
+  private accountLookup: AccountLookup | null = null;
 
   constructor(private readonly deps: DemoGateDeps) {
     // Short TTLs: budgets are enforced atomically in Mongo, the cache only spares the lookup.
     this.byWorkspace = new TtlCache(10_000, 5_000);
     this.byUser = new TtlCache(10_000, 5_000);
+    this.accounts = new TtlCache(30_000, 10_000);
+  }
+
+  useAccountLookup(lookup: AccountLookup): void {
+    this.accountLookup = lookup;
+  }
+
+  /**
+   * Whether a user is a demo account, from the account itself (its reserved address), so it
+   * holds even if the registry entry is gone. Unknown accounts are not demo accounts.
+   */
+  async isDemoAccount(userId: string): Promise<boolean> {
+    const hit = this.accounts.get(userId);
+    if (hit !== undefined) return hit;
+    if (!this.accountLookup) throw new Error('demo gate: account lookup not wired');
+    const account = await this.accountLookup(userId);
+    const demo = account !== undefined && isDemoAddress(account.email);
+    this.accounts.set(userId, demo);
+    return demo;
   }
 
   get limits(): DemoLimits {
@@ -175,7 +241,10 @@ export class DemoGate {
   /** Drops cached lookups (a demo was created, activated or purged on this instance). */
   forget(session: Pick<DemoSessionDoc, 'demoWorkspaceId' | 'userIds'>): void {
     if (session.demoWorkspaceId) this.byWorkspace.delete(session.demoWorkspaceId);
-    for (const u of session.userIds) this.byUser.delete(u);
+    for (const u of session.userIds) {
+      this.byUser.delete(u);
+      this.accounts.delete(u);
+    }
   }
 
   private live(session: DemoSessionDoc): boolean {
@@ -192,71 +261,73 @@ export class DemoGate {
 
   // ---------------------------------------------------------------- requests
 
-  /** Router-level middleware; mounted before every route of the API router. */
-  readonly guard: RequestHandler = (req, _res, next) => {
-    this.check(req).then(
-      () => {
-        next();
-      },
-      (err: unknown) => {
-        next(err);
-      },
-    );
-  };
-
-  private async bearerUser(req: Request): Promise<string | null> {
-    const header = req.headers.authorization;
-    if (typeof header !== 'string' || !header.startsWith('Bearer ')) return null;
-    const token = header.slice(7).trim();
-    if (token.startsWith('rs_')) return null; // API keys and widget credentials
-    try {
-      return (await this.deps.tokens.verify(token)).userId;
-    } catch {
-      return null; // the route's own guard answers 401
-    }
+  /**
+   * The demo guard of one route, for the contract binder: runs after authentication (and, on
+   * workspace routes, after resolveTenant and authorize). Routes without a principal (public,
+   * cookie, widget) get none.
+   */
+  contractGuard(contract: ApiContract): RequestHandler | undefined {
+    if (contract.auth !== 'bearer' && contract.auth !== 'bearerOrApiKey') return undefined;
+    const name = NAME_OF.get(contract.operationId);
+    if (!name) throw new Error(`demo gate: unknown contract ${contract.operationId}`);
+    return (req, res, next) => {
+      this.check(name, contract, req, res).then(
+        () => {
+          next();
+        },
+        (err: unknown) => {
+          next(err);
+        },
+      );
+    };
   }
 
-  private async check(req: Request): Promise<void> {
-    if (!this.deps.limits.enabled) return;
-    const path = `${req.baseUrl}${req.path}`;
-    const workspaceId = WORKSPACE_PATH.exec(path)?.[1];
-    if (!workspaceId) {
-      const op = operationOf(req.method, path);
-      if (!op || !DENIED_FOR_DEMO_ACCOUNTS.has(op)) return;
-      const userId = await this.bearerUser(req);
-      const session = userId ? await this.sessionOfUser(userId) : null;
-      if (!session || !userId) return;
-      await this.blocked(session, userId, op, req);
-      throw restricted();
-    }
+  private async check(
+    name: ContractName,
+    contract: ApiContract,
+    req: Request,
+    res: Response,
+  ): Promise<void> {
+    const locals = res.locals as { principal?: Principal; tenant?: TenantContext };
+    const principal = locals.principal;
+    if (!principal) return;
+    const tenant = locals.tenant;
+    const demoAccount =
+      principal.kind === 'user' ? await this.isDemoAccount(principal.userId) : false;
+    const scoped = tenant ? await this.sessionOfWorkspace(tenant.workspaceId) : null;
+    const keyed =
+      principal.kind === 'apiKey' ? await this.sessionOfWorkspace(principal.workspaceId) : null;
+    if (!demoAccount && !scoped && !keyed) return; // a real account in a real workspace
 
-    const op = operationOf(req.method, path);
-    let session: DemoSessionDoc | null;
-    try {
-      session = await this.sessionOfWorkspace(workspaceId);
-    } catch (err) {
-      // Registry unreachable: reads stay available; anything a demo might be refused fails closed.
-      if (WRITE_METHODS.has(req.method.toUpperCase())) throw err;
-      this.deps.logger.warn({ err }, 'demo registry lookup failed; read allowed');
-      return;
+    // API keys never act in a demo (none can be created; refuse any that exist anyway).
+    if (principal.kind === 'apiKey') throw restricted();
+    const session = (await this.sessionOfUser(principal.userId)) ?? scoped;
+    const userId = principal.userId;
+    // A demo account without a live demo has nothing left to reach.
+    if (!session || !this.live(session) || !session.userIds.includes(userId)) {
+      throw AppError.notFound();
     }
-    if (!session) return; // a real workspace: nothing changes
-    const userId = await this.bearerUser(req);
-    // Only the demo's own accounts are affected; others get the normal 401/404 from the route.
-    if (!userId || !session.userIds.includes(userId)) return;
-    if (!this.live(session)) throw AppError.notFound();
-    if (op && DENIED_IN_DEMO.has(op)) {
-      await this.blocked(session, userId, op, req);
+    if (tenant && tenant.workspaceId !== session.demoWorkspaceId) throw AppError.notFound();
+    if (!DEMO_ALLOWED.has(name)) {
+      await this.blocked(session, userId, name, req);
       throw restricted();
     }
-    if (op === 'updateWidgetSettings' && req.body && typeof req.body === 'object') {
+    if (name === 'updateWidgetSettings' && req.body && typeof req.body === 'object') {
       const body = req.body as Record<string, unknown>;
       if (WIDGET_LOCKED_FIELDS.some((f) => f in body)) {
-        await this.blocked(session, userId, op, req);
+        await this.blocked(session, userId, name, req);
         throw restricted();
       }
     }
-    if (!WRITE_METHODS.has(req.method.toUpperCase()) || (op && WRITE_EXEMPT.has(op))) return;
+    if (!WRITE_METHODS.has(contract.method) || WRITE_EXEMPT.has(name)) return;
+    const bytes = Buffer.byteLength(JSON.stringify(req.body ?? {}));
+    if (bytes > this.deps.limits.maxBodyBytes) {
+      throw new AppError(
+        413,
+        'PAYLOAD_TOO_LARGE',
+        `The live demo accepts at most ${String(Math.floor(this.deps.limits.maxBodyBytes / 1024))} KB per change`,
+      );
+    }
     if (!(await this.deps.repo.take(session._id, 'writes', this.deps.limits.writesPerDemo))) {
       throw new AppError(
         429,
@@ -264,7 +335,7 @@ export class DemoGate {
         'This demo reached its change limit; start a new demo or create your own workspace',
       );
     }
-    if (op && KB_WRITES.has(op)) {
+    if (KB_WRITES.has(name)) {
       if (!(await this.deps.repo.take(session._id, 'kbWrites', this.deps.limits.kbWritesPerDemo))) {
         await this.deps.repo.give(session._id, 'writes');
         throw new AppError(
@@ -306,16 +377,31 @@ export class DemoGate {
   wrapMailer(inner: Mailer): Mailer {
     return {
       send: async (message) => {
-        if (!this.deps.limits.enabled) return inner.send(message);
         if (isDemoAddress(message.to)) {
           this.deps.logger.info({ tag: message.tag }, 'demo: mail to a demo account dropped');
           return;
         }
-        const session = message.workspaceId
-          ? await this.sessionOfWorkspace(message.workspaceId)
-          : null;
-        if (!session) return inner.send(message);
-        if (this.simulated) await this.simulated(session, message);
+        const scope = currentScope();
+        const scopeWs = scope?.kind === 'tenant' ? scope.workspaceId : null;
+        const scopeUser = scope?.kind === 'tenant' ? (scope.userId ?? null) : null;
+        // Attributed to a demo by the message's workspace, the scope it is sent from (request
+        // or job), or the account that triggered it: invites and notices carry no workspace id.
+        const session =
+          (message.workspaceId ? await this.sessionOfWorkspace(message.workspaceId) : null) ??
+          (scopeWs ? await this.sessionOfWorkspace(scopeWs) : null);
+        const byDemoAccount = (
+          await Promise.all(
+            [scopeUser, message.senderUserId ?? null, message.accountId ?? null]
+              .filter((u): u is string => typeof u === 'string')
+              .map((u) => this.isDemoAccount(u)),
+          )
+        ).some(Boolean);
+        if (!session && !byDemoAccount) return inner.send(message);
+        if (session && this.simulated) {
+          await this.simulated(session, message);
+          return;
+        }
+        this.deps.logger.warn({ tag: message.tag }, 'demo: mail from a demo account dropped');
       },
     };
   }
@@ -325,7 +411,7 @@ export class DemoGate {
   /** Refuses every outbound call made inside a demo workspace's scope (webhooks, tools). */
   guardHttp(inner: SafeHttpClient): SafeHttpClient {
     const refuse = async () => {
-      if (this.deps.limits.enabled && (await this.demoInScope())) {
+      if (await this.demoInScope()) {
         throw new Error('demo workspaces never call external URLs');
       }
     };
@@ -357,7 +443,7 @@ export class DemoGate {
    */
   wrapAiQuotas(inner: QuotaStore): QuotaStore {
     const isDemoKey = async (key: string) =>
-      this.deps.limits.enabled && key.startsWith('ai:provider:') && (await this.demoInScope());
+      key.startsWith('ai:provider:') && (await this.demoInScope()) !== null;
     return {
       reserve: async (key, windowMs, limit, now) =>
         (await isDemoKey(key)) ? true : inner.reserve(key, windowMs, limit, now),
@@ -377,7 +463,7 @@ export class DemoGate {
       id: p.id,
       model: p.model,
       complete: async (req: LlmRequest, signal: AbortSignal): Promise<LlmResult> => {
-        const session = this.deps.limits.enabled ? await this.demoInScope() : null;
+        const session = await this.demoInScope();
         if (!session) return p.complete(req, signal);
         if (await this.reserveLive(session, p.id)) {
           try {
