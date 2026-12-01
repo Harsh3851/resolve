@@ -1,4 +1,5 @@
 import { type AnalyticsDay } from '@resolve/shared';
+import { timeZones } from '../analytics.page';
 import {
   addDays,
   displayDay,
@@ -44,10 +45,11 @@ describe('analytics view helpers', () => {
     expect(formatSeconds(7500)).toBe('2h 5m');
     expect(formatRate(0.874)).toBe('87%');
     expect(formatRate(null)).toBe('–');
-    expect(niceMax(0)).toBe(1);
+    expect(niceMax(0)).toBe(2);
+    expect(niceMax(3)).toBe(4);
     expect(niceMax(7)).toBe(10);
     expect(niceMax(13)).toBe(20);
-    expect(niceMax(40)).toBe(50);
+    expect(niceMax(41)).toBe(100);
   });
 
   it('fills days without a rollup with zero, per channel', () => {
@@ -78,5 +80,13 @@ describe('analytics view helpers', () => {
         day('2026-12-01', {}, '2026-12-01T10:00:00.000Z'),
       ]),
     ).toBe('2026-12-01T10:00:00.000Z');
+  });
+
+  it('offers time zones under their current names, UTC first', () => {
+    const zones = timeZones('Etc/GMT+5');
+    expect(zones[0]).toBe('UTC');
+    expect(zones).toContain('Asia/Kolkata');
+    expect(zones).not.toContain('Asia/Calcutta');
+    expect(zones).toContain('Etc/GMT+5');
   });
 });

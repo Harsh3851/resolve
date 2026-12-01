@@ -250,6 +250,7 @@
           <h2 id="verify-title" class="verify-title">
             <rs-icon name="shield-check" [size]="16" /> Verified policy
           </h2>
+          <p class="muted">Only verified articles can back policy statements in AI replies.</p>
           @switch (verification()) {
             @case ('current') {
               <p class="muted" data-testid="kb-verify-state">

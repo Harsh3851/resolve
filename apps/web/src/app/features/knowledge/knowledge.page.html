@@ -287,7 +287,7 @@
                     size="sm"
                     variant="ghost"
                     [loading]="verifying() === d.id"
-                    [attr.aria-label]="'Remove the AI verification of ' + d.title"
+                    [attr.aria-label]="'Unverify: ' + d.title"
                     (click)="setVerified(d, false)"
                     data-testid="kb-row-unverify"
                   >
@@ -300,7 +300,7 @@
                     size="sm"
                     variant="secondary"
                     [loading]="verifying() === d.id"
-                    [attr.aria-label]="'Verify ' + d.title + ' for AI'"
+                    [attr.aria-label]="'Verify for AI: ' + d.title"
                     (click)="setVerified(d, true)"
                     data-testid="kb-row-verify"
                   >

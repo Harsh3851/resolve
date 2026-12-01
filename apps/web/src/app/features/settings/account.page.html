@@ -227,7 +227,8 @@
           formControlName="confirmEmail"
           type="email"
           autocomplete="off"
-          [label]="'Type your email address (' + (auth.user()?.email ?? '') + ')'"
+          label="Your email address"
+          [hint]="'Type ' + (auth.user()?.email ?? 'your email address') + ' to confirm.'"
         />
         <rs-text-field
           formControlName="password"

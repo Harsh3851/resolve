@@ -131,7 +131,7 @@
                 variant="secondary"
                 [loading]="isBusy(e, 'test')"
                 [disabled]="!e.enabled"
-                [attr.aria-label]="'Send a test ping to ' + e.url"
+                [attr.aria-label]="'Send test to ' + e.url"
                 (click)="test(e)"
                 data-testid="webhook-test"
               >

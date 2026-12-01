@@ -383,7 +383,7 @@
             (change)="saveTimezone($any($event.target).value)"
             data-testid="analytics-timezone"
           >
-            @for (z of zones; track z) {
+            @for (z of zones(); track z) {
               <option [value]="z" [selected]="z === st.timezone">{{ z }}</option>
             }
           </select>

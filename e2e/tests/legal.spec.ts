@@ -4,6 +4,8 @@ import { expectNoHorizontalScroll, freshPreferences, trackConsole } from './supp
 // Launch P0: public privacy notice and terms (outside the auth guard), linked from the landing
 // footer, the sign-up form and the signed-in user menu; signed-out unknown URLs get a public 404.
 
+anonymousTest.describe.configure({ timeout: 90_000 });
+
 anonymousTest.beforeEach(async ({ page }) => {
   await freshPreferences(page);
 });

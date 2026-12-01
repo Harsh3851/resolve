@@ -113,10 +113,13 @@ export function lastComputed(days: readonly AnalyticsDay[]): string | null {
   return latest;
 }
 
-/** A "nice" axis maximum (1, 2, 5 x 10^n) at or above the largest value. */
+/**
+ * An even axis maximum (2, 4 or 10 x 10^n) at or above the largest value, so the half-way
+ * gridline is a whole number too.
+ */
 export function niceMax(value: number): number {
-  if (value <= 0) return 1;
+  if (value <= 2) return 2;
   const exp = 10 ** Math.floor(Math.log10(value));
-  for (const step of [1, 2, 5, 10]) if (step * exp >= value) return step * exp;
-  return 10 * exp;
+  for (const step of [2, 4, 10]) if (step * exp >= value) return step * exp;
+  return 20 * exp;
 }

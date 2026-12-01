@@ -60,11 +60,24 @@ export const CHANNEL_LABELS: Record<TicketChannel, string> = {
   api: 'API',
 };
 
-/** IANA zones offered for reporting (the browser's list; UTC first). */
-function timeZones(): string[] {
+/** Browsers still list some zones under their old names (Chrome: Asia/Calcutta). */
+const MODERN_ZONE_NAMES: Readonly<Record<string, string>> = {
+  'Asia/Calcutta': 'Asia/Kolkata',
+  'Asia/Katmandu': 'Asia/Kathmandu',
+  'Asia/Rangoon': 'Asia/Yangon',
+  'Asia/Saigon': 'Asia/Ho_Chi_Minh',
+  'Atlantic/Faeroe': 'Atlantic/Faroe',
+  'Europe/Kiev': 'Europe/Kyiv',
+};
+
+/** IANA zones offered for reporting: the browser's list under current names, UTC first. */
+export function timeZones(current?: string): string[] {
   const intl = Intl as unknown as { supportedValuesOf?: (key: string) => string[] };
-  const zones = intl.supportedValuesOf?.('timeZone') ?? ['Asia/Kolkata', 'Europe/London'];
-  return ['UTC', ...zones.filter((z) => z !== 'UTC')];
+  const listed = intl.supportedValuesOf?.('timeZone') ?? ['Asia/Kolkata', 'Europe/London'];
+  const zones = new Set(listed.map((z) => MODERN_ZONE_NAMES[z] ?? z));
+  if (current) zones.add(current);
+  zones.delete('UTC');
+  return ['UTC', ...[...zones].sort()];
 }
 
 /**
@@ -104,7 +117,7 @@ export class AnalyticsPageComponent implements OnInit {
   protected readonly formatDateTime = formatDateTime;
   protected readonly formatRate = formatRate;
   protected readonly formatSeconds = formatSeconds;
-  protected readonly zones = timeZones();
+  protected readonly zones = computed(() => timeZones(this.settings()?.timezone));
   protected readonly exportItems: MenuItem<CsvExport>[] = [
     { id: 'days', label: 'Daily totals (CSV)', icon: 'chart-column' },
     { id: 'csat', label: 'CSAT responses (CSV)', icon: 'face-smile' },
@@ -152,7 +165,7 @@ export class AnalyticsPageComponent implements OnInit {
   );
   protected readonly gridlines = computed(() => {
     const max = this.volumeMax();
-    return [1, 0.75, 0.5, 0.25, 0].map((f) => Math.round(max * f));
+    return [max, max / 2, 0];
   });
 
   protected readonly kpis = computed<readonly Kpi[]>(() => {
