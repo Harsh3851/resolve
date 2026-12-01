@@ -109,6 +109,27 @@ describe('Pages Function API proxy (ADR-0016)', () => {
     expect(res.headers.get('connection')).toBeNull();
   });
 
+  it('forwards the operator token only on the operator API (RS-M2)', async () => {
+    const send = (path: string) =>
+      proxyToApi(
+        new Request(`https://resolve.pages.dev${path}`, {
+          headers: {
+            'cf-connecting-ip': '203.0.113.9',
+            'x-resolve-operator-token': 'op-token',
+            'x-resolve-proxy-secret': 'spoofed',
+          },
+        }),
+        { API_ORIGIN: origin, PROXY_SHARED_SECRET: SECRET },
+      );
+    await send('/api/v1/ops/mail-pauses');
+    expect(lastRequest.headers['x-resolve-operator-token']).toBe('op-token');
+    expect(lastRequest.headers['x-resolve-proxy-secret']).toBe(SECRET);
+    for (const path of ['/api/v1/echo', '/api/v1/opsx', '/api/v1/auth/me', '/api/v2/ops/x']) {
+      await send(path);
+      expect(lastRequest.headers['x-resolve-operator-token'], path).toBeUndefined();
+    }
+  });
+
   it('replaces an unsafe request id', async () => {
     await proxyToApi(req('/api/v1/echo', { headers: { 'X-Request-Id': 'x'.repeat(300) } }), env());
     expect(lastRequest.headers['x-request-id']).toMatch(/^[0-9a-f-]{36}$/);

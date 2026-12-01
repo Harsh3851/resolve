@@ -8,6 +8,7 @@
  *     [--email a@b.c --password ...]                   # login: cookies, token, SSE through the proxy
  *     [--widget-key rs_pk_... --widget-origin https://shop.example]   # widget origin rules
  *     [--signup]                                       # also create one throwaway account
+ *   OPERATOR_TOKEN=<token> (environment, never an argument): the kill switch through the proxy
  *
  * Exit code 0 when every check passes, 1 otherwise. Each check prints PASS/FAIL/SKIP.
  */
@@ -124,37 +125,40 @@ await check('spoofed forwarding headers do not reach the API as trusted values',
   assert(r.status === 200, `status ${r.status}`);
 });
 
-await check('sign-up guards: CORS refuses foreign origins, invalid bodies are rejected', async () => {
-  const preflight = await req(`${base}/api/v1/auth/signup`, {
-    method: 'OPTIONS',
-    headers: {
-      origin: 'https://evil.example',
-      'access-control-request-method': 'POST',
-      'access-control-request-headers': 'content-type',
-    },
-  });
-  assert(
-    preflight.headers.get('access-control-allow-origin') === null,
-    'a foreign origin was allowed by CORS',
-  );
-  const own = await req(`${base}/api/v1/auth/signup`, {
-    method: 'OPTIONS',
-    headers: {
-      origin: webOrigin,
-      'access-control-request-method': 'POST',
-      'access-control-request-headers': 'content-type',
-    },
-  });
-  assert(own.headers.get('access-control-allow-origin') === webOrigin, 'own origin not allowed');
-  const invalid = await req(`${base}/api/v1/auth/signup`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', origin: webOrigin },
-    body: JSON.stringify({ email: 'not-an-email' }),
-  });
-  assert(invalid.status === 400, `invalid body: ${invalid.status}`);
-  const body = await invalid.json();
-  assert(body.error?.code === 'VALIDATION_FAILED', `code ${body.error?.code}`);
-});
+await check(
+  'sign-up guards: CORS refuses foreign origins, invalid bodies are rejected',
+  async () => {
+    const preflight = await req(`${base}/api/v1/auth/signup`, {
+      method: 'OPTIONS',
+      headers: {
+        origin: 'https://evil.example',
+        'access-control-request-method': 'POST',
+        'access-control-request-headers': 'content-type',
+      },
+    });
+    assert(
+      preflight.headers.get('access-control-allow-origin') === null,
+      'a foreign origin was allowed by CORS',
+    );
+    const own = await req(`${base}/api/v1/auth/signup`, {
+      method: 'OPTIONS',
+      headers: {
+        origin: webOrigin,
+        'access-control-request-method': 'POST',
+        'access-control-request-headers': 'content-type',
+      },
+    });
+    assert(own.headers.get('access-control-allow-origin') === webOrigin, 'own origin not allowed');
+    const invalid = await req(`${base}/api/v1/auth/signup`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: webOrigin },
+      body: JSON.stringify({ email: 'not-an-email' }),
+    });
+    assert(invalid.status === 400, `invalid body: ${invalid.status}`);
+    const body = await invalid.json();
+    assert(body.error?.code === 'VALIDATION_FAILED', `code ${body.error?.code}`);
+  },
+);
 
 await check('optional: a throwaway sign-up succeeds (sends one verification mail)', async () => {
   if (!flag('signup')) return 'skip';
@@ -192,6 +196,24 @@ await check('direct API: /ready is ready, and unproxied traffic is refused', asy
   });
   assert(forged.status === 403, `forged secret: ${forged.status}`);
 });
+
+await check(
+  'operator API (kill switch) works through the proxy, and only with a token',
+  async () => {
+    const anon = await req(`${base}/api/v1/ops/mail-pauses`);
+    assert(anon.status === 404, `without a token: ${anon.status} (expected 404)`);
+    const token = process.env.OPERATOR_TOKEN;
+    if (!token) return 'no OPERATOR_TOKEN in the environment: 404 without a token only';
+    const r = await req(`${base}/api/v1/ops/mail-pauses`, {
+      headers: { 'X-Resolve-Operator-Token': token },
+    });
+    assert(r.status === 200, `with the token: ${r.status} (the proxy must forward the header)`);
+    const wrong = await req(`${base}/api/v1/ops/mail-pauses`, {
+      headers: { 'X-Resolve-Operator-Token': `${token}x` },
+    });
+    assert(wrong.status === 404, `wrong token: ${wrong.status}`);
+  },
+);
 
 let accessToken;
 let workspaceId;

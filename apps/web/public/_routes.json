@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "description": "Only the API proxy and /health invoke the Pages Function (release security RS-M5): static assets never count against the daily Functions quota.",
+  "include": ["/api/*", "/health"],
+  "exclude": []
+}

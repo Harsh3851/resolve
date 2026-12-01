@@ -22,12 +22,18 @@ run('npm', ['run', 'build', '-w', '@resolve/web']);
 run('npm', ['run', 'build', '-w', '@resolve/widget']);
 
 copyFileSync(`${root}apps/widget/dist/widget.js`, `${out}/widget.js`);
-for (const f of ['index.html', '_headers', 'widget.js']) {
+for (const f of ['index.html', '_headers', '_routes.json', 'widget.js']) {
   if (!existsSync(`${out}/${f}`)) throw new Error(`Pages output is missing ${f}`);
 }
 const headers = readFileSync(`${out}/_headers`, 'utf8');
 if (!headers.includes('Content-Security-Policy') || !headers.includes('/widget.js')) {
   throw new Error('Pages _headers lacks the CSP or the widget rule');
+}
+// Only the API proxy may invoke the Function (each invocation counts against the free daily
+// Functions quota; static files are free). Release security RS-M5.
+const routes = JSON.parse(readFileSync(`${out}/_routes.json`, 'utf8'));
+if (JSON.stringify(routes.include) !== JSON.stringify(['/api/*', '/health'])) {
+  throw new Error('Pages _routes.json must include exactly /api/* and /health');
 }
 const kb = (f) => (statSync(`${out}/${f}`).size / 1024).toFixed(1);
 process.stdout.write(`Pages output ready: ${out} (widget.js ${kb('widget.js')} kB)\n`);

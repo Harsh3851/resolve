@@ -34,7 +34,15 @@ const logger = createLogger(config.logLevel === 'silent' ? 'info' : config.logLe
 setSystemScopeAuditor((entry) => {
   logger.info({ systemScope: entry }, 'system scope entered');
 });
-const db = createMysql(config.mysql);
+// Least privilege (release security RS-M4): the API's MYSQL_USER has DML only; migrations run
+// as MIGRATION_MYSQL_USER (DDL) when it is set, never from the API host.
+const db = createMysql(
+  config.migrationMysql ? { ...config.mysql, ...config.migrationMysql, poolSize: 1 } : config.mysql,
+);
+logger.info(
+  { database: config.mysql.database, user: config.migrationMysql ? 'migration' : 'api' },
+  'connecting for migrations',
+);
 const migrator = createMigrator(db, migrations);
 
 try {

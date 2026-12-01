@@ -191,6 +191,9 @@ services:
         value: '95'
       - key: STORAGE_CHECK_INTERVAL_MS
         value: '300000'
+      # Pages Functions free quota (RS-M5): alert at 70 % and 90 % of it.
+      - key: PAGES_FUNCTIONS_DAILY_LIMIT
+        value: '100000'
       # Phase 4 knowledge base: embeddings from Cloudflare Workers AI (production refuses the
       # in-process model). Token scope: Account > Workers AI > Read (DEPLOY-SETUP.md).
       - key: EMBEDDINGS_PROVIDER

@@ -3,7 +3,7 @@ import type { Logger } from 'pino';
 import type { Config } from '../config/config.js';
 import type { ReadinessCheck } from '../infra/readiness.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
-import { proxyGate } from './middleware/proxy-gate.js';
+import { edgeRequestCounter, proxyGate } from './middleware/proxy-gate.js';
 import { createRateLimiter } from './middleware/rate-limit.js';
 import { requestContext } from './middleware/request-context.js';
 import { corsAllowlist, securityHeaders } from './middleware/security.js';
@@ -28,6 +28,8 @@ export interface AppDeps {
   rawRoutes?: readonly RawRoute[];
   /** Feature routers mounted under /api/v1 after JSON parsing. */
   routes?: readonly RawRoute[];
+  /** Called once per request that came through the edge proxy (Pages Functions quota, RS-M5). */
+  onEdgeRequest?: () => void;
 }
 
 export const JSON_BODY_LIMIT = '1mb';
@@ -41,6 +43,7 @@ export function createApp(deps: AppDeps): Express {
 
   app.use(requestContext(deps.logger));
   app.use(securityHeaders());
+  app.use(edgeRequestCounter(deps.config.proxySecret, deps.onEdgeRequest));
 
   // Probes stay outside rate limiting and body parsing.
   app.use(

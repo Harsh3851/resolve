@@ -33,3 +33,27 @@ export function proxyGate(secret: string | undefined): RequestHandler {
     next();
   };
 }
+
+/**
+ * Counts requests that came through the edge proxy, /health included (each one is a Pages
+ * Function invocation against the free daily quota, release security RS-M5). Runs before the
+ * health router; requests without the valid secret are not counted. No secret: a no-op.
+ */
+export function edgeRequestCounter(
+  secret: string | undefined,
+  onRequest: (() => void) | undefined,
+): RequestHandler {
+  if (!secret || !onRequest) {
+    return (_req, _res, next) => {
+      next();
+    };
+  }
+  const expected = digest(secret);
+  return (req, _res, next) => {
+    const presented = req.headers[PROXY_SECRET_HEADER];
+    if (typeof presented === 'string' && timingSafeEqual(digest(presented), expected)) {
+      onRequest();
+    }
+    next();
+  };
+}

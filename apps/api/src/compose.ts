@@ -28,6 +28,7 @@ import {
   type StorageGovernanceOptions,
 } from './infra/storage/governance.js';
 import { PlatformStorageFullError } from './infra/storage/storage-quota.js';
+import { EdgeUsageMonitor, type EdgeUsageOptions } from './observability/edge-usage.js';
 import { mailTemplates } from './infra/mail/templates.js';
 import { createMongoQuotaStore } from './infra/mongo/quota-store.js';
 import type { QuotaStore } from './infra/quota/quota-store.js';
@@ -125,6 +126,8 @@ export interface ComposeOptions {
    * guard. Off when omitted (tests); main.ts always passes the configured limits.
    */
   storage?: StorageGovernanceOptions;
+  /** Pages Functions daily quota monitor (release security RS-M5); production behind the proxy. */
+  edgeUsage?: EdgeUsageOptions;
 }
 
 export interface ComposedApi {
@@ -150,6 +153,8 @@ export interface ComposedApi {
   demo: DemoModule;
   /** Storage quotas and the platform guard; null when not configured (tests). */
   storage: StorageGovernance | null;
+  /** Counts proxied requests per UTC day (pass `count` to createApp's onEdgeRequest). */
+  edgeUsage: EdgeUsageMonitor | null;
   /**
    * Creates every module's Mongo collections and indexes (unique/idempotency indexes included).
    * Await it after Mongo has connected and before `start` and listening; it rejects on failure.
@@ -226,6 +231,9 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
         alert: opsAlert,
         options: opts.storage,
       })
+    : null;
+  const edgeUsage = opts.edgeUsage
+    ? new EdgeUsageMonitor(opts.mongo, opts.edgeUsage, logger, opsAlert)
     : null;
   if (storage) {
     workspaces.setAdmissionCheck(() => {
@@ -490,6 +498,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     integrations,
     demo,
     storage,
+    edgeUsage,
     init: async () => {
       await ticketing.ready();
       await kb.ready();
@@ -507,9 +516,11 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
       integrations.start();
       demo.start();
       storage?.start();
+      edgeUsage?.start();
     },
     stop: async () => {
       storage?.stop();
+      await edgeUsage?.stop().catch(() => undefined);
       widget.stop();
       await ticketing.stop();
       await events.stop();

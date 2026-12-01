@@ -87,6 +87,8 @@ const api = composeApi({
       checkIntervalMs: config.storage.checkIntervalMs,
     },
   },
+  // Behind the Pages Function proxy: count its invocations against the daily quota (RS-M5).
+  ...(config.proxySecret ? { edgeUsage: { dailyLimit: config.pagesFunctionsDailyLimit } } : {}),
 });
 
 let draining = false;
@@ -104,6 +106,7 @@ const app = createApp({
   isDraining: () => draining,
   rawRoutes: api.rawRoutes,
   routes: api.routes,
+  ...(api.edgeUsage ? { onEdgeRequest: () => api.edgeUsage?.count() } : {}),
 });
 
 const server = createServer(app);

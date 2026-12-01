@@ -228,6 +228,11 @@ const envSchema = z
     STORAGE_READ_ONLY_PERCENT: positiveInt.max(100).default(95),
     STORAGE_CHECK_INTERVAL_MS: positiveInt.min(10_000).default(300_000),
     /**
+     * Daily request quota of the Pages Functions proxy (free plan: 100 000, RS-M5). The API counts
+     * proxied requests and alerts ALERT_EMAIL at 70 % and 90 % of it.
+     */
+    PAGES_FUNCTIONS_DAILY_LIMIT: positiveInt.max(1_000_000_000).default(100_000),
+    /**
      * Least-privilege database users (release security RS-M4): the API connects as MYSQL_USER
      * (DML only); `npm run db:migrate` connects as MIGRATION_MYSQL_USER (DDL) when it is set.
      */
@@ -470,6 +475,8 @@ export interface Config {
     readOnlyRatio: number;
     checkIntervalMs: number;
   };
+  /** Daily request quota of the edge proxy (Pages Functions), for the usage alert. */
+  pagesFunctionsDailyLimit: number;
   /** Credentials `npm run db:migrate` uses instead of `mysql.user` (RS-M4); undefined: same user. */
   migrationMysql: { user: string; password: string } | undefined;
 }
@@ -656,6 +663,7 @@ export function loadConfig(source: NodeJS.ProcessEnv): Config {
       readOnlyRatio: e.STORAGE_READ_ONLY_PERCENT / 100,
       checkIntervalMs: e.STORAGE_CHECK_INTERVAL_MS,
     },
+    pagesFunctionsDailyLimit: e.PAGES_FUNCTIONS_DAILY_LIMIT,
     migrationMysql: e.MIGRATION_MYSQL_USER
       ? { user: e.MIGRATION_MYSQL_USER, password: e.MIGRATION_MYSQL_PASSWORD ?? '' }
       : undefined,

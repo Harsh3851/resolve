@@ -35,6 +35,13 @@ const HOP_BY_HOP = new Set([
 const SPOOFABLE =
   /^(x-forwarded-.*|x-real-ip|forwarded|x-resolve-.*|true-client-ip|x-request-id|cf-.*|cdn-loop)$/i;
 const SAFE_REQUEST_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+/**
+ * The operator kill switch (ADR-0018) authenticates with this header. It is forwarded ONLY on
+ * the operator API, so no other route ever sees a client-chosen `x-resolve-*` value
+ * (release security RS-M2). The API checks the token itself (named SHA-256 allowlist).
+ */
+const OPERATOR_HEADER = 'x-resolve-operator-token';
+const OPERATOR_PATH = /^\/api\/v1\/ops(\/|$)/;
 const DEFAULT_MAX_BODY = 12 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 45_000;
 
@@ -112,6 +119,10 @@ export async function proxyToApi(
   request.headers.forEach((value, name) => {
     if (!HOP_BY_HOP.has(name.toLowerCase()) && !SPOOFABLE.test(name)) headers.set(name, value);
   });
+  const operatorToken = request.headers.get(OPERATOR_HEADER);
+  if (operatorToken !== null && OPERATOR_PATH.test(url.pathname)) {
+    headers.set(OPERATOR_HEADER, operatorToken);
+  }
   headers.set('x-resolve-client-ip', clientIp);
   headers.set('x-resolve-proxy-secret', secret);
   headers.set('x-forwarded-proto', 'https');

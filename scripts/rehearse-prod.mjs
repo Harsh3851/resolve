@@ -11,7 +11,7 @@
  *   node scripts/rehearse-prod.mjs
  */
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
@@ -60,6 +60,7 @@ const stop = async (code) => {
   process.exit(code);
 };
 
+const operatorToken = randomBytes(32).toString('base64url');
 const api = spawn(process.execPath, ['--max-old-space-size=400', 'dist/main.js'], {
   cwd: `${root}apps/api`,
   env: {
@@ -85,6 +86,8 @@ const api = spawn(process.execPath, ['--max-old-space-size=400', 'dist/main.js']
     CORS_ALLOW_HTTP: 'true',
     APP_BASE_URL: webOrigin,
     PROXY_SHARED_SECRET: proxySecret,
+    // The operator kill switch must work through the proxy (release security RS-M2).
+    OPERATOR_TOKENS: `rehearsal:${createHash('sha256').update(operatorToken).digest('hex')}`,
     ACCESS_TOKEN_SECRET: randomBytes(36).toString('base64url'),
     CSRF_SECRET: randomBytes(36).toString('base64url'),
     ENCRYPTION_KEYS: `k1:${randomBytes(32).toString('base64')}`,
@@ -138,7 +141,7 @@ try {
   const smoke = spawn(
     process.execPath,
     ['scripts/smoke-prod.mjs', '--base', webOrigin, '--api', `http://127.0.0.1:${apiPort}`],
-    { cwd: root, stdio: 'inherit' },
+    { cwd: root, stdio: 'inherit', env: { ...env, OPERATOR_TOKEN: operatorToken } },
   );
   const code = await new Promise((r) => smoke.on('exit', r));
   process.stdout.write(`API RSS after smoke: ${rss()} MB\n`);
