@@ -15,6 +15,9 @@ import * as z from 'zod';
  * - AI_DAILY_BUDGET_<PROVIDER>: platform-wide provider requests per UTC day, kept below the free
  *   tiers (Groq about 1 000/day, Gemini Flash-Lite about 500/day). A provider over its budget is
  *   skipped like an open circuit.
+ * - AI_TENANT_ENABLE_ALLOWED: operator switch for tenant AI (release security RS-M6). Off by
+ *   default in production until the subprocessor register passes legal review: workspaces cannot
+ *   enable AI and no provider is called for them, even if they enabled it earlier.
  */
 const positiveInt = z.coerce.number().int().positive();
 const bool = z.enum(['true', 'false']).transform((v) => v === 'true');
@@ -56,6 +59,12 @@ const aiEnvSchema = z
     AI_REPLAY_CASSETTES: z.string().min(1).optional(),
     /** Per-request timeout of one provider call (each call also gets the purpose budget). */
     AI_PROVIDER_TIMEOUT_MS: positiveInt.max(60_000).default(12_000),
+    /**
+     * Operator switch: may workspaces use AI on this deployment? Default false in production
+     * (docs/legal/subprocessors.md: no real tenant may enable AI before legal review), true in
+     * development and test.
+     */
+    AI_TENANT_ENABLE_ALLOWED: bool.optional(),
   })
   .superRefine((env, ctx) => {
     for (const key of ['GROQ_API_KEY', 'GEMINI_API_KEY'] as const) {
@@ -116,6 +125,11 @@ export interface AiConfig {
   replayDir: string | null;
   /** AI_GEMINI_PAID_TIER: Gemini runs on a paid project (required for Gemini in production). */
   geminiPaidTier?: boolean;
+  /**
+   * AI_TENANT_ENABLE_ALLOWED: workspaces may enable and use AI. When absent the AI module
+   * treats it as false in production and true elsewhere.
+   */
+  tenantEnableAllowed?: boolean;
 }
 
 /** Returns the AI config, or the list of problems (`path: message`, never values). */
@@ -159,6 +173,7 @@ export function parseAiConfig(
       workspaceBudgetShare: e.AI_WORKSPACE_BUDGET_SHARE,
       replayDir: e.AI_REPLAY_CASSETTES ?? null,
       geminiPaidTier: e.AI_GEMINI_PAID_TIER,
+      tenantEnableAllowed: e.AI_TENANT_ENABLE_ALLOWED ?? e.NODE_ENV !== 'production',
     },
   };
 }

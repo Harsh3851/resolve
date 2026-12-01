@@ -84,8 +84,15 @@ export const ERROR_REASONS = [
   /** AI: enabling AI needs the current consent version. */
   'AI_CONSENT_REQUIRED',
   'AI_PROVIDER_NOT_PERMITTED',
+  /** AI: the deployment does not allow tenant AI (operator switch AI_TENANT_ENABLE_ALLOWED, 403). */
+  'AI_DISABLED_BY_OPERATOR',
   /** Storage: the workspace has used its storage allowance (tier limit, release security RS-H2). */
   'STORAGE_QUOTA_EXCEEDED',
+  /**
+   * Storage: the account charged for this workspace has used its aggregate allowance across all
+   * the workspaces it owns (413, code QUOTA_EXCEEDED like the per-workspace limit).
+   */
+  'STORAGE_OWNER_QUOTA_EXCEEDED',
   /** Storage: the platform is near its storage limit; writes are restricted for now (503). */
   'STORAGE_PLATFORM_FULL',
   /** AI: the draft was already approved, sent or discarded. */
