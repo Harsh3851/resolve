@@ -110,8 +110,6 @@ describe('creating a demo', () => {
     const session = await inst.api.demo.sys.byWorkspace(demo.workspaceId);
     expect(session?.status).toBe('active');
     expect(session?.seedMs).toBeLessThan(3_000);
-    // DEMO_TIMING=1 prints the measured seed time (recorded in docs/PROGRESS.md).
-    if (process.env['DEMO_TIMING']) console.info(`demo seed: ${String(session?.seedMs)} ms`);
 
     const list = await get(demo, '/tickets?limit=100');
     expect(list.status).toBe(200);
