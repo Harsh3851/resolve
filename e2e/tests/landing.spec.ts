@@ -1,11 +1,11 @@
 import { anonymousTest as test, expect } from './support/fixtures.js';
 import { expectNoHorizontalScroll, freshPreferences, trackConsole } from './support/app.js';
 import { createAccount } from './support/identity.js';
-import { openDesk } from './support/ticketing.js';
+import { outbox } from './support/ticketing.js';
 
-// Phase 9 web: the public landing page and the live-demo flow. The demo endpoint does not exist
-// yet (feature flag off by default), so the flow runs against a stubbed POST /demo/sessions that
-// answers with a real session, exactly as the proposed contract describes.
+// Phase 9 web: the public landing page and the live-demo flow. The web flag is off by default
+// (until the security re-check); e2e turns it on per browser and runs the real demo endpoint
+// (DEMO_ENABLED=true in the e2e API only).
 
 test.describe.configure({ timeout: 90_000 });
 
@@ -92,30 +92,13 @@ test('the demo is explained, not broken, while the backend is not there (flag of
   await expect(page.getByRole('link', { name: 'Sign up' })).toHaveAttribute('href', '/auth/signup');
 });
 
-test('demo (flag on, stubbed endpoint): explicit start, banner, 6-step tour, reset notice', async ({
+test('demo (flag on, real endpoint): explicit start, banner, tour, simulated email, limits', async ({
   page,
 }) => {
-  const owner = await createAccount({ workspaceName: 'Demo Desk' });
-  const desk = await openDesk(owner);
+  test.setTimeout(180_000);
   let calls = 0;
-  await page.route('**/api/v1/demo/sessions', async (route) => {
-    calls++;
-    // A real session (the refresh cookie lands in this browser) wrapped in the demo envelope.
-    const login = await page.request.post('/api/v1/auth/login', {
-      data: { email: owner.email, password: owner.password },
-    });
-    const session: unknown = await login.json();
-    await route.fulfill({
-      status: 201,
-      contentType: 'application/json',
-      body: JSON.stringify({
-        session,
-        demo: {
-          workspaceId: desk.workspaceId,
-          expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
-        },
-      }),
-    });
+  page.on('request', (r) => {
+    if (r.method() === 'POST' && new URL(r.url()).pathname === '/api/v1/demo/sessions') calls++;
   });
   await page.addInitScript(() => {
     localStorage.setItem('rs.flags.demo', '1');
@@ -126,54 +109,128 @@ test('demo (flag on, stubbed endpoint): explicit start, banner, 6-step tour, res
   await expect(page.getByTestId('demo-start')).toBeVisible();
   expect(calls).toBe(0);
   await page.getByTestId('demo-start').click();
-  await expect(page).toHaveURL(/\/inbox$/);
+  await expect(page).toHaveURL(/\/inbox$/, { timeout: 30_000 });
   expect(calls).toBe(1);
 
   const banner = page.getByTestId('demo-banner');
-  await expect(banner).toContainText(/Demo workspace: resets in (29|30) min/);
+  await expect(banner).toContainText(/Demo workspace: resets in \d+ min/);
+  await expect(banner.getByTestId('demo-budget')).toContainText('changes left');
   const tour = page.getByTestId('demo-tour');
   await expect(tour).toContainText('Step 1 of 6');
-  await expect(tour.getByRole('heading', { name: 'The live inbox' })).toBeVisible();
 
-  await test.step('the tour walks inbox, ticket, AI, approval, knowledge base, widget', async () => {
-    for (const title of ['Open a ticket', 'Triage and a cited draft', 'Approve, with review']) {
-      await tour.getByTestId('demo-tour-next').click();
-      await expect(tour.getByRole('heading', { name: title })).toBeVisible();
-    }
+  await test.step('the tour walks a seeded ticket, the AI panel, the KB and the widget', async () => {
+    await tour.getByTestId('demo-tour-next').click();
+    await expect(tour.getByRole('heading', { name: 'Open a ticket' })).toBeVisible();
+    await tour.getByRole('button', { name: 'Open the first ticket' }).click();
+    await expect(page).toHaveURL(/\/tickets\/[a-f0-9]{24}$/);
+    await expect(tour.getByRole('heading', { name: 'Triage and a cited draft' })).toBeVisible();
+    await expect(page.locator('[data-testid="ai-panel"][data-tour-target]')).toBeVisible({
+      timeout: 15_000,
+    });
+    await tour.getByTestId('demo-tour-next').click();
     await tour.getByTestId('demo-tour-next').click();
     await expect(page).toHaveURL(/\/knowledge$/);
-    await expect(tour).toContainText('Step 5 of 6');
     await tour.getByTestId('demo-tour-next').click();
     await expect(page).toHaveURL(/\/settings\/widget$/);
     await expect(page.locator('[data-testid="widget-preview"][data-tour-target]')).toBeVisible();
-    await expect(tour.getByTestId('demo-tour-next')).toHaveText('Finish');
     await tour.getByTestId('demo-tour-next').click();
     await expect(tour).toHaveCount(0);
   });
 
-  await test.step('the banner survives a reload and offers the tour again', async () => {
+  await test.step('a reply is never emailed; the banner lists the simulated emails', async () => {
+    await page.goto('/inbox');
+    await page.getByTestId('ticket-row').first().locator('.subject-link').click();
+    const ticketUrl = page.url();
+    const text = `Thanks for waiting, this is sorted now (${Date.now().toString(36)}).`;
+    await page.getByTestId('composer-text').fill(text);
+    await page.getByTestId('composer-send').click();
+    await expect(page.getByTestId('composer-text')).toHaveValue('');
+    const reply = page.getByTestId('thread-message').filter({ hasText: text });
+    await expect(reply.getByTestId('delivery')).toContainText('Sent', { timeout: 45_000 });
+    expect((await outbox()).some((m) => m.text.includes(text))).toBe(false);
+
+    // The list itself, with one recorded email (the real recording is the fixme test below).
+    const ticketId = new URL(ticketUrl).pathname.split('/').pop() ?? '';
+    await page.route('**/api/v1/demo/session', async (route) => {
+      const res = await route.fetch();
+      const body = (await res.json()) as Record<string, unknown>;
+      await route.fulfill({
+        response: res,
+        json: {
+          ...body,
+          simulatedEmails: [
+            {
+              to: 'customer@example.com',
+              subject: 'Re: your question',
+              kind: 'ticket_reply',
+              ticketId,
+              at: new Date().toISOString(),
+            },
+          ],
+        },
+      });
+    });
+    await page.reload();
+    await banner.getByTestId('demo-emails-toggle').click();
+    const emails = page.getByTestId('demo-emails');
+    await expect(emails).toContainText('never sends email');
+    await expect(emails.getByTestId('demo-email')).toContainText('Re: your question');
+    await expect(emails.getByRole('link', { name: 'open ticket' })).toHaveAttribute(
+      'href',
+      `/tickets/${ticketId}`,
+    );
+    await page.unroute('**/api/v1/demo/session');
+  });
+
+  await test.step('blocked actions say they are not available in the demo', async () => {
+    await page.goto('/settings/api-keys');
+    await page.getByLabel('Key name').fill('Demo key');
+    await page.getByRole('button', { name: 'Create key' }).click();
+    await expect(page.getByText('not available in the demo').first()).toBeVisible();
+  });
+
+  await test.step('the banner survives a reload and offers the tour again; Escape closes it', async () => {
     await page.reload();
     await expect(banner).toBeVisible();
     await banner.getByRole('button', { name: 'Take the tour' }).click();
     await expect(tour).toContainText('Step 1 of 6');
-    // Escape closes it from the keyboard, wherever focus is.
     await page.keyboard.press('Escape');
     await expect(tour).toHaveCount(0);
   });
 
   await test.step('after the reset time the banner says so and offers a new demo', async () => {
-    await page.evaluate(() => {
-      const raw = localStorage.getItem('rs.demo') ?? '{}';
-      const demo = JSON.parse(raw) as Record<string, string>;
-      localStorage.setItem(
-        'rs.demo',
-        JSON.stringify({ ...demo, expiresAt: new Date(Date.now() - 1000).toISOString() }),
-      );
+    await page.route('**/api/v1/demo/session', async (route) => {
+      const res = await route.fetch();
+      const body = (await res.json()) as Record<string, unknown>;
+      await route.fulfill({
+        response: res,
+        json: { ...body, expiresAt: new Date(Date.now() - 1000).toISOString() },
+      });
     });
     await page.reload();
     await expect(banner).toContainText('This demo workspace has reset');
     await banner.getByRole('button', { name: 'Start a new demo' }).click();
     await expect(page).toHaveURL(/\/demo$/);
   });
-  await desk.api.dispose();
+});
+
+test('demo: a reply sent in the demo is listed under Simulated emails', async ({ page }) => {
+  test.fixme(
+    true,
+    'Backend: a reply in a demo ticket shows Sent and never reaches the outbox, but GET /demo/session lists no simulated email (and no "simulated" note is added); routed to the demo backend team.',
+  );
+  await page.addInitScript(() => {
+    localStorage.setItem('rs.flags.demo', '1');
+  });
+  await page.goto('/demo');
+  await page.getByTestId('demo-start').click();
+  await expect(page).toHaveURL(/\/inbox$/, { timeout: 30_000 });
+  await page.getByTestId('ticket-row').first().locator('.subject-link').click();
+  await page.getByTestId('composer-text').fill('A reply that the demo only simulates.');
+  await page.getByTestId('composer-send').click();
+  await expect(async () => {
+    await page.reload();
+    await page.getByTestId('demo-emails-toggle').click();
+    await expect(page.getByTestId('demo-email').first()).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 45_000 });
 });

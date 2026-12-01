@@ -410,13 +410,13 @@ test('Settings > AI: consent before enabling, provider opt-in confirmation, taxo
   await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
   await expect(page.getByTestId('ai-provider-gemini')).not.toBeChecked();
   await expect(page.getByTestId('ai-consent-record-gemini')).toHaveCount(0);
-  // Allowing records who opted in, when, and under which consent text.
+  // Allowing Gemini needs a permitted deployment (configured, and a paid project in production):
+  // e2e has none, so the API refuses (AI_PROVIDER_NOT_PERMITTED) and the box is put back.
   await page.getByTestId('ai-provider-gemini').check();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Allow' }).click();
-  await expect(page.getByTestId('ai-provider-gemini')).toBeChecked();
-  await expect(page.getByTestId('ai-consent-record-gemini')).toContainText(
-    new RegExp(`Enabled by ${owner.displayName} on \\d{2}-\\d{2}-\\d{4}`),
-  );
+  await expect(page.getByText('not available on this server').first()).toBeVisible();
+  await expect(page.getByTestId('ai-provider-gemini')).not.toBeChecked();
+  await expect(page.getByTestId('ai-consent-record-gemini')).toHaveCount(0);
 
   await page.getByLabel('New category').fill('warranty');
   await page.getByLabel('New category').press('Enter');

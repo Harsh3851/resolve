@@ -85,6 +85,10 @@ export default defineConfig({
               process.env['MONGO_URI'] ??
               `mongodb://127.0.0.1:${MONGO_PORT}/resolve_e2e_web?replicaSet=rs0&directConnection=true`,
             CORS_ORIGINS: WEB_URL,
+            // The live demo (off by default in every real environment) runs for real in e2e;
+            // each test has its own client address, and the daily cap is lifted for reruns.
+            DEMO_ENABLED: 'true',
+            DEMO_DAILY_CREATIONS: '100000',
           },
         },
         {
