@@ -1,5 +1,13 @@
-import { ChangeDetectionStrategy, Component, OnInit, inject, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  OnInit,
+  computed,
+  inject,
+  signal,
+} from '@angular/core';
 import { NonNullableFormBuilder, ReactiveFormsModule } from '@angular/forms';
+import { Router, RouterLink } from '@angular/router';
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, type Session } from '@resolve/shared';
 import { firstValueFrom } from 'rxjs';
 import { type AppError, toAppError } from '../../core/api/app-error';
@@ -52,6 +60,7 @@ export function describeDevice(ua: string | null): string {
   selector: 'rs-account-page',
   imports: [
     ReactiveFormsModule,
+    RouterLink,
     AvatarComponent,
     BadgeComponent,
     ButtonDirective,
@@ -64,6 +73,34 @@ export function describeDevice(ua: string | null): string {
   ],
   templateUrl: './account.page.html',
   styleUrl: './settings.shared.scss',
+  styles: `
+    .danger {
+      border-color: var(--rs-danger-border);
+    }
+    .consequences {
+      margin: 0;
+      padding-left: 1.2rem;
+      color: var(--rs-text-muted);
+      font: var(--rs-text-body-sm);
+
+      li + li {
+        margin-top: var(--rs-space-1);
+      }
+
+      a {
+        color: var(--rs-accent-text);
+      }
+    }
+    .owned {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--rs-space-2);
+      margin-top: var(--rs-space-3);
+    }
+    form.spaced {
+      display: block;
+    }
+  `,
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class AccountPageComponent implements OnInit {
@@ -83,6 +120,21 @@ export class AccountPageComponent implements OnInit {
   protected readonly savingPassword = signal(false);
   protected readonly passwordError = signal<string | null>(null);
   protected readonly resender = new VerificationResend();
+  private readonly router = inject(Router);
+
+  protected readonly deleting = signal(false);
+  protected readonly deleteError = signal<string | null>(null);
+  /** 409 LAST_OWNER: the person must transfer ownership or delete a shared workspace first. */
+  protected readonly lastOwner = signal(false);
+  /** Workspaces this person owns: the ones that may block deletion or be deleted with it. */
+  protected readonly ownedWorkspaces = computed(() =>
+    this.auth.workspaces().filter((w) => w.role === 'owner'),
+  );
+
+  protected readonly deleteForm = inject(NonNullableFormBuilder).group({
+    confirmEmail: ['', [required]],
+    password: ['', [required]],
+  });
 
   protected readonly passwordForm = inject(NonNullableFormBuilder).group(
     {
@@ -183,6 +235,66 @@ export class AccountPageComponent implements OnInit {
       }
     } finally {
       this.savingPassword.set(false);
+    }
+  }
+
+  protected async deleteAccount(): Promise<void> {
+    const form = this.deleteForm;
+    const email = this.auth.user()?.email ?? '';
+    this.deleteError.set(null);
+    this.lastOwner.set(false);
+    if (form.invalid) {
+      form.markAllAsTouched();
+      return;
+    }
+    const { confirmEmail, password } = form.getRawValue();
+    if (confirmEmail.trim().toLowerCase() !== email.toLowerCase()) {
+      form.controls.confirmEmail.setErrors({ server: 'Type your email address exactly as shown.' });
+      form.controls.confirmEmail.markAsTouched();
+      return;
+    }
+    const ok = await this.confirm.ask({
+      title: 'Delete your account permanently?',
+      message:
+        'You are signed out everywhere and lose access to every workspace. Workspaces where you are the only member are deleted too. This cannot be undone.',
+      confirmLabel: 'Delete my account',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    this.deleting.set(true);
+    try {
+      await firstValueFrom(this.api.deleteAccount({ confirmEmail: confirmEmail.trim(), password }));
+      form.reset();
+      await this.auth.accountDeleted();
+    } catch (err: unknown) {
+      const error = toAppError(err);
+      if (error.reason === 'INVALID_CREDENTIALS') {
+        form.controls.password.setErrors({ server: 'The password is not correct.' });
+        form.controls.password.markAsTouched();
+      } else if (error.reason === 'CONFIRMATION_MISMATCH') {
+        form.controls.confirmEmail.setErrors({
+          server: 'Type your email address exactly as shown.',
+        });
+        form.controls.confirmEmail.markAsTouched();
+      } else if (error.reason === 'LAST_OWNER') {
+        this.lastOwner.set(true);
+      } else {
+        this.deleteError.set(applyServerErrors(form, error));
+      }
+    } finally {
+      this.deleting.set(false);
+    }
+  }
+
+  /** Opens Leave or delete for one of the workspaces this person owns. */
+  protected async manageWorkspace(workspaceId: string): Promise<void> {
+    try {
+      if (this.auth.activeWorkspace()?.id !== workspaceId) {
+        await this.auth.switchWorkspace(workspaceId);
+      }
+      await this.router.navigateByUrl('/settings/danger');
+    } catch (err: unknown) {
+      this.toast.error('Could not open that workspace', { description: toAppError(err).message });
     }
   }
 

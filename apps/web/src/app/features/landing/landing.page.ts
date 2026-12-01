@@ -1,5 +1,5 @@
-import { ChangeDetectionStrategy, Component } from '@angular/core';
-import { RouterLink } from '@angular/router';
+import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
+import { ActivatedRoute, RouterLink } from '@angular/router';
 import { BrandMarkComponent } from '../../ui/brand/brand-mark.component';
 import { ButtonDirective } from '../../ui/button/button.directive';
 import { IconComponent } from '../../ui/icon/icon.component';
@@ -117,5 +117,9 @@ export class LandingPageComponent {
    * not open.
    */
   protected readonly demo = demoEnabled();
+  /** Arrived here right after deleting the account (Settings > Account and security). */
+  protected readonly accountDeleted = signal(
+    inject(ActivatedRoute).snapshot.queryParamMap.get('account') === 'deleted',
+  );
   protected readonly year = new Date().getFullYear();
 }

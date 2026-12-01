@@ -1,6 +1,23 @@
 <rs-landing-nav />
 
 <main>
+  @if (accountDeleted()) {
+    <div class="wrap deleted" role="status" data-testid="account-deleted">
+      <rs-icon name="circle-check" [size]="18" />
+      <p>
+        <strong>Your account was deleted.</strong> You are signed out everywhere. Workspaces where
+        you were the only member are purged after 30 days.
+      </p>
+      <button
+        type="button"
+        class="dismiss"
+        aria-label="Dismiss"
+        (click)="accountDeleted.set(false)"
+      >
+        <rs-icon name="x" [size]="16" />
+      </button>
+    </div>
+  }
   <section class="hero" aria-labelledby="top">
     <div class="wrap hero-inner">
       <div class="hero-copy">
