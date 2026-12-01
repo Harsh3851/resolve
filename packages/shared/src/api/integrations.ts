@@ -200,6 +200,27 @@ export const durationStatsSchema = z.object({
   p90Sec: z.number().nullable(),
 });
 
+/**
+ * AI-first widget chat counters for one day (ADR-0019). Honest metrics: confirmed and assumed
+ * resolutions are separate, reopens after an AI resolution are counted to subtract, and every
+ * handover has a reason and a gate. There is deliberately no "deflection" figure.
+ */
+export const analyticsAiChatDaySchema = z.object({
+  /** AI-first conversations started this day. */
+  started: count,
+  /** AI answers sent this day. */
+  answeredTurns: count,
+  resolved: z.object({ confirmed: count, assumed: count }),
+  /** AI-resolved conversations reopened this day (subtract from resolutions). */
+  reopenedAfterAi: count,
+  handedOver: z.object({ total: count, byReason: byKey }),
+  handoverByGate: byKey,
+  feedback: z.object({ helpful: count, notHelpful: count }),
+  /** Time from the visitor message to the AI answer, for answered turns. */
+  answerLatency: durationStatsSchema,
+});
+export type AnalyticsAiChatDay = z.infer<typeof analyticsAiChatDaySchema>;
+
 /** One local day of a workspace (rollup, recomputed by the `analytics.rollup` job). */
 export const analyticsDaySchema = z.object({
   day: localDaySchema,
@@ -243,6 +264,7 @@ export const analyticsDaySchema = z.object({
     /** Count per rating 1..5. */
     distribution: z.array(count).length(5),
   }),
+  aiChat: analyticsAiChatDaySchema,
   computedAt: isoDateTimeSchema,
 });
 export type AnalyticsDay = z.infer<typeof analyticsDaySchema>;
@@ -302,6 +324,20 @@ export const analyticsSummarySchema = z.object({
     responses: count,
     average: z.number().nullable(),
     distribution: z.array(count).length(5),
+  }),
+  /**
+   * AI-first widget chat over the range. Rates use the conversations that ended in the range
+   * (AI resolutions + handovers) as the denominator and are null without any:
+   * - `resolutionRateConfirmed` = (confirmed - reopenedAfterAi) / ended;
+   * - `resolutionRateAssumed` = assumed / ended (reported separately);
+   * - `handoverRate` = handedOver.total / ended;
+   * - `helpfulness` = helpful / (helpful + notHelpful).
+   */
+  aiChat: analyticsAiChatDaySchema.extend({
+    resolutionRateConfirmed: z.number().nullable(),
+    resolutionRateAssumed: z.number().nullable(),
+    handoverRate: z.number().nullable(),
+    helpfulness: z.number().nullable(),
   }),
 });
 export type AnalyticsSummary = z.infer<typeof analyticsSummarySchema>;

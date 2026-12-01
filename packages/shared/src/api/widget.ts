@@ -7,6 +7,13 @@ import {
   ulidSchema,
 } from '../common/primitives.js';
 import { workspaceParamsSchema } from '../workspaces/workspaces.schemas.js';
+import {
+  aiHandoverReasonSchema,
+  updateWidgetAiAnswersSchema,
+  widgetAiAnswersAvailabilitySchema,
+  widgetAiAnswersSettingsSchema,
+  widgetTextSchema,
+} from './ai-chat.js';
 import type { ApiContract } from './contracts.js';
 import { objectIdSchema, ticketStatusSchema } from './tickets.js';
 
@@ -77,22 +84,6 @@ export const widgetLocaleSchema = z
   .regex(/^[a-z]{2}(-[A-Z]{2})?$/, 'must be a language tag such as en or en-IN');
 export const widgetPositionSchema = z.enum(['right', 'left']);
 
-/** Free text shown in the widget (greeting): NFC, no control characters except newlines. */
-const widgetTextSchema = (max: number) =>
-  z
-    .string()
-    .trim()
-    .transform((v) => v.normalize('NFC'))
-    .pipe(
-      z
-        .string()
-        .max(max)
-        .refine(
-          (v) => !/[\p{Cc}\u202A-\u202E\u2066-\u2069]/u.test(v.replace(/\n/g, '')),
-          'must not contain control characters',
-        ),
-    );
-
 // ------------------------------------------------------------------ dashboard settings
 
 export const widgetSettingsSchema = z.object({
@@ -113,6 +104,10 @@ export const widgetSettingsSchema = z.object({
     secretSet: z.boolean(),
     secretRotatedAt: isoDateTimeSchema.nullable(),
   }),
+  /** AI answers first, hands over to a person (ADR-0019). Changing `enabled` needs `ai.configure`. */
+  aiAnswers: widgetAiAnswersSettingsSchema,
+  /** Whether AI answers can run now (operator switch, AI settings, consent, masking, widget). */
+  aiAnswersAvailability: widgetAiAnswersAvailabilitySchema,
   updatedAt: isoDateTimeSchema.nullable(),
 });
 export type WidgetSettings = z.infer<typeof widgetSettingsSchema>;
@@ -131,6 +126,11 @@ export const updateWidgetSettingsRequestSchema = z
     locale: widgetLocaleSchema,
     kbSuggestions: z.boolean(),
     identityMode: widgetIdentityModeSchema,
+    /**
+     * Partial AI-answers settings. Turning `enabled` on needs `ai.configure`, the current
+     * `confirmationVersion` and availability (422 `AI_ANSWERS_UNAVAILABLE` with `blockedBy`).
+     */
+    aiAnswers: updateWidgetAiAnswersSchema,
   })
   .partial()
   .refine((v) => Object.keys(v).length > 0, 'nothing to update');
@@ -159,6 +159,11 @@ export const widgetPublicConfigSchema = z.object({
   locale: z.string(),
   kbSuggestions: z.boolean(),
   identityMode: widgetIdentityModeSchema,
+  /**
+   * AI answers: `enabled` when the AI assistant may answer this visitor's new conversation
+   * (all switches on). The widget shows `{assistantName} (AI)`; the suffix and chip are fixed.
+   */
+  ai: z.object({ enabled: z.boolean(), assistantName: z.string() }),
 });
 export type WidgetPublicConfig = z.infer<typeof widgetPublicConfigSchema>;
 
@@ -191,10 +196,25 @@ export const createWidgetSessionRequestSchema = z.object({
 });
 export type CreateWidgetSessionRequest = z.infer<typeof createWidgetSessionRequestSchema>;
 
+/** `ai`: the AI assistant answers (show "Talk to a person"); `human`: the support team has it. */
+export const WIDGET_CONVERSATION_MODES = ['ai', 'human'] as const;
+export const widgetConversationModeSchema = z.enum(WIDGET_CONVERSATION_MODES);
+export type WidgetConversationMode = z.infer<typeof widgetConversationModeSchema>;
+
 export const widgetConversationSchema = z.object({
   id: objectIdSchema,
   status: ticketStatusSchema,
   createdAt: isoDateTimeSchema,
+  mode: widgetConversationModeSchema,
+  /** Why the AI handed over (null while the AI answers or for classic conversations). */
+  handoverReason: aiHandoverReasonSchema.nullable(),
+  /**
+   * The (unverified) follow-up email an anonymous visitor left after handover, or null. The form
+   * is offered only to anonymous visitors in `human` mode after an AI handover, while
+   * `followUpEmailChangesLeft > 0`.
+   */
+  followUpEmail: z.string().nullable(),
+  followUpEmailChangesLeft: z.number().int().nonnegative(),
 });
 export type WidgetConversation = z.infer<typeof widgetConversationSchema>;
 
@@ -206,13 +226,45 @@ export const widgetSessionResponseSchema = z.object({
 });
 export type WidgetSessionResponse = z.infer<typeof widgetSessionResponseSchema>;
 
+/**
+ * - `visitor`: the end customer;
+ * - `agent`: a reply from the support team (human, or an AI draft a person approved);
+ * - `ai`: an answer the AI assistant sent automatically (render with the AI chip and label);
+ * - `system`: a fixed line written by code, never by a model (render as a centred event line).
+ */
+export const WIDGET_MESSAGE_AUTHORS = ['visitor', 'agent', 'ai', 'system'] as const;
+export const widgetMessageAuthorSchema = z.enum(WIDGET_MESSAGE_AUTHORS);
+export type WidgetMessageAuthor = z.infer<typeof widgetMessageAuthorSchema>;
+
+/**
+ * What a `system` line announces (for the live-region announcer and focus handling):
+ * `intro` (AI disclosure above the first answer), `handover`, `resolved`, `takeover` (a teammate
+ * joined), `notice` (other fixed copy).
+ */
+export const WIDGET_SYSTEM_KINDS = ['intro', 'handover', 'resolved', 'takeover', 'notice'] as const;
+export const widgetSystemKindSchema = z.enum(WIDGET_SYSTEM_KINDS);
+export type WidgetSystemKind = z.infer<typeof widgetSystemKindSchema>;
+
+/** A help article an AI answer is based on; open it with getWidgetArticle. */
+export const widgetCitationSchema = z.object({
+  documentId: z.string(),
+  title: z.string(),
+  anchor: z.string().nullable(),
+});
+export type WidgetCitation = z.infer<typeof widgetCitationSchema>;
+
 export const widgetMessageSchema = z.object({
   id: objectIdSchema,
-  /** `visitor`: the end customer; `agent`: a reply from the support team (human or approved AI). */
-  author: z.enum(['visitor', 'agent']),
+  author: widgetMessageAuthorSchema,
   /** Plain text; render as text (or the widget's safe markdown subset), never as HTML. */
   text: z.string(),
   createdAt: isoDateTimeSchema,
+  /** `ai` messages only: up to 3 source articles (render as buttons, never raw links). */
+  citations: z.array(widgetCitationSchema).max(3).optional(),
+  /** Only on the latest AI answer while the conversation is in `ai` mode: show the feedback row. */
+  askFeedback: z.boolean().optional(),
+  /** `system` messages only. */
+  kind: widgetSystemKindSchema.optional(),
 });
 export type WidgetMessage = z.infer<typeof widgetMessageSchema>;
 
@@ -263,16 +315,40 @@ export const widgetArticleSchema = z.object({
 
 /**
  * Frames on the visitor's stream (`GET /widget/stream`): `ready`, `message` (a new message in the
- * visitor's conversation: fetch `/widget/messages?after=`), `typing` (an agent is typing) and
- * `conversation` (status change). Heartbeat comments every 25 s.
+ * visitor's conversation: fetch `/widget/messages?after=`), `typing` (an agent or the AI assistant
+ * is typing) and `conversation` (status or mode change). Heartbeat comments every 25 s.
  */
 export const widgetStreamMessageSchema = z.object({
   id: objectIdSchema,
-  author: z.enum(['visitor', 'agent']),
+  author: widgetMessageAuthorSchema,
   createdAt: isoDateTimeSchema,
 });
-export const widgetStreamTypingSchema = z.object({ author: z.literal('agent') });
-export const widgetStreamConversationSchema = z.object({ status: ticketStatusSchema });
+/** `ai`: the AI assistant is working on an answer (show `{assistantName} is typing...`). */
+export const widgetStreamTypingSchema = z.object({ author: z.enum(['agent', 'ai']) });
+/** Status or mode change (`mode` flips to `human` on handover or takeover). */
+export const widgetStreamConversationSchema = z.object({
+  status: ticketStatusSchema,
+  mode: widgetConversationModeSchema,
+});
+
+// ------------------------------------------------------------------ AI answers (visitor actions)
+
+/** "Did this answer your question?" on the latest AI answer. */
+export const widgetFeedbackRequestSchema = z.object({
+  messageId: objectIdSchema,
+  helpful: z.boolean(),
+});
+export type WidgetFeedbackRequest = z.infer<typeof widgetFeedbackRequestSchema>;
+
+/** "Talk to a person": no body (an empty JSON object is accepted). */
+export const widgetHandoverRequestSchema = z.object({}).strict();
+
+/** Optional email an anonymous visitor leaves after handover (stored unverified, never mailed in P1). */
+export const widgetFollowUpEmailRequestSchema = z.object({ email: emailSchema });
+export type WidgetFollowUpEmailRequest = z.infer<typeof widgetFollowUpEmailRequestSchema>;
+
+export const widgetActionResponseSchema = z.object({ conversation: widgetConversationSchema });
+export type WidgetActionResponse = z.infer<typeof widgetActionResponseSchema>;
 
 // ------------------------------------------------------------------ contracts
 
@@ -301,14 +377,14 @@ export const WIDGET_CONTRACTS = {
     method: 'patch',
     path: `${WS}/widget`,
     summary:
-      'Update widget settings. Enabling the widget the first time creates its publishable key; `required` identity mode needs a secret first.',
+      'Update widget settings. Enabling the widget the first time creates its publishable key; `required` identity mode needs a secret first. Changing `aiAnswers.enabled` also needs `ai.configure` (403); enabling while unavailable is 422 AI_ANSWERS_UNAVAILABLE.',
     tag: 'widget',
     auth: 'bearer',
     permission: 'channels.manage',
     params: wsParams,
     body: updateWidgetSettingsRequestSchema,
     responses: { 200: widgetSettingsSchema },
-    errors: [409],
+    errors: [403, 409, 422],
   }),
   rotateWidgetKey: contract({
     operationId: 'rotateWidgetKey',
@@ -459,6 +535,42 @@ export const WIDGET_CONTRACTS = {
     query: widgetSuggestQuerySchema,
     responses: { 200: widgetSuggestResponseSchema },
     errors: [403],
+  }),
+  widgetFeedback: contract({
+    operationId: 'widgetFeedback',
+    method: 'post',
+    path: `${V1}/widget/feedback`,
+    summary:
+      'Visitor feedback on the latest AI answer: `helpful` resolves the conversation (resolved by AI, confirmed), otherwise it goes to the support team. Repeating the same choice is a no-op; any other case is 409 FEEDBACK_NOT_ALLOWED.',
+    tag: 'widget',
+    auth: 'widgetVisitor',
+    body: widgetFeedbackRequestSchema,
+    responses: { 200: widgetActionResponseSchema },
+    errors: [403, 404, 409, 429],
+  }),
+  widgetHandover: contract({
+    operationId: 'widgetHandover',
+    method: 'post',
+    path: `${V1}/widget/handover`,
+    summary:
+      'The visitor asks for a person: the AI stops and the support team gets the conversation with context (idempotent once handed over; 5 per visitor per minute).',
+    tag: 'widget',
+    auth: 'widgetVisitor',
+    body: widgetHandoverRequestSchema,
+    responses: { 200: widgetActionResponseSchema },
+    errors: [403, 404, 409, 429],
+  }),
+  widgetFollowUpEmail: contract({
+    operationId: 'widgetFollowUpEmail',
+    method: 'post',
+    path: `${V1}/widget/follow-up-email`,
+    summary:
+      'An anonymous visitor leaves an email for follow-up after an AI handover (stored unverified and shown to the agent; nothing is mailed automatically; at most 3 changes per conversation).',
+    tag: 'widget',
+    auth: 'widgetVisitor',
+    body: widgetFollowUpEmailRequestSchema,
+    responses: { 200: widgetActionResponseSchema },
+    errors: [403, 404, 409, 429],
   }),
   getWidgetArticle: contract({
     operationId: 'getWidgetArticle',

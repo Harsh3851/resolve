@@ -12,6 +12,7 @@ export * from './api/contracts.js';
 export * from './api/knowledge.js';
 export * from './api/tickets.js';
 export * from './api/ai.js';
+export * from './api/ai-chat.js';
 export * from './api/widget.js';
 export * from './api/integrations.js';
 export * from './api/demo.js';

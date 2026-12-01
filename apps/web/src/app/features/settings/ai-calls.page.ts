@@ -135,6 +135,7 @@ export class AiCallsPageComponent implements OnInit {
     { value: 'triage', label: 'Triage' },
     { value: 'draft', label: 'Drafts' },
     { value: 'verify', label: 'Source checks' },
+    { value: 'chat', label: 'Chat answers' },
   ];
   protected readonly calls = signal<readonly AiCall[] | null>(null);
   protected readonly loadError = signal<AppError | null>(null);
@@ -144,6 +145,7 @@ export class AiCallsPageComponent implements OnInit {
     triage: 'Triage',
     draft: 'Draft',
     verify: 'Source check',
+    chat: 'Chat answer',
   };
   protected readonly nextBefore = signal<string | null>(null);
   protected readonly loadingMore = signal(false);
