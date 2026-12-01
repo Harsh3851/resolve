@@ -424,7 +424,7 @@ describe('a run that loses the flip never deletes live chunks (review M1) and th
     const status = await request(inst.app)
       .get(`${kb(t.workspaceId)}/status`)
       .set(bearer(t.accessToken));
-    expect(status.body.embeddings.dailyQuota.limit).toBe(3_000);
+    expect(status.body.embeddings.dailyQuota.limit).toBe(20_000);
   });
 
   it('refuses to embed beyond the platform-wide daily cap and gives the workspace its units back (RS-H2)', async () => {

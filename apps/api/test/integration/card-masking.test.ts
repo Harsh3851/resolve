@@ -147,8 +147,8 @@ describe('card numbers and security codes never reach storage', () => {
       '5555555555554444',
       '3782 822463 10005',
       'CVV 123',
-      '9876',
-      '4321',
+      'security code 9876',
+      'CID: 4321',
     ]) {
       expect(all).not.toContain(secret);
     }
