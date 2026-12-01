@@ -27,28 +27,54 @@ export interface WorkersAiOptions {
   fetchImpl?: typeof fetch;
 }
 
-/** Spaces requests evenly to stay under a per-minute cap; waiting is abortable. */
-class RequestPacer {
-  private next = 0;
-  constructor(private readonly intervalMs: number) {}
+/**
+ * Keeps requests under a per-minute cap with a token bucket (Phase 9): tokens refill at the cap's
+ * rate up to a small burst. Interactive query embeddings may take any token; ingestion leaves
+ * `queryReserve` tokens for them, so a search never queues behind a document being indexed (the
+ * old even spacing put every query up to one interval, 200 ms, behind the previous request).
+ * Waiting is abortable.
+ */
+export class RequestPacer {
+  private tokens: number;
+  private last = Date.now();
 
-  async acquire(signal?: AbortSignal): Promise<void> {
-    const now = Date.now();
-    const at = Math.max(now, this.next);
-    this.next = at + this.intervalMs;
-    const wait = at - now;
-    if (wait <= 0) return;
-    await new Promise<void>((resolve, reject) => {
-      const t = setTimeout(resolve, wait);
-      signal?.addEventListener(
-        'abort',
-        () => {
-          clearTimeout(t);
-          reject(signal.reason instanceof Error ? signal.reason : new Error('aborted'));
-        },
-        { once: true },
-      );
-    });
+  constructor(
+    private readonly intervalMs: number,
+    private readonly burst = 10,
+    private readonly queryReserve = 3,
+  ) {
+    this.tokens = burst;
+  }
+
+  private refill(now: number): void {
+    this.tokens = Math.min(this.burst, this.tokens + (now - this.last) / this.intervalMs);
+    this.last = now;
+  }
+
+  async acquire(signal?: AbortSignal, purpose: 'query' | 'document' = 'document'): Promise<void> {
+    const floor = purpose === 'query' ? 1 : 1 + this.queryReserve;
+    for (;;) {
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error ? signal.reason : new Error('aborted');
+      }
+      this.refill(Date.now());
+      if (this.tokens >= floor) {
+        this.tokens -= 1;
+        return;
+      }
+      const wait = Math.max(1, Math.ceil((floor - this.tokens) * this.intervalMs));
+      await new Promise<void>((resolve, reject) => {
+        const t = setTimeout(resolve, wait);
+        signal?.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(t);
+            reject(signal.reason instanceof Error ? signal.reason : new Error('aborted'));
+          },
+          { once: true },
+        );
+      });
+    }
   }
 }
 
@@ -108,7 +134,7 @@ export class WorkersAiEmbeddings implements EmbeddingProvider {
     const out: Float32Array[] = [];
     for (let i = 0; i < inputs.length; i += this.batchSize) {
       const batch = inputs.slice(i, i + this.batchSize);
-      await this.pacer.acquire(opts.signal);
+      await this.pacer.acquire(opts.signal, opts.purpose === 'query' ? 'query' : 'document');
       try {
         out.push(...(await this.breaker.run(() => this.call(batch, opts.signal))));
       } catch (err) {

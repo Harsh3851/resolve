@@ -17,7 +17,7 @@ import {
   QUERY_INSTRUCTION,
   type EmbeddingProvider,
 } from '../../src/modules/kb/embeddings/provider.js';
-import { WorkersAiEmbeddings } from '../../src/modules/kb/embeddings/workers-ai.js';
+import { RequestPacer, WorkersAiEmbeddings } from '../../src/modules/kb/embeddings/workers-ai.js';
 import { HashEmbeddings } from '../helpers/kb-harness.js';
 import { silentLogger } from '../helpers/test-app.js';
 
@@ -316,5 +316,36 @@ describe('fallback and configuration', () => {
     if (!cfg.ok) throw new Error('expected ok');
     const p = createEmbeddingProvider(cfg.config.embeddings, silentLogger);
     expect(p.name).toBe('workers-ai>local');
+  });
+});
+
+describe('Workers AI request pacer (Phase 9)', () => {
+  it('lets a query through while ingestion has used everything but the query reserve', async () => {
+    const pacer = new RequestPacer(50, 3, 1);
+    const t0 = performance.now();
+    await pacer.acquire(undefined, 'document');
+    await pacer.acquire(undefined, 'document');
+    // Ingestion now waits for a token above the reserve; a query takes the reserved one at once.
+    const doc = pacer.acquire(undefined, 'document').then(() => performance.now() - t0);
+    const queryAt = await pacer.acquire(undefined, 'query').then(() => performance.now() - t0);
+    expect(queryAt).toBeLessThan(25);
+    expect(await doc).toBeGreaterThanOrEqual(45);
+  });
+
+  it('keeps the average rate under the cap', async () => {
+    const pacer = new RequestPacer(10, 2, 0);
+    const t0 = performance.now();
+    for (let i = 0; i < 12; i++) await pacer.acquire(undefined, 'document');
+    // 2 from the burst, then one per 10 ms.
+    expect(performance.now() - t0).toBeGreaterThanOrEqual(95);
+  });
+
+  it('aborts a waiting acquire', async () => {
+    const pacer = new RequestPacer(10_000, 1, 0);
+    await pacer.acquire(undefined, 'document');
+    const controller = new AbortController();
+    const waiting = pacer.acquire(controller.signal, 'document');
+    controller.abort(new Error('stop'));
+    await expect(waiting).rejects.toThrow('stop');
   });
 });
