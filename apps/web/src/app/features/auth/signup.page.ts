@@ -71,6 +71,16 @@ import { AuthFormBase } from './auth-form';
             message
           }}</rs-callout>
         }
+        <p class="legal" data-testid="signup-legal">
+          By creating an account you agree to the
+          <a class="link" routerLink="/terms" target="_blank"
+            >Terms of service<span class="rs-visually-hidden"> (opens in a new tab)</span></a
+          >
+          and acknowledge the
+          <a class="link" routerLink="/privacy" target="_blank"
+            >Privacy notice<span class="rs-visually-hidden"> (opens in a new tab)</span></a
+          >.
+        </p>
         <button
           type="submit"
           rsButton
@@ -88,6 +98,13 @@ import { AuthFormBase } from './auth-form';
     }
   `,
   styleUrl: './auth.shared.scss',
+  styles: `
+    .legal {
+      margin: 0;
+      color: var(--rs-text-muted);
+      font: var(--rs-text-body-sm);
+    }
+  `,
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class SignupPageComponent extends AuthFormBase {

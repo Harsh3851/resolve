@@ -3,13 +3,14 @@ import { RouterLink } from '@angular/router';
 import { BrandMarkComponent } from '../../ui/brand/brand-mark.component';
 import { ButtonDirective } from '../../ui/button/button.directive';
 import { IconComponent } from '../../ui/icon/icon.component';
+import { demoEnabled } from '../demo/demo-flag';
 import { type IconName } from '../../ui/icon/icons';
 import { LandingArchitectureComponent } from './architecture.component';
 import { LandingNavComponent } from './landing-nav.component';
 import { ProductShotComponent } from './product-shot.component';
 
-/** Set once the repository is public (after the push); until then the footer says so. */
-export const GITHUB_URL: string | null = null;
+/** The public repository (the footer says "link coming soon" while this is null). */
+export const GITHUB_URL: string | null = 'https://github.com/Harsh3851/resolve';
 
 interface Feature {
   readonly icon: IconName;
@@ -110,5 +111,11 @@ export class LandingPageComponent {
   protected readonly steps = STEPS;
   protected readonly stack = STACK;
   protected readonly githubUrl = GITHUB_URL;
+  /**
+   * The demo CTAs show only where the live demo is switched on (web flag). The API exposes no
+   * demo availability, so with the flag off the landing page never links to a demo that would
+   * not open.
+   */
+  protected readonly demo = demoEnabled();
   protected readonly year = new Date().getFullYear();
 }

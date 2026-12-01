@@ -323,6 +323,12 @@ export class ShellComponent {
       case 'preferences':
         await this.router.navigateByUrl('/settings/preferences');
         break;
+      case 'privacy':
+        await this.router.navigateByUrl('/privacy');
+        break;
+      case 'terms':
+        await this.router.navigateByUrl('/terms');
+        break;
       case 'sign-out':
         await this.auth.logout();
         break;

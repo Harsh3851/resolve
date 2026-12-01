@@ -1,0 +1,194 @@
+<rs-public-header />
+
+<main id="main" tabindex="-1">
+  <div class="wrap legal">
+    <details class="toc" open>
+      <summary>On this page</summary>
+      <nav aria-label="On this page">
+        <p class="toc-title">On this page</p>
+        <ol>
+          @for (s of sections; track s.id) {
+            <li>
+              <a [href]="'/terms#' + s.id" (click)="jump($event, s.id)">{{ s.title }}</a>
+            </li>
+          }
+        </ol>
+      </nav>
+    </details>
+
+    <article data-testid="terms">
+      <p class="eyebrow">Legal</p>
+      <h1>Terms of service</h1>
+      <p class="meta">Effective date: {{ effectiveDate }}</p>
+
+      <div class="summary">
+        <h2>In short</h2>
+        <ul>
+          <li>
+            Resolve is a free portfolio and demonstration project with no service level agreement.
+          </li>
+          <li>You own your content; we only use it to run the service for you.</li>
+          <li>
+            AI suggestions can be wrong: a person in your team approves everything that is sent.
+          </li>
+          <li>Do not use Resolve for spam, abuse or anything unlawful (see Acceptable use).</li>
+          <li>
+            How we handle personal data is explained in the
+            <a routerLink="/privacy">Privacy notice</a>.
+          </li>
+        </ul>
+      </div>
+
+      <section id="agreement" tabindex="-1" aria-labelledby="agreement-title">
+        <h2 id="agreement-title">1. These terms</h2>
+        <p>
+          These terms apply when you use Resolve, the AI-assisted support desk at this address,
+          including the live demo and the chat widget a workspace adds to its website. Resolve is
+          built and operated by its developer, an individual in India ("we", "us"). By creating an
+          account or using a workspace you agree to these terms. If you use Resolve for an
+          organisation, you confirm that you may accept them on its behalf.
+        </p>
+      </section>
+
+      <section id="service" tabindex="-1" aria-labelledby="service-title">
+        <h2 id="service-title">2. A portfolio service, provided as is</h2>
+        <p class="note">
+          Resolve is a portfolio and demonstration project. It is free, it is not a commercial
+          product, and it comes with no service level agreement, uptime promise, support hours or
+          backups you can rely on.
+        </p>
+        <p>
+          We may change, limit, pause or stop any part of Resolve at any time, including deleting
+          inactive workspaces, with notice by email where we reasonably can. Keep your own copy of
+          anything important.
+        </p>
+        <p>
+          Fair-use limits apply and may change: for example storage allowances per workspace and per
+          owner, daily email and AI budgets, and rate limits. Requests over a limit are refused
+          until usage falls or the limit resets.
+        </p>
+      </section>
+
+      <section id="accounts" tabindex="-1" aria-labelledby="accounts-title">
+        <h2 id="accounts-title">3. Accounts and workspaces</h2>
+        <ul>
+          <li>You must be at least 18 and give a real, working email address.</li>
+          <li>
+            Keep your password and API keys secret. You are responsible for what happens in your
+            account and for the members you invite and the roles you give them.
+          </li>
+          <li>
+            A workspace's owners and admins decide its settings, who can access it and whether AI is
+            used. Each workspace keeps at least one owner.
+          </li>
+          <li>
+            You can delete your account at any time in Settings, Account and security. Owners can
+            delete a workspace in Settings, Leave or delete.
+          </li>
+        </ul>
+      </section>
+
+      <section id="content" tabindex="-1" aria-labelledby="content-title">
+        <h2 id="content-title">4. Your content and your customers</h2>
+        <p>
+          You keep all rights in the content you and your customers put into Resolve: tickets,
+          messages, knowledge base articles, files and settings. You give us permission to store,
+          copy, process and transmit it only as needed to provide Resolve to you, including sending
+          it to the service providers listed in the Privacy notice.
+        </p>
+        <p>
+          For your customers' personal data you are responsible for having a lawful basis, telling
+          your customers that you use Resolve, and answering their requests. Do not put card
+          numbers, health records, government identity numbers or similar sensitive data into
+          Resolve.
+        </p>
+      </section>
+
+      <section id="ai" tabindex="-1" aria-labelledby="ai-title">
+        <h2 id="ai-title">5. AI features</h2>
+        <p>
+          AI triage and reply drafts are optional and off until an owner or admin turns them on. AI
+          output is generated automatically and can be incomplete, out of date or wrong, even when
+          it cites your knowledge base. Resolve holds back sentences it cannot support and sends
+          nothing without approval, but you are responsible for every reply your team sends and
+          every action it approves. Do not rely on AI output for legal, medical, financial or safety
+          decisions.
+        </p>
+      </section>
+
+      <section id="acceptable-use" tabindex="-1" aria-labelledby="acceptable-use-title">
+        <h2 id="acceptable-use-title">6. Acceptable use</h2>
+        <p>You must not use Resolve, its email sending, chat widget, API or webhooks to:</p>
+        <ul>
+          <li>send spam, unsolicited bulk email or messages to people who did not contact you;</li>
+          <li>
+            phish, impersonate others, or collect passwords, one-time codes or payment card details;
+          </li>
+          <li>
+            store or send unlawful, infringing, defamatory, hateful, harassing or sexually explicit
+            content, or content that exploits children;
+          </li>
+          <li>distribute malware or links to it;</li>
+          <li>
+            probe, scan or attack Resolve, other workspaces or third parties, including pointing
+            webhooks or tools at systems you do not control;
+          </li>
+          <li>
+            get around storage, email, AI or rate limits, for example by creating accounts or
+            workspaces automatically or in bulk;
+          </li>
+          <li>try to access another workspace's data or another person's account;</li>
+          <li>
+            try to make the AI ignore its instructions in order to produce harmful content or leak
+            data;
+          </li>
+          <li>break any law that applies to you, including privacy and anti-spam laws.</li>
+        </ul>
+        <p>
+          We may remove content, pause email or AI for a workspace, or suspend accounts that break
+          these rules or put Resolve or others at risk, where possible after telling you why.
+        </p>
+      </section>
+
+      <section id="liability" tabindex="-1" aria-labelledby="liability-title">
+        <h2 id="liability-title">7. Disclaimer and liability</h2>
+        <p>
+          Resolve is provided "as is" and "as available", without warranties of any kind, express or
+          implied, including fitness for a particular purpose, accuracy of AI output and
+          uninterrupted or error-free operation.
+        </p>
+        <p>
+          To the fullest extent the law allows, we are not liable for any indirect, incidental or
+          consequential loss, or for loss of data, revenue, customers or goodwill. Because Resolve
+          is free, our total liability for any claim is limited to the amount you paid us for the
+          service, which is nil. Nothing in these terms limits liability that cannot be limited by
+          law.
+        </p>
+      </section>
+
+      <section id="ending" tabindex="-1" aria-labelledby="ending-title">
+        <h2 id="ending-title">8. Ending, changes and law</h2>
+        <p>
+          You can stop using Resolve and delete your account whenever you like. We may end these
+          terms or your access if you break them or if Resolve is shut down; deleted workspaces are
+          purged after 30 days as the Privacy notice describes.
+        </p>
+        <p>
+          We may update these terms. The effective date above changes, and account holders are told
+          by email or in the app before significant changes apply. Continuing to use Resolve after
+          that means you accept the new terms.
+        </p>
+        <p>These terms are governed by the laws of India.</p>
+      </section>
+
+      <section id="contact" tabindex="-1" aria-labelledby="contact-title">
+        <h2 id="contact-title">9. Contact</h2>
+        <p>
+          Questions, abuse reports and requests: <a [href]="'mailto:' + email">{{ email }}</a>.
+        </p>
+      </section>
+    </article>
+  </div>
+</main>
+
+<rs-public-footer />

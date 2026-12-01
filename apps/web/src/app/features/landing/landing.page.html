@@ -11,22 +11,34 @@
           sentence and wait for a person to approve them.
         </p>
         <div class="ctas">
-          <a routerLink="/demo" rsButton variant="primary" size="lg" data-testid="landing-demo">
-            Try the live demo <rs-icon name="arrow-right" [size]="16" />
-          </a>
+          @if (demo) {
+            <a routerLink="/demo" rsButton variant="primary" size="lg" data-testid="landing-demo">
+              Try the live demo <rs-icon name="arrow-right" [size]="16" />
+            </a>
+          }
           <a
             routerLink="/auth/signup"
             rsButton
-            variant="secondary"
+            [variant]="demo ? 'secondary' : 'primary'"
             size="lg"
             data-testid="landing-signup"
           >
             Sign up
+            @if (!demo) {
+              <rs-icon name="arrow-right" [size]="16" />
+            }
           </a>
+          @if (!demo) {
+            <a routerLink="/auth/login" rsButton variant="secondary" size="lg">Sign in</a>
+          }
         </div>
-        <p class="fine">
-          The demo is a temporary workspace with sample tickets; nothing you do there is kept.
-        </p>
+        @if (demo) {
+          <p class="fine">
+            The demo is a temporary workspace with sample tickets; nothing you do there is kept.
+          </p>
+        } @else {
+          <p class="fine">Free to use: Resolve is a portfolio project.</p>
+        }
       </div>
       <rs-product-shot class="hero-shot" />
     </div>
@@ -87,13 +99,23 @@
   <section class="section cta" aria-labelledby="cta-title">
     <div class="wrap cta-inner">
       <h2 id="cta-title" class="section-title">See it on a real desk</h2>
-      <p class="section-lede">
-        Open a temporary workspace with sample tickets and a knowledge base, or start your own.
-      </p>
-      <div class="ctas">
-        <a routerLink="/demo" rsButton variant="primary" size="lg">Try the live demo</a>
-        <a routerLink="/auth/signup" rsButton variant="secondary" size="lg">Sign up</a>
-      </div>
+      @if (demo) {
+        <p class="section-lede">
+          Open a temporary workspace with sample tickets and a knowledge base, or start your own.
+        </p>
+        <div class="ctas">
+          <a routerLink="/demo" rsButton variant="primary" size="lg">Try the live demo</a>
+          <a routerLink="/auth/signup" rsButton variant="secondary" size="lg">Sign up</a>
+        </div>
+      } @else {
+        <p class="section-lede">
+          Create a workspace, connect your support email or the chat widget, and add a few articles
+          to your knowledge base.
+        </p>
+        <div class="ctas">
+          <a routerLink="/auth/signup" rsButton variant="primary" size="lg">Sign up</a>
+        </div>
+      }
     </div>
   </section>
 </main>
@@ -104,8 +126,12 @@
     <nav aria-label="Footer">
       <a routerLink="/auth/login">Sign in</a>
       <a routerLink="/auth/signup">Sign up</a>
+      <a routerLink="/privacy" data-testid="landing-privacy">Privacy</a>
+      <a routerLink="/terms" data-testid="landing-terms">Terms</a>
       @if (githubUrl) {
-        <a [href]="githubUrl" rel="noopener" target="_blank">Source on GitHub</a>
+        <a [href]="githubUrl" rel="noopener" target="_blank" data-testid="landing-github"
+          >Source on GitHub</a
+        >
       } @else {
         <span class="muted" data-testid="landing-github">Source on GitHub (link coming soon)</span>
       }
