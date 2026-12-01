@@ -334,24 +334,30 @@ export class DemoService {
       role: 'owner',
       meta,
     };
-    await this.deps.repo.seed(workspaceId, docs);
+    // The bulk insert and the service calls are independent: run them side by side.
+    const configure = runInTenant({ workspaceId: ws, userId: members.owner }, () =>
+      Promise.all([
+        ...TICKET_PRIORITIES.map((p) => this.deps.sla.upsert(ctx, p, DEMO_SLA[p])),
+        this.deps.aiSettings.update(ctx, {
+          enabled: true,
+          consentVersion: AI_CONSENT_VERSION,
+          autoTriage: true,
+          draftsEnabled: true,
+          toolsEnabled: true,
+        }),
+        this.deps.widget.updateSettings(ctx, {
+          enabled: true,
+          allowedOrigins: this.appOrigin(),
+          title: 'Kettle & Co. help',
+          greeting: 'Hi! Ask us anything about your order.',
+          kbSuggestions: true,
+        }),
+      ]),
+    );
+    await Promise.all([this.deps.repo.seed(workspaceId, docs), configure]);
+    // Jobs last, once the tickets they check exist.
     await runInTenant({ workspaceId: ws, userId: members.owner }, async () => {
-      for (const p of TICKET_PRIORITIES) await this.deps.sla.upsert(ctx, p, DEMO_SLA[p]);
-      await this.deps.aiSettings.update(ctx, {
-        enabled: true,
-        consentVersion: AI_CONSENT_VERSION,
-        autoTriage: true,
-        draftsEnabled: true,
-        toolsEnabled: true,
-      });
-      await this.deps.widget.updateSettings(ctx, {
-        enabled: true,
-        allowedOrigins: this.appOrigin(),
-        title: 'Kettle & Co. help',
-        greeting: 'Hi! Ask us anything about your order.',
-        kbSuggestions: true,
-      });
-      for (const job of docs.slaJobs) await this.deps.queue.enqueue(job);
+      await Promise.all(docs.slaJobs.map((job) => this.deps.queue.enqueue(job)));
       const day = (d: Date) => d.toISOString().slice(0, 10);
       await this.deps.analytics.enqueueRollup(
         workspaceId,
