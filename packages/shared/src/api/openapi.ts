@@ -168,6 +168,7 @@ export function buildOpenApiDocument(
       { name: 'webhooks' },
       { name: 'analytics' },
       { name: 'ops' },
+      { name: 'demo' },
     ],
     paths,
     components: {

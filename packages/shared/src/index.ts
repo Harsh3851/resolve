@@ -14,5 +14,6 @@ export * from './api/tickets.js';
 export * from './api/ai.js';
 export * from './api/widget.js';
 export * from './api/integrations.js';
+export * from './api/demo.js';
 export * from './api/sse-events.js';
 export * from './api/openapi.js';

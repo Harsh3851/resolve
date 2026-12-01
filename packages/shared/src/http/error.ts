@@ -108,6 +108,8 @@ export const ERROR_REASONS = [
   'IDENTITY_SECRET_MISSING',
   /** Widget: the conversation is closed (merged); start a new session. */
   'CONVERSATION_CLOSED',
+  /** Demo: the action is not available in a demo workspace (invites, API keys, external calls). */
+  'DEMO_RESTRICTED',
 ] as const;
 
 export const errorReasonSchema = z.enum(ERROR_REASONS);

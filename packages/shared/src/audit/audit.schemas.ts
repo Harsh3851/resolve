@@ -78,6 +78,11 @@ export const AUDIT_ACTIONS = [
   'analytics.settings_updated',
   'mail.paused',
   'mail.resumed',
+  'demo.session_created',
+  'demo.session_deleted',
+  'demo.action_blocked',
+  'demo.mail_simulated',
+  'demo.ai_budget_exhausted',
 ] as const;
 export const auditActionSchema = z.enum(AUDIT_ACTIONS);
 export type AuditAction = z.infer<typeof auditActionSchema>;
