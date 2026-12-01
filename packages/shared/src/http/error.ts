@@ -122,6 +122,8 @@ export const ERROR_REASONS = [
   'CONVERSATION_CLOSED',
   /** Demo: the action is not available in a demo workspace (invites, API keys, external calls). */
   'DEMO_RESTRICTED',
+  /** Widget: a visitor identity signature without `expires` (every signature must expire). */
+  'IDENTITY_EXPIRY_REQUIRED',
 ] as const;
 
 export const errorReasonSchema = z.enum(ERROR_REASONS);

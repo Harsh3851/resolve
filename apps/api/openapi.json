@@ -28948,7 +28948,8 @@
                   "IDENTITY_REQUIRED",
                   "IDENTITY_SECRET_MISSING",
                   "CONVERSATION_CLOSED",
-                  "DEMO_RESTRICTED"
+                  "DEMO_RESTRICTED",
+                  "IDENTITY_EXPIRY_REQUIRED"
                 ]
               },
               "requestId": {
