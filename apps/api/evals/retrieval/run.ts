@@ -195,6 +195,7 @@ async function main(): Promise<void> {
     const slugOf = new Map<string, string>();
     const anchorsOf = new Map<string, Set<string>>();
     const ingest = createIngestHandler({
+      connection: mongo.connection,
       repo,
       embeddings: model,
       events: { publish: () => Promise.resolve() },

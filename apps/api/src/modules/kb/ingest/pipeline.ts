@@ -1,7 +1,9 @@
+import type { Connection } from 'mongoose';
 import type { Logger } from 'pino';
 import { scanPassage } from '../../ai/policy.js';
 import { LeaseLostError, PermanentJobError, type RetryPolicy } from '../../../infra/jobs/queue.js';
 import type { JobContext } from '../../../infra/jobs/runner.js';
+import { StorageQuotaError } from '../../../infra/storage/storage-quota.js';
 import { currentScope, type WorkspaceId } from '../../../infra/tenancy/context.js';
 import {
   bufferToVector,
@@ -11,6 +13,7 @@ import {
 } from '../embeddings/provider.js';
 import type { KbEventSink } from '../events.js';
 import type { KbChunkDoc, KbRepository } from '../repository.js';
+import { kbPlatformSystemRepository } from '../system-repository.js';
 import { chunkDocument, DocumentTooLargeError, type ChunkingOptions } from './chunker.js';
 
 /**
@@ -26,8 +29,15 @@ import { chunkDocument, DocumentTooLargeError, type ChunkingOptions } from './ch
 export const KB_INGEST_JOB = 'kb.ingest';
 export const KB_INGEST_MAX_ATTEMPTS = 5;
 export const DEFAULT_DAILY_EMBEDDING_QUOTA = 20_000;
+/**
+ * Chunks the whole platform may embed per UTC day, across every workspace (release sweep RS-H2):
+ * the shared provider allowance cannot be spent by many workspaces at their own caps.
+ */
+export const DEFAULT_PLATFORM_DAILY_EMBEDDINGS = 100_000;
 export const KB_INGEST_RETRY: RetryPolicy = { baseMs: 5_000, capMs: 5 * 60_000 };
 const EMBED_BATCH = 32;
+const STORAGE_FULL =
+  'This workspace has used its storage allowance; delete documents or verify the owner email, then re-index';
 
 export interface IngestPayload {
   documentId: string;
@@ -55,6 +65,10 @@ export interface IngestDeps {
   maxChunksPerWorkspace: number;
   /** Chunks a workspace may embed per UTC day (default 20 000). */
   dailyEmbeddingQuota?: number;
+  /** Chunks all workspaces together may embed per UTC day (default 100 000). */
+  platformDailyEmbeddings?: number;
+  /** The connection holding the platform usage counter (kb/system-repository.ts). */
+  connection: Connection;
   chunking?: ChunkingOptions;
 }
 
@@ -122,12 +136,38 @@ export function createIngestHandler(deps: IngestDeps) {
         ...new Map(chunks.filter((c) => !vectors.has(c.hash)).map((c) => [c.hash, c])).values(),
       ];
       let embedded = chunks.length - pending.length;
+      // Storage allowance (RS-H2): refuse before spending embeddings on chunks that could not be
+      // stored. An estimate (text plus vector per chunk); the chunk write below reserves exactly.
+      const storage = repo.storage;
+      if (storage) {
+        const estimate = chunks.reduce(
+          (sum, c) =>
+            sum + 2 * (c.text.length + c.context.length) + embeddings.dimensions * 4 + 300,
+          0,
+        );
+        const { usedBytes, limitBytes } = await storage.usage(ws);
+        if (usedBytes + estimate > limitBytes) throw new PermanentJobError(STORAGE_FULL);
+      }
       // Per-workspace daily embedding quota (review M7): one tenant cannot burn the shared
       // provider budget. Reused vectors are free.
       const quota = deps.dailyEmbeddingQuota ?? DEFAULT_DAILY_EMBEDDING_QUOTA;
       if (pending.length > 0 && !(await repo.reserveEmbeddings(ws, pending.length, quota))) {
         throw new PermanentJobError(
           `Daily embedding quota reached (${String(quota)} chunks per workspace per day); re-index this document tomorrow`,
+        );
+      }
+      const platformCap = deps.platformDailyEmbeddings ?? DEFAULT_PLATFORM_DAILY_EMBEDDINGS;
+      if (
+        pending.length > 0 &&
+        !(await kbPlatformSystemRepository.reserveEmbeddings(
+          deps.connection,
+          pending.length,
+          platformCap,
+        ))
+      ) {
+        await repo.refundEmbeddings(ws, pending.length);
+        throw new PermanentJobError(
+          'The platform reached its daily embedding allowance; re-index this document tomorrow',
         );
       }
       for (let i = 0; i < pending.length; i += EMBED_BATCH) {
@@ -176,7 +216,13 @@ export function createIngestHandler(deps: IngestDeps) {
           };
         });
       job.signal.throwIfAborted();
-      await repo.replaceVersionChunks(ws, documentId, version, rows);
+      try {
+        await repo.replaceVersionChunks(ws, documentId, version, rows);
+      } catch (err) {
+        // A full workspace is permanent for this job; a full platform (503) is retried.
+        if (err instanceof StorageQuotaError) throw new PermanentJobError(STORAGE_FULL);
+        throw err;
+      }
       const stored = await repo.countVersionChunks(ws, documentId, version);
       if (stored !== rows.length) {
         throw new Error(`stored ${String(stored)} of ${String(rows.length)} chunks; retrying`);

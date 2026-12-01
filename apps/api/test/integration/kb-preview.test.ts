@@ -113,11 +113,11 @@ describe('KB markdown preview', () => {
   });
 
   it('caps the size (VAL) and refuses non-string input', async () => {
-    const big = await preview(owner, 'a'.repeat(500_001));
+    const big = await preview(owner, 'a'.repeat(200_001));
     expect(big.status).toBe(400);
     expect(big.body.error.details[0].path).toBe('body.markdown');
     expect((await preview(owner, { $ne: 1 })).status).toBe(400);
-    expect((await preview(owner, 'a'.repeat(500_000))).status).toBe(200);
+    expect((await preview(owner, 'a'.repeat(200_000))).status).toBe(200);
   });
 
   it('is for owners and admins only (RBAC), never other workspaces (XT) or API keys', async () => {
@@ -146,5 +146,32 @@ describe('KB markdown preview', () => {
     for (let i = 0; i < 27; i++) codes.push((await preview(m, `# ${String(i)}`)).status);
     expect(codes.slice(0, 25).every((c) => c === 200)).toBe(true);
     expect(codes.slice(25)).toEqual([429, 429]);
+  });
+});
+
+describe('KB size limits (release sweep RS-H2)', () => {
+  it('caps articles and the text extracted from uploads at 200 000 characters', async () => {
+    const tooLong = await request(inst.app)
+      .post(`${API}/workspaces/${owner.workspaceId}/kb/documents`)
+      .set(bearer(owner.accessToken))
+      .send({ title: 'Too long', body: 'a '.repeat(100_001) });
+    expect(tooLong.status).toBe(400);
+    const upload = await request(inst.app)
+      .post(`${API}/workspaces/${owner.workspaceId}/kb/documents/upload`)
+      .set(bearer(owner.accessToken))
+      .attach('file', Buffer.from('word '.repeat(40_001)), {
+        filename: 'long.txt',
+        contentType: 'text/plain',
+      });
+    expect(upload.status).toBe(413);
+    expect(upload.body.error.code).toBe('PAYLOAD_TOO_LARGE');
+    const fits = await request(inst.app)
+      .post(`${API}/workspaces/${owner.workspaceId}/kb/documents/upload`)
+      .set(bearer(owner.accessToken))
+      .attach('file', Buffer.from('word '.repeat(39_000)), {
+        filename: 'fits.txt',
+        contentType: 'text/plain',
+      });
+    expect(fits.status).toBe(201);
   });
 });

@@ -5565,7 +5565,7 @@
                   },
                   "body": {
                     "type": "string",
-                    "maxLength": 500000
+                    "maxLength": 200000
                   },
                   "collectionId": {
                     "default": null,
@@ -5721,7 +5721,7 @@
                 "properties": {
                   "markdown": {
                     "type": "string",
-                    "maxLength": 500000
+                    "maxLength": 200000
                   }
                 },
                 "required": ["markdown"]
@@ -7057,7 +7057,7 @@
                   },
                   "body": {
                     "type": "string",
-                    "maxLength": 500000
+                    "maxLength": 200000
                   },
                   "collectionId": {
                     "anyOf": [

@@ -123,6 +123,7 @@ async function main(): Promise<void> {
   const repo = new KbRepository(mongo.connection);
   await repo.ensureIndexes();
   const ingest = createIngestHandler({
+    connection: mongo.connection,
     repo,
     embeddings: standIn,
     events: { publish: () => Promise.resolve() },

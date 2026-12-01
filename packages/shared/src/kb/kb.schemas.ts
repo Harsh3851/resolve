@@ -30,8 +30,12 @@ export type KbIndexState = z.infer<typeof kbIndexStateSchema>;
 /** Hard limits shared by the API and the web app (ARCHITECTURE section 10). */
 export const KB_LIMITS = {
   titleMax: 200,
-  /** Article markdown, in characters (the JSON body limit is 1 MB). */
-  articleBodyMax: 500_000,
+  /**
+   * Article markdown (and text extracted from an upload), in characters. 200 000 since the release
+   * security sweep (RS-H2): a 500 000-character article cost about 2.8 MB stored (source, render,
+   * versions, chunks and vectors) on a 512 MB Atlas M0.
+   */
+  articleBodyMax: 200_000,
   /** Uploaded file size in bytes (2 MiB). */
   uploadMaxBytes: 2 * 1024 * 1024,
   tagsMax: 20,

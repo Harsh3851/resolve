@@ -18,6 +18,7 @@ import {
   EMBEDDING_DIMENSIONS,
   type EmbeddingProvider,
 } from '../../src/modules/kb/embeddings/provider.js';
+import { kbPlatformSystemRepository } from '../../src/modules/kb/system-repository.js';
 import { createIngestHandler, KB_INGEST_JOB } from '../../src/modules/kb/ingest/pipeline.js';
 import {
   API,
@@ -207,6 +208,7 @@ describe('provider failures, retries and the dead letter', () => {
     const id = await create(owner, 'Dims', '# Dims\n\nA dimension mismatch guard test.');
     await waitState(owner, id, ['ready']);
     const handler = createIngestHandler({
+      connection: stores.mongo.connection,
       repo: inst.api.kb.repo,
       embeddings: bad,
       events: { publish: () => Promise.resolve() },
@@ -247,6 +249,7 @@ function jobContext(
 describe('fencing, concurrency and superseded runs', () => {
   const handler = () =>
     createIngestHandler({
+      connection: stores.mongo.connection,
       repo: inst.api.kb.repo,
       embeddings: emb,
       events: { publish: () => Promise.resolve() },
@@ -358,6 +361,7 @@ describe('a run that loses the flip never deletes live chunks (review M1) and th
     await waitState(owner, id, ['ready']);
     await inst.api.kb.runner.idle();
     const handler = createIngestHandler({
+      connection: stores.mongo.connection,
       repo: inst.api.kb.repo,
       embeddings: emb,
       // The edit lands while the forced re-index of v1 runs (after it started, before its flip).
@@ -404,6 +408,7 @@ describe('a run that loses the flip never deletes live chunks (review M1) and th
       }),
     );
     const handler = createIngestHandler({
+      connection: stores.mongo.connection,
       repo: inst.api.kb.repo,
       embeddings: emb,
       events: { publish: () => Promise.resolve() },
@@ -420,6 +425,64 @@ describe('a run that loses the flip never deletes live chunks (review M1) and th
       .get(`${kb(t.workspaceId)}/status`)
       .set(bearer(t.accessToken));
     expect(status.body.embeddings.dailyQuota.limit).toBe(20_000);
+  });
+
+  it('refuses to embed beyond the platform-wide daily cap and gives the workspace its units back (RS-H2)', async () => {
+    const t = await createUser(inst);
+    const tws = toWorkspaceId(t.workspaceId);
+    const body = Array.from(
+      { length: 3 },
+      (_, i) => `## Part ${String(i)}\n\nPlatform cap text ${String(i)} ${t.workspaceId}.`,
+    ).join('\n\n');
+    const id = await create(t, 'Platform cap', `# Platform cap\n\n${body}`);
+    await waitState(t, id, ['ready', 'failed']);
+    const version = await runInTenant({ workspaceId: tws }, () =>
+      inst.api.kb.repo.transaction(async (session) => {
+        const d = await inst.api.kb.repo.updateDocumentIfVersion(
+          tws,
+          id,
+          1,
+          { body: `# Platform cap\n\n${body} with new words`, title: 'Platform cap 2' },
+          true,
+          session,
+        );
+        return d?.version ?? 0;
+      }),
+    );
+    const before = await runInTenant({ workspaceId: tws }, () =>
+      inst.api.kb.repo.embeddingUsage(tws),
+    );
+    // Whatever the platform already used today, the cap is now below it.
+    const used = await kbPlatformSystemRepository.usage(stores.mongo.connection);
+    const handler = createIngestHandler({
+      connection: stores.mongo.connection,
+      repo: inst.api.kb.repo,
+      embeddings: emb,
+      events: { publish: () => Promise.resolve() },
+      logger: silentLogger,
+      maxChunksPerWorkspace: 100,
+      platformDailyEmbeddings: used,
+    });
+    const err = await runInTenant({ workspaceId: tws }, () =>
+      handler({ ...jobContext({ documentId: id, version }), workspaceId: tws, finalAttempt: true }),
+    ).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PermanentJobError);
+    expect((err as Error).message).toMatch(/platform reached its daily embedding allowance/);
+    const after = await runInTenant({ workspaceId: tws }, () =>
+      inst.api.kb.repo.embeddingUsage(tws),
+    );
+    expect(after).toBe(before);
+  });
+
+  it('the platform counter is atomic under concurrent reservations', async () => {
+    const day = new Date(Date.UTC(2099, 0, 1));
+    const results = await Promise.all(
+      Array.from({ length: 20 }, () =>
+        kbPlatformSystemRepository.reserveEmbeddings(stores.mongo.connection, 3, 30, day),
+      ),
+    );
+    expect(results.filter(Boolean)).toHaveLength(10);
+    expect(await kbPlatformSystemRepository.usage(stores.mongo.connection, day)).toBe(30);
   });
 });
 

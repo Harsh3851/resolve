@@ -3,6 +3,8 @@ import mongoose, { Schema, type ClientSession, type Connection, type Model } fro
 import type { KbDocumentStatus, KbIndexState, KbSourceType, KbVisibility } from '@resolve/shared';
 import type { WorkspaceId } from '../../infra/tenancy/context.js';
 import { whenConnected } from '../../infra/mongo/indexes.js';
+import { markSystemSchema } from '../../infra/mongo/tenancy-plugin.js';
+import { storageQuotaFor, type StorageQuota } from '../../infra/storage/storage-quota.js';
 
 /*
  * Knowledge base collections (ARCHITECTURE 3.2, Phase 4). Every schema carries `workspaceId`,
@@ -229,12 +231,36 @@ const stateSchema = new Schema<KbStateDoc>(
 );
 stateSchema.index({ workspaceId: 1 }, { unique: true });
 
+/**
+ * Platform-wide daily embedding usage (release sweep RS-H2): one document per UTC day, shared by
+ * every workspace and instance, so the sum of all tenants cannot exceed the provider allowance.
+ * A system collection (no workspace); only kb/system-repository.ts touches it.
+ */
+export interface KbPlatformUsageDoc {
+  /** `embed:<YYYY-MM-DD>` */
+  _id: string;
+  count: number;
+  expiresAt: Date;
+}
+const platformUsageSchema = markSystemSchema(
+  new Schema<KbPlatformUsageDoc>(
+    {
+      _id: { type: String, required: true },
+      count: { type: Number, required: true },
+      expiresAt: { type: Date, required: true },
+    },
+    { collection: 'kb_platform_usage', versionKey: false },
+  ),
+);
+platformUsageSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+
 export interface KbModels {
   collections: Model<KbCollectionDoc>;
   documents: Model<KbDocumentDoc>;
   versions: Model<KbVersionDoc>;
   chunks: Model<KbChunkDoc>;
   state: Model<KbStateDoc>;
+  platformUsage: Model<KbPlatformUsageDoc>;
 }
 
 function model<T>(connection: Connection, name: string, schema: Schema<T>): Model<T> {
@@ -248,6 +274,7 @@ export function kbModels(connection: Connection): KbModels {
     versions: model(connection, 'KbDocumentVersion', versionSchema),
     chunks: model(connection, 'KbChunk', chunkSchema),
     state: model(connection, 'KbState', stateSchema),
+    platformUsage: model(connection, 'KbPlatformUsage', platformUsageSchema),
   };
 }
 
@@ -265,6 +292,14 @@ export function binaryBytes(value: unknown): Uint8Array {
 
 type Session = ClientSession | undefined;
 const withSession = (session: Session) => (session ? { session } : {});
+
+/** Collects the bytes a delete freed, so the caller releases them after its transaction commits. */
+export interface FreedBytes {
+  bytes: number;
+}
+
+/** BSON size of a document as stored (the server adds the 12-byte `_id` field, about 17 bytes). */
+export const bsonBytes = (doc: object): number => mongoose.mongo.BSON.calculateObjectSize(doc) + 17;
 
 export interface DocumentFilter {
   collectionId?: string;
@@ -302,6 +337,35 @@ export class KbRepository {
 
   constructor(readonly connection: Connection) {
     this.m = kbModels(connection);
+  }
+
+  /**
+   * Workspace storage accounting (release sweep RS-H2, infra/storage/storage-quota.ts), or null
+   * when it is off (tests, tools). Inserts through create() are charged by the global plugin;
+   * chunk upserts and deletes are accounted here.
+   */
+  get storage(): StorageQuota | null {
+    return storageQuotaFor(this.connection);
+  }
+
+  /** Stored bytes of the rows matching `filter` (0 when accounting is off: no extra query). */
+  private async storedBytes<T>(
+    model: Model<T>,
+    filter: Record<string, unknown>,
+    session?: Session,
+  ): Promise<number> {
+    if (!this.storage) return 0;
+    const agg = model.aggregate<{ bytes: number }>([
+      { $match: filter },
+      { $group: { _id: null, bytes: { $sum: { $bsonSize: '$$ROOT' } } } },
+    ]);
+    if (session) agg.session(session);
+    const [row] = await agg.exec();
+    return row?.bytes ?? 0;
+  }
+
+  private async release(ws: WorkspaceId, bytes: number, kind: string): Promise<void> {
+    if (bytes > 0) await this.storage?.release(ws, bytes, kind);
   }
 
   /**
@@ -359,6 +423,15 @@ export class KbRepository {
       { $inc: { embedCount: n } },
     );
     return r.modifiedCount === 1;
+  }
+
+  /** Gives back units taken by reserveEmbeddings today (the platform cap refused the batch). */
+  async refundEmbeddings(ws: WorkspaceId, n: number): Promise<void> {
+    const day = new Date().toISOString().slice(0, 10);
+    await this.m.state.updateOne(
+      { workspaceId: ws, embedDay: day, embedCount: op({ $gte: n }) },
+      { $inc: { embedCount: -n } },
+    );
   }
 
   async embeddingUsage(ws: WorkspaceId): Promise<number> {
@@ -559,8 +632,31 @@ export class KbRepository {
       .exec();
   }
 
-  async deleteDocument(ws: WorkspaceId, id: string, session: ClientSession): Promise<boolean> {
+  async deleteDocument(
+    ws: WorkspaceId,
+    id: string,
+    session: ClientSession,
+    freed?: FreedBytes,
+  ): Promise<boolean> {
     const oid = toObjectId(id);
+    if (freed) {
+      // One session runs one operation at a time inside a transaction: measure sequentially.
+      freed.bytes += await this.storedBytes(
+        this.m.documents,
+        { workspaceId: ws, _id: oid },
+        session,
+      );
+      freed.bytes += await this.storedBytes(
+        this.m.versions,
+        { workspaceId: ws, documentId: oid },
+        session,
+      );
+      freed.bytes += await this.storedBytes(
+        this.m.chunks,
+        { workspaceId: ws, documentId: oid },
+        session,
+      );
+    }
     const r = await this.m.documents.deleteOne({ workspaceId: ws, _id: oid }, { session });
     await this.m.versions.deleteMany({ workspaceId: ws, documentId: oid }, { session });
     await this.m.chunks.deleteMany({ workspaceId: ws, documentId: oid }, { session });
@@ -634,6 +730,7 @@ export class KbRepository {
     documentId: string,
     keep: number,
     session: ClientSession,
+    freed?: FreedBytes,
   ): Promise<void> {
     const oid = toObjectId(documentId);
     const old = await this.m.versions
@@ -643,10 +740,9 @@ export class KbRepository {
       .session(session)
       .lean();
     if (old.length === 0) return;
-    await this.m.versions.deleteMany(
-      { workspaceId: ws, documentId: oid, _id: op({ $in: old.map((o) => o._id) }) },
-      { session },
-    );
+    const filter = { workspaceId: ws, documentId: oid, _id: op({ $in: old.map((o) => o._id) }) };
+    if (freed) freed.bytes += await this.storedBytes(this.m.versions, filter, session);
+    await this.m.versions.deleteMany(filter, { session });
   }
 
   listVersions(ws: WorkspaceId, documentId: string): Promise<Omit<KbVersionDoc, 'body'>[]> {
@@ -711,8 +807,26 @@ export class KbRepository {
   ): Promise<void> {
     const oid = toObjectId(documentId);
     for (let i = 0; i < chunks.length; i += 200) {
+      const batch = chunks.slice(i, i + 200);
+      // Upserts bypass the storage plugin (it charges create/insertMany): charge the growth
+      // over the rows they replace here, before writing (StorageQuotaError refuses the batch).
+      if (this.storage) {
+        const written = batch.reduce(
+          (sum, c) =>
+            sum + bsonBytes({ ...c, workspaceId: ws, documentId: oid, docVersion: version }),
+          0,
+        );
+        const replaced = await this.storedBytes(this.m.chunks, {
+          workspaceId: ws,
+          documentId: oid,
+          docVersion: version,
+          ord: { $in: batch.map((c) => c.ord) },
+        });
+        if (written > replaced) await this.storage.reserve(ws, written - replaced, 'kb.chunks');
+        else await this.release(ws, replaced - written, 'kb.chunks');
+      }
       await this.m.chunks.bulkWrite(
-        chunks.slice(i, i + 200).map((c) => ({
+        batch.map((c) => ({
           replaceOne: {
             filter: { workspaceId: ws, documentId: oid, docVersion: version, ord: c.ord },
             replacement: { ...c, workspaceId: ws, documentId: oid, docVersion: version },
@@ -722,12 +836,15 @@ export class KbRepository {
         { ordered: false },
       );
     }
-    await this.m.chunks.deleteMany({
+    const beyond = {
       workspaceId: ws,
       documentId: oid,
       docVersion: version,
       ord: op({ $gte: chunks.length }),
-    });
+    };
+    const bytes = await this.storedBytes(this.m.chunks, beyond);
+    await this.m.chunks.deleteMany(beyond);
+    await this.release(ws, bytes, 'kb.chunks');
   }
 
   countVersionChunks(ws: WorkspaceId, documentId: string, version: number): Promise<number> {
@@ -743,11 +860,14 @@ export class KbRepository {
     documentId: string,
     keep: number | null,
   ): Promise<void> {
-    await this.m.chunks.deleteMany({
+    const filter = {
       workspaceId: ws,
       documentId: toObjectId(documentId),
       ...(keep === null ? {} : { docVersion: op({ $ne: keep }) }),
-    });
+    };
+    const bytes = await this.storedBytes(this.m.chunks, filter);
+    await this.m.chunks.deleteMany(filter);
+    await this.release(ws, bytes, 'kb.chunks');
   }
 
   async deleteVersionChunks(
@@ -756,10 +876,10 @@ export class KbRepository {
     version: number,
     session?: Session,
   ): Promise<void> {
-    await this.m.chunks.deleteMany(
-      { workspaceId: ws, documentId: toObjectId(documentId), docVersion: version },
-      withSession(session),
-    );
+    const filter = { workspaceId: ws, documentId: toObjectId(documentId), docVersion: version };
+    const bytes = await this.storedBytes(this.m.chunks, filter, session);
+    await this.m.chunks.deleteMany(filter, withSession(session));
+    await this.release(ws, bytes, 'kb.chunks');
   }
 
   listChunks(

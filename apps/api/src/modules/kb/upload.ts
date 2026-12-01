@@ -1,3 +1,4 @@
+import { AsyncResource } from 'node:async_hooks';
 import { basename } from 'node:path';
 import busboy from 'busboy';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
@@ -69,6 +70,10 @@ export function kbUpload(field: string, maxBytes: number): RequestHandler {
     let failed: AppError | undefined;
     let done = false;
 
+    // busboy emits from the socket's data events, outside this request's async context: bind
+    // the continuation to it so the route keeps its tenant scope (a file larger than one socket
+    // chunk otherwise reached the service with no scope and failed with a 500).
+    const proceed = AsyncResource.bind(next);
     const finish = (err?: AppError) => {
       if (done) return;
       done = true;
@@ -76,11 +81,11 @@ export function kbUpload(field: string, maxBytes: number): RequestHandler {
       if (err) {
         res.set('Connection', 'close');
         req.resume();
-        next(err);
+        proceed(err);
         return;
       }
       if (!file) {
-        next(
+        proceed(
           new AppError(400, 'VALIDATION_FAILED', 'Request validation failed', [
             { path: `body.${field}`, message: 'a file is required' },
           ]),
@@ -89,7 +94,7 @@ export function kbUpload(field: string, maxBytes: number): RequestHandler {
       }
       req.body = fields;
       res.locals['kbUpload'] = file;
-      next();
+      proceed();
     };
 
     bb.on('file', (name, stream, info) => {

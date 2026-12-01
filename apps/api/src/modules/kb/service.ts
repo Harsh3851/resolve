@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { extname } from 'node:path';
 import {
   hasPermission,
+  KB_LIMITS,
   type CreateKbArticleRequest,
   type CreateKbCollectionRequest,
   type KbChunkListResponse,
@@ -40,7 +41,9 @@ import {
 } from './ingest/safe-markdown.js';
 import { ingestJobKey, KB_INGEST_JOB, KB_INGEST_MAX_ATTEMPTS } from './ingest/pipeline.js';
 import {
+  bsonBytes,
   toObjectId,
+  type FreedBytes,
   type KbCollectionDoc,
   type KbDocumentDoc,
   type KbRepository,
@@ -523,6 +526,14 @@ export class KbService {
       }
       throw err;
     }
+    // Same size cap as an article (RS-H2): a 2 MiB PDF can extract to far more text than that.
+    if (extracted.body.length > KB_LIMITS.articleBodyMax) {
+      throw new AppError(
+        413,
+        'PAYLOAD_TOO_LARGE',
+        `The file contains more than ${String(KB_LIMITS.articleBodyMax)} characters of text; split it into smaller files`,
+      );
+    }
     const fallbackTitle = file.filename.slice(
       0,
       file.filename.length - extname(file.filename).length,
@@ -611,44 +622,59 @@ export class KbService {
       set['index.progress'] = null;
       set['index.updatedAt'] = now;
     }
-    const updated = await this.repo.transaction(async (session) => {
-      const doc = await this.repo.updateDocumentIfVersion(
-        ws,
-        id,
-        input.version,
-        set,
-        contentChanged,
-        session,
-      );
-      if (!doc) return null;
-      if (contentChanged) {
-        await this.repo.insertVersion(
-          {
-            workspaceId: ws,
-            documentId: doc._id,
-            version: doc.version,
-            title,
-            body,
-            contentHash: doc.contentHash,
-            size: Buffer.byteLength(body),
-            authorId: author,
-            createdAt: now,
-          },
+    // In-place growth bypasses the storage plugin (it charges inserts): reserve the size delta
+    // first (StorageQuotaError, 413), give it back when the update does not happen (RS-H2).
+    const growth = this.repo.storage ? storageDelta(current, set) : 0;
+    if (growth > 0) await this.repo.storage?.reserve(ws, growth, 'kb.article');
+    const freed: FreedBytes = { bytes: 0 };
+    let updated: KbDocumentDoc | null;
+    try {
+      updated = await this.repo.transaction(async (session) => {
+        freed.bytes = 0; // a retried transaction measures again
+        const doc = await this.repo.updateDocumentIfVersion(
+          ws,
+          id,
+          input.version,
+          set,
+          contentChanged,
           session,
         );
-        await this.repo.pruneVersions(ws, id, KB_VERSIONS_KEPT, session);
-        await this.enqueueIngest(ws, id, doc.version, doc.index.requestSeq, session);
-      }
-      if (changed.some((c) => c === 'collectionId' || c === 'visibility')) {
-        await this.repo.bumpGeneration(ws, session);
-      }
-      await this.event(ws, doc, 'updated', session);
-      return doc;
-    });
+        if (!doc) return null;
+        if (contentChanged) {
+          await this.repo.insertVersion(
+            {
+              workspaceId: ws,
+              documentId: doc._id,
+              version: doc.version,
+              title,
+              body,
+              contentHash: doc.contentHash,
+              size: Buffer.byteLength(body),
+              authorId: author,
+              createdAt: now,
+            },
+            session,
+          );
+          await this.repo.pruneVersions(ws, id, KB_VERSIONS_KEPT, session, freed);
+          await this.enqueueIngest(ws, id, doc.version, doc.index.requestSeq, session);
+        }
+        if (changed.some((c) => c === 'collectionId' || c === 'visibility')) {
+          await this.repo.bumpGeneration(ws, session);
+        }
+        await this.event(ws, doc, 'updated', session);
+        return doc;
+      });
+    } catch (err) {
+      if (growth > 0) await this.repo.storage?.release(ws, growth, 'kb.article');
+      throw err;
+    }
     if (!updated) {
+      if (growth > 0) await this.repo.storage?.release(ws, growth, 'kb.article');
       if (!(await this.repo.findDocument(ws, id))) throw AppError.notFound('Document not found');
       throw versionConflict();
     }
+    const shrink = (growth < 0 ? -growth : 0) + freed.bytes;
+    if (shrink > 0) await this.repo.storage?.release(ws, shrink, 'kb.article');
     if (contentChanged) this.deps.queue.wake();
     await this.record(
       ctx,
@@ -700,14 +726,17 @@ export class KbService {
     const ws = ctx.workspaceId;
     const doc = await this.repo.findDocument(ws, id);
     if (!doc) throw AppError.notFound('Document not found');
+    const freed: FreedBytes = { bytes: 0 };
     const deleted = await this.repo.transaction(async (session) => {
-      const ok = await this.repo.deleteDocument(ws, id, session);
+      freed.bytes = 0; // a retried transaction measures again
+      const ok = await this.repo.deleteDocument(ws, id, session, freed);
       if (!ok) return false;
       await this.repo.bumpGeneration(ws, session);
       await this.event(ws, { _id: doc._id, version: null, index: null }, 'deleted', session);
       return true;
     });
     if (!deleted) throw AppError.notFound('Document not found');
+    await this.repo.storage?.release(ws, freed.bytes, 'kb.article');
     await this.record(
       ctx,
       'kb.document_deleted',
@@ -864,4 +893,14 @@ export class KbService {
       },
     };
   }
+}
+
+/**
+ * Stored-size change of a document after `$set` of `set` (top-level fields; dotted index fields
+ * are small and left to the nightly storage reconciliation).
+ */
+function storageDelta(current: KbDocumentDoc, set: Record<string, unknown>): number {
+  const next: Record<string, unknown> = { ...current };
+  for (const [k, v] of Object.entries(set)) if (!k.includes('.')) next[k] = v;
+  return bsonBytes(next) - bsonBytes(current);
 }

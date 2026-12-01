@@ -30,6 +30,8 @@ export interface KbComposeOptions {
   minScore?: number;
   /** Editor previews per member per minute (tests). */
   previewsPerMinute?: number;
+  /** Platform-wide daily embedding cap override (tests); default DEFAULT_PLATFORM_DAILY_EMBEDDINGS. */
+  platformDailyEmbeddings?: number;
 }
 
 export interface KbModule {
@@ -103,6 +105,10 @@ export function composeKb(deps: {
       logger,
       maxChunksPerWorkspace: config.maxChunksPerWorkspace,
       dailyEmbeddingQuota: config.dailyEmbeddingQuota,
+      connection: deps.mongo,
+      ...(opts.platformDailyEmbeddings
+        ? { platformDailyEmbeddings: opts.platformDailyEmbeddings }
+        : {}),
     }),
   );
 
