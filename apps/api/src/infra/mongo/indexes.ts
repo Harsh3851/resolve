@@ -27,13 +27,22 @@ export async function ensureIndexes(
   models: readonly Model<never>[],
 ): Promise<void> {
   await whenConnected(connection);
-  for (const model of models) {
-    try {
-      await model.createCollection();
-    } catch (err) {
-      // 48 NamespaceExists: created concurrently by another instance or by autoIndex.
-      if ((err as { code?: unknown }).code !== 48) throw err;
+  // A few models at a time (Phase 9, cold start): each model is two round trips, and against
+  // Atlas from Render one at a time added seconds to every wake-up.
+  const queue = [...models];
+  const worker = async () => {
+    for (let model = queue.shift(); model; model = queue.shift()) {
+      try {
+        await model.createCollection();
+      } catch (err) {
+        // 48 NamespaceExists: created concurrently by another instance or by autoIndex.
+        if ((err as { code?: unknown }).code !== 48) throw err;
+      }
+      await model.createIndexes();
     }
-    await model.createIndexes();
-  }
+  };
+  await Promise.all(Array.from({ length: Math.min(ENSURE_CONCURRENCY, queue.length) }, worker));
 }
+
+/** Models whose collections and indexes are ensured at once (Phase 9 cold start). */
+export const ENSURE_CONCURRENCY = 6;

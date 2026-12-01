@@ -1,4 +1,4 @@
-import { ImapFlow } from 'imapflow';
+import type { ImapFlow as ImapFlowClient } from 'imapflow';
 import type { Connection } from 'mongoose';
 import { ticketingModels } from '../mongo/models/ticketing.js';
 
@@ -64,7 +64,10 @@ export function imapConnector(settings: ImapSettings): MailboxConnector {
     id: `${settings.user}|${settings.mailbox}`,
     async open() {
       const timeout = settings.timeoutMs ?? 30_000;
-      const client = new ImapFlow({
+      // Loaded on the first poll, not at boot: imapflow costs about 0.7 s of a cold start on one
+      // core (Phase 9, docs/PERFORMANCE.md).
+      const { ImapFlow } = await import('imapflow');
+      const client: ImapFlowClient = new ImapFlow({
         host: settings.host,
         port: settings.port,
         secure: settings.secure,
