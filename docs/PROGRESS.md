@@ -1228,3 +1228,78 @@ AI unit and integration suites 314/314 on `resolve_test_ai`.
 | AI settings        | Link allowlist editor (`linkDomains`, a pasted URL becomes its host) and the widget's `workspaceDomains` read-only; call log purpose "Source check" (`verify`)                                                                                                                                     |
 | E2E                | The refund article is verified by default (`publishRefundArticle({ verified })`). New: policy claim held back until verified, mark lapses on edit; contradiction gate (judge verdict injected into the real draft, since replay records none); link allowlist. `tickAll` retries across re-renders |
 | Demo               | Endpoint not in HEAD yet; `DEMO_ENABLED_BY_DEFAULT` stays off                                                                                                                                                                                                                                      |
+
+## Phase 9 demo sessions backend (01-12-2026, Backend)
+
+The backend for the public "Try the live demo" button, matching the web team's proposed contract
+(Phase 9 web, "API asks"), then hardened for the release security sweep (RS-H1, RS-M7, RS-M1,
+docs/reviews/release-security.md). Code: `apps/api/src/modules/demo/`; contract:
+`packages/shared/src/api/demo.ts`; walkthrough: docs/LEARNING.md "Demo sessions: What & why".
+
+### API changes for the web team
+
+- `POST /api/v1/demo/sessions` (no auth, body `{}`) answers `201 { session: SessionResponse,
+  demo: { workspaceId, expiresAt } }` and sets the refresh and CSRF cookies exactly like login,
+  as proposed. `demoSessionResponseSchema` is exported from `@resolve/shared`. Differences from
+  the proposal:
+  - The visitor is an **Admin**, not the Owner (owners can delete or transfer the workspace and
+    manage billing). The owner is a seeded account ("Alex Morgan").
+  - The request needs an **allowlisted `Origin`** (403 otherwise), like the cookie routes.
+  - Errors: `404` when switched off, `429 RATE_LIMITED` + `Retry-After` (per client prefix or
+    network, the daily cap, or the client's fair share of live demos), `503
+    SERVICE_UNAVAILABLE` + `Retry-After` (all slots in use).
+- New `GET /api/v1/demo/session` (bearer): `{ workspaceId, expiresAt, ai: { liveCallsLeft,
+  recordedResponses }, writesLeft, simulatedEmails[] }`; 404 for non-demo accounts (replaces the
+  optional `demoExpiresAt` on `/me`).
+- Demo accounts may use an **allowlist** of operations only (the tour: tickets, AI review, KB,
+  SLA, analytics, widget look, reads); everything else is `403 DEMO_RESTRICTED` (new error
+  reason), including every route added later. A change over 16 KB is `413`, past 200 changes
+  `429`.
+- Replies in a demo are never emailed: shown as sent, an internal note says it was simulated,
+  listed in `simulatedEmails`. AI: 8 live calls per demo, then responses labelled "Recorded demo
+  response" (model `demo-recorded`); seeded AI output has model `demo-fixture`.
+- New audit actions `demo.session_created`, `demo.session_deleted`, `demo.action_blocked`,
+  `demo.mail_simulated`, `demo.ai_budget_exhausted`; OpenAPI tag `demo`.
+- **App-wide (all teams): routing is exact.** The app and API routers are now `caseSensitive`
+  and `strict`: `/api/v1/Workspaces` and `/api/v1/workspaces/:id/tickets/` answer 404. Clients
+  must use the contract paths exactly (the web app and widget already do).
+
+### Release security fixes
+
+| Finding | Fix |
+| --- | --- |
+| RS-H1 gate bypass by path case | The demo decision moved into the contract binder (`BinderDeps.contractGuard`, run after authorize with the contract), on the authenticated principal (demo account checked on the account's reserved address, or any principal in a demo workspace), with a deny-by-default allowlist; API keys never act in a demo. Exact routing app-wide. Mail is attributed by workspace, request/job scope or triggering account. The purge is membership-based (every workspace a demo account belongs to, soft-deleted included) and revokes keys/invites demo accounts created anywhere. Regression tests: mixed case, trailing/double slash, `/API/V1`, `%61pi-keys` on api-keys, invites, create-workspace and widget origins; write budget by route; purge of an escaped workspace and key. |
+| RS-M7 slot hoarding | Atomic per-prefix (2) and per-network (4) slots next to the global 20, halved once half the slots are taken; creation rates lowered to 2/hour and 6/day per prefix, 6/hour per network. |
+| RS-M1 on by default | Off unless `DEMO_ENABLED=true`; `DEMO_*` in the config schema (`config/demo-config.ts`, `ENV_KEYS`), `render.yaml` (`'false'`), `.env.example`, compose and DEPLOY.md section 2. |
+| RS-H2 (demo part) | Request bodies capped at 16 KB and 200 changes per demo, inside the 2 MB demo storage tier of `infra/storage`. |
+
+### Limits (defaults)
+
+| Limit | Default | Why |
+| --- | --- | --- |
+| Enabled | false (`DEMO_ENABLED`) | opt-in after a security GO |
+| TTL | 60 min (`DEMO_TTL_MINUTES`) | banner countdown; cookies and refresh rows expire with it |
+| Concurrent demos | 20 (`DEMO_MAX_CONCURRENT`); 2 per prefix, 4 per network (halved above 50 %) | Render free CPU; fair share |
+| New demos | 200/day (`DEMO_DAILY_CREATIONS`); 2/hour and 6/day per prefix; 6/hour per network | widget-style /64 keying, hashed keys |
+| Live AI calls | 8 per demo, 90/day for all demos (10 % of the Groq budget) | never a tenant share |
+| Changes | 200 per demo (10 KB writes), 16 KB each, 2 MB storage tier | Atlas M0: 20 demos under ~45 MB |
+
+### Verification (MySQL `resolve_test_demo`/`resolve_test_demo2` + private Mongo memory replica sets)
+
+| Check | Result |
+| --- | --- |
+| Clean `git archive` of `8c6b27c` (demo as first shipped) | lint, typecheck, build green; tests: shared 28, API 1524 passed / 3 skipped (77 files), web + widget 34 |
+| Committed HEAD `a86c7aa` (security fixes) | prettier, eslint (all of `apps/api/src`), typecheck green; demo integration + limits + unit, contracts (`openapi.json` unchanged) and env-completeness: 45/45 |
+| Demo tests cover | creation + login (cookies and refresh rows end with the demo), seeded data read back through the routes, approve a seeded cited draft end to end, isolation demo-demo and demo-real, allowlist refusals and audit, path variants (case, trailing/double slash, `/API/V1`, percent-encoding), write budget by route, 413 body cap, mail attribution by scope/account, membership-based purge of an escaped workspace and key, AI budget then recorded responses (no tenant share touched), TTL purge with a full scan of every Mongo collection and MySQL tenant table (only the audit log and 1-day invalidation signals may name the ids), orphan sweep, idempotent re-seed, prefix/network/daily/global caps, fair share, 8 simultaneous creations at a cap of 3 |
+| Seed time | 1.6 s for the first demo, 0.8 s afterwards, measured with a load average of 20 on 4 cores (other suites running); target < 3 s |
+
+### Open items
+
+| Item | Owner | Target |
+| --- | --- | --- |
+| Full API suite on HEAD after the platform team's commits (only the demo, contract and env suites were re-run on `a86c7aa`) | Backend | release |
+| Security re-check of RS-H1/RS-M7/RS-M1, then set `DEMO_ENABLED=true` on Render and flip `DEMO_ENABLED_BY_DEFAULT` in the web app | Security, DevOps, Frontend | release |
+| Web: import `demoSessionResponseSchema` from `@resolve/shared`; say "Admin" in the tour; hide `DEMO_RESTRICTED` actions while the banner shows; handle 413 | Frontend | 9 |
+| Smoke script: expect `POST /api/v1/demo/sessions` 404 while the demo is off | DevOps | 9 |
+| Measure seeding against Atlas M0 + TiDB from Render, and the first demo's embedding of the 30 fixture chunks on Workers AI | DevOps | 9 |
+| End idle demos early (no request for 5 minutes) and alert when slots stay full (RS-M7 suggestions not done) | Backend | 9 |

@@ -940,18 +940,22 @@ in to it. Code: `apps/api/src/modules/demo/`, contract: `packages/shared/src/api
 - **Deletion.** A `demo.expire` job at the TTL, a sweeper every 5 minutes (expired demos whose
   job never ran, stuck provisioning, accounts without a registry entry), and a second purge pass
   two minutes later for writes that raced the first one.
-- **Controls** (`demo/gate.ts`): a router-level guard, a mail wrapper, an outbound-HTTP guard
-  and two AI wrappers, all installed at the composition root (`compose.ts`) around the existing
-  modules.
+- **Controls** (`demo/gate.ts`): a per-route guard the contract binder runs on every
+  authenticated route, a mail wrapper, an outbound-HTTP guard and two AI wrappers, all installed
+  at the composition root (`compose.ts`) around the existing modules.
+- **Off by default.** `DEMO_ENABLED=false` unless set (release security RS-M1); the `DEMO_*`
+  variables are part of the config schema, `render.yaml`, `.env.example` and DEPLOY.md.
 
 ### How a demo request flows
 
 1. `POST /demo/sessions` (allowlisted Origin, like the cookie routes) -> in-process IP limiter
    -> durable counters per client prefix (IPv6 /64, IPv4 /32), per network (/48, /24) and per
    day, refunded if the demo is not created.
-2. A **slot**: the registry (`demo_sessions`, a system collection) has a unique partial index on
-   `slot`, so inserting a session with slot 0..19 is atomic; 20 concurrent creations can never
-   become 21. No slot -> 503 with Retry-After = the earliest expiry.
+2. **Slots**: the registry (`demo_sessions`, a system collection) has unique partial indexes on
+   `slot`, on (prefix, `prefixSlot`) and on (network, `networkSlot`), so one insert claims all
+   three atomically: 20 concurrent creations can never become 21, and one client holds at most 2
+   live demos, one network 4 (1 and 2 once half the slots are taken: fair share, RS-M7). No
+   global slot -> 503, no share left -> 429, both with Retry-After = the earliest expiry.
 3. ONE MySQL transaction: accounts, workspace (`plan = demo`, so the system of record knows),
    memberships, the visitor's session family (capped at the expiry).
 4. Mongo: about a dozen bulk inserts with deterministic ids (`ids.ts`: creation time in the
@@ -960,11 +964,15 @@ in to it. Code: `apps/api/src/modules/demo/`, contract: `packages/shared/src/api
    `WidgetService`); then the SLA breach jobs and an analytics rollup of the last 4 days.
 5. The session goes `active`, the expiry job is queued, the response sets the cookies.
 
-Afterwards, every request to `/workspaces/:id/*` passes the guard. For the demo's own accounts
-it answers 404 once the demo expired, 403 `DEMO_RESTRICTED` for invites, API keys, channels,
-webhooks, tool endpoints, AI provider settings, uploads, analytics rebuilds and the widget's
-origins, and 429 past the write budget (300 changes, 10 of them KB writes). Anyone else passes
-untouched: anonymous callers still get 401 and non-members 404 from the normal guards.
+Afterwards, every authenticated route runs the demo guard inside its contract chain, after
+authenticate/resolveTenant/authorize, with the route's operationId. A demo principal (an
+account on the reserved domain, checked on the account itself, or anyone inside a demo
+workspace) may use only the operations in `DEMO_ALLOWED`: deny by default, so a route added later
+is refused to demos until someone lists it. It answers 404 once the demo expired, 403
+`DEMO_RESTRICTED` for everything else (creating workspaces, invites, API keys, channels,
+webhooks, tool endpoints, AI provider settings, uploads, rebuilds, the widget's origins), 413 for
+a change over 16 KB and 429 past the write budget (200 changes, 10 of them KB writes); API keys
+never work in a demo. Real accounts in real workspaces pass untouched.
 
 ### Key decisions and trade-offs
 
@@ -989,16 +997,29 @@ untouched: anonymous callers still get 401 and non-members 404 from the normal g
 - **Fixture vectors cached, not recomputed.** The 30 fixture chunks are embedded once per model
   and stored in `demo_fixture_vectors`; at start each instance only reads that cache into memory
   (it never loads a model): no Workers AI neurons per demo and no waiting after a cold start.
-- **Generic purge.** It deletes the workspace from every registered Mongo model with a
+- **Decide on the matched route, not on the path string (RS-H1).** The first version matched
+  `req.path` against case-sensitive regexes in a router-level middleware, while Express routes
+  are case-insensitive by default: `/api/v1/Workspaces/...` reached the real route and skipped
+  every restriction (the release security sweep created a real workspace and an API key that
+  survived the purge that way). Now the decision is made where the route is already matched (the
+  contract binder hands the contract to the guard), on the authenticated principal, with an
+  allowlist; routing is also exact (`caseSensitive` and `strict` on the app and API routers), and
+  mail is attributed to a demo by its workspace, the request or job scope it is sent from, or the
+  account that triggered it. Regression tests try mixed case, trailing and double slashes and
+  percent-encoding on every kind of refused route.
+- **Generic, membership-based purge.** It deletes EVERY workspace the demo accounts belong to
+  (not only the demo's own), revokes API keys and invites they created anywhere, and deletes the
+  workspaces from every registered Mongo model with a
   `workspaceId` path and every MySQL tenant table in the guard's registry (explicit deletes, not
   `ON DELETE CASCADE`: TiDB may not enforce foreign keys), then counters and quota keys named by
   the workspace, then publishes `workspace.deleted` and `sessions.revoked` so every instance
   drops vectors, identity caches and SSE streams. A new collection or table is covered without
   changing the demo. The one deliberate exception is the append-only audit log (abuse
   evidence; production grants forbid DELETE anyway), which expires with the 400-day retention.
-- **Sizing for the free plan.** A demo is about 250 KB (under 2 MB with every write used), so 20
-  concurrent demos stay under 8 % of Atlas M0's 512 MB and their vector matrices under 1 MB of
-  the 64 MB cache. CPU on Render free is the real limit, hence 20 slots and 200 demos a day.
+- **Sizing for the free plan, by bytes.** A seeded demo is about 250 KB; visitors add at most
+  200 changes of at most 16 KB inside the 2 MB demo storage tier (`infra/storage`), so 20
+  concurrent demos stay under about 45 MB of Atlas M0's 512 MB and their vector matrices under
+  1 MB of the 64 MB cache. CPU on Render free is the real limit, hence 20 slots and 200 a day.
 
 ### Interview questions
 
@@ -1022,3 +1043,8 @@ untouched: anonymous callers still get 401 and non-members 404 from the normal g
    transfer it and manage billing; Admin covers the whole product tour. What Admin still
    could do but a demo must not (invites, API keys, webhooks, provider opt-ins) is refused by
    the guard with an audited 403.
+6. **Why an allowlist on the contract instead of a deny-list on the path?** A path is a string
+   the client controls; Express may match it in ways the regex author did not expect (case,
+   trailing slash). The contract binder already knows which route matched and who the principal
+   is, so the guard checks exactly that, and an allowlist fails closed for routes nobody thought
+   about. The sweep's probe (mixed-case `/Workspaces`) is now a regression test.
