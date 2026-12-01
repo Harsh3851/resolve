@@ -35,6 +35,7 @@ describe('permissionGuard over ROLE_PERMISSIONS (table-driven)', () => {
         'members',
         'quarantine',
         'sla',
+        'webhooks',
         'widget',
         'workspace',
       ].sort(),

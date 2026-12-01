@@ -56,6 +56,7 @@ export const SHELL_ROUTES = [
   '/settings/sla',
   '/settings/ai',
   '/settings/ai-calls',
+  '/settings/webhooks',
 ];
 export const AUTH_ROUTES = [
   '/auth/login',

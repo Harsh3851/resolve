@@ -205,6 +205,8 @@ export const routes: Routes = [
       {
         path: 'analytics',
         title: 'Analytics',
+        data: { permission: 'analytics.read' },
+        canActivate: [permission],
         loadComponent: () =>
           import('./features/analytics/analytics.page').then((m) => m.AnalyticsPageComponent),
       },
@@ -320,6 +322,16 @@ export const routes: Routes = [
             canActivate: [permission],
             loadComponent: () =>
               import('./features/settings/api-keys.page').then((m) => m.ApiKeysPageComponent),
+          },
+          {
+            path: 'webhooks',
+            title: 'Webhooks',
+            data: { permission: 'webhooks.manage' },
+            canActivate: [permission],
+            loadComponent: () =>
+              import('./features/settings/webhooks/webhooks.page').then(
+                (m) => m.WebhooksPageComponent,
+              ),
           },
           {
             path: 'audit',

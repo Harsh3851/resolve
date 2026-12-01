@@ -1,0 +1,131 @@
+.secret-panel {
+  border-color: var(--rs-warning-border);
+  background: color-mix(in srgb, var(--rs-warning-bg) 45%, var(--rs-surface-raised));
+}
+
+#webhook-secret-title {
+  outline: none;
+}
+
+.url-inline {
+  overflow-wrap: anywhere;
+}
+
+.create {
+  padding-top: var(--rs-space-4);
+  border-top: 1px solid var(--rs-border);
+}
+
+.sub-title {
+  margin: 0 0 var(--rs-space-3);
+  font: var(--rs-text-body-strong);
+}
+
+.endpoint {
+  min-width: 0;
+
+  & + & {
+    border-top: 1px solid var(--rs-border);
+  }
+
+  .row {
+    border-top: 0;
+  }
+}
+
+.url {
+  font-family: var(--rs-font-mono, monospace);
+  font-size: 0.875rem;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--rs-space-1);
+  padding: 0 var(--rs-space-5) var(--rs-space-3) calc(var(--rs-space-5) + 18px + var(--rs-space-3));
+}
+
+.chip {
+  padding: 0.0625rem var(--rs-space-1-5);
+  border: 1px solid var(--rs-border);
+  border-radius: var(--rs-radius-sm);
+  background: var(--rs-surface-sunken);
+  color: var(--rs-text-muted);
+  font-family: var(--rs-font-mono, monospace);
+  font-size: 0.75rem;
+}
+
+.inline {
+  display: block;
+  margin: 0 var(--rs-space-5) var(--rs-space-3);
+}
+
+.edit {
+  padding: var(--rs-space-4) var(--rs-space-5);
+  border-top: 1px dashed var(--rs-border);
+}
+
+.docs {
+  ul {
+    margin: 0 0 var(--rs-space-3);
+    padding-left: 1.2rem;
+    color: var(--rs-text-muted);
+    font: var(--rs-text-body-sm);
+
+    li + li {
+      margin-top: var(--rs-space-1);
+    }
+  }
+
+  code {
+    overflow-wrap: anywhere;
+  }
+}
+
+.section-head code {
+  overflow-wrap: anywhere;
+}
+
+.snippet {
+  summary {
+    cursor: pointer;
+    font: var(--rs-text-body-strong);
+
+    &:focus-visible {
+      outline: 2px solid var(--rs-focus-ring);
+      outline-offset: 2px;
+    }
+  }
+
+  pre.code {
+    max-height: 24rem;
+    margin: var(--rs-space-2) 0 0;
+    padding: var(--rs-space-3);
+    overflow: auto;
+    border: 1px solid var(--rs-border);
+    border-radius: var(--rs-radius-md);
+    background: var(--rs-surface-sunken);
+    font-family: var(--rs-font-mono, monospace);
+    font-size: 0.75rem;
+    line-height: 1.5;
+
+    &:focus-visible {
+      outline: 2px solid var(--rs-focus-ring);
+      outline-offset: 2px;
+    }
+  }
+}
+
+@media (max-width: 47.99rem) {
+  .chips {
+    padding-inline: var(--rs-space-4);
+  }
+
+  .inline {
+    margin-inline: var(--rs-space-4);
+  }
+
+  .edit {
+    padding-inline: var(--rs-space-4);
+  }
+}
