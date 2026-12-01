@@ -164,7 +164,7 @@ describe('AiDraftComponent', () => {
             verified: false,
           },
         ],
-      } as Partial<AiDraft>),
+      }),
       { canVerify: true },
     );
     for (const box of Array.from(
@@ -188,7 +188,7 @@ describe('AiDraftComponent', () => {
     const { el } = setup(
       draft({
         issues: [{ index: 1, text: 'We also refund shipping.', reasons: ['uncited'] }],
-      } as Partial<AiDraft>),
+      }),
     );
     expect(el.querySelector('[data-testid="ai-review-note"]')?.textContent).toContain(
       'it does not add it back',

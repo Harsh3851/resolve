@@ -30,6 +30,8 @@ interface TourStep {
   readonly route: string | null;
   /** What to outline on that page. */
   readonly target: string;
+  /** The page the step is about (the tour pauses when the visitor goes elsewhere). */
+  readonly page: RegExp;
 }
 
 const STEPS: readonly TourStep[] = [
@@ -38,36 +40,42 @@ const STEPS: readonly TourStep[] = [
     text: 'New email and chat land here as they happen, no refresh needed. Use j and k to move, x to select.',
     route: '/inbox',
     target: '[data-testid="ticket-list"]',
+    page: /^\/inbox$/,
   },
   {
     title: 'Open a ticket',
     text: 'Open the first ticket in the list. The conversation, its details and the AI assistant sit side by side.',
     route: '/inbox',
     target: '[data-testid="ticket-row"]',
+    page: /^\/(inbox|tickets\/[a-f0-9]{24})$/,
   },
   {
     title: 'Triage and a cited draft',
     text: 'The AI has classified the ticket and drafted a reply. Each sentence carries a numbered source from the knowledge base; open one to see the passage.',
     route: null,
     target: '[data-testid="ai-panel"]',
+    page: /^\/tickets\/[a-f0-9]{24}$/,
   },
   {
     title: 'Approve, with review',
     text: 'Sentences without a source are held back. Tick each one (or edit the reply), then approve. The demo never emails anyone: the reply appears under "Simulated emails" in the banner.',
     route: null,
     target: '[data-testid="ai-review"]',
+    page: /^\/tickets\/[a-f0-9]{24}$/,
   },
   {
     title: 'The knowledge base',
     text: 'Drafts only cite these articles, and only public ones reach customers. Edit one and the change is indexed live.',
     route: '/knowledge',
     target: '[data-testid="kb-documents"]',
+    page: /^\/knowledge$/,
   },
   {
     title: 'The chat widget',
     text: 'One script tag puts this widget on your site. The preview is live: try changing the colour or the greeting.',
     route: '/settings/widget',
     target: '[data-testid="widget-preview"]',
+    page: /^\/settings\/widget$/,
   },
 ];
 
@@ -123,9 +131,22 @@ const MINUTE = 60_000;
             Start a new demo
           </button>
         } @else if (step() === null) {
-          <button type="button" rsButton size="sm" variant="secondary" (click)="openTour(0)">
-            Take the tour
-          </button>
+          @if (paused(); as at) {
+            <button
+              type="button"
+              rsButton
+              size="sm"
+              variant="secondary"
+              (click)="openTour(at)"
+              data-testid="demo-tour-resume"
+            >
+              Resume the tour
+            </button>
+          } @else {
+            <button type="button" rsButton size="sm" variant="secondary" (click)="openTour(0)">
+              Take the tour
+            </button>
+          }
         }
       </div>
       @if (emailsOpen() && status(); as st) {
@@ -238,6 +259,8 @@ export class DemoOverlayComponent {
 
   private readonly now = signal(Date.now());
   protected readonly step = signal<number | null>(readTourStep());
+  /** The step the tour was on when the visitor went to a page it is not about (else null). */
+  protected readonly paused = signal<number | null>(null);
   protected readonly missing = signal(false);
   protected readonly current = computed(() => {
     const i = this.step();
@@ -274,7 +297,8 @@ export class DemoOverlayComponent {
         filter((e): e is NavigationEnd => e instanceof NavigationEnd),
         takeUntilDestroyed(),
       )
-      .subscribe(() => {
+      .subscribe((e) => {
+        this.followNavigation(e.urlAfterRedirects);
         this.highlight();
       });
     afterNextRender(() => {
@@ -367,7 +391,22 @@ export class DemoOverlayComponent {
     await this.router.navigateByUrl('/demo');
   }
 
+  /**
+   * The visitor left the page the current step is about (say, to create a ticket): put the
+   * card away rather than describe a page they are not on; the banner offers to resume.
+   */
+  private followNavigation(url: string): void {
+    const i = this.step();
+    const s = i === null ? undefined : STEPS[i];
+    if (i === null || !s) return;
+    const path = url.split(/[?#]/)[0] ?? url;
+    if (s.page.test(path)) return;
+    this.step.set(null);
+    this.paused.set(i);
+  }
+
   private setStep(index: number | null): void {
+    this.paused.set(null);
     this.step.set(index);
     try {
       if (index === null) sessionStorage.setItem(TOUR_KEY, 'done');

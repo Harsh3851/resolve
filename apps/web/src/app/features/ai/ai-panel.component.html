@@ -137,9 +137,9 @@
               } @else {
                 {{ t.category ?? 'None' }}
               }
-              <span class="conf" title="The model's own estimate">{{
-                band(t.confidence.category)
-              }}</span>
+              <span class="conf" title="The model's own estimate, not a measured accuracy"
+                >{{ band(t.confidence.category) }} confidence</span
+              >
             </dd>
           </div>
           <div class="field">
@@ -156,7 +156,9 @@
               } @else {
                 {{ priorityStyles[t.priority].label }}
               }
-              <span class="conf">{{ band(t.confidence.priority) }}</span>
+              <span class="conf" title="The model's own estimate, not a measured accuracy"
+                >{{ band(t.confidence.priority) }} confidence</span
+              >
             </dd>
           </div>
           <div class="field">
@@ -173,14 +175,18 @@
               } @else {
                 {{ sentimentLabels[t.sentiment] }}
               }
-              <span class="conf">{{ band(t.confidence.sentiment) }}</span>
+              <span class="conf" title="The model's own estimate, not a measured accuracy"
+                >{{ band(t.confidence.sentiment) }} confidence</span
+              >
             </dd>
           </div>
           <div class="field">
             <dt>Language</dt>
             <dd>
               {{ languageName(t.language) }}
-              <span class="conf">{{ band(t.confidence.language) }}</span>
+              <span class="conf" title="The model's own estimate, not a measured accuracy"
+                >{{ band(t.confidence.language) }} confidence</span
+              >
             </dd>
           </div>
         </dl>

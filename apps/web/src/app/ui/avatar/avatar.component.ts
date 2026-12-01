@@ -3,12 +3,21 @@ import { ChangeDetectionStrategy, Component, computed, input, signal } from '@an
 export type AvatarSize = 20 | 24 | 28 | 32 | 40 | 48;
 export type Presence = 'online' | 'away' | 'offline';
 
-/** Up to two initials: first letters of the first and last words. */
+/**
+ * Up to two initials: the first letter (or digit) of the first and last words. An address in
+ * angle brackets and notes in parentheses are ignored ("Priya Kumar <p@x.com>" is "PK"), and
+ * words without a letter or digit are skipped, so punctuation never becomes an initial.
+ */
 export function initialsOf(name: string): string {
-  const words = name.trim().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return '?';
-  const first = words[0]?.[0] ?? '';
-  const last = words.length > 1 ? (words[words.length - 1]?.[0] ?? '') : '';
+  const letters = name
+    .replace(/<[^>]*>?/g, ' ')
+    .replace(/\([^)]*\)?/g, ' ')
+    .split(/\s+/)
+    .map((w) => /[\p{L}\p{N}]/u.exec(w)?.[0] ?? '')
+    .filter(Boolean);
+  if (letters.length === 0) return '?';
+  const first = letters[0] ?? '';
+  const last = letters.length > 1 ? (letters[letters.length - 1] ?? '') : '';
   return (first + last).toUpperCase();
 }
 

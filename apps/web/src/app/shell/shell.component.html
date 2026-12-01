@@ -151,7 +151,9 @@
     <main #main id="main-content" class="content" tabindex="-1">
       <!-- Keyed on the workspace: switching recreates the page, so no data from the previous
            workspace survives (even when the URL does not change). -->
-      @for (ws of activeWorkspaceKey(); track ws) {
+      <!-- Tracked by a derived key, not by identity: re-creating on a switch is the point, and an
+           identity track would log NG0956 for it in development. -->
+      @for (ws of activeWorkspaceKey(); track 'workspace:' + ws) {
         <router-outlet />
       }
     </main>
