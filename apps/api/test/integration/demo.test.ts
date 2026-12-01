@@ -1,0 +1,520 @@
+/* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unsafe-argument -- supertest response bodies are untyped JSON; each value is asserted with expect() */
+import { demoStatusResponseSchema, DEMO_TTL_MINUTES } from '@resolve/shared';
+import { sql } from 'kysely';
+import request from 'supertest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { runAsSystem, runInTenant, toWorkspaceId } from '../../src/infra/tenancy/context.js';
+import { RECORDED_LABEL } from '../../src/modules/demo/recorded.js';
+import { isTriage, result, triageJson } from '../helpers/ai-harness.js';
+import {
+  API,
+  bearer,
+  cookieHeader,
+  createUser,
+  ORIGIN,
+  readOutbox,
+  startStores,
+  stopStores,
+  UA,
+  type Stores,
+  type TestUser,
+} from '../helpers/api-harness.js';
+import {
+  createDemo,
+  leftovers,
+  settle,
+  startDemoInstance,
+  type DemoInstance,
+  type DemoVisitor,
+} from '../helpers/demo-harness.js';
+
+/**
+ * The live demo (Phase 9): creation and sign-in, the seeded workspace read back through the
+ * real routes, isolation, restricted actions, simulated mail, the AI budget with recorded
+ * fallback, and complete deletion at expiry (expiry job, final pass and orphan sweep).
+ * MySQL schema `resolve_test_demo` + a private Mongo memory replica set.
+ */
+let stores: Stores;
+let inst: DemoInstance;
+let real: TestUser;
+
+const mongoDb = () => {
+  const db = stores.mongo.connection.db;
+  if (!db) throw new Error('mongo not connected');
+  return db;
+};
+const wsPath = (v: { workspaceId: string }) => `${API}/workspaces/${v.workspaceId}`;
+const get = (v: DemoVisitor | TestUser, path: string) =>
+  request(inst.app)
+    .get(`${wsPath(v)}${path}`)
+    .set(bearer(v.accessToken));
+
+beforeAll(async () => {
+  stores = await startStores();
+  inst = startDemoInstance(stores, { limits: { aiCallsPerDemo: 2 } });
+  await inst.api.init();
+  real = await createUser(inst, { workspaceName: 'Real Desk' });
+});
+
+afterAll(async () => {
+  await inst.api.stop();
+  await stopStores(stores);
+});
+
+describe('creating a demo', () => {
+  let demo: DemoVisitor;
+
+  beforeAll(async () => {
+    demo = await createDemo(inst);
+  });
+
+  it('signs the visitor in like a login, with cookies that expire with the demo', async () => {
+    const expires = Date.parse(demo.expiresAt) - Date.now();
+    expect(expires).toBeGreaterThan((DEMO_TTL_MINUTES - 1) * 60_000);
+    expect(expires).toBeLessThanOrEqual(DEMO_TTL_MINUTES * 60_000 + 1_000);
+    expect(demo.cookies.rt).not.toBe('');
+    expect(demo.cookies.csrf).not.toBe('');
+    const rt = demo.setCookie.find((c) => c.startsWith('__Secure-rs_rt='));
+    const maxAge = Number(/Max-Age=(\d+)/.exec(rt ?? '')?.[1]);
+    expect(maxAge).toBeGreaterThan((DEMO_TTL_MINUTES - 1) * 60);
+    expect(maxAge).toBeLessThanOrEqual(DEMO_TTL_MINUTES * 60);
+    expect(rt).toMatch(/HttpOnly/i);
+
+    const me = await request(inst.app).get(`${API}/auth/me`).set(bearer(demo.accessToken));
+    expect(me.status).toBe(200);
+    expect(me.body.workspaces).toEqual([
+      expect.objectContaining({ id: demo.workspaceId, role: 'admin' }),
+    ]);
+    expect(me.body.lastWorkspaceId).toBe(demo.workspaceId);
+    expect(me.body.user.email).toMatch(/@demo\.resolve\.invalid$/);
+
+    // The refresh cookie rotates like any session, and its row never outlives the demo.
+    const refreshed = await request(inst.app)
+      .post(`${API}/auth/refresh`)
+      .set('Origin', ORIGIN)
+      .set('User-Agent', UA)
+      .set('Cookie', cookieHeader(demo.cookies))
+      .set('X-CSRF-Token', demo.cookies.csrf);
+    expect(refreshed.status).toBe(200);
+    const rows = await runAsSystem('test', () =>
+      sql<{
+        expires_at: Date;
+      }>`SELECT expires_at FROM refresh_tokens WHERE user_id = ${demo.userId} ORDER BY created_at ASC LIMIT 1`.execute(
+        stores.db,
+      ),
+    );
+    expect(rows.rows[0]?.expires_at.getTime()).toBeLessThanOrEqual(Date.parse(demo.expiresAt));
+  });
+
+  it('seeds tickets, threads, AI work, a public KB, widget, SLA and analytics in under 3 s', async () => {
+    const session = await inst.api.demo.sys.byWorkspace(demo.workspaceId);
+    expect(session?.status).toBe('active');
+    expect(session?.seedMs).toBeLessThan(3_000);
+    // DEMO_TIMING=1 prints the measured seed time (recorded in docs/PROGRESS.md).
+    if (process.env['DEMO_TIMING']) console.info(`demo seed: ${String(session?.seedMs)} ms`);
+
+    const list = await get(demo, '/tickets?limit=100');
+    expect(list.status).toBe(200);
+    const tickets = list.body.tickets as any[];
+    expect(tickets).toHaveLength(25);
+    for (const s of ['open', 'pending', 'resolved', 'closed'])
+      expect(tickets.some((t) => t.status === s)).toBe(true);
+    for (const p of ['low', 'normal', 'high', 'urgent'])
+      expect(tickets.some((t) => t.priority === p)).toBe(true);
+    expect(tickets.some((t) => t.sla.breached)).toBe(true);
+    expect(tickets.some((t) => t.sla.nextDueAt && Date.parse(t.sla.nextDueAt) > Date.now())).toBe(
+      true,
+    );
+    expect(new Set(tickets.map((t) => t.channel))).toEqual(new Set(['email', 'widget']));
+
+    // Threads with inbound customer mail and agent replies.
+    const withReply = tickets.find((t) => t.status === 'pending');
+    const msgs = await get(demo, `/tickets/${withReply.id}/messages`);
+    expect(msgs.status).toBe(200);
+    const dirs = (msgs.body.messages as any[]).map((m) => m.direction);
+    expect(dirs).toContain('in');
+    expect(dirs).toContain('out');
+
+    // AI: triage, a cited draft with no held-back sentences, a pending action.
+    let drafts = 0;
+    let clean = 0;
+    let actions = 0;
+    let triaged = 0;
+    for (const t of tickets) {
+      const ai = await get(demo, `/tickets/${t.id}/ai`);
+      expect(ai.status).toBe(200);
+      if (ai.body.triage) triaged++;
+      for (const d of ai.body.drafts) {
+        drafts++;
+        expect(d.status).toBe('proposed');
+        expect(d.citations.length).toBeGreaterThan(0);
+        // The real ground check ran on the fixture text: every sentence is supported by its
+        // passage; policy claims citing an unverified article are held back for review.
+        for (const i of d.issues) expect(i.reasons).toEqual(['unverified_policy_claim']);
+        if (d.issues.length === 0) clean++;
+        expect(d.body).toMatch(/\[\d\]/);
+      }
+      actions += (ai.body.actions as any[]).filter((a) => a.status === 'proposed').length;
+    }
+    expect(triaged).toBeGreaterThanOrEqual(4);
+    expect(drafts).toBeGreaterThanOrEqual(3);
+    expect(clean).toBeGreaterThanOrEqual(1);
+    expect(drafts - clean).toBeGreaterThanOrEqual(1);
+    expect(actions).toBeGreaterThanOrEqual(1);
+
+    const docs = await get(demo, '/kb/documents?limit=50');
+    expect(docs.status).toBe(200);
+    expect(docs.body.documents).toHaveLength(10);
+    for (const d of docs.body.documents) {
+      expect(d.status).toBe('published');
+      expect(d.visibility).toBe('public');
+    }
+    const search = await get(demo, '/kb/search?q=return%20an%20item%20for%20a%20refund');
+    expect(search.status).toBe(200);
+    expect(search.body.results.length).toBeGreaterThan(0);
+
+    const widget = await get(demo, '/widget');
+    expect(widget.body.enabled).toBe(true);
+    expect(widget.body.allowedOrigins).toEqual([ORIGIN]);
+    const sla = await get(demo, '/sla-policies');
+    expect(sla.body.policies).toHaveLength(4);
+    const today = new Date().toISOString().slice(0, 10);
+    const from = new Date(Date.now() - 40 * 86_400_000).toISOString().slice(0, 10);
+    const days = await get(demo, `/analytics/days?from=${from}&to=${today}`);
+    expect(days.status).toBe(200);
+    expect(days.body.days.length).toBeGreaterThanOrEqual(30);
+
+    const status = await request(inst.app).get(`${API}/demo/session`).set(bearer(demo.accessToken));
+    expect(status.status).toBe(200);
+    expect(demoStatusResponseSchema.parse(status.body).workspaceId).toBe(demo.workspaceId);
+    const notDemo = await request(inst.app)
+      .get(`${API}/demo/session`)
+      .set(bearer(real.accessToken));
+    expect(notDemo.status).toBe(404);
+  });
+
+  it('approving the seeded cited draft sends a simulated reply, never an email', async () => {
+    const tickets = (await get(demo, '/tickets?limit=100')).body.tickets as any[];
+    let target: { ticket: any; draft: any } | null = null;
+    for (const t of tickets) {
+      const ai = await get(demo, `/tickets/${t.id}/ai`);
+      const d = (ai.body.drafts as any[]).find((x) => x.status === 'proposed');
+      if (d && t.channel === 'email' && d.issues.length === 0) {
+        target = { ticket: t, draft: d };
+        break;
+      }
+    }
+    expect(target).not.toBeNull();
+    const { ticket, draft } = target as { ticket: any; draft: any };
+    const approve = await request(inst.app)
+      .post(`${wsPath(demo)}/tickets/${ticket.id}/ai/drafts/${draft.id}/approve`)
+      .set(bearer(demo.accessToken))
+      .send({ acknowledgedIssues: [] });
+    expect(approve.status, approve.text).toBe(200);
+    await settle(inst);
+
+    expect(readOutbox(inst.outbox).filter((m) => m.to === ticket.customer.email)).toEqual([]);
+    const msgs = (await get(demo, `/tickets/${ticket.id}/messages`)).body.messages as any[];
+    const sent = msgs.filter((m) => m.direction === 'out').at(-1);
+    expect(sent.delivery.status).toBe('sent');
+    expect(
+      msgs.some(
+        (m) => m.direction === 'internal' && (m.text as string).includes('was not emailed'),
+      ),
+    ).toBe(true);
+    const status = await request(inst.app).get(`${API}/demo/session`).set(bearer(demo.accessToken));
+    expect(status.body.simulatedEmails).toEqual([
+      expect.objectContaining({
+        to: ticket.customer.email,
+        kind: 'ticket_reply',
+        ticketId: ticket.id,
+      }),
+    ]);
+  });
+
+  it('a plain agent reply is simulated too, and the audit trail records it', async () => {
+    const tickets = (await get(demo, '/tickets?limit=100&status=open')).body.tickets as any[];
+    const email = tickets.find((t) => t.channel === 'email');
+    const reply = await request(inst.app)
+      .post(`${wsPath(demo)}/tickets/${email.id}/replies`)
+      .set(bearer(demo.accessToken))
+      .send({ text: 'Thanks, we are on it.' });
+    expect(reply.status).toBe(201);
+    await settle(inst);
+    expect(readOutbox(inst.outbox).filter((m) => m.to === email.customer.email)).toEqual([]);
+    const audit = await get(demo, '/audit-logs?action=demo.mail_simulated');
+    expect(audit.body.entries.length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('isolation', () => {
+  it('demo and real workspaces cannot see each other', async () => {
+    const a = await createDemo(inst);
+    const b = await createDemo(inst);
+    expect(a.workspaceId).not.toBe(b.workspaceId);
+    expect((await get({ ...b, accessToken: a.accessToken }, '/tickets')).status).toBe(404);
+    expect((await get({ ...real, accessToken: a.accessToken }, '/tickets')).status).toBe(404);
+    expect((await get({ ...a, accessToken: real.accessToken }, '/tickets')).status).toBe(404);
+    // A's seeded ticket ids are not reachable through B's workspace either.
+    const aTicket = (await get(a, '/tickets?limit=1')).body.tickets[0].id as string;
+    expect((await get(b, `/tickets/${aTicket}`)).status).toBe(404);
+    const me = await request(inst.app).get(`${API}/auth/me`).set(bearer(b.accessToken));
+    expect(me.body.workspaces.map((w: any) => w.id)).toEqual([b.workspaceId]);
+    // Anonymous callers still get 401 on a demo workspace route.
+    expect((await request(inst.app).get(`${wsPath(a)}/tickets`)).status).toBe(401);
+  });
+});
+
+describe('restricted actions', () => {
+  let demo: DemoVisitor;
+  beforeAll(async () => {
+    demo = await createDemo(inst);
+  });
+
+  const expectRestricted = (res: request.Response) => {
+    expect(res.status).toBe(403);
+    expect(res.body.error.reason).toBe('DEMO_RESTRICTED');
+  };
+
+  it('no invites, API keys, channels, webhooks, tool endpoints or AI provider changes', async () => {
+    const send = (method: 'post' | 'put' | 'patch', path: string, body: object) =>
+      request(inst.app)
+        [method](`${wsPath(demo)}${path}`)
+        .set(bearer(demo.accessToken))
+        .send(body);
+    expectRestricted(
+      await send('post', '/invites', { email: 'friend@example.com', role: 'agent' }),
+    );
+    expectRestricted(await send('post', '/api-keys', { name: 'k', scopes: ['tickets.read'] }));
+    expectRestricted(await send('post', '/channels', { type: 'email', name: 'Support' }));
+    expectRestricted(
+      await send('post', '/webhooks', {
+        url: 'https://hooks.example.com/x',
+        events: ['ticket.created'],
+      }),
+    );
+    expectRestricted(
+      await send('put', '/ai/tools/get-order-status', {
+        endpointUrl: 'https://shop.example.com/orders',
+        enabled: true,
+      }),
+    );
+    expectRestricted(await send('patch', '/ai/settings', { geminiOptIn: true }));
+    expectRestricted(await send('patch', '/', { name: 'Mine now' }));
+    expectRestricted(await send('patch', '/widget', { allowedOrigins: ['https://evil.example'] }));
+    const greeting = await send('patch', '/widget', { greeting: 'Hello from the demo' });
+    expect(greeting.status).toBe(200);
+
+    expectRestricted(
+      await request(inst.app)
+        .post(`${API}/workspaces`)
+        .set(bearer(demo.accessToken))
+        .send({ name: 'Another' }),
+    );
+    expectRestricted(
+      await request(inst.app)
+        .post(`${API}/auth/password/change`)
+        .set(bearer(demo.accessToken))
+        .send({ currentPassword: 'x'.repeat(12), newPassword: 'a much longer passphrase 42' }),
+    );
+    const audit = await get(demo, '/audit-logs?action=demo.action_blocked');
+    expect(audit.body.entries.length).toBeGreaterThanOrEqual(9);
+
+    // Real workspaces are untouched by the demo rules.
+    const invite = await request(inst.app)
+      .post(`${wsPath(real)}/invites`)
+      .set(bearer(real.accessToken))
+      .send({ email: 'teammate.real@example.com', role: 'agent' });
+    expect(invite.status).toBe(201);
+  });
+
+  it('outbound HTTP is refused inside a demo scope and allowed elsewhere', async () => {
+    const calls: string[] = [];
+    const inner = {
+      request: (r: { url: string }) => {
+        calls.push(r.url);
+        return Promise.resolve({ status: 200, headers: {}, body: Buffer.alloc(0) });
+      },
+      assertPublic: (u: string) => Promise.resolve(new URL(u)),
+    } as any;
+    const guarded = inst.api.demo.gate.guardHttp(inner);
+    await expect(
+      runInTenant({ workspaceId: toWorkspaceId(demo.workspaceId) }, () =>
+        guarded.request({ method: 'POST', url: 'https://hooks.example.com/x' }),
+      ),
+    ).rejects.toThrow(/never call external URLs/);
+    await runInTenant({ workspaceId: toWorkspaceId(real.workspaceId) }, () =>
+      guarded.request({ method: 'POST', url: 'https://hooks.example.com/y' }),
+    );
+    expect(calls).toEqual(['https://hooks.example.com/y']);
+  });
+});
+
+describe('AI budget', () => {
+  it('spends the small live budget, then serves labelled recorded responses', async () => {
+    const demo = await createDemo(inst);
+    inst.groq.reset();
+    inst.groq.fallback = (req) => result(isTriage(req) ? triageJson() : '{}');
+    const tickets = (await get(demo, '/tickets?limit=100')).body.tickets as any[];
+    const plain: any[] = [];
+    for (const t of tickets) {
+      const ai = await get(demo, `/tickets/${t.id}/ai`);
+      if (!ai.body.triage) plain.push(t);
+    }
+    expect(inst.api.ai.chain.configured).toContain('groq');
+    for (const t of plain.slice(0, 4)) {
+      const res = await request(inst.app)
+        .post(`${wsPath(demo)}/tickets/${t.id}/ai/triage`)
+        .set(bearer(demo.accessToken));
+      expect(res.status).toBe(202);
+      await settle(inst);
+    }
+    expect(inst.groq.calls('triage')).toBe(2);
+    const summaries: string[] = [];
+    for (const t of plain.slice(0, 4)) {
+      const ai = await get(demo, `/tickets/${t.id}/ai`);
+      summaries.push(ai.body.triage?.summary ?? '');
+    }
+    expect(summaries.filter((s) => s.includes(RECORDED_LABEL))).toHaveLength(2);
+    const status = await request(inst.app).get(`${API}/demo/session`).set(bearer(demo.accessToken));
+    expect(status.body.ai).toEqual({ liveCallsLeft: 0, recordedResponses: 2 });
+    // The demo never touched a tenant share or the busy pool: only its own and the platform total.
+    const quotaIds = await mongoDb()
+      .collection('quota_counters')
+      .find({ _id: { $regex: '^ai:provider:' } } as any)
+      .toArray();
+    expect(
+      quotaIds.map((q) => String(q._id)).filter((id) => id.includes(demo.workspaceId)),
+    ).toEqual([]);
+    expect(quotaIds.map((q) => String(q._id)).some((id) => id.includes(':busy'))).toBe(false);
+    const exhausted = await get(demo, '/audit-logs?action=demo.ai_budget_exhausted');
+    expect(exhausted.body.entries).toHaveLength(1);
+  });
+});
+
+describe('expiry', () => {
+  it('deletes every trace at the TTL (MySQL, Mongo, vectors, sessions) and frees the slot', async () => {
+    const demo = await createDemo(inst);
+    const session = await inst.api.demo.sys.byWorkspace(demo.workspaceId);
+    const userIds = session?.userIds ?? [];
+    expect(userIds).toHaveLength(3);
+    // Some activity first: a reply (simulated mail), a KB article (embeddings), a search.
+    const t = (await get(demo, '/tickets?limit=1&status=open')).body.tickets[0];
+    await request(inst.app)
+      .post(`${wsPath(demo)}/tickets/${t.id}/replies`)
+      .set(bearer(demo.accessToken))
+      .send({ text: 'Looking into it now.' });
+    const article = await request(inst.app)
+      .post(`${wsPath(demo)}/kb/documents`)
+      .set(bearer(demo.accessToken))
+      .send({ title: 'Gift cards', body: 'Gift cards never expire.', status: 'published' });
+    expect(article.status).toBe(201);
+    await get(demo, '/kb/search?q=gift%20cards');
+    await settle(inst);
+    expect(inst.api.kb.index.has(demo.workspaceId)).toBe(true);
+    const before = await leftovers(stores, { workspaceId: demo.workspaceId, userIds });
+    expect(Object.keys(before.mongo).length).toBeGreaterThan(10);
+
+    // Past the TTL the guard answers 404 at once, before any purge ran.
+    inst.clock.advance(DEMO_TTL_MINUTES * 60_000 + 1_000);
+    expect((await get(demo, '/tickets')).status).toBe(404);
+    await settle(inst);
+    const tombstone = await inst.api.demo.sys.find(session?._id ?? '');
+    expect(tombstone?.status).toBe('purged');
+    expect(tombstone?.slot).toBeNull();
+    inst.clock.advance(inst.api.demo.gate.limits.finalPassDelayMs + 1_000);
+    await settle(inst);
+    expect(await inst.api.demo.sys.find(session?._id ?? '')).toBeNull();
+
+    const after = await leftovers(stores, { workspaceId: demo.workspaceId, userIds });
+    // Only the cluster-wide invalidation signals (TTL 1 day) may still name the ids; the
+    // append-only audit log is the documented exception and is checked separately.
+    expect(Object.keys(after.mongo).filter((c) => c !== 'system_events')).toEqual([]);
+    expect(Object.keys(after.mysql).filter((t) => t !== 'audit_logs')).toEqual([]);
+    expect(inst.api.kb.index.has(demo.workspaceId)).toBe(false);
+    const trail = await runAsSystem('test', () =>
+      sql<{
+        action: string;
+      }>`SELECT action FROM audit_logs WHERE workspace_id = ${demo.workspaceId}`.execute(stores.db),
+    );
+    const actions = trail.rows.map((r) => r.action);
+    expect(actions).toContain('demo.session_created');
+    expect(actions).toContain('demo.session_deleted');
+
+    // The session is dead everywhere: access token, refresh cookie.
+    expect(
+      (await request(inst.app).get(`${API}/auth/me`).set(bearer(demo.accessToken))).status,
+    ).toBe(401);
+    const refresh = await request(inst.app)
+      .post(`${API}/auth/refresh`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookieHeader(demo.cookies))
+      .set('X-CSRF-Token', demo.cookies.csrf);
+    expect(refresh.status).toBe(401);
+    expect(readOutbox(inst.outbox).some((m) => m.to === t.customer.email)).toBe(false);
+  });
+
+  it('the sweeper purges orphans: a demo whose registry entry was lost, and a stuck provisioning', async () => {
+    const demo = await createDemo(inst);
+    const session = await inst.api.demo.sys.byWorkspace(demo.workspaceId);
+    const userIds = session?.userIds ?? [];
+    await inst.api.demo.sys.remove(session?._id ?? ''); // as if the registry write was lost
+    inst.api.demo.gate.forget({ demoWorkspaceId: demo.workspaceId, userIds });
+    const stuckId = '01JDZ8Q6V3C2M4X7Y9B0N1P2R3';
+    await inst.api.demo.sys.sessions.create([
+      {
+        _id: stuckId,
+        slot: null,
+        status: 'provisioning',
+        clientKey: 'x',
+        createdAt: new Date(inst.clock.now().getTime() - 10 * 60_000),
+        expiresAt: new Date(inst.clock.now().getTime() + 50 * 60_000),
+      },
+    ]);
+    const swept = await inst.api.demo.service.sweep();
+    expect(swept.orphans).toBeGreaterThanOrEqual(1);
+    expect(swept.purged).toBeGreaterThanOrEqual(1);
+    const after = await leftovers(stores, { workspaceId: demo.workspaceId, userIds });
+    expect(Object.keys(after.mongo).filter((c) => c !== 'system_events')).toEqual([]);
+    expect(Object.keys(after.mysql).filter((t) => t !== 'audit_logs')).toEqual([]);
+    // Stuck provisioning: purged (slot free), its tombstone waits for the final pass.
+    expect(await inst.api.demo.sys.find(stuckId)).toMatchObject({ status: 'purged', slot: null });
+  });
+});
+
+describe('idempotent seeding', () => {
+  it('re-running the seed of a session adds nothing', async () => {
+    const demo = await createDemo(inst);
+    const session = await inst.api.demo.sys.byWorkspace(demo.workspaceId);
+    const count = async () => {
+      const db = mongoDb();
+      const out: Record<string, number> = {};
+      for (const c of [
+        'tickets',
+        'messages',
+        'kb_documents',
+        'kb_chunks',
+        'ai_drafts',
+        'analytics_days',
+      ])
+        out[c] = await db.collection(c).countDocuments({ workspaceId: demo.workspaceId });
+      return out;
+    };
+    await settle(inst);
+    const first = await count();
+    const members = {
+      owner: session?.ownerUserId ?? '',
+      agent: session?.userIds[1] ?? '',
+      visitor: session?.visitorUserId ?? '',
+    };
+    await inst.api.demo.service.seed(
+      session?._id ?? '',
+      demo.workspaceId,
+      members,
+      { ip: null, userAgent: null },
+      session?.createdAt ?? new Date(),
+    );
+    expect(await count()).toEqual(first);
+    expect(first['tickets']).toBe(25);
+  });
+});
