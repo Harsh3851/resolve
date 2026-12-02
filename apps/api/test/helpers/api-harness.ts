@@ -1,3 +1,4 @@
+import type { RetentionPolicy } from '../../src/infra/retention/sweeper.js';
 import type { StorageGovernanceOptions } from '../../src/infra/storage/governance.js';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -151,6 +152,8 @@ export function startInstance(
     widget?: WidgetComposeOptions;
     /** Storage quotas and the platform guard (release security RS-H2); off by default. */
     storage?: StorageGovernanceOptions;
+    /** The composed retention sweeper (tests call runOnce; its timers start only with start()). */
+    retention?: Partial<RetentionPolicy>;
   } = {},
 ): Instance {
   const outbox = join(s.outboxDir, `outbox-${String(++instanceCounter)}.jsonl`);
@@ -184,6 +187,7 @@ export function startInstance(
     ...(opts.integrations ? { integrations: opts.integrations } : {}),
     ...(opts.quotas ? { quotas: opts.quotas } : {}),
     ...(opts.storage ? { storage: opts.storage } : {}),
+    ...(opts.retention ? { retention: opts.retention } : {}),
     // Production per-recipient caps; a large global budget so suites never share it by accident.
     // No reply reserve unless a suite asks for one: budget tests use tiny daily budgets.
     mailLimits: {

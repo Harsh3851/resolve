@@ -44,6 +44,8 @@ beforeAll(async () => {
       platform: { platformBytes: 1_000_000, admissionRatio: 0.8, readOnlyRatio: 0.95 },
       measure: () => Promise.resolve(usedBytes),
     },
+    // The composed sweeper with a negative grace period: everything soft-deleted is due now.
+    retention: { workspaceGraceDays: -1 },
   });
 }, 60_000);
 
@@ -82,6 +84,17 @@ async function secondWorkspace(u: TestUser, name = 'Second desk'): Promise<TestU
     .send({ name });
   expect(res.status).toBe(201);
   return { ...u, workspaceId: (res.body as { workspace: { id: string } }).workspace.id };
+}
+/** Soft-deletes a workspace through the API (owner re-authenticates). */
+async function softDelete(u: TestUser): Promise<void> {
+  const ws = await request(inst.app)
+    .get(`${API}/workspaces/${u.workspaceId}`)
+    .set(bearer(u.accessToken));
+  const res = await request(inst.app)
+    .delete(`${API}/workspaces/${u.workspaceId}`)
+    .set(bearer(u.accessToken))
+    .send({ confirmSlug: (ws.body as { slug: string }).slug, password: PASSWORD });
+  expect(res.status).toBe(204);
 }
 const storageView = (u: TestUser, workspaceId = u.workspaceId) =>
   request(inst.app).get(`${API}/workspaces/${workspaceId}/storage`).set(bearer(u.accessToken));
@@ -261,14 +274,47 @@ describe('aggregate storage per owner account (P1-3)', () => {
     expect((await ticket(a, 100)).status).toBe(201);
   });
 
-  it('a purged workspace gives its bytes back to the owner aggregate', async () => {
+  it('a soft-deleted workspace stays charged to its owner until the purge gives the bytes back (review M2/M3)', async () => {
     const a = await createUser(inst);
     const b = await secondWorkspace(a, 'Purged B');
+    expect((await ticket(a, 5_000)).status).toBe(201);
     expect((await ticket(b, 5_000)).status).toBe(201);
-    const before = await ownerLedger(a);
+    await softDelete(b);
+    // Its data is still in the cluster: the daily recount keeps charging it to the account.
+    await inst.api.storage?.reconcile();
+    const aBytes = await ledger(a);
     const bBytes = await ledger(b);
-    await inst.api.storage?.quota.forget(b.workspaceId);
-    expect(await ownerLedger(a)).toBe(before - bBytes);
+    expect(bBytes).toBeGreaterThan(0);
+    expect(await ownerLedger(a)).toBe(aBytes + bBytes);
+    expect(await inst.api.storage?.quota.chargedWorkspaceCount(a.userId)).toBe(2);
+    // The real purge path (composed retention sweeper) hands the bytes back.
+    const run = await inst.api.retention?.runOnce();
+    expect(run?.purgedWorkspaces).toContain(b.workspaceId);
+    expect(await ownerLedger(a)).toBe(aBytes);
+    expect(
+      await storageUsageModel(stores.mongo.connection).findById(b.workspaceId).lean(),
+    ).toBeNull();
+    expect(await inst.api.storage?.quota.chargedWorkspaceCount(a.userId)).toBe(1);
+  });
+
+  it('deleting and recreating a workspace does not lift the owner cap (review M3)', async () => {
+    const a = await createUser(inst);
+    const b = await secondWorkspace(a, 'Full B');
+    // Fill B to its tier limit, then delete it: the owner aggregate keeps those bytes.
+    while ((await ticket(b, 20_000)).status === 201) {
+      /* fill */
+    }
+    const charged = await ownerLedger(a);
+    await softDelete(b);
+    await inst.api.storage?.reconcile();
+    expect(await ownerLedger(a)).toBeGreaterThanOrEqual(charged - 1_024);
+    const c = await secondWorkspace(a, 'Fresh C');
+    let accepted = 0;
+    while ((await ticket(c, 20_000)).status === 201) accepted++;
+    // C only gets what the aggregate has left, not a fresh tier allowance on top of B's data.
+    expect(await ownerLedger(a)).toBeLessThanOrEqual(OWNER_LIMIT);
+    expect((await ledger(a)) + (await ledger(c)) + charged).toBeGreaterThan(OWNER_LIMIT - 21_000);
+    expect(accepted).toBeLessThan(Math.ceil((256 * KB) / 20_000));
   });
 
   it('reconciliation drops the aggregate of an account that owns nothing; real owners stay', async () => {
@@ -315,7 +361,8 @@ describe('GET /workspaces/:id/storage', () => {
     const used = await ledger(a);
     expect(res.body).toEqual({
       workspace: { usedBytes: used, quotaBytes: 256 * KB, tier: 'verified' },
-      owner: { usedBytes: used, quotaBytes: OWNER_LIMIT, workspaces: 2 },
+      // B holds nothing yet, so only A is charged to the account.
+      owner: { usedBytes: used, quotaBytes: OWNER_LIMIT, workspaces: 1 },
       availableBytes: 256 * KB - used,
       platform: { state: 'normal', writesAllowed: true },
       reconciledAt: null,
@@ -323,6 +370,8 @@ describe('GET /workspaces/:id/storage', () => {
     // B is empty: the smaller of its own and the owner's remaining allowance applies.
     const viewB = await storageView(a, b.workspaceId);
     expect(viewB.body.availableBytes).toBe(Math.min(256 * KB, OWNER_LIMIT - used));
+    expect((await ticket(b, 1_000)).status).toBe(201);
+    expect((await storageView(a)).body.owner.workspaces).toBe(2);
   });
 
   it('authorisation: admins see no owner aggregate; agents and viewers get 403; outsiders 404', async () => {
@@ -333,10 +382,17 @@ describe('GET /workspaces/:id/storage', () => {
     const coOwner = await addMember(inst, owner, owner.workspaceId, 'owner');
     const outsider = await createUser(inst);
 
+    // The owner fills another workspace: an admin here must not be able to work out the
+    // owner's aggregate from availableBytes (review L4).
+    const other = await secondWorkspace(owner, 'Elsewhere');
+    for (let i = 0; i < 7; i++) expect((await ticket(other, 20_000)).status).toBe(201);
     const asAdmin = await storageView(admin);
     expect(asAdmin.status).toBe(200);
     expect(asAdmin.body.owner).toBeNull();
     expect(asAdmin.body.workspace.tier).toBe('verified');
+    expect(asAdmin.body.availableBytes).toBe(256 * KB - (await ledger(owner)));
+    const asOwner = await storageView(owner);
+    expect(asOwner.body.availableBytes).toBeLessThan(asAdmin.body.availableBytes as number);
     const asCoOwner = await storageView(coOwner);
     expect(asCoOwner.status).toBe(200);
     expect(asCoOwner.body.owner).toBeNull();

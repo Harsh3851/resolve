@@ -57,6 +57,8 @@ export class RetentionSweeper {
       logger: Logger;
       /** Called after a workspace is purged (caches, storage tier). */
       onPurged?: (workspaceId: string) => void;
+      /** Storage ledger of a purged workspace, bytes back to its owner (purgeWorkspace). */
+      forgetStorage?: (workspaceId: string) => Promise<void>;
       now?: () => Date;
     },
     policy: Partial<RetentionPolicy> = {},
@@ -81,7 +83,9 @@ export class RetentionSweeper {
       p.purgeBatch,
     )) {
       try {
-        await purgeWorkspace(connection, db, ws, logger);
+        await purgeWorkspace(connection, db, ws, logger, {
+          ...(this.deps.forgetStorage ? { forgetStorage: this.deps.forgetStorage } : {}),
+        });
         result.purgedWorkspaces.push(ws);
         this.deps.onPurged?.(ws);
       } catch (err) {

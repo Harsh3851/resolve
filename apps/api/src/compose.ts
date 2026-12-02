@@ -250,6 +250,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
           connection: opts.mongo,
           db,
           logger,
+          ...(storage ? { forgetStorage: (ws: string) => storage.quota.forget(ws) } : {}),
           onPurged: (ws) => {
             storage?.quota.forgetTier(ws);
             void audit
@@ -364,14 +365,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
   const bind = createBinder(router, binderDeps, bound);
   registerAuthRoutes(bind, auth, limiters);
   registerWorkspaceRoutes(bind, workspaces, invites, auth, limiters);
-  registerStorageUsageRoutes(
-    bind,
-    new StorageUsageService({
-      storage,
-      ownedWorkspaceCount: async (userId) =>
-        (await workspaces.listForUser(userId)).filter((w) => w.role === 'owner').length,
-    }),
-  );
+  registerStorageUsageRoutes(bind, new StorageUsageService({ storage }));
   registerApiKeyRoutes(bind, apiKeys);
   registerAuditRoutes(bind, audit);
   // The operator gate runs before validation and limiters: no token, always 404 (review L2).

@@ -23,8 +23,6 @@ export class StorageUsageService {
   constructor(
     private readonly deps: {
       storage: StorageGovernance | null;
-      /** Live workspaces where the user holds the owner role. */
-      ownedWorkspaceCount: (userId: string) => Promise<number>;
     },
   ) {}
 
@@ -41,20 +39,24 @@ export class StorageUsageService {
       ? Math.max(0, usage.owner.limitBytes - usage.owner.usedBytes)
       : Number.POSITIVE_INFINITY;
 
-    // Only the charged account sees its aggregate; other workspaces are never looked into from
-    // this tenant scope (the count comes from the caller's own memberships).
+    // Only the charged account sees its aggregate (and the workspaces charged to it, from the
+    // system ledger: other workspaces are never looked into from this tenant scope). For anyone
+    // else the available bytes are the workspace's own, or `limit - available` would reveal the
+    // owner's aggregate (review L4).
     let owner: WorkspaceStorage['owner'] = null;
-    if (usage.owner && callerId !== null && usage.owner.userId === callerId) {
+    const isCharged = usage.owner !== null && callerId !== null && usage.owner.userId === callerId;
+    if (usage.owner && isCharged) {
       owner = {
         usedBytes: usage.owner.usedBytes,
         quotaBytes: usage.owner.limitBytes,
-        workspaces: await this.deps.ownedWorkspaceCount(callerId),
+        workspaces: await storage.quota.chargedWorkspaceCount(usage.owner.userId),
       };
     }
+    const available = isCharged ? Math.min(workspaceLeft, ownerLeft) : workspaceLeft;
     return {
       workspace: { usedBytes: usage.usedBytes, quotaBytes: usage.limitBytes, tier: usage.tier },
       owner,
-      availableBytes: writesAllowed ? Math.min(workspaceLeft, ownerLeft) : 0,
+      availableBytes: writesAllowed ? available : 0,
       platform: { state: PLATFORM_STATE[storage.guard.state], writesAllowed },
       reconciledAt: usage.reconciledAt?.toISOString() ?? null,
     };

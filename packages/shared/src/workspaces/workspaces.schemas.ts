@@ -157,13 +157,14 @@ export const workspaceStorageSchema = z.object({
     .object({
       usedBytes: z.number().int().nonnegative(),
       quotaBytes: z.number().int().nonnegative(),
-      /** Workspaces this account owns (all share `quotaBytes`). */
+      /** Workspaces with content charged to this account, soft-deleted ones until purge (all share `quotaBytes`). */
       workspaces: z.number().int().nonnegative(),
     })
     .nullable(),
   /**
-   * Bytes this workspace can still store now: the smaller of its own and its owner's remaining
-   * allowance, and 0 while the platform refuses its writes.
+   * Bytes this workspace can still store now, 0 while the platform refuses its writes. For the
+   * charged owner the smaller of the workspace's and their aggregate's remaining allowance; for
+   * anyone else the workspace's own (the owner's aggregate stays private).
    */
   availableBytes: z.number().int().nonnegative(),
   platform: z.object({

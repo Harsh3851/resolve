@@ -317,8 +317,9 @@ export class WorkspacesService {
   async create(ctx: UserContext, input: CreateWorkspaceRequest): Promise<WorkspaceWithRole> {
     // Beyond the sign-up workspace: verified email required, and a cap per owner (review L4).
     // The cap is soft under concurrency (read outside a lock; RL6 accepted): at worst a few
-    // simultaneous requests can exceed it by the number of requests in flight.
-    const owned = (await this.listForUser(ctx.userId)).filter((w) => w.role === 'owner').length;
+    // simultaneous requests can exceed it by the number of requests in flight. Soft-deleted
+    // workspaces count until purge (their data is kept and charged, review M3).
+    const owned = await workspacesSystemRepository.countOwnedWorkspaces(this.db, ctx.userId);
     if (owned >= 1 && !ctx.emailVerified) {
       throw AppError.withReason(
         403,

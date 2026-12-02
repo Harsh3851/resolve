@@ -265,12 +265,25 @@ node scripts/smoke-prod.mjs --base http://127.0.0.1:8788 --api http://127.0.0.1:
     instead of 250 MB. Over it: 413 `STORAGE_OWNER_QUOTA_EXCEEDED`. The aggregate
     (`storage_owner_usage`) is charged with the workspace ledger and recounted by the same daily
     reconciliation; after an ownership change the old account keeps the bytes until that recount.
-    Account deletion and a demo purge remove the account's aggregate and its daily KB embedding
-    slice counters (`kb_platform_usage`, `embed:<day>:owner:<id>`); the recount drops the
-    aggregate of an account that owns nothing.
+    A soft-deleted workspace keeps its data for the 30-day grace period, so it stays charged to
+    the account recorded on its ledger and counts towards `MAX_OWNED_WORKSPACES` until the purge,
+    which gives its bytes back (deleting and recreating does not lift either limit). Account
+    deletion and a demo purge remove the account's aggregate and its daily KB embedding slice
+    counters (`kb_platform_usage`, `embed:<day>:owner:<id>`); the recount drops the aggregate of
+    an account that owns nothing.
+  - Rollout of the owner cap and the 3-workspace limit: nothing is deleted or migrated. The first
+    daily recount after the deploy writes each account's aggregate from its workspaces' real
+    bytes; an account already above 50 MB keeps all its content and reads, but every new charged
+    write in any of its workspaces gets 413 `STORAGE_OWNER_QUOTA_EXCEEDED` until it deletes
+    content (or an operator raises `STORAGE_QUOTA_OWNER_MB`). An account that already owns more
+    than 3 workspaces keeps them; it just cannot create another. (No production accounts existed
+    at release, so no one is affected today.)
   - `GET /api/v1/workspaces/:id/storage` (owners and admins) shows a workspace its usage, the
-    owner aggregate (to that owner only) and the coarse platform state (`normal`, `restricted`,
-    `read_only`); no platform byte counts are exposed.
+    owner aggregate (to that owner only, with the number of workspaces holding content charged
+    to the account) and the coarse platform state (`normal`, `restricted`, `read_only`); no
+    platform byte counts are exposed. `availableBytes` includes the owner's remaining aggregate
+    only for that owner; for an admin or co-owner it is the workspace's own remainder, so the
+    owner's usage elsewhere cannot be worked out from it.
   - The platform guard reads `dbStats` every 5 minutes. From 80 % of `STORAGE_PLATFORM_LIMIT_MB`
     (_Platform storage admission control_ alert): only verified workspaces may store content;
     sign-ups, new workspaces and demos are refused (503 `STORAGE_PLATFORM_FULL`). From 95 %

@@ -354,6 +354,22 @@ describe('lows', () => {
       .send({ name: 'One too many' });
     expect(over.status).toBe(409);
     expect(over.body.error.reason).toBe('WORKSPACE_LIMIT_REACHED');
+    // A soft-deleted workspace still counts until it is purged (its data is kept and charged):
+    // delete and recreate does not lift the cap (review M3).
+    const ws = await request(inst.app)
+      .get(`${API}/workspaces/${user.workspaceId}`)
+      .set(bearer(user.accessToken));
+    const del = await request(inst.app)
+      .delete(`${API}/workspaces/${user.workspaceId}`)
+      .set(bearer(user.accessToken))
+      .send({ confirmSlug: (ws.body as { slug: string }).slug, password: PASSWORD });
+    expect(del.status).toBe(204);
+    const again = await request(inst.app)
+      .post(`${API}/workspaces`)
+      .set(bearer(user.accessToken))
+      .send({ name: 'Recreated' });
+    expect(again.status).toBe(409);
+    expect(again.body.error.reason).toBe('WORKSPACE_LIMIT_REACHED');
   });
 
   it('L5: an admin cannot revoke an invitation for a role above their own', async () => {
