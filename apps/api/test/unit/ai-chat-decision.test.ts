@@ -8,6 +8,7 @@ import {
   type ChatLlm,
   type ChatTurnInput,
   type ChatVettedModels,
+  unvettedChatPurposes,
 } from '../../src/modules/ai/chat.js';
 import type { RetrievalResult } from '../../src/modules/ai/pipeline.js';
 import {
@@ -362,6 +363,20 @@ describe('model signals and checks', () => {
       verify: ['groq:stub'],
     });
     expect(vetted.d.kind).toBe('answer');
+  });
+
+  it('boot check: configured models without a vetted one are reported per purpose', () => {
+    const ok = {
+      chat: ['groq:openai/gpt-oss-120b', 'groq:openai/gpt-oss-20b'],
+      verify: ['groq:openai/gpt-oss-20b'],
+    };
+    expect(unvettedChatPurposes(ok)).toEqual([]);
+    expect(
+      unvettedChatPurposes({ chat: ['groq:llama-3.3-70b'], verify: ['groq:llama-3.3-70b'] }),
+    ).toEqual(['chat', 'verify']);
+    expect(
+      unvettedChatPurposes({ chat: ['groq:openai/gpt-oss-120b'], verify: ['groq:other'] }),
+    ).toEqual(['verify']);
   });
 
   it('provider failure and deadline hand over as ai_unavailable', async () => {

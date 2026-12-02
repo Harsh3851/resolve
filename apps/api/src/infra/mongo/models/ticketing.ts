@@ -45,6 +45,8 @@ export interface TicketAiChatDoc {
   lastInboundId: ObjectId | null;
   /** The latest AI answer (feedback is accepted for it only). */
   lastAnswerId: ObjectId | null;
+  /** The visitor message the latest answer replied to (it is answered: no watchdog, no sweep). */
+  answeredInboundId?: ObjectId | null;
   handover: { reason: AiHandoverReason; at: Date; gate: AiChatGate; matched: string | null } | null;
   summary: { intent: string | null; sentiment: number | null; topic: string | null } | null;
   resolution: { by: AiResolvedBy; at: Date } | null;
@@ -106,6 +108,16 @@ export interface TicketDoc {
   updatedAt: Date;
 }
 
+/**
+ * AI-active chats the backstop sweep may act on (ai/system-repository.ts): not merged, not
+ * closed. The partial index `ai_chat_sweep` uses the same expression, so the query can use it.
+ */
+export const AI_CHAT_SWEEP_FILTER = {
+  'aiChat.state': 'ai_active',
+  mergedIntoId: { $type: 'null' },
+  status: { $in: ['open', 'pending', 'resolved'] },
+} as const;
+
 const ticketSchema = new Schema<TicketDoc>(
   {
     workspaceId: { type: String, required: true },
@@ -158,6 +170,7 @@ const ticketSchema = new Schema<TicketDoc>(
           lastTurnAt: { type: Date, default: null },
           lastInboundId: { type: Schema.Types.ObjectId, default: null },
           lastAnswerId: { type: Schema.Types.ObjectId, default: null },
+          answeredInboundId: { type: Schema.Types.ObjectId, default: null },
           handover: {
             type: new Schema(
               {
@@ -269,9 +282,10 @@ ticketSchema.index(
 // AI-first widget chats (ADR-0019): the inbox `ai` filter and the analytics rollup.
 ticketSchema.index({ workspaceId: 1, 'aiChat.state': 1, lastMessageAt: -1 });
 // Cross-tenant sweep of AI-active chats with no activity (ADR-0019 backstop, ai/sweep.ts).
+// Merged or closed chats are left out (no AI state survives a merge; re-review M1).
 ticketSchema.index(
   { lastMessageAt: 1 },
-  { name: 'ai_active_sweep', partialFilterExpression: { 'aiChat.state': 'ai_active' } },
+  { name: 'ai_chat_sweep', partialFilterExpression: AI_CHAT_SWEEP_FILTER },
 );
 ticketSchema.index(
   { workspaceId: 1, 'aiChat.handover.at': 1 },

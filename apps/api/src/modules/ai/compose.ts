@@ -20,6 +20,7 @@ import type { WorkspacesService } from '../workspaces/service.js';
 import { ActionService } from './actions.js';
 import {
   CHAT_VETTED_MODELS,
+  unvettedChatPurposes,
   ChatAnswerService,
   type ChatConfigPort,
   type ChatVettedModels,
@@ -282,6 +283,28 @@ export function composeAi(deps: {
   const opts = deps.options ?? {};
   const config = opts.config ?? DEFAULT_AI_CONFIG;
   const logger = deps.logger.child({ module: 'ai' });
+  const chatVetted =
+    opts.chatVettedModels !== undefined
+      ? opts.chatVettedModels
+      : config.replayDir
+        ? null
+        : CHAT_VETTED_MODELS;
+  // An operator who changes GROQ_MODEL / GROQ_DRAFT_MODEL away from the vetted models silently
+  // turns AI chat into "always hand over": say so at boot (DEPLOY.md, AI chat models).
+  const groq = config.providers.groq;
+  if (chatVetted && groq) {
+    const ladder = [...((opts.draftModels ?? config.draftModels).groq ?? []), groq.model];
+    const missing = unvettedChatPurposes(
+      { chat: ladder.map((m) => `groq:${m}`), verify: [`groq:${groq.model}`] },
+      chatVetted,
+    );
+    if (missing.length > 0) {
+      logger.warn(
+        { purposes: missing, vetted: chatVetted },
+        'AI chat: no vetted model configured; every widget AI chat will hand over',
+      );
+    }
+  }
   const clock = opts.clock ?? systemClock;
   const repo = new AiRepository(deps.mongo);
   const settingsRepo = new AiSettingsRepository(deps.db);
@@ -392,12 +415,7 @@ export function composeAi(deps: {
     ...(opts.chatMinTopSimilarity !== undefined
       ? { minTopSimilarity: opts.chatMinTopSimilarity }
       : {}),
-    vettedModels:
-      opts.chatVettedModels !== undefined
-        ? opts.chatVettedModels
-        : config.replayDir
-          ? null
-          : CHAT_VETTED_MODELS,
+    vettedModels: chatVetted,
   });
   const service = new AiService({
     settings,

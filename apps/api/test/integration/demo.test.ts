@@ -162,21 +162,29 @@ describe('creating a demo', () => {
     expect(actions).toBeGreaterThanOrEqual(1);
 
     // AI-first widget chat (ADR-0019): one resolved by the AI, two handed over, with turn logs.
+    // "AI handovers" (`ai=handed_over`) lists only the handover nobody has picked up yet; the
+    // other one already has an assignee and an agent reply (re-review L-5).
     const byAi = async (f: string) =>
       ((await get(demo, `/tickets?ai=${f}&limit=100`)).body.tickets as any[]).map((t) => t.id);
-    const [resolvedByAi, handedOver] = [await byAi('resolved'), await byAi('handed_over')];
+    const [resolvedByAi, needsPerson] = [await byAi('resolved'), await byAi('handed_over')];
     expect(resolvedByAi).toHaveLength(1);
-    expect(handedOver).toHaveLength(2);
+    expect(needsPerson).toHaveLength(1);
     const resolvedChat = (await get(demo, `/tickets/${resolvedByAi[0]}/ai`)).body.chat;
     expect(resolvedChat).toMatchObject({ state: 'ai_resolved', resolvedBy: 'visitor_confirmed' });
     expect(resolvedChat.turnLog).toHaveLength(1);
     expect(resolvedChat.turnLog[0]).toMatchObject({ decision: 'answered', feedback: 'helpful' });
+    const handedOver = ((await get(demo, '/tickets?limit=100')).body.tickets as any[]).filter(
+      (t) => t.aiChat?.state === 'handed_over',
+    );
+    expect(handedOver).toHaveLength(2);
     const reasons = await Promise.all(
       handedOver.map(
-        async (id) => (await get(demo, `/tickets/${id}/ai`)).body.chat.handover.reason,
+        async (t) => (await get(demo, `/tickets/${t.id}/ai`)).body.chat.handover.reason,
       ),
     );
     expect(reasons.sort()).toEqual(['customer_requested', 'no_kb_match']);
+    const picked = handedOver.find((t) => !needsPerson.includes(t.id));
+    expect(picked.assigneeId ?? picked.firstResponseAt).toBeTruthy();
     const thread = (await get(demo, `/tickets/${resolvedByAi[0]}/messages`)).body.messages as any[];
     const answer = thread.find((m) => m.chat?.kind === 'answer');
     expect(answer.chat.citations).toHaveLength(2);

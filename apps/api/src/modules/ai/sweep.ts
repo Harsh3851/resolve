@@ -31,18 +31,24 @@ export interface StaleChat {
   messageId: string;
 }
 
-export type StaleChatRow = Pick<TicketDoc, '_id' | 'workspaceId' | 'lastMessageAt' | 'aiChat'>;
+export type StaleChatRow = Pick<
+  TicketDoc,
+  '_id' | 'workspaceId' | 'status' | 'mergedIntoId' | 'lastMessageAt' | 'aiChat'
+>;
 
 /** Classifies one AI-active chat at `now`, or null while it is not stale. */
 export function classifyStale(t: StaleChatRow, now: number): StaleChat | null {
   const c = t.aiChat;
-  if (c?.state !== 'ai_active') return null;
+  // Merged or closed chats are nobody's to answer: every follow-up job would be a no-op.
+  if (c?.state !== 'ai_active' || t.mergedIntoId || t.status === 'closed') return null;
   const quietFor = now - t.lastMessageAt.getTime();
-  // The answer is the latest message when no visitor message came after it.
+  // The answer is the latest message when it replied to the latest visitor message (older
+  // documents without `answeredInboundId`: when no visitor message came after it).
   const answeredLast =
     c.lastAnswerId !== null &&
-    c.lastTurnAt !== null &&
-    c.lastTurnAt.getTime() >= t.lastMessageAt.getTime();
+    (c.answeredInboundId
+      ? String(c.answeredInboundId) === String(c.lastInboundId ?? '')
+      : c.lastTurnAt !== null && c.lastTurnAt.getTime() >= t.lastMessageAt.getTime());
   if (answeredLast && c.lastAnswerId) {
     return quietFor >= AI_CHAT_STALE_ANSWERED_MS
       ? {

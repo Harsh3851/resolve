@@ -150,6 +150,19 @@ export const CHAT_VETTED_MODELS: ChatVettedModels = {
   verify: ['groq:openai/gpt-oss-20b'],
 };
 
+/**
+ * Purposes whose configured models include no vetted one: AI chat would hand every message over
+ * (re-review L-4). `configured` lists `provider:model` per purpose, in ladder order.
+ */
+export function unvettedChatPurposes(
+  configured: { chat: readonly string[]; verify: readonly string[] },
+  vetted: ChatVettedModels = CHAT_VETTED_MODELS,
+): ('chat' | 'verify')[] {
+  return (['chat', 'verify'] as const).filter(
+    (p) => !configured[p].some((m) => vetted[p].includes(m)),
+  );
+}
+
 export interface ChatTurnDeps {
   llm: ChatLlm;
   retrieve: (query: string) => Promise<RetrievalResult>;
@@ -591,6 +604,7 @@ export class ChatAnswerService {
     h: Omit<AiHandoverInput, 'text' | 'triage'> & {
       expectInboundId?: string;
       onlyActive?: boolean;
+      unanswered?: boolean;
     },
   ): Promise<{ handedOver: boolean }> {
     const [text, triage] = await Promise.all([
@@ -882,7 +896,8 @@ export class ChatAnswerService {
     const state = await this.deps.tickets.aiChatState(ws, p.ticketId);
     if (
       state?.aiChat.state !== 'ai_active' ||
-      String(state.aiChat.lastInboundId ?? '') !== p.messageId
+      String(state.aiChat.lastInboundId ?? '') !== p.messageId ||
+      String(state.aiChat.answeredInboundId ?? '') === p.messageId
     ) {
       return;
     }
@@ -894,6 +909,7 @@ export class ChatAnswerService {
       by: 'system',
       expectInboundId: p.messageId,
       onlyActive: true,
+      unanswered: true,
     });
     if (!result.handedOver) return;
     if (existing) {

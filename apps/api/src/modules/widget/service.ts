@@ -1126,6 +1126,13 @@ export class WidgetService {
         triage,
         ai: ai.mode,
       });
+      // Committed, but the AI no longer held the chat: the AI units (turn caps, handover triage)
+      // reserved for it were not used.
+      if (ai.mode.mode !== 'none' && result.aiApplied !== ai.mode.mode) {
+        await ai.refund().catch((err: unknown) => {
+          this.deps.logger.warn({ err, workspaceId: ws }, 'AI units not refunded');
+        });
+      }
       return {
         conversation: toConversation(result.conversation, L.followUpEmailChanges),
         message: toMessage(result.message, result.conversation),

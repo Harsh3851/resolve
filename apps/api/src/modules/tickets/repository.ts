@@ -69,8 +69,19 @@ export const aiStates = (values: readonly TicketAiFilter[]): (AiChatState | null
   ...new Set(values.map((v) => AI_FILTER_STATE[v])),
 ];
 
-/** Handed-over chats waiting for a person (not taken over by a teammate). */
-const NOT_TAKEN_OVER = () => ({ 'aiChat.handover.reason': op({ $ne: 'agent_takeover' }) });
+/**
+ * "AI handovers" means "needs a person": a handed-over chat leaves that view once a teammate has
+ * it: taken over (`agent_takeover`), answered (a human first response) or assigned.
+ */
+const PERSON_HAS_IT = () => [
+  { 'aiChat.handover.reason': 'agent_takeover' },
+  { firstResponseAt: op({ $ne: null }) },
+  { assigneeId: op({ $ne: null }) },
+];
+/** List filter: drops handed-over chats a person already has (other `ai` values unaffected). */
+const NOT_PERSON_HANDLED = () => ({
+  $nor: op([{ 'aiChat.state': 'handed_over', $or: PERSON_HAS_IT() }]),
+});
 
 /** Default inbox scope: everything except conversations the AI is still answering. */
 const NOT_AI_ACTIVE = () => ({ 'aiChat.state': op({ $ne: 'ai_active' }) });
@@ -101,9 +112,8 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
     // AI-first widget chats (ADR-0019): without an `ai` filter, conversations the AI is still
     // answering are hidden (not actionable). `none` matches tickets without AI chat state.
     filter['aiChat.state'] = f.ai ? op({ $in: aiStates(f.ai) }) : op({ $ne: 'ai_active' });
-    // "AI handovers" means "needs a person": a chat a teammate took over is already theirs. Only
-    // handed-over chats carry a handover reason, so this leaves the other `ai` values untouched.
-    if (f.ai?.includes('handed_over')) Object.assign(filter, NOT_TAKEN_OVER());
+    // "AI handovers" means "needs a person" (a chat a teammate has is theirs, not a handover).
+    if (f.ai?.includes('handed_over')) Object.assign(filter, NOT_PERSON_HANDLED());
     if (f.q) {
       const number = /^#?(\d{1,9})$/.exec(f.q)?.[1];
       if (number) filter['number'] = Number(number);
@@ -224,8 +234,8 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
     },
 
     /**
-     * AI-first chats the AI is answering, and open + pending AI handovers no teammate has taken
-     * over yet (inbox chips).
+     * AI-first chats the AI is answering, and open + pending AI handovers no person has yet (not
+     * taken over, answered or assigned; inbox chips).
      */
     async countAi(): Promise<{ active: number; handedOver: number }> {
       const [active, handedOver] = await Promise.all([
@@ -234,7 +244,7 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
           .countDocuments({
             ...ws,
             'aiChat.state': 'handed_over',
-            ...NOT_TAKEN_OVER(),
+            ...NOT_PERSON_HANDLED(),
             status: op({ $in: ['open', 'pending'] }),
           })
           .exec(),
