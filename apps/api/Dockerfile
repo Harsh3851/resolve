@@ -23,13 +23,18 @@ COPY apps/api/package.json apps/api/
 # onnxruntime-node's postinstall is skipped on purpose, as production never loads local embeddings
 # (EMBEDDINGS_PROVIDER must be workers-ai, rejected at boot otherwise; ADR-0016), so the
 # in-process model never runs in this image. Workspace symlinks are replaced by real copies below.
+# npm nests a dependency under apps/api/node_modules when another workspace needs a different
+# version of it at the root (htmlparser2 12 for the API, 10 for the web build), so the runtime
+# stage copies that folder too; mkdir keeps the COPY valid when nothing is nested.
 RUN npm ci -w @resolve/shared -w @resolve/api --omit=dev --ignore-scripts \
-  && rm -rf node_modules/@resolve
+  && rm -rf node_modules/@resolve \
+  && mkdir -p apps/api/node_modules
 
 FROM ${NODE_IMAGE} AS runtime
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000
 WORKDIR /app
 COPY --from=prod-deps --chown=node:node /repo/node_modules ./node_modules
+COPY --from=prod-deps --chown=node:node /repo/apps/api/node_modules ./apps/api/node_modules
 COPY --from=build --chown=node:node /repo/packages/shared/package.json ./node_modules/@resolve/shared/package.json
 COPY --from=build --chown=node:node /repo/packages/shared/dist ./node_modules/@resolve/shared/dist
 COPY --from=build --chown=node:node /repo/apps/api/package.json ./apps/api/package.json
