@@ -130,7 +130,7 @@ import { WorkspaceEvents } from '../tickets/data/workspace-events';
                       [disabled]="busy() !== null"
                       [attr.aria-expanded]="confirming() === t.id"
                       [attr.aria-controls]="'purge-' + t.id"
-                      [attr.aria-label]="'Delete ticket #' + t.number + ' permanently'"
+                      [attr.aria-label]="'Delete permanently: ticket #' + t.number"
                       (click)="startPurge(item)"
                       data-testid="trash-purge"
                     >
