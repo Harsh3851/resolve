@@ -1,0 +1,522 @@
+/* eslint-disable @typescript-eslint/no-unsafe-member-access -- supertest response bodies are untyped JSON; each value is asserted with expect() */
+import { ATTACHMENT_LIMITS, ticketDetailResponseSchema, type Attachment } from '@resolve/shared';
+import mongoose from 'mongoose';
+import request from 'supertest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { ATTACHMENT_BUCKET, AttachmentStore } from '../../src/infra/storage/attachment-store.js';
+import { registerStorageQuota, StorageQuota } from '../../src/infra/storage/storage-quota.js';
+import { toWorkspaceId } from '../../src/infra/tenancy/context.js';
+import {
+  API,
+  addMember,
+  bearer,
+  createUser,
+  resetDatabase,
+  startStores,
+  stopStores,
+  type Stores,
+  type TestUser,
+} from '../helpers/api-harness.js';
+import {
+  createChannel,
+  startTicketingInstance,
+  type CreatedChannel,
+  type TicketingInstance,
+} from '../helpers/ticketing.js';
+
+/**
+ * Attachment content (ADR-0022): small PNG/JPEG/WebP/PDF files from inbound mail and the chat
+ * widget are stored in GridFS, verified by their bytes, charged to the storage quotas, served as
+ * sandboxed tenant-checked downloads and purged with their ticket.
+ */
+
+const MIB = 1024 * 1024;
+const SHOP = 'https://shop.example';
+let stores: Stores;
+let inst: TicketingInstance;
+let owner: TestUser;
+let agent: TestUser;
+let viewer: TestUser;
+let outsider: TestUser;
+let channel: CreatedChannel;
+let seq = 0;
+let ipCounter = 0;
+const nextIp = () => `203.0.113.${String((++ipCounter % 250) + 1)}`;
+
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+/** Bytes that start like the given type, padded to `size`. */
+function file(kind: 'png' | 'jpeg' | 'webp' | 'pdf' | 'html', size = 64): Buffer {
+  const head =
+    kind === 'png'
+      ? Buffer.from(PNG_MAGIC)
+      : kind === 'jpeg'
+        ? Buffer.from([0xff, 0xd8, 0xff, 0xe0])
+        : kind === 'webp'
+          ? Buffer.concat([Buffer.from('RIFF'), Buffer.from([0, 0, 0, 0]), Buffer.from('WEBP')])
+          : kind === 'pdf'
+            ? Buffer.from('%PDF-1.7\n')
+            : Buffer.from('<html><script>alert(document.cookie)</script></html>');
+  const body = Buffer.alloc(Math.max(0, size - head.length), 0x41 + (++seq % 20));
+  return Buffer.concat([head, body]).subarray(0, Math.max(size, head.length));
+}
+
+const pm = (name: string, contentType: string, data: Buffer) => ({
+  Name: name,
+  ContentType: contentType,
+  Content: data.toString('base64'),
+  ContentLength: data.length,
+});
+
+function mail(attachments: ReturnType<typeof pm>[], c = channel) {
+  return request(inst.app)
+    .post(`${API}/inbound/email/postmark/${c.routeKey ?? ''}`)
+    .set(
+      'Authorization',
+      `Basic ${Buffer.from(`${c.basicAuth?.username ?? ''}:${c.basicAuth?.password ?? ''}`).toString('base64')}`,
+    )
+    .send({
+      MessageID: `pm-att-${String(++seq)}`,
+      FromFull: { Email: `cust${String(seq)}@example.com`, Name: 'Cust' },
+      ToFull: [{ Email: 'support@inbound.example.com', Name: '' }],
+      Subject: `Files ${String(seq)}`,
+      TextBody: 'See attached.',
+      Headers: [
+        { Name: 'Message-ID', Value: `<att${String(seq)}.${String(Date.now())}@example.com>` },
+      ],
+      Attachments: attachments,
+    });
+}
+
+const wsPath = (u: TestUser, workspaceId = u.workspaceId) => `${API}/workspaces/${workspaceId}`;
+
+/** The newest ticket of the workspace with its first message. */
+async function latest(u: TestUser) {
+  const list = await request(inst.app)
+    .get(`${wsPath(u)}/tickets?limit=1&sort=number&order=desc`)
+    .set(bearer(u.accessToken));
+  expect(list.status).toBe(200);
+  const id = list.body.tickets[0].id as string;
+  const detail = ticketDetailResponseSchema.parse(
+    (
+      await request(inst.app)
+        .get(`${wsPath(u)}/tickets/${id}`)
+        .set(bearer(u.accessToken))
+    ).body,
+  );
+  const message = detail.messages[0];
+  if (!message) throw new Error('no message');
+  return { ticket: detail.ticket, message };
+}
+
+const download = (
+  u: TestUser,
+  ref: { ticketId: string; messageId: string; attachmentId: string },
+  query = '',
+  workspaceId = u.workspaceId,
+) =>
+  request(inst.app)
+    .get(
+      `${wsPath(u, workspaceId)}/tickets/${ref.ticketId}/messages/${ref.messageId}/attachments/${ref.attachmentId}${query}`,
+    )
+    .set(bearer(u.accessToken))
+    .buffer(true)
+    .parse((res, cb) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => {
+        cb(null, Buffer.concat(chunks));
+      });
+    });
+
+function stored(a: Attachment | undefined): string {
+  if (!a?.id) throw new Error(`attachment not stored: ${JSON.stringify(a)}`);
+  return a.id;
+}
+
+async function filesOf(workspaceId: string) {
+  const db = stores.mongo.connection.db;
+  if (!db) throw new Error('no db');
+  return db
+    .collection(`${ATTACHMENT_BUCKET}.files`)
+    .find({ 'metadata.workspaceId': workspaceId })
+    .toArray();
+}
+
+async function chunkCount(ids: readonly mongoose.Types.ObjectId[]) {
+  const db = stores.mongo.connection.db;
+  if (!db) throw new Error('no db');
+  return db
+    .collection(`${ATTACHMENT_BUCKET}.chunks`)
+    .countDocuments({ files_id: { $in: [...ids] } });
+}
+
+async function usageBytes(workspaceId: string): Promise<number> {
+  const db = stores.mongo.connection.db;
+  if (!db) throw new Error('no db');
+  const doc = await db
+    .collection<{ _id: string; bytes: number }>('storage_usage')
+    .findOne({ _id: workspaceId });
+  return doc?.bytes ?? 0;
+}
+
+beforeAll(async () => {
+  stores = await startStores();
+  inst = startTicketingInstance(stores, {
+    trustProxy: true,
+    storage: {
+      limits: { tiers: { demo: 6 * MIB, unverified: 6 * MIB, verified: 6 * MIB }, owner: 64 * MIB },
+      measure: () => Promise.resolve(0),
+    },
+  });
+  await inst.api.init();
+  await resetDatabase(stores.db);
+  owner = await createUser(inst);
+  agent = await addMember(inst, owner, owner.workspaceId, 'agent');
+  viewer = await addMember(inst, owner, owner.workspaceId, 'viewer');
+  outsider = await createUser(inst);
+  channel = await createChannel(inst, owner, { webhookProvider: 'postmark' });
+}, 120_000);
+
+afterAll(async () => {
+  await inst.api.stop();
+  await stopStores(stores);
+});
+
+describe('inbound mail attachments', () => {
+  it('stores allowed types verified by their bytes; spoofed, oversized and excess files stay metadata with a reason', async () => {
+    const png = file('png', 300);
+    const res = await mail([
+      pm('screen.png', 'image/png', png),
+      pm('invoice.pdf', 'application/pdf', file('pdf', 500)),
+      pm('photo.webp', 'image/webp', file('webp', 200)),
+      // An HTML page named like an image, declared as an image: refused by its bytes.
+      pm('photo.png', 'image/png', file('html', 120)),
+      // A real JPEG declared as text: stored as what it really is.
+      pm('scan.txt', 'text/plain', file('jpeg', 90)),
+      pm('big.pdf', 'application/pdf', file('pdf', ATTACHMENT_LIMITS.maxBytes + 1)),
+      pm('page.html', 'text/html', file('html', 50)),
+    ]);
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('accepted');
+    const { message } = await latest(owner);
+    const byName = new Map(message.attachments.map((a) => [a.name, a]));
+    expect(byName.get('screen.png')).toMatchObject({
+      contentType: 'image/png',
+      size: png.length,
+      note: null,
+      previewable: true,
+    });
+    expect(byName.get('invoice.pdf')).toMatchObject({
+      contentType: 'application/pdf',
+      note: null,
+      previewable: false,
+    });
+    expect(byName.get('photo.webp')?.previewable).toBe(true);
+    expect(byName.get('scan.txt')).toMatchObject({ contentType: 'image/jpeg', note: null });
+    expect(byName.get('photo.png')).toMatchObject({
+      id: null,
+      note: 'unsupported_type',
+      previewable: false,
+    });
+    expect(byName.get('big.pdf')).toMatchObject({ id: null, note: 'too_large' });
+    expect(byName.get('page.html')).toMatchObject({ id: null, note: 'unsupported_type' });
+    for (const a of message.attachments) expect(a.id === null).toBe(a.note !== null);
+  });
+
+  it('stores at most 5 files per message; the rest are kept as metadata (too_many)', async () => {
+    const res = await mail(
+      Array.from({ length: 7 }, (_, i) => pm(`p${String(i)}.png`, 'image/png', file('png', 80))),
+    );
+    expect(res.status).toBe(200);
+    const { message } = await latest(owner);
+    expect(message.attachments.filter((a) => a.id !== null)).toHaveLength(5);
+    expect(message.attachments.slice(5).map((a) => a.note)).toEqual(['too_many', 'too_many']);
+  });
+});
+
+describe('download', () => {
+  it('serves a sandboxed, uncacheable download of the exact bytes; inline only for raster images', async () => {
+    const png = file('png', 1_000);
+    const pdf = file('pdf', 700);
+    await mail([pm('shot "1".png', 'image/png', png), pm('bill.pdf', 'application/pdf', pdf)]);
+    const { ticket, message } = await latest(owner);
+    const [pngA, pdfA] = message.attachments;
+    const ref = { ticketId: ticket.id, messageId: message.id, attachmentId: stored(pngA) };
+
+    const res = await download(owner, ref);
+    expect(res.status).toBe(200);
+    expect(Buffer.compare(res.body as Buffer, png)).toBe(0);
+    expect(res.headers['content-type']).toBe('image/png');
+    expect(res.headers['content-disposition']).toMatch(/^attachment; filename="shot _1_.png"/);
+    expect(res.headers['content-disposition']).toContain(`filename*=UTF-8''shot%20%221%22.png`);
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
+    expect(res.headers['content-security-policy']).toBe("sandbox; default-src 'none'");
+    expect(res.headers['cache-control']).toBe('private, no-store');
+
+    const inline = await download(owner, ref, '?disposition=inline');
+    expect(inline.headers['content-disposition']).toMatch(/^inline;/);
+    const pdfInline = await download(
+      owner,
+      { ...ref, attachmentId: stored(pdfA) },
+      '?disposition=inline',
+    );
+    expect(pdfInline.status).toBe(200);
+    expect(pdfInline.headers['content-type']).toBe('application/pdf');
+    expect(pdfInline.headers['content-disposition']).toMatch(/^attachment;/);
+    expect(Buffer.compare(pdfInline.body as Buffer, pdf)).toBe(0);
+  });
+
+  it('members who can read tickets may download; outsiders, other messages and unknown ids get 404', async () => {
+    await mail([pm('a.png', 'image/png', file('png', 100))]);
+    const first = await latest(owner);
+    await mail([pm('b.png', 'image/png', file('png', 100))]);
+    const second = await latest(owner);
+    const ref = {
+      ticketId: first.ticket.id,
+      messageId: first.message.id,
+      attachmentId: stored(first.message.attachments[0]),
+    };
+    expect((await download(agent, ref)).status).toBe(200);
+    expect((await download(viewer, ref)).status).toBe(200);
+    // Another workspace: its own path finds nothing; ours refuses a non-member.
+    expect((await download(outsider, ref)).status).toBe(404);
+    expect([403, 404]).toContain((await download(outsider, ref, '', owner.workspaceId)).status);
+    // The file belongs to another message / ticket.
+    const crossed = {
+      ticketId: second.ticket.id,
+      messageId: second.message.id,
+      attachmentId: ref.attachmentId,
+    };
+    expect((await download(owner, crossed)).status).toBe(404);
+    expect((await download(owner, { ...ref, ticketId: second.ticket.id })).status).toBe(404);
+    expect(
+      (await download(owner, { ...ref, attachmentId: String(new mongoose.Types.ObjectId()) }))
+        .status,
+    ).toBe(404);
+    // A file of another workspace cannot be reached through a message of this one.
+    const store = new AttachmentStore(stores.mongo.connection);
+    expect(await store.find(outsider.workspaceId, ref.attachmentId)).toBeNull();
+  });
+
+  it('a deleted ticket hides its files; purging it removes the files and their chunks and gives the bytes back', async () => {
+    const big = file('pdf', 600_000);
+    await mail([pm('report.pdf', 'application/pdf', big)]);
+    const { ticket, message } = await latest(owner);
+    const id = stored(message.attachments[0]);
+    const ref = { ticketId: ticket.id, messageId: message.id, attachmentId: id };
+    const oid = new mongoose.Types.ObjectId(id);
+    expect(await chunkCount([oid])).toBeGreaterThan(0);
+    const before = await usageBytes(owner.workspaceId);
+    expect(before).toBeGreaterThanOrEqual(big.length);
+
+    const del = await request(inst.app)
+      .delete(`${wsPath(owner)}/tickets/${ticket.id}`)
+      .set(bearer(owner.accessToken));
+    expect(del.status).toBe(200);
+    expect((await download(owner, ref)).status).toBe(404);
+    // Still there while the ticket can be restored.
+    expect(await chunkCount([oid])).toBeGreaterThan(0);
+
+    const purge = await request(inst.app)
+      .delete(`${wsPath(owner)}/ticket-trash/${ticket.id}`)
+      .set(bearer(owner.accessToken))
+      .send({ confirmNumber: ticket.number });
+    expect(purge.status).toBe(204);
+    expect((await filesOf(owner.workspaceId)).some((f) => String(f._id) === id)).toBe(false);
+    expect(await chunkCount([oid])).toBe(0);
+    expect(await usageBytes(owner.workspaceId)).toBeLessThanOrEqual(before - big.length);
+  });
+
+  it('the retention sweep removes files whose message never committed', async () => {
+    const store = new AttachmentStore(stores.mongo.connection);
+    const ws = toWorkspaceId(owner.workspaceId);
+    const orphanId = await store.put(
+      {
+        workspaceId: ws,
+        ticketId: String(new mongoose.Types.ObjectId()),
+        messageId: String(new mongoose.Types.ObjectId()),
+        contentType: 'image/png',
+        name: 'orphan.png',
+        sha256: 'x',
+      },
+      file('png', 400),
+    );
+    const db = stores.mongo.connection.db;
+    if (!db) throw new Error('no db');
+    // Uploaded two hours ago (in-flight uploads, younger than an hour, are never touched).
+    await db
+      .collection(`${ATTACHMENT_BUCKET}.files`)
+      .updateOne({ _id: orphanId }, { $set: { uploadDate: new Date(Date.now() - 2 * 3_600_000) } });
+    await mail([pm('kept.png', 'image/png', file('png', 100))]);
+    const { message } = await latest(owner);
+    const kept = new mongoose.Types.ObjectId(stored(message.attachments[0]));
+    await db
+      .collection(`${ATTACHMENT_BUCKET}.files`)
+      .updateOne({ _id: kept }, { $set: { uploadDate: new Date(Date.now() - 2 * 3_600_000) } });
+
+    const removed = await inst.api.ticketing.attachments.sweepOrphans(new Date());
+    expect(removed).toBeGreaterThanOrEqual(1);
+    expect(await chunkCount([orphanId])).toBe(0);
+    expect(await chunkCount([kept])).toBeGreaterThan(0);
+  });
+});
+
+describe('storage quotas', () => {
+  it('a full workspace still receives the mail; files it cannot hold are noted quota_exceeded', async () => {
+    const full = await createUser(inst);
+    const c = await createChannel(inst, full, { webhookProvider: 'postmark' });
+    const nearlyTwo = () => file('pdf', Math.floor(1.9 * MIB));
+    // 6 MiB allowance: three 1.9 MiB files fit; a fourth does not, but the mail itself does.
+    const res = await mail(
+      [
+        pm('1.pdf', 'application/pdf', nearlyTwo()),
+        pm('2.pdf', 'application/pdf', nearlyTwo()),
+        pm('3.pdf', 'application/pdf', nearlyTwo()),
+      ],
+      c,
+    );
+    expect(res.status).toBe(200);
+    const res2 = await mail([pm('4.pdf', 'application/pdf', nearlyTwo())], c);
+    expect(res2.status).toBe(200);
+    expect(res2.body.status).toBe('accepted');
+    const { message } = await latest(full);
+    expect(message.attachments.map((a) => a.note)).toContain('quota_exceeded');
+    expect(message.text).toBe('See attached.');
+  });
+
+  it("the owner's aggregate quota refuses files across workspaces (STORAGE_OWNER_QUOTA_EXCEEDED)", async () => {
+    const original = inst.api.storage?.quota ?? null;
+    const tight = new StorageQuota({
+      connection: stores.mongo.connection,
+      profile: () =>
+        Promise.resolve({ plan: 'free', verifiedOwner: true, ownerUserId: 'owner-with-many' }),
+      limits: { tiers: { demo: 64 * MIB, unverified: 64 * MIB, verified: 64 * MIB }, owner: MIB },
+    });
+    registerStorageQuota(stores.mongo.connection, tight);
+    try {
+      const u = await createUser(inst);
+      const c = await createChannel(inst, u, { webhookProvider: 'postmark' });
+      await mail([pm('big.png', 'image/png', file('png', MIB + 10))], c);
+      const { message } = await latest(u);
+      expect(message.attachments[0]).toMatchObject({ id: null, note: 'quota_exceeded' });
+    } finally {
+      registerStorageQuota(stores.mongo.connection, original);
+    }
+  });
+});
+
+describe('chat widget attachments', () => {
+  let key = '';
+  const w = (path: string) => `${API}/widget${path}`;
+
+  async function session(): Promise<string> {
+    const res = await request(inst.app)
+      .post(w('/sessions'))
+      .set('Origin', SHOP)
+      .set('X-Forwarded-For', nextIp())
+      .send({ key });
+    expect(res.status).toBe(201);
+    return res.body.token as string;
+  }
+
+  const upload = (token: string, name: string, data: Buffer, type: string, text?: string) => {
+    const req = request(inst.app)
+      .post(w('/attachments'))
+      .set('Authorization', `Bearer ${token}`)
+      .set('Origin', SHOP)
+      .set('X-Forwarded-For', nextIp());
+    if (text !== undefined) void req.field('text', text);
+    return req.attach('file', data, { filename: name, contentType: type });
+  };
+
+  beforeAll(async () => {
+    const res = await request(inst.app)
+      .patch(`${wsPath(owner)}/widget`)
+      .set(bearer(owner.accessToken))
+      .send({ enabled: true, allowedOrigins: [SHOP] });
+    expect(res.status).toBe(200);
+    key = res.body.publicKey as string;
+  });
+
+  it('a visitor sends an image; agents can download it, the visitor sees its name', async () => {
+    const token = await session();
+    const png = file('png', 2_000);
+    const res = await upload(token, 'error.png', png, 'image/png', 'This is what I see');
+    expect(res.status).toBe(201);
+    expect(res.body.message).toMatchObject({
+      author: 'visitor',
+      text: 'This is what I see',
+      attachments: [{ name: 'error.png', size: png.length }],
+    });
+    const { ticket, message } = await latest(owner);
+    expect(ticket.channel).toBe('widget');
+    const a = message.attachments[0];
+    expect(a).toMatchObject({ name: 'error.png', contentType: 'image/png', previewable: true });
+    const dl = await download(agent, {
+      ticketId: ticket.id,
+      messageId: message.id,
+      attachmentId: stored(a),
+    });
+    expect(dl.status).toBe(200);
+    expect(Buffer.compare(dl.body as Buffer, png)).toBe(0);
+    // Without a caption the message names the file.
+    const second = await upload(token, 'invoice.pdf', file('pdf', 300), 'application/pdf');
+    expect(second.status).toBe(201);
+    expect(second.body.message.text).toBe('Attached invoice.pdf');
+  });
+
+  it('refuses spoofed types (415), oversized files (413) and missing tokens (401), storing nothing', async () => {
+    const token = await session();
+    const before = (await filesOf(owner.workspaceId)).length;
+    const spoof = await upload(token, 'cat.png', file('html', 300), 'image/png');
+    expect(spoof.status).toBe(415);
+    expect(spoof.body.error.reason).toBe('ATTACHMENT_TYPE_NOT_ALLOWED');
+    const big = await upload(
+      token,
+      'big.png',
+      file('png', ATTACHMENT_LIMITS.maxBytes + 1),
+      'image/png',
+    );
+    expect(big.status).toBe(413);
+    const anon = await request(inst.app)
+      .post(w('/attachments'))
+      .set('Origin', SHOP)
+      .attach('file', file('png', 100), { filename: 'x.png', contentType: 'image/png' });
+    expect(anon.status).toBe(401);
+    expect((await filesOf(owner.workspaceId)).length).toBe(before);
+  });
+
+  it('limits files per visitor (429 after 5 in 10 minutes)', async () => {
+    const token = await session();
+    for (let i = 0; i < 5; i++) {
+      expect((await upload(token, `s${String(i)}.png`, file('png', 100), 'image/png')).status).toBe(
+        201,
+      );
+    }
+    const sixth = await upload(token, 's5.png', file('png', 100), 'image/png');
+    expect(sixth.status).toBe(429);
+  });
+
+  it('a full workspace refuses a visitor file with 413 and the quota reason', async () => {
+    const u = await createUser(inst);
+    const enabled = await request(inst.app)
+      .patch(`${wsPath(u)}/widget`)
+      .set(bearer(u.accessToken))
+      .send({ enabled: true, allowedOrigins: [SHOP] });
+    const k = enabled.body.publicKey as string;
+    const s = await request(inst.app)
+      .post(w('/sessions'))
+      .set('Origin', SHOP)
+      .set('X-Forwarded-For', nextIp())
+      .send({ key: k });
+    const token = s.body.token as string;
+    const near = () => file('pdf', Math.floor(1.9 * MIB));
+    for (const n of ['1', '2', '3']) {
+      expect((await upload(token, `${n}.pdf`, near(), 'application/pdf')).status).toBe(201);
+    }
+    const fourth = await upload(token, '4.pdf', near(), 'application/pdf');
+    expect(fourth.status).toBe(413);
+    expect(fourth.body.error.reason).toBe('STORAGE_QUOTA_EXCEEDED');
+    expect((await filesOf(u.workspaceId)).length).toBe(3);
+  });
+});

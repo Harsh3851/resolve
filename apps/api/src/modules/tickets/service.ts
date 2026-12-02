@@ -31,6 +31,7 @@ import type { JobQueue, JobSpec } from '../../infra/jobs/queue.js';
 import type { SenderReputation } from '../../infra/mail/guarded-mailer.js';
 import { addressOf } from '../../infra/mail/mailer.js';
 import type { MessageDoc, TicketDoc } from '../../infra/mongo/models/ticketing.js';
+import type { StoredFile } from '../../infra/storage/attachment-store.js';
 import {
   runOutboxTransaction,
   TransactionConflictError,
@@ -43,6 +44,7 @@ import type { InboundEmail } from '../inbound/email.js';
 import { sseActorOf, SYSTEM_ACTOR } from '../realtime/publisher.js';
 import type { SlaService } from '../sla/service.js';
 import type { WorkspacesService } from '../workspaces/service.js';
+import type { AttachmentService, OfferedFile, StoredBatch } from './attachments.js';
 import { toMessage, toMessageSummary, toTicket } from './mapping.js';
 import {
   decodeCursor,
@@ -92,6 +94,8 @@ export interface TicketsServiceDeps {
    * work it enqueues (AI triage, Phase 5) exists if and only if the message commits.
    */
   onCustomerMessage?: (tx: OutboxTx, event: CustomerMessageEvent) => void;
+  /** Attachment content storage (ADR-0022); without it attachments stay metadata only. */
+  attachments?: AttachmentService;
 }
 
 /** A customer message was stored (new ticket or a reply on an existing one). */
@@ -157,6 +161,8 @@ export interface WidgetThreadMessage {
   id: string;
   direction: 'in' | 'out';
   text: string;
+  /** Names and sizes of the files on the message (the widget shows them; content stays private). */
+  attachments: { name: string; size: number }[];
   createdAt: Date;
 }
 
@@ -165,6 +171,7 @@ function toWidgetThreadMessage(m: MessageDoc): WidgetThreadMessage {
     id: String(m._id),
     direction: m.direction === 'out' ? 'out' : 'in',
     text: m.text,
+    attachments: m.attachments.map((a) => ({ name: a.name, size: a.size })),
     createdAt: m.createdAt,
   };
 }
@@ -402,6 +409,58 @@ export class TicketsService {
     // A deleted ticket's messages are gone with it (the trash hides the whole conversation).
     if (!(await repo.findTicket(message.ticketId))) throw notFound();
     return toMessage(message);
+  }
+
+  /**
+   * A stored attachment of a message, for download (ADR-0022). 404 unless the ticket is live (not
+   * in the trash), the message is on it, the file is listed on the message and its own metadata
+   * names this workspace and message.
+   */
+  async openAttachment(
+    ctx: TenantContext,
+    ticketId: string,
+    messageId: string,
+    attachmentId: string,
+  ): Promise<{ file: StoredFile; inline: boolean; stream: NodeJS.ReadableStream }> {
+    const missing = () => AppError.notFound('Attachment not found');
+    const attachments = this.deps.attachments;
+    if (!attachments) throw missing();
+    const repo = this.repo(ctx.workspaceId);
+    const message = await repo.findMessageById(this.parseId(messageId));
+    if (!message || String(message.ticketId) !== ticketId) throw missing();
+    if (!(await repo.findTicket(message.ticketId))) throw missing();
+    const hit = await attachments.forMessage(
+      ctx.workspaceId,
+      messageId,
+      message.attachments,
+      attachmentId,
+    );
+    if (!hit) throw missing();
+    return { ...hit, stream: attachments.store.open(hit.file) };
+  }
+
+  /** Lenient store of a message's files (mail): metadata only when content storage is off. */
+  private async storeAttachments(
+    workspaceId: WorkspaceId,
+    ticketId: mongoose.Types.ObjectId,
+    messageId: mongoose.Types.ObjectId,
+    files: readonly OfferedFile[],
+  ): Promise<StoredBatch> {
+    const attachments = this.deps.attachments;
+    if (!attachments) {
+      return {
+        attachments: files.map((f) => ({
+          name: f.name,
+          size: f.size,
+          contentType: f.contentType,
+          sha256: f.sha256,
+          fileId: null,
+          note: null,
+        })),
+        written: [],
+      };
+    }
+    return attachments.storeAll(workspaceId, ticketId, messageId, files, 'lenient');
   }
 
   /**
@@ -1486,6 +1545,12 @@ export class TicketsService {
         ? await this.targets(workspaceId, reply.priority)
         : null
       : await this.targets(workspaceId, 'normal');
+    // Ids first: small allowlisted files are written before the transaction (ADR-0022) and carry
+    // the message and ticket they belong to. Refused files stay metadata with a note; the mail
+    // itself is never refused for its attachments.
+    const messageId = new mongoose.Types.ObjectId();
+    const ticketId = reply?._id ?? new mongoose.Types.ObjectId();
+    const files = await this.storeAttachments(workspaceId, ticketId, messageId, email.attachments);
 
     try {
       return await this.tx(async (tx) => {
@@ -1496,8 +1561,6 @@ export class TicketsService {
         const customer = await r.upsertCustomer(from.address, from.name, now, !reply, tx.session, {
           inbound: senderVerified,
         });
-        const messageId = new mongoose.Types.ObjectId();
-        const ticketId = reply?._id ?? new mongoose.Types.ObjectId();
         const receipt = await r.insertReceipt(
           {
             provider: email.provider,
@@ -1532,7 +1595,7 @@ export class TicketsService {
               subject: email.subject,
               senderVerified,
             },
-            attachments: email.attachments,
+            attachments: files.attachments,
             attachmentsOmitted: email.attachmentsOmitted,
             delivery: null,
             createdAt: now,
@@ -1631,6 +1694,7 @@ export class TicketsService {
         return { status: 'accepted' as const, ticketId: String(ticket._id), created };
       });
     } catch (err) {
+      await this.deps.attachments?.discard(workspaceId, files.written);
       if (err instanceof DuplicateInbound) return { status: 'duplicate' };
       if (typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 11000) {
         // The Message-ID is already stored (our own outbound mail came back, or a racing delivery).
@@ -1696,6 +1760,8 @@ export class TicketsService {
        * `none` (later messages; a conversation is triaged once).
        */
       triage: 'now' | 'defer' | 'none';
+      /** Files the visitor attached (strict: a refused file refuses the message, ADR-0022). */
+      files?: readonly OfferedFile[];
     },
   ): Promise<{ conversation: WidgetConversationState; message: WidgetThreadMessage }> {
     const ws = workspaceId;
@@ -1716,6 +1782,55 @@ export class TicketsService {
         ? await this.targets(ws, existing.priority)
         : null
       : await this.targets(ws, 'normal');
+    const messageId = new mongoose.Types.ObjectId();
+    const ticketId =
+      existing?._id ??
+      (input.newTicketId ? this.parseId(input.newTicketId) : new mongoose.Types.ObjectId());
+    const files = input.files?.length
+      ? await this.widgetAttachments(ws, ticketId, messageId, input.files)
+      : { attachments: [], written: [] };
+    try {
+      return await this.widgetMessageTx(ws, input, existing, targets, {
+        messageId,
+        ticketId,
+        attachments: files.attachments,
+      });
+    } catch (err) {
+      await this.deps.attachments?.discard(ws, files.written);
+      throw err;
+    }
+  }
+
+  /** Strict store of a visitor's files; refused when content storage is off. */
+  private async widgetAttachments(
+    ws: WorkspaceId,
+    ticketId: mongoose.Types.ObjectId,
+    messageId: mongoose.Types.ObjectId,
+    files: readonly OfferedFile[],
+  ): Promise<StoredBatch> {
+    if (!this.deps.attachments) {
+      throw AppError.withReason(
+        403,
+        'FORBIDDEN',
+        'ATTACHMENTS_DISABLED',
+        'Attachments are not available here',
+      );
+    }
+    return this.deps.attachments.storeAll(ws, ticketId, messageId, files, 'strict');
+  }
+
+  private widgetMessageTx(
+    ws: WorkspaceId,
+    input: Parameters<TicketsService['widgetCustomerMessage']>[1],
+    existing: TicketDoc | null,
+    targets: SlaTargets | null,
+    ids: {
+      messageId: mongoose.Types.ObjectId;
+      ticketId: mongoose.Types.ObjectId;
+      attachments: StoredBatch['attachments'];
+    },
+  ): Promise<{ conversation: WidgetConversationState; message: WidgetThreadMessage }> {
+    const { messageId, ticketId } = ids;
     return this.tx(async (tx) => {
       const r = this.repo(ws);
       const now = this.now();
@@ -1726,10 +1841,6 @@ export class TicketsService {
         !existing,
         tx.session,
       );
-      const messageId = new mongoose.Types.ObjectId();
-      const ticketId =
-        existing?._id ??
-        (input.newTicketId ? this.parseId(input.newTicketId) : new mongoose.Types.ObjectId());
       const message = await r.insertMessage(
         {
           _id: messageId,
@@ -1740,7 +1851,7 @@ export class TicketsService {
           text: input.text,
           htmlSanitized: null,
           email: null,
-          attachments: [],
+          attachments: ids.attachments,
           attachmentsOmitted: 0,
           delivery: null,
           createdAt: now,

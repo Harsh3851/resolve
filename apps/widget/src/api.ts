@@ -160,7 +160,9 @@ export class WidgetApi {
     init: { body?: unknown; token?: string; signal?: AbortSignal } = {},
   ): Promise<unknown> {
     const headers: Record<string, string> = { Accept: 'application/json' };
-    if (init.body !== undefined) headers['Content-Type'] = 'application/json';
+    const form = init.body instanceof FormData ? init.body : null;
+    // A form sets its own multipart boundary; anything else is JSON.
+    if (init.body !== undefined && !form) headers['Content-Type'] = 'application/json';
     if (init.token) headers['Authorization'] = `Bearer ${init.token}`;
     const res = await fetch(`${this.base}/api/v1${path}`, {
       method,
@@ -168,7 +170,11 @@ export class WidgetApi {
       credentials: 'omit',
       cache: 'no-store',
       headers,
-      ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+      ...(form
+        ? { body: form }
+        : init.body !== undefined
+          ? { body: JSON.stringify(init.body) }
+          : {}),
       ...(init.signal ? { signal: init.signal } : {}),
     });
     if (!res.ok) throw await parseError(res);
@@ -261,6 +267,34 @@ export class WidgetApi {
       conversation: WidgetConversation;
       message: WidgetMessage;
     };
+  }
+
+  /** Sends one file (PNG, JPEG, WebP or PDF, at most 2 MB) with an optional caption. */
+  async sendFile(
+    file: Blob,
+    name: string,
+    text: string,
+  ): Promise<{ conversation: WidgetConversation; message: WidgetMessage }> {
+    const form = () => {
+      const f = new FormData();
+      if (text) f.append('text', text);
+      f.append('file', file, name);
+      return f;
+    };
+    const first = await this.token();
+    try {
+      return (await this.fetchJson('POST', '/widget/attachments', {
+        body: form(),
+        token: first,
+      })) as { conversation: WidgetConversation; message: WidgetMessage };
+    } catch (err) {
+      if (!(err instanceof ApiError) || err.status !== 401) throw err;
+      const second = await this.token(true);
+      return (await this.fetchJson('POST', '/widget/attachments', {
+        body: form(),
+        token: second,
+      })) as { conversation: WidgetConversation; message: WidgetMessage };
+    }
   }
 
   async typing(): Promise<void> {

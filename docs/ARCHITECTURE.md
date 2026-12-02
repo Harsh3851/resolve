@@ -452,8 +452,8 @@ happens **before** the untrusted body is parsed.
   a duplicate returns 200 without side effects.
 - Threading: `In-Reply-To`/`References` matched against `messages.email.messageId`, then a
   reply token in the Reply-To plus-address; otherwise a new ticket.
-- HTML is sanitised (allowlist) before storage; text part preferred for AI. Attachments are
-  size-capped (10 MB total) and stored by key (object storage adapter; local disk in dev).
+- HTML is sanitised (allowlist) before storage; text part preferred for AI. Attachment metadata
+  is size-capped (10 MB total); small allowlisted files are stored in GridFS (7.10, ADR-0022).
 - Handler persists ticket+message+event in one Mongo transaction, enqueues `ticket.triage`,
   responds 200 within 1 s. Failures before persistence return 5xx so the provider retries.
 
@@ -545,8 +545,8 @@ These refine 7.1, 7.4 and 8 as built in Phase 3; code paths are in docs/LEARNING
   every instance enqueues the same key and one claims it; the next slot is scheduled before the
   poll runs, so failures never stop the schedule. The mailbox is opened read-only (EXAMINE); the
   checkpoint (`imap_checkpoints`, system collection) advances per processed message. Messages over
-  15 MB are imported as headers plus a note. Attachments are metadata only (name, size, type,
-  SHA-256); content storage needs an object store and is a later phase.
+  15 MB are imported as headers plus a note. Attachments keep their metadata (name, size, type,
+  SHA-256); small PNG/JPEG/WebP/PDF files also keep their content since T4 (7.10, ADR-0022).
 - **Outbound mail** is a `mail.send` job per reply (idempotency key `mail:<messageId>`), retried
   with equal jitter (30 s base, 30 min cap) up to `MAIL_SEND_MAX_ATTEMPTS`; the last failure marks
   the message `failed` (the dead letter), which an agent can re-queue (`.../retry`). Delivery is
@@ -793,6 +793,39 @@ up to 100).
   restore). The audit log (ids only) and analytics rollups of past days (aggregates) are kept;
   `ai_cache` entries expire within 7 days. Delete, restore and purge are audited
   (`ticket.deleted`, `ticket.restored`, `ticket.purged`).
+
+### 7.10 Attachment content (T4, 02-12-2026, ADR-0022)
+
+- **What is stored.** PNG, JPEG, WebP and PDF files of at most 2 MB, at most 5 per message, from
+  inbound mail (IMAP, Postmark, SendGrid, Mailgun) and the chat widget. The type is decided by the
+  file's magic bytes (`sniffAttachmentType`), never by the declared type or name; a stored file's
+  `contentType` is the verified one. Parsers keep the bytes of small files only; quarantine copies
+  never hold file bytes. Anything else is kept as metadata with a `note`
+  (`unsupported_type`, `too_large`, `too_many`, `quota_exceeded`, `not_stored`), shown in the thread.
+- **Where.** GridFS bucket `attachments` on the main cluster (`infra/storage/attachment-store.ts`,
+  raw driver, every lookup by `metadata.workspaceId` + id). `messages.attachments[]` gains `fileId`
+  and `note`; the API exposes `id` (download id or null), `note` and `previewable` (stored raster
+  image).
+- **Write path.** `AttachmentService.storeAll` runs before the message transaction with
+  pre-assigned message/ticket ids: each file is reserved against the workspace tier and owner
+  quotas (`StorageQuota.reserve`), then written. Mail is lenient (a refusal becomes a note and the
+  ticket is still created); the widget is strict (`POST /widget/attachments`, one file, optional
+  caption: 415 `ATTACHMENT_TYPE_NOT_ALLOWED`, 413 `ATTACHMENT_TOO_LARGE` or a `STORAGE_*` reason,
+  429 past 5 files per visitor per 10 minutes or 200 per workspace per day; 403 `DEMO_RESTRICTED`
+  in the live demo, which stores no file content). When the transaction does not commit the files
+  are deleted and their bytes given back.
+- **Download.** `GET /workspaces/:ws/tickets/:t/messages/:m/attachments/:id` (`tickets.read`, so
+  viewers and agents too; read-only in the demo): 404 unless the ticket is live, the message is on
+  it, the file is listed on the message and its metadata names the workspace and message. Always
+  `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox; default-src 'none'`,
+  `Cache-Control: private, no-store`, `Cross-Origin-Resource-Policy: same-origin` and
+  `Content-Disposition: attachment` (RFC 6266 names); `?disposition=inline` is honoured for raster
+  images only. The dashboard fetches files with the bearer token: thumbnails through a `blob:` URL
+  in an `<img>` (at most 5 per message), downloads saved through a temporary `blob:` link.
+- **Lifecycle.** Ticket purge removes files by ticket and by message (merged-in conversations),
+  chunks included, and gives the bytes back; workspace purge removes all of a workspace's files
+  first; reconciliation adds GridFS lengths per workspace to the ledger; the daily retention run
+  removes orphans (uploaded 49 to 1 hours ago and not listed on their message).
 
 ## 8. Background jobs
 

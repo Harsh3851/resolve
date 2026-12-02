@@ -130,6 +130,8 @@ describe('inbound email normalisation', () => {
         size: 7,
         contentType: 'application/pdf',
         sha256: expect.stringMatching(/^[a-f0-9]{64}$/) as string,
+        // Small enough to be stored: the bytes travel with the mail (ADR-0022).
+        content: expect.any(Uint8Array) as Uint8Array,
       },
     ]);
   });

@@ -70,6 +70,7 @@ export const DEMO_ALLOWED: ReadonlySet<ContractName> = new Set<ContractName>([
   'bulkUpdateTickets',
   'listTicketMessages',
   'getTicketMessage',
+  'downloadAttachment',
   'countTickets',
   'listSavedViews',
   'createSavedView',

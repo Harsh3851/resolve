@@ -1,5 +1,16 @@
-import type { Message, MessageSummary, Ticket } from '@resolve/shared';
+import {
+  ATTACHMENT_NOTES,
+  type AttachmentNote,
+  type Message,
+  type MessageSummary,
+  type Ticket,
+} from '@resolve/shared';
 import type { MessageDoc, TicketDoc } from '../../infra/mongo/models/ticketing.js';
+
+/** Stored raster images may be previewed in the dashboard (through a blob: URL, ADR-0022). */
+const PREVIEWABLE: ReadonlySet<string> = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const isAttachmentNote = (v: unknown): v is AttachmentNote =>
+  typeof v === 'string' && (ATTACHMENT_NOTES as readonly string[]).includes(v);
 
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
 
@@ -60,10 +71,13 @@ export function toMessage(m: MessageDoc): Message {
         }
       : null,
     attachments: m.attachments.map((a) => ({
+      id: a.fileId ? String(a.fileId) : null,
       name: a.name,
       size: a.size,
       contentType: a.contentType,
       sha256: a.sha256,
+      note: isAttachmentNote(a.note) ? a.note : null,
+      previewable: Boolean(a.fileId) && PREVIEWABLE.has(a.contentType),
     })),
     attachmentsOmitted: m.attachmentsOmitted,
     delivery: m.delivery

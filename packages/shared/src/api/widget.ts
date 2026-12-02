@@ -8,7 +8,7 @@ import {
 } from '../common/primitives.js';
 import { workspaceParamsSchema } from '../workspaces/workspaces.schemas.js';
 import type { ApiContract } from './contracts.js';
-import { objectIdSchema, ticketStatusSchema } from './tickets.js';
+import { ATTACHMENT_LIMITS, objectIdSchema, ticketStatusSchema } from './tickets.js';
 
 /*
  * Phase 7: the embeddable chat widget. Two surfaces:
@@ -31,6 +31,8 @@ export const widgetVisitorTokenSchema = z.string().min(20).max(1024);
 
 export const WIDGET_MAX_ORIGINS = 20;
 export const WIDGET_MESSAGE_MAX_CHARS = 4_000;
+/** Caption of an attachment message (a multipart text field, so shorter than a message). */
+export const WIDGET_ATTACHMENT_CAPTION_MAX_CHARS = 1_000;
 
 /**
  * An allowed origin: `scheme://host[:port]` only (no path, query or wildcard). https, or http
@@ -213,6 +215,8 @@ export const widgetMessageSchema = z.object({
   author: z.enum(['visitor', 'agent']),
   /** Plain text; render as text (or the widget's safe markdown subset), never as HTML. */
   text: z.string(),
+  /** Files on the message, by name and size (their content is only for the support team). */
+  attachments: z.array(z.object({ name: z.string(), size: z.number().int().nonnegative() })),
   createdAt: isoDateTimeSchema,
 });
 export type WidgetMessage = z.infer<typeof widgetMessageSchema>;
@@ -231,6 +235,14 @@ export const sendWidgetMessageRequestSchema = z.object({
     .string()
     .transform((v) => v.normalize('NFC').trim())
     .pipe(z.string().min(1, 'must not be empty').max(WIDGET_MESSAGE_MAX_CHARS)),
+});
+/** Text sent with a widget attachment (optional caption, multipart field `text`). */
+export const sendWidgetAttachmentFieldsSchema = z.object({
+  text: z
+    .string()
+    .transform((v) => v.normalize('NFC').trim())
+    .pipe(z.string().max(WIDGET_ATTACHMENT_CAPTION_MAX_CHARS))
+    .optional(),
 });
 export const sendWidgetMessageResponseSchema = z.object({
   conversation: widgetConversationSchema,
@@ -427,6 +439,19 @@ export const WIDGET_CONTRACTS = {
     body: sendWidgetMessageRequestSchema,
     responses: { 201: sendWidgetMessageResponseSchema },
     errors: [403, 409],
+  }),
+  sendWidgetAttachment: contract({
+    operationId: 'sendWidgetAttachment',
+    method: 'post',
+    path: `${V1}/widget/attachments`,
+    summary:
+      'Send one file as a visitor message (multipart/form-data, field `file`, optional caption `text`). PNG, JPEG, WebP or PDF up to 2 MB, verified by its bytes (415 / 413 with a reason otherwise); charged to the workspace storage quota (413). Rate limited per visitor and workspace; not available in the live demo. Opens the conversation when it is the first message.',
+    tag: 'widget',
+    auth: 'widgetVisitor',
+    body: sendWidgetAttachmentFieldsSchema,
+    upload: { field: 'file', maxBytes: ATTACHMENT_LIMITS.maxBytes },
+    responses: { 201: sendWidgetMessageResponseSchema },
+    errors: [403, 409, 413, 415],
   }),
   sendWidgetTyping: contract({
     operationId: 'sendWidgetTyping',

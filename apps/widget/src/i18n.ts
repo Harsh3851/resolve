@@ -25,6 +25,12 @@ const en = {
   conversationEnded: 'This conversation has ended. Send a message to start a new one.',
   failed: 'Something went wrong. Please try again.',
   emptyMessage: 'Write a message first.',
+  attachFile: 'Attach an image or PDF',
+  attachment: 'Attachment',
+  fileTooLarge: 'That file is too large. Files can be up to 2 MB.',
+  fileType: 'Only PNG, JPEG and WebP images and PDF files can be sent.',
+  fileNotAccepted:
+    'That file could not be sent. Please try a smaller one or describe it in a message.',
 };
 
 export type Strings = typeof en;

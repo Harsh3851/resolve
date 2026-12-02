@@ -116,12 +116,42 @@ export const ticketSchema = z.object({
 });
 export type Ticket = z.infer<typeof ticketSchema>;
 
+/** Attachment content limits (ADR-0022): small files of four types, verified by their bytes. */
+export const ATTACHMENT_LIMITS = {
+  maxBytes: 2 * 1024 * 1024,
+  maxPerMessage: 5,
+  types: ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'],
+} as const;
+export type AttachmentContentType = (typeof ATTACHMENT_LIMITS.types)[number];
+
+/**
+ * Why a file was kept as metadata only: not one of the allowed types (by its bytes), over the
+ * size limit, over the per-message count, over the workspace or owner storage quota, or not
+ * stored for another reason (content missing, the live demo, a mail released from quarantine).
+ */
+export const ATTACHMENT_NOTES = [
+  'unsupported_type',
+  'too_large',
+  'too_many',
+  'quota_exceeded',
+  'not_stored',
+] as const;
+export const attachmentNoteSchema = z.enum(ATTACHMENT_NOTES);
+export type AttachmentNote = z.infer<typeof attachmentNoteSchema>;
+
 export const attachmentSchema = z.object({
+  /** Download id when the content is stored, else null (metadata only). */
+  id: objectIdSchema.nullable(),
   name: z.string(),
   size: z.number().int().nonnegative(),
+  /** The verified type when stored; the sender's declared type otherwise. */
   contentType: z.string(),
-  /** Hex SHA-256 of the content (content storage is a later phase; metadata only). */
+  /** Hex SHA-256 of the content (null when the transport gave no content). */
   sha256: z.string().nullable(),
+  /** Why the content was not stored (null when stored, or for mail from before content storage). */
+  note: attachmentNoteSchema.nullable(),
+  /** A stored raster image: may be previewed (fetched with the token, shown via a blob: URL). */
+  previewable: z.boolean(),
 });
 export type Attachment = z.infer<typeof attachmentSchema>;
 
@@ -191,8 +221,13 @@ export const ticketMessageParamsSchema = z.object({
   ticketId: objectIdSchema,
   messageId: objectIdSchema,
 });
-
-// ------------------------------------------------------------------ list
+export const attachmentParamsSchema = ticketMessageParamsSchema.extend({
+  attachmentId: objectIdSchema,
+});
+export const attachmentDownloadQuerySchema = z.object({
+  /** `inline`: a raster image for an in-app preview (still never rendered as a page). */
+  disposition: z.enum(['attachment', 'inline']).default('attachment'),
+});
 
 const csvOf = <T extends string>(values: readonly [T, ...T[]]) =>
   z

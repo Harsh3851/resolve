@@ -63,6 +63,17 @@ export class ApiClient {
     return this.handle(this.http.delete<unknown>(url, options), schema);
   }
 
+  /** Binary responses (attachment downloads): the body as a Blob; failures as AppErrorException. */
+  blob(url: string, options?: RequestOptions): Observable<Blob> {
+    return this.http
+      .get(url, { ...options, responseType: 'blob' })
+      .pipe(
+        catchError((err: unknown) =>
+          throwError(() => new AppErrorException(toAppError(err, this.network.online()))),
+        ),
+      );
+  }
+
   /** For endpoints that answer 204 No Content. */
   send(
     method: 'post' | 'patch' | 'delete',

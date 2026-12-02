@@ -124,6 +124,14 @@ export const ERROR_REASONS = [
   'DEMO_RESTRICTED',
   /** Widget: a visitor identity signature without `expires` (every signature must expire). */
   'IDENTITY_EXPIRY_REQUIRED',
+  /** Attachments (ADR-0022): not a PNG, JPEG, WebP or PDF by its bytes. */
+  'ATTACHMENT_TYPE_NOT_ALLOWED',
+  /** Attachments: over the per-file size limit (2 MB). */
+  'ATTACHMENT_TOO_LARGE',
+  /** Attachments: over the per-message file count. */
+  'ATTACHMENT_TOO_MANY',
+  /** Attachments: content storage is not available on this deployment. */
+  'ATTACHMENTS_DISABLED',
 ] as const;
 
 export const errorReasonSchema = z.enum(ERROR_REASONS);

@@ -11233,6 +11233,18 @@
                             "items": {
                               "type": "object",
                               "properties": {
+                                "id": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^[a-f0-9]{24}$",
+                                      "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "name": {
                                   "type": "string"
                                 },
@@ -11246,9 +11258,37 @@
                                 },
                                 "sha256": {
                                   "type": ["string", "null"]
+                                },
+                                "note": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "enum": [
+                                        "unsupported_type",
+                                        "too_large",
+                                        "too_many",
+                                        "quota_exceeded",
+                                        "not_stored"
+                                      ]
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "previewable": {
+                                  "type": "boolean"
                                 }
                               },
-                              "required": ["name", "size", "contentType", "sha256"],
+                              "required": [
+                                "id",
+                                "name",
+                                "size",
+                                "contentType",
+                                "sha256",
+                                "note",
+                                "previewable"
+                              ],
                               "additionalProperties": false
                             }
                           },
@@ -12391,6 +12431,18 @@
                           "items": {
                             "type": "object",
                             "properties": {
+                              "id": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{24}$",
+                                    "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
                               "name": {
                                 "type": "string"
                               },
@@ -12404,9 +12456,37 @@
                               },
                               "sha256": {
                                 "type": ["string", "null"]
+                              },
+                              "note": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "unsupported_type",
+                                      "too_large",
+                                      "too_many",
+                                      "quota_exceeded",
+                                      "not_stored"
+                                    ]
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "previewable": {
+                                "type": "boolean"
                               }
                             },
-                            "required": ["name", "size", "contentType", "sha256"],
+                            "required": [
+                              "id",
+                              "name",
+                              "size",
+                              "contentType",
+                              "sha256",
+                              "note",
+                              "previewable"
+                            ],
                             "additionalProperties": false
                           }
                         },
@@ -13003,6 +13083,18 @@
                           "items": {
                             "type": "object",
                             "properties": {
+                              "id": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{24}$",
+                                    "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
                               "name": {
                                 "type": "string"
                               },
@@ -13016,9 +13108,37 @@
                               },
                               "sha256": {
                                 "type": ["string", "null"]
+                              },
+                              "note": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "unsupported_type",
+                                      "too_large",
+                                      "too_many",
+                                      "quota_exceeded",
+                                      "not_stored"
+                                    ]
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "previewable": {
+                                "type": "boolean"
                               }
                             },
-                            "required": ["name", "size", "contentType", "sha256"],
+                            "required": [
+                              "id",
+                              "name",
+                              "size",
+                              "contentType",
+                              "sha256",
+                              "note",
+                              "previewable"
+                            ],
                             "additionalProperties": false
                           }
                         },
@@ -14999,6 +15119,18 @@
                             "items": {
                               "type": "object",
                               "properties": {
+                                "id": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^[a-f0-9]{24}$",
+                                      "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "name": {
                                   "type": "string"
                                 },
@@ -15012,9 +15144,37 @@
                                 },
                                 "sha256": {
                                   "type": ["string", "null"]
+                                },
+                                "note": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "enum": [
+                                        "unsupported_type",
+                                        "too_large",
+                                        "too_many",
+                                        "quota_exceeded",
+                                        "not_stored"
+                                      ]
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "previewable": {
+                                  "type": "boolean"
                                 }
                               },
-                              "required": ["name", "size", "contentType", "sha256"],
+                              "required": [
+                                "id",
+                                "name",
+                                "size",
+                                "contentType",
+                                "sha256",
+                                "note",
+                                "previewable"
+                              ],
                               "additionalProperties": false
                             }
                           },
@@ -15292,6 +15452,18 @@
                           "items": {
                             "type": "object",
                             "properties": {
+                              "id": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{24}$",
+                                    "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
                               "name": {
                                 "type": "string"
                               },
@@ -15305,9 +15477,37 @@
                               },
                               "sha256": {
                                 "type": ["string", "null"]
+                              },
+                              "note": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "unsupported_type",
+                                      "too_large",
+                                      "too_many",
+                                      "quota_exceeded",
+                                      "not_stored"
+                                    ]
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "previewable": {
+                                "type": "boolean"
                               }
                             },
-                            "required": ["name", "size", "contentType", "sha256"],
+                            "required": [
+                              "id",
+                              "name",
+                              "size",
+                              "contentType",
+                              "sha256",
+                              "note",
+                              "previewable"
+                            ],
                             "additionalProperties": false
                           }
                         },
@@ -15379,6 +15579,137 @@
                   },
                   "required": ["message"],
                   "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed (`VALIDATION_FAILED`, with field paths in `details`) or bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired, tampered or revoked credentials (`UNAUTHENTICATED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated but not allowed (`FORBIDDEN`; see `reason`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or the workspace is not visible to the caller (never 403 for non-members)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited (`RATE_LIMITED`); honour `Retry-After`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": "tickets.read"
+      }
+    },
+    "/api/v1/workspaces/{workspaceId}/tickets/{ticketId}/messages/{messageId}/attachments/{attachmentId}": {
+      "get": {
+        "operationId": "downloadAttachment",
+        "summary": "Download a stored attachment (PNG, JPEG, WebP or PDF, at most 2 MB; ADR-0022). Always sent with `nosniff`, a sandboxing CSP and `Cache-Control: private, no-store`; `disposition=inline` is honoured for raster images only, everything else is an attachment. 404 unless the ticket is live, the message is on it and the file is that message's.",
+        "tags": ["tickets"],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspaceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+            }
+          },
+          {
+            "name": "ticketId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{24}$",
+              "example": "6748a1f2c3d4e5f6a7b8c9d0"
+            }
+          },
+          {
+            "name": "messageId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{24}$",
+              "example": "6748a1f2c3d4e5f6a7b8c9d0"
+            }
+          },
+          {
+            "name": "attachmentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{24}$",
+              "example": "6748a1f2c3d4e5f6a7b8c9d0"
+            }
+          },
+          {
+            "name": "disposition",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "default": "attachment",
+              "type": "string",
+              "enum": ["attachment", "inline"]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "File content (the stored type is sent as Content-Type)",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
                 }
               }
             }
@@ -16347,6 +16678,18 @@
                           "items": {
                             "type": "object",
                             "properties": {
+                              "id": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{24}$",
+                                    "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
                               "name": {
                                 "type": "string"
                               },
@@ -16360,9 +16703,37 @@
                               },
                               "sha256": {
                                 "type": ["string", "null"]
+                              },
+                              "note": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "unsupported_type",
+                                      "too_large",
+                                      "too_many",
+                                      "quota_exceeded",
+                                      "not_stored"
+                                    ]
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "previewable": {
+                                "type": "boolean"
                               }
                             },
-                            "required": ["name", "size", "contentType", "sha256"],
+                            "required": [
+                              "id",
+                              "name",
+                              "size",
+                              "contentType",
+                              "sha256",
+                              "note",
+                              "previewable"
+                            ],
                             "additionalProperties": false
                           }
                         },
@@ -22954,6 +23325,18 @@
                               "items": {
                                 "type": "object",
                                 "properties": {
+                                  "id": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "pattern": "^[a-f0-9]{24}$",
+                                        "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
                                   "name": {
                                     "type": "string"
                                   },
@@ -22967,9 +23350,37 @@
                                   },
                                   "sha256": {
                                     "type": ["string", "null"]
+                                  },
+                                  "note": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "enum": [
+                                          "unsupported_type",
+                                          "too_large",
+                                          "too_many",
+                                          "quota_exceeded",
+                                          "not_stored"
+                                        ]
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "previewable": {
+                                    "type": "boolean"
                                   }
                                 },
-                                "required": ["name", "size", "contentType", "sha256"],
+                                "required": [
+                                  "id",
+                                  "name",
+                                  "size",
+                                  "contentType",
+                                  "sha256",
+                                  "note",
+                                  "previewable"
+                                ],
                                 "additionalProperties": false
                               }
                             },
@@ -25887,13 +26298,31 @@
                           "text": {
                             "type": "string"
                           },
+                          "attachments": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "size": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": ["name", "size"],
+                              "additionalProperties": false
+                            }
+                          },
                           "createdAt": {
                             "type": "string",
                             "format": "date-time",
                             "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
                           }
                         },
-                        "required": ["id", "author", "text", "createdAt"],
+                        "required": ["id", "author", "text", "attachments", "createdAt"],
                         "additionalProperties": false
                       }
                     }
@@ -25984,13 +26413,31 @@
                           "text": {
                             "type": "string"
                           },
+                          "attachments": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "size": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": ["name", "size"],
+                              "additionalProperties": false
+                            }
+                          },
                           "createdAt": {
                             "type": "string",
                             "format": "date-time",
                             "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
                           }
                         },
-                        "required": ["id", "author", "text", "createdAt"],
+                        "required": ["id", "author", "text", "attachments", "createdAt"],
                         "additionalProperties": false
                       }
                     }
@@ -26097,13 +26544,31 @@
                         "text": {
                           "type": "string"
                         },
+                        "attachments": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "type": "string"
+                              },
+                              "size": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": ["name", "size"],
+                            "additionalProperties": false
+                          }
+                        },
                         "createdAt": {
                           "type": "string",
                           "format": "date-time",
                           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
                         }
                       },
-                      "required": ["id", "author", "text", "createdAt"],
+                      "required": ["id", "author", "text", "attachments", "createdAt"],
                       "additionalProperties": false
                     }
                   },
@@ -26176,6 +26641,189 @@
                   }
                 },
                 "required": ["text"]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/widget/attachments": {
+      "post": {
+        "operationId": "sendWidgetAttachment",
+        "summary": "Send one file as a visitor message (multipart/form-data, field `file`, optional caption `text`). PNG, JPEG, WebP or PDF up to 2 MB, verified by its bytes (415 / 413 with a reason otherwise); charged to the workspace storage quota (413). Rate limited per visitor and workspace; not available in the live demo. Opens the conversation when it is the first message.",
+        "tags": ["widget"],
+        "security": [
+          {
+            "widgetVisitor": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "conversation": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{24}$",
+                          "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": ["open", "pending", "resolved", "closed"]
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        }
+                      },
+                      "required": ["id", "status", "createdAt"],
+                      "additionalProperties": false
+                    },
+                    "message": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{24}$",
+                          "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                        },
+                        "author": {
+                          "type": "string",
+                          "enum": ["visitor", "agent"]
+                        },
+                        "text": {
+                          "type": "string"
+                        },
+                        "attachments": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "type": "string"
+                              },
+                              "size": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": ["name", "size"],
+                            "additionalProperties": false
+                          }
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        }
+                      },
+                      "required": ["id", "author", "text", "attachments", "createdAt"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["conversation", "message"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed (`VALIDATION_FAILED`, with field paths in `details`) or bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired, tampered or revoked credentials (`UNAUTHENTICATED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated but not allowed (`FORBIDDEN`; see `reason`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict with current state (`CONFLICT`; see `reason`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Payload too large (`PAYLOAD_TOO_LARGE`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported media or file type (`UNSUPPORTED_MEDIA_TYPE`; see `reason`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited (`RATE_LIMITED`); honour `Retry-After`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  },
+                  "file": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "At most 2097152 bytes."
+                  }
+                },
+                "required": ["file"]
               }
             }
           }
@@ -30596,7 +31244,11 @@
                   "IDENTITY_SECRET_MISSING",
                   "CONVERSATION_CLOSED",
                   "DEMO_RESTRICTED",
-                  "IDENTITY_EXPIRY_REQUIRED"
+                  "IDENTITY_EXPIRY_REQUIRED",
+                  "ATTACHMENT_TYPE_NOT_ALLOWED",
+                  "ATTACHMENT_TOO_LARGE",
+                  "ATTACHMENT_TOO_MANY",
+                  "ATTACHMENTS_DISABLED"
                 ]
               },
               "requestId": {

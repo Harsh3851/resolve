@@ -1,5 +1,6 @@
 import mongoose, { type Connection } from 'mongoose';
 import type { Logger } from 'pino';
+import { ATTACHMENT_BUCKET } from '../storage/attachment-store.js';
 import { CHARGED_COLLECTIONS, storageQuotaFor } from '../storage/storage-quota.js';
 
 /*
@@ -11,7 +12,8 @@ import { CHARGED_COLLECTIONS, storageQuotaFor } from '../storage/storage-quota.j
  *   removed     messages and notes, AI triage/drafts/actions/call logs, demo mail copies, webhook
  *               delivery copies that quote the ticket (their body contains its id), realtime
  *               replay events about it, pending jobs about it, released quarantine copies of its
- *               mail, attachment content (GridFS, task 3), and any other tenant collection with a
+ *               mail, attachment content (GridFS, ADR-0022; by ticket and by message, so files
+ *               of a merged-in conversation go too), and any other tenant collection with a
  *               `ticketId` field (discovered at run time, so a new AI collection is covered)
  *   unlinked    inbound receipts (kept for Message-ID dedupe, ticket id cleared), widget visitors
  *               (their conversation pointer is cleared), other tickets' merge cue
@@ -79,9 +81,6 @@ const NO_TICKET_REFS = new Set([
   'demo_sessions',
   'demo_fixture_vectors',
 ]);
-
-/** Attachment content buckets (GridFS); files carry `metadata.workspaceId` and `metadata.ticketId`. */
-export const ATTACHMENT_BUCKET = 'attachments';
 
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -206,7 +205,13 @@ export async function purgeTicketData(
     await remove(name, { ticketId: { $in: [id, idString] } });
   }
 
-  releasedBytes += await purgeAttachmentContent(connection, workspaceId, idString, removed);
+  releasedBytes += await purgeAttachmentContent(
+    connection,
+    workspaceId,
+    idString,
+    messageIds,
+    removed,
+  );
 
   if (has('inbound_receipts')) {
     await db
@@ -265,6 +270,7 @@ async function purgeAttachmentContent(
   connection: Connection,
   workspaceId: string,
   ticketId: string,
+  messageIds: readonly string[],
   removed: Record<string, number>,
 ): Promise<number> {
   const db = connection.db;
@@ -278,7 +284,10 @@ async function purgeAttachmentContent(
   if (!names.has(filesName)) return 0;
   const bucket = new mongoose.mongo.GridFSBucket(db, { bucketName: ATTACHMENT_BUCKET });
   const files = await bucket
-    .find({ 'metadata.workspaceId': workspaceId, 'metadata.ticketId': ticketId })
+    .find({
+      'metadata.workspaceId': workspaceId,
+      $or: [{ 'metadata.ticketId': ticketId }, { 'metadata.messageId': { $in: [...messageIds] } }],
+    })
     .project<{ _id: ObjectId; length: number }>({ _id: 1, length: 1 })
     .toArray();
   let bytes = 0;

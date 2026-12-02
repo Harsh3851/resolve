@@ -23,3 +23,4 @@ changed only by a new ADR that supersedes the old one (update the old one's stat
 | [0016](0016-deployment-topology.md)                  | Free-tier deployment: Cloudflare Pages + Function proxy (one origin), proxied-only Render API, TiDB, Atlas                          |
 | [0017](0017-api-keys-of-departed-members.md)         | API keys of removed, departed or demoted members (and of a reset account) are revoked with the change                               |
 | [0018](0018-outbound-mail-abuse-controls.md)         | Outbound-mail abuse controls for the shared free Gmail sender: partitions, per-tenant floors, fair shares, operator kill switch     |
+| [0022](0022-attachment-content-in-gridfs.md)         | Attachment content in GridFS: PNG/JPEG/WebP/PDF up to 2 MB, magic-byte typed, quota-charged, sandboxed authenticated downloads      |

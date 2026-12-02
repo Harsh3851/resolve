@@ -1,13 +1,15 @@
 import type { Connection } from 'mongoose';
 import type { Logger } from 'pino';
 import type { MysqlDb } from '../mysql/db.js';
+import { AttachmentStore } from '../storage/attachment-store.js';
 import { TABLE_SCOPES } from '../mysql/tenant-guard.js';
 import { runAsSystem, runInTenant, toWorkspaceId } from '../tenancy/context.js';
 
 /*
  * Hard purge of a workspace (release security RS-M3): every MongoDB document that carries its
  * `workspaceId` (tickets, messages, customers, AI drafts/triage/calls/cache, KB, events, webhook
- * deliveries, widget visitors, jobs, analytics), quarantined mail routed to it, its storage
+ * deliveries, widget visitors, jobs, analytics), its attachment files (GridFS, ADR-0022),
+ * quarantined mail routed to it, its storage
  * ledger, and every MySQL tenant row, then the workspace row itself. The audit log is kept: it is
  * append-only by design (production grants) and ages out with the 400-day retention run by the
  * migration user (`npm run db:migrate -- retention`). Collections are discovered at run time, so a
@@ -33,7 +35,9 @@ export async function purgeWorkspace(
 ): Promise<PurgeResult> {
   const mongo = connection.db;
   if (!mongo) throw new Error('mongo not connected');
-  let mongoDocuments = 0;
+  // Attachment content first (GridFS files are keyed by metadata.workspaceId; their chunks by
+  // file id), so a purge interrupted later never leaves unreachable chunks behind (ADR-0022).
+  let mongoDocuments = await new AttachmentStore(connection).deleteWorkspace(workspaceId);
   const collections = await mongo.listCollections({}, { nameOnly: true }).toArray();
   for (const { name } of collections) {
     if (name.startsWith('system.')) continue;

@@ -13,7 +13,8 @@ import { purgeWorkspace, workspacesDueForPurge } from './purge.js';
  * - email tokens 7 days after they were used or expired (Phase 2 L9);
  * - dead jobs 30 days after they finished (done jobs already expire after 1 day by TTL);
  * - deleted tickets once their 30-day restore window ends (per-ticket trash, T4: the tickets
- *   module purges each ticket with everything tied to it, `purgeTrashedTickets`).
+ *   module purges each ticket with everything tied to it, `purgeTrashedTickets`);
+ * - attachment files whose message never committed (ADR-0022, `sweepAttachmentOrphans`).
  *
  * Collections with their own TTL indexes are not swept here: AI call logs (90 days), AI cache
  * (7 days), quarantined mail (7 days), outbox events, webhook deliveries (30 days), inbound
@@ -47,6 +48,8 @@ export interface RetentionRun {
   purgedWorkspaces: string[];
   /** Tickets purged after their restore window (0 when no ticket purger is wired). */
   purgedTickets: number;
+  /** Orphaned attachment files removed (0 when no attachment store is wired). */
+  attachmentOrphans: number;
   refreshTokens: number;
   emailTokens: number;
   deadJobs: number;
@@ -66,6 +69,8 @@ export class RetentionSweeper {
       onPurged?: (workspaceId: string) => void;
       /** Purges tickets deleted before the date (per-ticket trash); returns how many. */
       purgeTrashedTickets?: (deletedBefore: Date) => Promise<number>;
+      /** Removes attachment files whose message never committed (ADR-0022); returns how many. */
+      sweepAttachmentOrphans?: (now: Date) => Promise<number>;
       now?: () => Date;
     },
     policy: Partial<RetentionPolicy> = {},
@@ -80,6 +85,7 @@ export class RetentionSweeper {
     const result: RetentionRun = {
       purgedWorkspaces: [],
       purgedTickets: 0,
+      attachmentOrphans: 0,
       refreshTokens: 0,
       emailTokens: 0,
       deadJobs: 0,
@@ -106,6 +112,14 @@ export class RetentionSweeper {
         );
       } catch (err) {
         logger.error({ err }, 'ticket trash purge failed; retried on the next run');
+      }
+    }
+
+    if (this.deps.sweepAttachmentOrphans) {
+      try {
+        result.attachmentOrphans = await this.deps.sweepAttachmentOrphans(new Date(now));
+      } catch (err) {
+        logger.error({ err }, 'attachment orphan sweep failed; retried on the next run');
       }
     }
 

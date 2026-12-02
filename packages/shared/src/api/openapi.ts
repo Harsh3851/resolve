@@ -78,8 +78,20 @@ export function buildOpenApiDocument(
     for (const [status, schema] of Object.entries(c.responses)) {
       responses[status] = c.stream
         ? {
-            description: c.stream === 'text/csv' ? 'CSV file' : 'Event stream',
-            content: { [c.stream]: { schema: { type: 'string' } } },
+            description:
+              c.stream === 'text/csv'
+                ? 'CSV file'
+                : c.stream === 'application/octet-stream'
+                  ? 'File content (the stored type is sent as Content-Type)'
+                  : 'Event stream',
+            content: {
+              [c.stream]: {
+                schema:
+                  c.stream === 'application/octet-stream'
+                    ? { type: 'string', format: 'binary' }
+                    : { type: 'string' },
+              },
+            },
           }
         : schema
           ? {

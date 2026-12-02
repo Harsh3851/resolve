@@ -8,6 +8,7 @@ import type {
   TicketPriority,
   TicketStatus,
 } from '@resolve/shared';
+import { ATTACHMENT_NOTES } from '@resolve/shared';
 import { markSystemSchema } from '../tenancy-plugin.js';
 
 /*
@@ -204,6 +205,10 @@ export interface AttachmentDoc {
   size: number;
   contentType: string;
   sha256: string | null;
+  /** GridFS file of the stored content (ADR-0022); null when kept as metadata only. */
+  fileId?: ObjectId | null;
+  /** Why the content was not stored (AttachmentNote); null when stored or from before storage. */
+  note?: string | null;
 }
 
 export interface MessageDoc {
@@ -275,6 +280,12 @@ const messageSchema = new Schema<MessageDoc>(
             size: { type: Number, required: true },
             contentType: { type: String, required: true },
             sha256: { type: String, default: null },
+            fileId: { type: Schema.Types.ObjectId, default: null },
+            note: {
+              type: String,
+              enum: [...ATTACHMENT_NOTES, null],
+              default: null,
+            },
           },
           { _id: false },
         ),

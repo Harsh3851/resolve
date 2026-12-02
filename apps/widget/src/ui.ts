@@ -20,6 +20,12 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const CHAT_ICON = 'M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2z';
 const CLOSE_ICON =
   'M6.4 5 5 6.4 10.6 12 5 17.6 6.4 19l5.6-5.6 5.6 5.6 1.4-1.4-5.6-5.6L19 6.4 17.6 5 12 10.6z';
+/** Material "attach_file" (Apache-2.0). */
+const ATTACH_ICON =
+  'M16.5 6v11.5c0 2.21-1.79 4-4 4s-4-1.79-4-4V5c0-1.38 1.12-2.5 2.5-2.5s2.5 1.12 2.5 2.5v10.5c0 .55-.45 1-1 1s-1-.45-1-1V6H10v9.5c0 1.38 1.12 2.5 2.5 2.5s2.5-1.12 2.5-2.5V5c0-2.21-1.79-4-4-4S7 2.79 7 5v12.5c0 3.04 2.46 5.5 5.5 5.5s5.5-2.46 5.5-5.5V6h-1.5z';
+/** What the API stores (ADR-0022); the server verifies the bytes, this only saves a round trip. */
+const FILE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'];
+const FILE_MAX_BYTES = 2 * 1024 * 1024;
 const BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 30_000] as const;
 const POLL_MS = 5_000;
 const STREAM_RETRY_WHILE_POLLING_MS = 60_000;
@@ -36,6 +42,12 @@ function icon(doc: Document, path: string): SVGSVGElement {
   p.setAttribute('d', path);
   svg.appendChild(p);
   return svg;
+}
+
+function formatSize(n: number): string {
+  if (n < 1024) return `${String(n)} B`;
+  if (n < 1024 * 1024) return `${String(Math.round(n / 1024))} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 let idSeq = 0;
@@ -70,6 +82,8 @@ export class ChatWidget {
   private readonly statusEl: HTMLElement;
   private readonly composer: HTMLTextAreaElement;
   private readonly composerSend: HTMLButtonElement;
+  private readonly fileInput: HTMLInputElement;
+  private readonly attachButton: HTMLButtonElement;
   private readonly announcer: HTMLElement;
 
   private isOpen = false;
@@ -207,6 +221,27 @@ export class ChatWidget {
       },
       t.send,
     );
+    this.fileInput = h(doc, 'input', {
+      className: 'sr',
+      attrs: { type: 'file', accept: FILE_TYPES.join(','), tabindex: '-1', 'aria-hidden': 'true' },
+      on: {
+        change: () => void this.sendFile(),
+      },
+    });
+    this.attachButton = h(
+      doc,
+      'button',
+      {
+        className: 'icon-btn attach',
+        attrs: { type: 'button', 'aria-label': t.attachFile, title: t.attachFile },
+        on: {
+          click: () => {
+            this.fileInput.click();
+          },
+        },
+      },
+      icon(doc, ATTACH_ICON),
+    );
     this.chatView = h(
       doc,
       'div',
@@ -218,6 +253,8 @@ export class ChatWidget {
         'div',
         { className: 'composer' },
         h(doc, 'label', { className: 'sr', attrs: { for: composerId } }, t.messageLabel),
+        this.attachButton,
+        this.fileInput,
         this.composer,
         this.composerSend,
       ),
@@ -422,6 +459,9 @@ export class ChatWidget {
       const body = h(this.doc, 'div', { className: m.author === 'agent' ? 'md' : '' });
       if (m.author === 'agent') renderMarkdown(this.doc, body, m.text);
       else renderText(this.doc, body, m.text);
+      const files = m.attachments.map((a) =>
+        h(this.doc, 'li', {}, `${this.t.attachment}: ${a.name} (${formatSize(a.size)})`),
+      );
       const when = new Date(m.createdAt);
       const time = h(
         this.doc,
@@ -446,6 +486,7 @@ export class ChatWidget {
             `${m.author === 'agent' ? this.t.support : this.t.you}: `,
           ),
           body,
+          ...(files.length ? [h(this.doc, 'ul', { className: 'files' }, ...files)] : []),
           time,
         ),
       );
@@ -540,6 +581,46 @@ export class ChatWidget {
       this.sending = false;
       button.disabled = false;
       button.textContent = this.t.send;
+    }
+  }
+
+  /** Sends the picked file, with the composer text as its caption. */
+  private async sendFile(): Promise<void> {
+    const file = this.fileInput.files?.[0];
+    this.fileInput.value = '';
+    if (!file || this.sending) return;
+    if (file.size > FILE_MAX_BYTES) {
+      this.setStatus(this.t.fileTooLarge);
+      return;
+    }
+    if (!FILE_TYPES.includes(file.type)) {
+      this.setStatus(this.t.fileType);
+      return;
+    }
+    this.sending = true;
+    this.attachButton.disabled = true;
+    this.composerSend.disabled = true;
+    try {
+      const res = await this.opts.api.sendFile(file, file.name, this.composer.value.trim());
+      this.setStatus('');
+      this.composer.value = '';
+      const first = !this.conversation;
+      this.conversation = res.conversation;
+      this.appendMessages([res.message], false);
+      if (first) this.startLive();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 415) this.setStatus(this.t.fileType);
+      else if (err instanceof ApiError && err.status === 413) {
+        // Storage allowance (STORAGE_*) or the file itself.
+        this.setStatus(
+          err.reason?.startsWith('STORAGE_') ? this.t.fileNotAccepted : this.t.fileTooLarge,
+        );
+      } else this.showError(err);
+    } finally {
+      this.sending = false;
+      this.attachButton.disabled = false;
+      this.composerSend.disabled = false;
+      this.attachButton.focus();
     }
   }
 

@@ -12,9 +12,14 @@ import { tenantContext } from '../../http/middleware/auth.js';
 import { createRateLimiter } from '../../http/middleware/rate-limit.js';
 import { route, type RouteInput } from '../../http/middleware/validate.js';
 import { runInTenant } from '../../infra/tenancy/context.js';
+import type { UploadedFile } from '../kb/ingest/extract.js';
+import { kbUpload } from '../kb/upload.js';
 import type { VisitorContext, WidgetService } from './service.js';
 import { ipBuckets, workspaceOfKey } from './service.js';
 import type { WidgetStreams } from './stream.js';
+
+/** Visitor file uploads: one file part, at most the attachment limit (ADR-0022). */
+const UPLOAD = CONTRACTS.sendWidgetAttachment.upload;
 
 /** Dashboard routes (members with `channels.manage`; typing needs `messages.reply`). */
 export function registerWidgetAdminRoutes(bind: Bind, widget: WidgetService): void {
@@ -210,6 +215,27 @@ export function widgetPublicRouter(deps: WidgetRouterDeps): Router {
     scoped(async ({ body }, _req, res) => {
       const v = visitorOf(res);
       res.status(201).json(await widget.send(v, body.text));
+    }),
+  );
+
+  mount(
+    CONTRACTS.sendWidgetAttachment,
+    // Token and origin first: an unauthenticated caller never gets a body parsed.
+    [visitor(), kbUpload(UPLOAD.field, UPLOAD.maxBytes)],
+    scoped(async ({ body }, _req, res) => {
+      const v = visitorOf(res);
+      const upload = res.locals['kbUpload'] as UploadedFile;
+      const caption = body.text ?? '';
+      const text = caption.length > 0 ? caption : `Attached ${upload.filename}`;
+      res.status(201).json(
+        await widget.send(v, text, {
+          name: upload.filename,
+          size: upload.bytes.length,
+          contentType: upload.mimeType,
+          sha256: null,
+          content: upload.bytes,
+        }),
+      );
     }),
   );
 

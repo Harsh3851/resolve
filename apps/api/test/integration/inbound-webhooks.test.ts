@@ -122,7 +122,16 @@ describe('Postmark webhook', () => {
     expect(m?.html).toContain('<b>two</b>');
     expect(m?.text).toBe('It has been two weeks.');
     expect(m?.attachments).toEqual([
-      { name: 'photo.txt', size: 5, contentType: 'text/plain', sha256: sha256Hex('hello') },
+      {
+        id: null,
+        name: 'photo.txt',
+        size: 5,
+        contentType: 'text/plain',
+        sha256: sha256Hex('hello'),
+        // Not a PNG/JPEG/WebP/PDF by its bytes: kept as metadata with the reason (ADR-0022).
+        note: 'unsupported_type',
+        previewable: false,
+      },
     ]);
   });
 

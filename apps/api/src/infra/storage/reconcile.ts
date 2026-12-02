@@ -1,5 +1,6 @@
 import type { Connection } from 'mongoose';
 import type { Logger } from 'pino';
+import { AttachmentStore } from './attachment-store.js';
 import { CHARGED_COLLECTIONS, type StorageQuota } from './storage-quota.js';
 
 /**
@@ -39,6 +40,10 @@ export async function reconcileStorage(
       if (typeof r._id !== 'string') continue;
       totals.set(r._id, (totals.get(r._id) ?? 0) + r.bytes);
     }
+  }
+  // Attachment content (GridFS, ADR-0022) is charged by file length, not BSON size.
+  for (const [ws, b] of await new AttachmentStore(connection).bytesPerWorkspace()) {
+    totals.set(ws, (totals.get(ws) ?? 0) + b);
   }
   const at = new Date();
   for (const id of await quota.ledgerIds()) if (!totals.has(id)) totals.set(id, 0);

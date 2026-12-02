@@ -48,6 +48,9 @@ import { SlaService } from '../sla/service.js';
 import type { WorkspacesService } from '../workspaces/service.js';
 import { auditRecordHandler, mailSendHandler, slaCheckHandler } from './jobs.js';
 import { registerTicketRoutes } from './router.js';
+import { AttachmentStore } from '../../infra/storage/attachment-store.js';
+import { storageQuotaFor } from '../../infra/storage/storage-quota.js';
+import { AttachmentService } from './attachments.js';
 import { registerTicketTrashRoutes } from './trash-router.js';
 import { TicketTrashService, type TicketTrashDeps } from './trash.js';
 import {
@@ -99,6 +102,8 @@ export interface TicketingModule {
   tickets: TicketsService;
   /** Per-ticket delete, trash, restore and purge (T4). */
   trash: TicketTrashService;
+  /** Attachment content (ADR-0022): the retention sweep removes orphaned files through it. */
+  attachments: AttachmentService;
   /** Late-bound: the widget module detaches visitors from deleted conversations. */
   setOnTicketsDeleted(fn: NonNullable<TicketTrashDeps['onTicketsDeleted']>): void;
   channels: ChannelsService;
@@ -166,6 +171,13 @@ export function composeTicketing(deps: {
     },
   });
   const runner = new JobRunner(queue, deps.logger, { concurrency: 4, ...opts.runnerOptions });
+  // Attachment content in GridFS (ADR-0022), charged to the storage ledger of this connection.
+  const attachmentStore = new AttachmentStore(deps.mongo);
+  const attachments = new AttachmentService({
+    store: attachmentStore,
+    quota: () => storageQuotaFor(deps.mongo),
+    logger,
+  });
   // Collections + indexes are ensured once before the first transaction (see ensureIndexes).
   let readyPromise: Promise<void> | undefined;
   const ready = (): Promise<void> => {
@@ -182,10 +194,12 @@ export function composeTicketing(deps: {
       eventModel(deps.mongo),
       counterModel(deps.mongo),
       queue.model,
-    ] as unknown as never[]).catch((err: unknown) => {
-      readyPromise = undefined;
-      throw err;
-    });
+    ] as unknown as never[])
+      .then(() => attachmentStore.ensureIndexes())
+      .catch((err: unknown) => {
+        readyPromise = undefined;
+        throw err;
+      });
     return readyPromise;
   };
   const publisher = new RealtimePublisher(deps.mongo, queue, clock, ready);
@@ -213,6 +227,7 @@ export function composeTicketing(deps: {
     ready,
     ...(opts.inboundLimits ? { inboundLimits: opts.inboundLimits } : {}),
     ...(opts.onCustomerMessage ? { onCustomerMessage: opts.onCustomerMessage } : {}),
+    attachments,
   });
   let onTicketsDeleted: TicketTrashDeps['onTicketsDeleted'];
   const trash = new TicketTrashService({
@@ -358,6 +373,7 @@ export function composeTicketing(deps: {
   return {
     tickets,
     trash,
+    attachments,
     setOnTicketsDeleted: (fn) => {
       onTicketsDeleted = fn;
     },

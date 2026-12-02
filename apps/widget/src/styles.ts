@@ -132,6 +132,10 @@ textarea {
 .status:not(:empty) { padding: 6px 16px; }
 .composer { display: flex; gap: 8px; align-items: flex-end; padding: 12px; border-top: 1px solid var(--rs-border); }
 .composer .primary { align-self: auto; }
+.composer .attach { align-self: center; flex: none; color: var(--rs-muted); }
+.composer .attach:focus-visible { outline-color: var(--rs-accent); outline-offset: 2px; }
+.composer .attach:disabled { opacity: .5; cursor: default; }
+.msg .files { list-style: none; margin: 4px 0 0; padding: 0; font-size: 13px; overflow-wrap: anywhere; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }

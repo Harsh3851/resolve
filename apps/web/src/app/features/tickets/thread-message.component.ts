@@ -18,12 +18,7 @@ import { BadgeComponent } from '../../ui/badge/badge.component';
 import { ButtonDirective } from '../../ui/button/button.directive';
 import { IconComponent } from '../../ui/icon/icon.component';
 import { blockRemoteImages, hardenLinks } from './data/message-html';
-
-function formatBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
-  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-}
+import { MessageAttachmentsComponent } from './message-attachments.component';
 
 /**
  * One thread entry. Inbound mail, replies and internal notes look different (side, colour,
@@ -32,7 +27,13 @@ function formatBytes(n: number): string {
  */
 @Component({
   selector: 'rs-thread-message',
-  imports: [AvatarComponent, BadgeComponent, ButtonDirective, IconComponent],
+  imports: [
+    AvatarComponent,
+    BadgeComponent,
+    ButtonDirective,
+    IconComponent,
+    MessageAttachmentsComponent,
+  ],
   template: `
     @let m = message();
     <article
@@ -63,16 +64,12 @@ function formatBytes(n: number): string {
         <div class="body text">{{ m.text }}</div>
       }
       @if (m.attachments.length || m.attachmentsOmitted) {
-        <ul class="files" role="list" aria-label="Attachments">
-          @for (a of m.attachments; track $index) {
-            <li><rs-icon name="paperclip" [size]="14" /> {{ a.name }} ({{ size(a.size) }})</li>
-          }
-          @if (m.attachmentsOmitted) {
-            <li class="muted">
-              {{ m.attachmentsOmitted }} more not kept (the message was over the size limit)
-            </li>
-          }
-        </ul>
+        <rs-message-attachments
+          [ticketId]="m.ticketId"
+          [messageId]="m.id"
+          [attachments]="m.attachments"
+          [omitted]="m.attachmentsOmitted"
+        />
       }
       @if (m.delivery; as d) {
         <footer class="delivery" data-testid="delivery">
@@ -132,7 +129,6 @@ export class ThreadMessageComponent {
 
   protected readonly formatDateTime = formatDateTime;
   protected readonly formatRelative = formatRelative;
-  protected readonly size = formatBytes;
 
   protected readonly kindLabel = computed(() => {
     const m = this.message();

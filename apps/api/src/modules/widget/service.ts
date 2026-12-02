@@ -31,6 +31,7 @@ import type {
   WidgetConversationState,
   WidgetThreadMessage,
 } from '../tickets/service.js';
+import type { OfferedFile } from '../tickets/attachments.js';
 import type { WorkspacesService } from '../workspaces/service.js';
 import {
   widgetRepository,
@@ -68,6 +69,9 @@ export interface WidgetLimits {
   messagesPerNetworkTenMinutes: number;
   /** Daily sub-cap per client prefix, so one actor cannot use a workspace's whole day. */
   messagesPerPrefixDay: number;
+  /** Files a visitor may send per 10 minutes, and a workspace per day (ADR-0022). */
+  attachmentsPerVisitorTenMinutes: number;
+  attachmentsPerWorkspaceDay: number;
   messagesPerWorkspaceDay: number;
   conversationsPerIpHour: number;
   conversationsPerNetworkHour: number;
@@ -108,6 +112,8 @@ export const DEFAULT_WIDGET_LIMITS: WidgetLimits = {
   messagesPerIpTenMinutes: 120,
   messagesPerNetworkTenMinutes: 400,
   messagesPerPrefixDay: 500,
+  attachmentsPerVisitorTenMinutes: 5,
+  attachmentsPerWorkspaceDay: 200,
   messagesPerWorkspaceDay: 5_000,
   conversationsPerIpHour: 10,
   conversationsPerNetworkHour: 40,
@@ -240,6 +246,7 @@ function toMessage(m: WidgetThreadMessage): WidgetMessage {
     id: m.id,
     author: m.direction === 'out' ? 'agent' : 'visitor',
     text: m.text,
+    attachments: m.attachments.map((a) => ({ name: a.name, size: a.size })),
     createdAt: m.createdAt.toISOString(),
   };
 }
@@ -754,6 +761,8 @@ export class WidgetService {
   async send(
     v: VisitorContext,
     text: string,
+    /** One file the visitor attached (sendWidgetAttachment); stored strictly (ADR-0022). */
+    file?: OfferedFile,
   ): Promise<{
     conversation: ReturnType<typeof toConversation>;
     message: WidgetMessage;
@@ -819,6 +828,17 @@ export class WidgetService {
         );
       }
     }
+    if (file) {
+      // Files cost storage: a tighter allowance on top of the message limits.
+      entries.push(
+        {
+          key: `wfile:v:${ws}:${vid}`,
+          windowMs: 10 * MINUTE,
+          limit: L.attachmentsPerVisitorTenMinutes,
+        },
+        { key: `wfile:ws:${ws}`, windowMs: DAY, limit: L.attachmentsPerWorkspaceDay },
+      );
+    }
     const refundQuotas = await this.reserveAll(entries);
     // AI triage once per conversation (review H1): verified visitors on their first message,
     // inside a small daily widget slice; anonymous conversations wait until an agent opens them.
@@ -859,6 +879,7 @@ export class WidgetService {
         text,
         visitorId: vid,
         triage,
+        ...(file ? { files: [file] } : {}),
       });
       return {
         conversation: toConversation(result.conversation),

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { ATTACHMENT_LIMITS } from '@resolve/shared';
 import PostalMime, { addressParser, type Address } from 'postal-mime';
 import sanitizeHtml from 'sanitize-html';
 import { maskOptional, maskPaymentCards } from '../../infra/privacy/card-mask.js';
@@ -21,6 +22,18 @@ export interface InboundAttachment {
   size: number;
   contentType: string;
   sha256: string | null;
+  /**
+   * The bytes, kept only for files small enough to be stored (ADR-0022: at most
+   * ATTACHMENT_LIMITS.maxBytes); never serialised (quarantine copies keep metadata only).
+   */
+  content?: Uint8Array | undefined;
+}
+
+/** Keeps a file's bytes only when it is small enough to be stored. */
+export function storableContent(content: Uint8Array): Uint8Array | undefined {
+  return content.byteLength > 0 && content.byteLength <= ATTACHMENT_LIMITS.maxBytes
+    ? content
+    : undefined;
 }
 
 export interface InboundEmail {
@@ -125,6 +138,7 @@ export function normaliseAttachment(a: InboundAttachment, index: number): Inboun
       ? type.slice(0, 127)
       : 'application/octet-stream',
     sha256: a.sha256,
+    ...(a.content ? { content: a.content } : {}),
   };
 }
 
@@ -359,6 +373,7 @@ export async function parseMime(
       size: content.byteLength,
       contentType: typeof a.mimeType === 'string' ? a.mimeType : '',
       sha256: sha256Hex(content),
+      content: storableContent(content),
     };
   });
   const tooLarge =
@@ -409,9 +424,11 @@ export function serialiseInbound(input: InboundEmail, maxBytes: number): string 
     html: maskOptional(input.html).value,
   };
   const headers = [...email.headers].filter(([k]) => STORED_HEADERS.has(k));
-  const full = JSON.stringify({ ...email, headers });
+  // File bytes are never copied into the quarantine: a released mail keeps attachment metadata.
+  const attachments = email.attachments.map(({ content: _content, ...meta }) => meta);
+  const full = JSON.stringify({ ...email, attachments, headers });
   if (Buffer.byteLength(full) <= maxBytes) return full;
-  const lean = JSON.stringify({ ...email, html: null, headers });
+  const lean = JSON.stringify({ ...email, attachments, html: null, headers });
   return Buffer.byteLength(lean) <= maxBytes ? lean : null;
 }
 
