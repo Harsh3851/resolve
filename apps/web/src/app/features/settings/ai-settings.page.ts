@@ -226,7 +226,13 @@ export class AiSettingsPageComponent implements OnInit {
         return;
       }
     }
-    await this.save('pii', { piiRedaction: value }, value ? 'Redaction on' : 'Redaction off');
+    const saved = await this.save(
+      'pii',
+      { piiRedaction: value },
+      value ? 'Redaction on' : 'Redaction off',
+    );
+    // A refused save leaves the binding unchanged: put the checkbox back by hand.
+    if (!saved && box) box.checked = !value;
   }
 
   protected async setProvider(
@@ -256,7 +262,7 @@ export class AiSettingsPageComponent implements OnInit {
     const providers = AI_PROVIDERS.filter((p) => allowed.has(p));
     if (!providers.length) {
       this.toast.error('Keep at least one provider');
-      this.settings.update((x) => (x ? { ...x } : x));
+      if (box) box.checked = true;
       return;
     }
     const body: UpdateAiSettingsRequest = { providers };

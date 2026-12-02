@@ -81,6 +81,27 @@ describe('AiSettingsPageComponent', () => {
     expect(state?.textContent).toContain('earlier AI consent');
     expect(el.querySelector<HTMLButtonElement>('[data-testid="ai-enable"]')?.disabled).toBeTrue();
     expect(el.querySelector('[data-testid="ai-consent-check"]')).toBeNull();
+    // Masking and providers stay editable: the API still accepts them.
+    const redaction = el.querySelector<HTMLInputElement>('[data-testid="ai-redaction"]');
+    expect(redaction).not.toBeNull();
+    expect(redaction?.disabled).toBeFalse();
+    expect(el.querySelector('[data-testid="ai-provider-groq"]')).not.toBeNull();
+  });
+
+  it('puts the masking checkbox back when the save is refused', async () => {
+    const el = await render(aiSettingsFixture({ piiRedaction: false }));
+    const box = el.querySelector<HTMLInputElement>('[data-testid="ai-redaction"]');
+    if (!box) throw new Error('redaction toggle missing');
+    box.checked = true;
+    box.dispatchEvent(new Event('change'));
+    http
+      .expectOne((r) => r.method === 'PATCH')
+      .flush(
+        { error: { code: 'INTERNAL', message: 'Boom' } },
+        { status: 500, statusText: 'Error' },
+      );
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(box.checked).toBeFalse();
   });
 
   it('offers the consent form when the deployment allows AI', async () => {
