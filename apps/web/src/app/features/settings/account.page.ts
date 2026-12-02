@@ -8,13 +8,19 @@ import {
 } from '@angular/core';
 import { NonNullableFormBuilder, ReactiveFormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
-import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, type Session } from '@resolve/shared';
+import {
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+  type Session,
+  type WorkspaceSummary,
+} from '@resolve/shared';
 import { firstValueFrom } from 'rxjs';
 import { type AppError, toAppError } from '../../core/api/app-error';
 import { formatDateTime, formatRelative } from '../../core/format/date';
 import { AuthApi } from '../../core/identity/auth-api';
 import { VerificationResend } from '../../core/identity/verification-resend';
 import { AuthService } from '../../core/identity/auth.service';
+import { WorkspaceApi } from '../../core/identity/workspace-api';
 import { AvatarComponent } from '../../ui/avatar/avatar.component';
 import { BadgeComponent } from '../../ui/badge/badge.component';
 import { ButtonDirective } from '../../ui/button/button.directive';
@@ -106,6 +112,7 @@ export function describeDevice(ua: string | null): string {
 export class AccountPageComponent implements OnInit {
   protected readonly auth = inject(AuthService);
   private readonly api = inject(AuthApi);
+  private readonly workspaces = inject(WorkspaceApi);
   private readonly confirm = inject(ConfirmService);
   private readonly toast = inject(ToastService);
 
@@ -124,11 +131,18 @@ export class AccountPageComponent implements OnInit {
 
   protected readonly deleting = signal(false);
   protected readonly deleteError = signal<string | null>(null);
-  /** 409 LAST_OWNER: the person must transfer ownership or delete a shared workspace first. */
-  protected readonly lastOwner = signal(false);
-  /** Workspaces this person owns: the ones that may block deletion or be deleted with it. */
-  protected readonly ownedWorkspaces = computed(() =>
-    this.auth.workspaces().filter((w) => w.role === 'owner'),
+  /**
+   * 409 LAST_OWNER. `message` is the generic explanation (the API's own text is never shown
+   * verbatim, see app-error.ts); `blocking` lists the shared workspaces this person is the only
+   * owner of, found from their member lists, so the callout can name them (null while loading).
+   * Solo workspaces are not listed: they are simply deleted with the account.
+   */
+  protected readonly lastOwner = signal<{
+    message: string;
+    blocking: readonly WorkspaceSummary[] | null;
+  } | null>(null);
+  protected readonly blockingNames = computed(() =>
+    (this.lastOwner()?.blocking ?? []).map((w) => `"${w.name}"`).join(', '),
   );
 
   protected readonly deleteForm = inject(NonNullableFormBuilder).group({
@@ -242,7 +256,7 @@ export class AccountPageComponent implements OnInit {
     const form = this.deleteForm;
     const email = this.auth.user()?.email ?? '';
     this.deleteError.set(null);
-    this.lastOwner.set(false);
+    this.lastOwner.set(null);
     if (form.invalid) {
       form.markAllAsTouched();
       return;
@@ -277,13 +291,34 @@ export class AccountPageComponent implements OnInit {
         });
         form.controls.confirmEmail.markAsTouched();
       } else if (error.reason === 'LAST_OWNER') {
-        this.lastOwner.set(true);
+        const message = error.message;
+        this.lastOwner.set({ message, blocking: null });
+        void this.loadBlockingWorkspaces(message);
       } else {
         this.deleteError.set(applyServerErrors(form, error));
       }
     } finally {
       this.deleting.set(false);
     }
+  }
+
+  /** Owned workspaces with other members and no other owner: the ones that block deletion. */
+  private async loadBlockingWorkspaces(message: string): Promise<void> {
+    const me = this.auth.user()?.id;
+    const owned = this.auth.workspaces().filter((w) => w.role === 'owner');
+    const checks = await Promise.all(
+      owned.map(async (w) => {
+        try {
+          const { members } = await firstValueFrom(this.workspaces.members(w.id));
+          const otherOwners = members.filter((m) => m.role === 'owner' && m.userId !== me);
+          return members.length > 1 && otherOwners.length === 0 ? w : null;
+        } catch {
+          return null;
+        }
+      }),
+    );
+    if (this.lastOwner()?.message !== message) return;
+    this.lastOwner.set({ message, blocking: checks.filter((w) => w !== null) });
   }
 
   /** Opens Leave or delete for one of the workspaces this person owns. */

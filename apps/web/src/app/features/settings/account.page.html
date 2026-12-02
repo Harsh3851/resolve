@@ -186,7 +186,7 @@
       </li>
     </ul>
 
-    @if (lastOwner()) {
+    @if (lastOwner(); as blocked) {
       <rs-callout
         class="spaced"
         tone="warning"
@@ -194,12 +194,17 @@
         [live]="true"
         data-testid="delete-last-owner"
       >
-        You are the only owner of a workspace that still has other members, so it would be left
-        without an owner. In that workspace, open Leave or delete and transfer ownership to another
-        member, or delete the workspace. Then come back here.
-        @if (ownedWorkspaces().length) {
+        @if (blocked.blocking?.length) {
+          You are the only owner of {{ blockingNames() }}, which still
+          {{ blocked.blocking?.length === 1 ? 'has' : 'have' }} other members.
+        } @else {
+          {{ blocked.message }}
+        }
+        In that workspace, open Leave or delete and transfer ownership to another member, or delete
+        the workspace, then come back here.
+        @if (blocked.blocking?.length) {
           <span class="owned">
-            @for (w of ownedWorkspaces(); track w.id) {
+            @for (w of blocked.blocking; track w.id) {
               <button
                 type="button"
                 rsButton

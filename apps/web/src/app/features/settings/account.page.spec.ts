@@ -8,9 +8,26 @@ import { fakeAuth } from '../../testing/fake-auth';
 import { ConfirmService } from '../../ui/dialog/confirm.service';
 import { AccountPageComponent } from './account.page';
 
+const ME = '01JDEMXQ7Z8K9N4R2T6V0W1Y3S';
+const OTHER = '01JDEMXQ7Z8K9N4R2T6V0W1Y3T';
+
+function member(userId: string, role: string) {
+  return {
+    userId,
+    email: `${userId}@example.com`,
+    displayName: 'Someone',
+    role,
+    emailVerified: true,
+    joinedAt: '2026-12-01T10:00:00.000Z',
+  };
+}
+
 describe('AccountPageComponent: delete my account', () => {
   let http: HttpTestingController;
-  let auth: ReturnType<typeof fakeAuth> & { workspaces: () => unknown[] };
+  let auth: Omit<ReturnType<typeof fakeAuth>, 'user'> & {
+    user: () => unknown;
+    workspaces: () => unknown[];
+  };
   let fixture: ComponentFixture<AccountPageComponent>;
   let deleted: jasmine.Spy;
 
@@ -20,7 +37,12 @@ describe('AccountPageComponent: delete my account', () => {
     auth = {
       ...base,
       accountDeleted: deleted,
-      workspaces: () => [{ id: 'w1', name: 'Acme Help', slug: 'acme', role: 'owner' }],
+      user: () => ({ ...base.user(), id: ME }),
+      workspaces: () => [
+        { id: 'w1', name: 'Acme Help', slug: 'acme', role: 'owner' },
+        { id: 'w2', name: 'Solo Desk', slug: 'solo', role: 'owner' },
+        { id: 'w3', name: 'Co-owned', slug: 'co', role: 'owner' },
+      ],
     };
     TestBed.configureTestingModule({
       providers: [
@@ -103,18 +125,37 @@ describe('AccountPageComponent: delete my account', () => {
     expect(deleted).not.toHaveBeenCalled();
   });
 
-  it('explains LAST_OWNER and offers the owned workspaces (409)', async () => {
+  it('shows the server reason for LAST_OWNER and only the shared workspaces it blocks (409)', async () => {
     fill('owner@example.com', 'Correct-horse-1');
     await submit();
     expectDelete().flush(
-      { error: { code: 'CONFLICT', message: 'x', reason: 'LAST_OWNER', requestId: 'r' } },
+      {
+        error: {
+          code: 'CONFLICT',
+          message: 'You are the only owner of "Acme Help": transfer ownership or delete it first',
+          reason: 'LAST_OWNER',
+          requestId: 'r',
+        },
+      },
       { status: 409, statusText: 'Conflict' },
     );
     await fixture.whenStable();
+    http
+      .expectOne('/api/v1/workspaces/w1/members')
+      .flush({ members: [member(ME, 'owner'), member(OTHER, 'agent')] });
+    http.expectOne('/api/v1/workspaces/w2/members').flush({ members: [member(ME, 'owner')] });
+    http
+      .expectOne('/api/v1/workspaces/w3/members')
+      .flush({ members: [member(ME, 'owner'), member(OTHER, 'owner')] });
+    await fixture.whenStable();
     fixture.detectChanges();
     const callout = el().querySelector('[data-testid="delete-last-owner"]');
-    expect(callout?.textContent).toContain('transfer ownership');
+    expect(callout?.textContent).toContain(
+      'You are the only owner of "Acme Help", which still has other members.',
+    );
     expect(callout?.textContent).toContain('Manage Acme Help');
+    expect(callout?.textContent).not.toContain('Solo Desk');
+    expect(callout?.textContent).not.toContain('Co-owned');
     expect(deleted).not.toHaveBeenCalled();
   });
 });
