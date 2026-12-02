@@ -139,6 +139,24 @@ describe('AnalyticsPageComponent', () => {
     // (The success toast runs a dismiss timer, so no whenStable here.)
   });
 
+  it('puts the CSAT checkbox back when the save is refused', async () => {
+    await render('admin', summaryFixture());
+    const box = el().querySelector<HTMLInputElement>('[data-testid="analytics-csat-toggle"]');
+    if (!box) throw new Error('toggle missing');
+    box.checked = false;
+    box.dispatchEvent(new Event('change'));
+    http
+      .expectOne((r) => r.method === 'PATCH' && r.url === `${BASE}/settings`)
+      .flush(
+        { error: { code: 'INTERNAL', message: 'Boom' } },
+        { status: 500, statusText: 'Error' },
+      );
+    await new Promise((resolve) => setTimeout(resolve));
+    fixture.detectChanges();
+    expect(box.checked).toBeTrue();
+    expect(box.disabled).toBeFalse();
+  });
+
   it('says when a range has no activity', async () => {
     await render(
       'agent',

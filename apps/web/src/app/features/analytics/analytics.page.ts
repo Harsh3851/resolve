@@ -10,9 +10,7 @@ import {
   type AnalyticsDay,
   type AnalyticsSettings,
   type AnalyticsSummary,
-  TICKET_CHANNELS,
   TICKET_PRIORITIES,
-  type TicketChannel,
 } from '@resolve/shared';
 import { firstValueFrom } from 'rxjs';
 import { type AppError, toAppError } from '../../core/api/app-error';
@@ -22,6 +20,7 @@ import { BadgeComponent } from '../../ui/badge/badge.component';
 import { ButtonDirective } from '../../ui/button/button.directive';
 import { CommitSelectComponent } from '../../ui/forms/commit-select.component';
 import { type SelectOption } from '../../ui/forms/select.component';
+import { VolumeChartComponent } from './volume-chart/volume-chart.component';
 import { CalloutComponent } from '../../ui/callout/callout.component';
 import { EmptyStateComponent } from '../../ui/empty-state/empty-state.component';
 import { ErrorStateComponent } from '../../ui/error-state/error-state.component';
@@ -39,7 +38,6 @@ import {
   formatSeconds,
   lastComputed,
   localToday,
-  niceMax,
   presetRange,
   rangeLength,
   rangeProblem,
@@ -55,12 +53,6 @@ interface Kpi {
   readonly value: string;
   readonly detail: string;
 }
-
-export const CHANNEL_LABELS: Record<TicketChannel, string> = {
-  email: 'Email',
-  widget: 'Chat widget',
-  api: 'API',
-};
 
 /** Browsers still list some zones under their old names (Chrome: Asia/Calcutta). */
 const MODERN_ZONE_NAMES: Readonly<Record<string, string>> = {
@@ -101,6 +93,7 @@ export function timeZones(current?: string): string[] {
     MenuComponent,
     PageHeaderComponent,
     SkeletonComponent,
+    VolumeChartComponent,
   ],
   templateUrl: './analytics.page.html',
   styleUrl: './analytics.page.scss',
@@ -111,8 +104,6 @@ export class AnalyticsPageComponent implements OnInit {
   private readonly api = inject(AnalyticsApi);
   private readonly toast = inject(ToastService);
 
-  protected readonly channels = TICKET_CHANNELS;
-  protected readonly channelLabels = CHANNEL_LABELS;
   protected readonly priorities = TICKET_PRIORITIES;
   protected readonly priorityStyles = PRIORITY_STYLES;
   protected readonly displayDay = displayDay;
@@ -148,7 +139,6 @@ export class AnalyticsPageComponent implements OnInit {
     return this.auth.can('workspace.update');
   });
   protected readonly timezone = computed(() => this.settings()?.timezone ?? 'UTC');
-  protected readonly today = computed(() => localToday(this.timezone()));
   protected readonly updatedAt = computed(() => lastComputed(this.days()));
   protected readonly empty = computed(() => {
     const s = this.summary();
@@ -162,15 +152,6 @@ export class AnalyticsPageComponent implements OnInit {
   protected readonly weekly = computed(() => {
     const r = this.range();
     return !!r && rangeLength(r) > 92;
-  });
-  protected readonly firstLabel = computed(() => this.buckets()[0]?.label ?? '');
-  protected readonly lastLabel = computed(() => this.buckets().at(-1)?.label ?? '');
-  protected readonly volumeMax = computed(() =>
-    niceMax(Math.max(0, ...this.buckets().map((b) => b.total))),
-  );
-  protected readonly gridlines = computed(() => {
-    const max = this.volumeMax();
-    return [max, max / 2, 0];
   });
 
   protected readonly kpis = computed<readonly Kpi[]>(() => {
@@ -210,7 +191,10 @@ export class AnalyticsPageComponent implements OnInit {
         label: 'SLA met',
         icon: 'timer',
         value: formatRate(s.slaAttainment.firstResponse),
-        detail: `First responses on time; resolutions ${formatRate(s.slaAttainment.resolution)} · ${s.slaAttainment.breaches} ${s.slaAttainment.breaches === 1 ? 'breach' : 'breaches'}`,
+        detail:
+          s.slaAttainment.firstResponse === null && s.slaAttainment.resolution === null
+            ? 'No SLA data yet: no ticket in this range had an SLA target'
+            : `First responses on time; resolutions ${formatRate(s.slaAttainment.resolution)} · ${s.slaAttainment.breaches} ${s.slaAttainment.breaches === 1 ? 'breach' : 'breaches'}`,
       },
       {
         id: 'ai',
@@ -356,16 +340,25 @@ export class AnalyticsPageComponent implements OnInit {
     }
   }
 
-  protected async saveCsat(csatEnabled: boolean): Promise<void> {
+  /**
+   * The checkbox flips before the server answers. On a refusal the bound value has not
+   * changed, so the binding would not move the control back; reset the element itself.
+   */
+  protected async saveCsat(box: HTMLInputElement): Promise<void> {
     const ws = this.ws();
     const before = this.settings();
-    if (!ws || !before) return;
+    const csatEnabled = box.checked;
+    if (!ws || !before) {
+      box.checked = before?.csatEnabled ?? !csatEnabled;
+      return;
+    }
     this.savingSettings.set('csat');
     try {
       this.settings.set(await firstValueFrom(this.api.updateSettings(ws, { csatEnabled })));
       this.toast.success(csatEnabled ? 'Satisfaction surveys on' : 'Satisfaction surveys off');
     } catch (err: unknown) {
       this.settings.set({ ...before });
+      box.checked = before.csatEnabled;
       this.toast.error('Not saved', { description: toAppError(err).message });
     } finally {
       this.savingSettings.set(null);
@@ -389,19 +382,13 @@ export class AnalyticsPageComponent implements OnInit {
     }
   }
 
+  /** Today in the reporting zone, read on use (a memo would go stale after midnight). */
+  protected today(): string {
+    return localToday(this.timezone());
+  }
+
   /** Height of a bar segment as a share of the axis maximum. */
   protected pct(value: number, max: number): number {
     return max > 0 ? Math.max(0, Math.min(100, (value / max) * 100)) : 0;
-  }
-
-  protected bucketTitle(b: {
-    label: string;
-    total: number;
-    byChannel: Record<TicketChannel, number>;
-  }): string {
-    const parts = this.channels
-      .filter((c) => b.byChannel[c] > 0)
-      .map((c) => `${CHANNEL_LABELS[c]} ${b.byChannel[c]}`);
-    return `${b.label}: ${b.total} ${b.total === 1 ? 'ticket' : 'tickets'}${parts.length ? ` (${parts.join(', ')})` : ''}`;
   }
 }

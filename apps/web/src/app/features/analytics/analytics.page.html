@@ -107,6 +107,9 @@
           </li>
         }
       </ul>
+      <p class="kpi-note" data-testid="analytics-approx">
+        Medians and p90 times are approximate: they are counted in time bands, not to the second.
+      </p>
 
       @if (empty()) {
         <section class="panel" data-testid="analytics-empty">
@@ -140,85 +143,11 @@
               <h2 id="volume-title">Ticket volume</h2>
               <span class="muted">By channel, per {{ weekly() ? 'week' : 'day' }}</span>
             </header>
-            <ul class="legend" role="list" aria-label="Channels">
-              @for (c of channels; track c; let i = $index) {
-                <li>
-                  <span class="swatch" [attr.data-series]="i + 1"></span>{{ channelLabels[c] }}
-                  {{ (s.createdByChannel[c] ?? 0).toLocaleString('en-IN') }}
-                </li>
-              }
-            </ul>
-            <div class="plot" aria-hidden="true">
-              <div class="axis">
-                @for (g of gridlines(); track $index) {
-                  <span
-                    ><em>{{ g }}</em></span
-                  >
-                }
-              </div>
-              <div class="bars" [style.--bars]="buckets().length">
-                @for (b of buckets(); track b.start) {
-                  <div class="bar" [title]="bucketTitle(b)">
-                    <div class="stack" [style.height.%]="pct(b.total, volumeMax())">
-                      @for (c of channels; track c; let i = $index) {
-                        @if (b.byChannel[c] > 0) {
-                          <span
-                            class="seg"
-                            [attr.data-series]="i + 1"
-                            [style.flex-grow]="b.byChannel[c]"
-                          ></span>
-                        }
-                      }
-                    </div>
-                  </div>
-                }
-              </div>
-            </div>
-            <div class="x-labels" aria-hidden="true">
-              <span>{{ firstLabel() }}</span>
-              <span>{{ lastLabel() }}</span>
-            </div>
-            <details class="table-view">
-              <summary>Show as a table</summary>
-              <div
-                class="table-wrap"
-                tabindex="0"
-                role="region"
-                aria-label="Tickets created per day"
-              >
-                <table>
-                  <caption class="rs-visually-hidden">
-                    Tickets created per
-                    {{
-                      weekly() ? 'week' : 'day'
-                    }}
-                    by channel
-                  </caption>
-                  <thead>
-                    <tr>
-                      <th scope="col">{{ weekly() ? 'Week starting' : 'Day' }}</th>
-                      @for (c of channels; track c) {
-                        <th scope="col">{{ channelLabels[c] }}</th>
-                      }
-                      <th scope="col">Total</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    @for (b of buckets(); track b.start) {
-                      @if (b.total > 0) {
-                        <tr>
-                          <th scope="row">{{ b.label }}</th>
-                          @for (c of channels; track c) {
-                            <td>{{ b.byChannel[c] }}</td>
-                          }
-                          <td>{{ b.total }}</td>
-                        </tr>
-                      }
-                    }
-                  </tbody>
-                </table>
-              </div>
-            </details>
+            <rs-volume-chart
+              [buckets]="buckets()"
+              [weekly]="weekly()"
+              [totals]="s.createdByChannel"
+            />
           </section>
 
           <section class="panel" aria-labelledby="sla-title" data-testid="analytics-sla">
@@ -390,9 +319,10 @@
         <label class="rs-check csat-toggle">
           <input
             type="checkbox"
+            #csatBox
             [checked]="st.csatEnabled"
             [disabled]="savingSettings() === 'csat'"
-            (change)="saveCsat($any($event.target).checked)"
+            (change)="saveCsat(csatBox)"
             data-testid="analytics-csat-toggle"
           />
           <span>
