@@ -226,9 +226,7 @@ test('Settings > Chat widget shows AI answers on, with availability and the prev
   await expect(page.getByTestId('toast').filter({ hasText: 'AI answers saved' })).toBeVisible();
   await page.reload();
   await expect(page.getByTestId('widget-ai').getByTestId('ai-max-turns')).toHaveValue('2');
-  await page.getByTestId('widget-ai').scrollIntoViewIfNeeded();
-  await page.screenshot({
-    path: test.info().outputPath('settings-ai-answers.png'),
-    fullPage: true,
-  });
+  await page
+    .getByTestId('widget-ai')
+    .screenshot({ path: test.info().outputPath('settings-ai-answers.png') });
 });
