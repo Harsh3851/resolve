@@ -210,7 +210,7 @@ export class AnalyticsPageComponent implements OnInit {
         label: 'SLA met',
         icon: 'timer',
         value: formatRate(s.slaAttainment.firstResponse),
-        detail: `First response · resolution ${formatRate(s.slaAttainment.resolution)} · ${s.slaAttainment.breaches} ${s.slaAttainment.breaches === 1 ? 'breach' : 'breaches'}`,
+        detail: `First responses on time; resolutions ${formatRate(s.slaAttainment.resolution)} · ${s.slaAttainment.breaches} ${s.slaAttainment.breaches === 1 ? 'breach' : 'breaches'}`,
       },
       {
         id: 'ai',
