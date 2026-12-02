@@ -165,6 +165,14 @@ test('asking for a person hands over: snackbar, summary card, and a human reply 
     await desk.screenshot({ path: test.info().outputPath('dashboard-ai-handover.png') });
   });
 
+  await test.step('until a person has it, the chat is listed in "AI handovers"', async () => {
+    const view = await dashboard(browser, '/inbox?ai=handed_over');
+    await expect(
+      view.getByTestId('ticket-row').filter({ hasText: question.slice(0, 40) }),
+    ).toHaveCount(1, { timeout: 20_000 });
+    await view.context().close();
+  });
+
   await test.step('the agent replies; the widget shows it without an AI label', async () => {
     const reply = `Hi, this is Meera. I am checking your refund now (${Date.now().toString(36)})`;
     await desk.getByTestId('composer-text').fill(reply);
@@ -192,7 +200,9 @@ for (const width of [375, 768, 1280]) {
   test(`the AI views, the summary card and AI answers settings work at ${String(width)} px`, async ({
     browser,
   }) => {
-    const page = await dashboard(browser, '/inbox?ai=handed_over', width);
+    // The handed-over chat already has a human reply, so it is in the default list but no
+    // longer in "AI handovers" (needs a person); that view is audited as it stands.
+    const page = await dashboard(browser, '/inbox', width);
     const row = page
       .getByTestId('ticket-row')
       .filter({ hasText: 'talk to a person about my refund' });
@@ -200,11 +210,17 @@ for (const width of [375, 768, 1280]) {
     await expect(row.first().getByTestId('ai-chat-badge')).toContainText('AI handover');
     expect(await audit(page)).toEqual({ hscroll: 0, axe: [] });
 
+    await page.goto('/inbox?ai=handed_over');
+    await expect(page.locator('section.content')).toHaveAttribute('aria-busy', 'false', {
+      timeout: 20_000,
+    });
+    expect(await audit(page)).toEqual({ hscroll: 0, axe: [] });
+
     await page.goto('/inbox?ai=resolved&status=all');
     await expect(page.getByTestId('ticket-row').first()).toBeVisible({ timeout: 20_000 });
     expect(await audit(page)).toEqual({ hscroll: 0, axe: [] });
 
-    await page.goto('/inbox?ai=handed_over');
+    await page.goto('/inbox');
     await row.first().getByRole('link').first().click();
     await expect(page.getByTestId('ai-chat-card')).toBeVisible({ timeout: 20_000 });
     expect(await audit(page)).toEqual({ hscroll: 0, axe: [] });
