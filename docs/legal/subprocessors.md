@@ -42,6 +42,14 @@ docs/reviews/phase-5.md M8):
   (403 `AI_DISABLED_BY_OPERATOR`), no provider is called for any tenant (including workspaces that
   enabled AI before), and the live demo answers with recorded responses only, so visitor-typed
   text never reaches a provider. Only the operator turns it on, after the sign-off.
+- **AI answers in the chat widget (ADR-0019).** When a workspace turns them on (off by default,
+  recorded with actor, time and confirmation version, `widget.ai_answers_updated`), widget chat
+  text of visitors (anonymous or signed in) is sent to the generation provider (Groq) in real time,
+  PII-redacted, together with public KB passages; the AI answer is sent to the visitor without a
+  person reviewing it, but only when every sentence is cited and judged supported. Turning PII
+  redaction off stops the feature. `ai_chat_turns` stores decisions, ids and verdicts only (no
+  prompt or sentence text). As for all tenant AI, no real tenant enables this before this register
+  has passed legal review (operator switch off in production).
 - AI is off per workspace until an owner or admin enables it with the current consent version;
   actor, time and version are stored and audited (`ai.consent_recorded`). A new consent version
   switches AI off until it is accepted again. Opting into Gemini or Workers AI is recorded as its

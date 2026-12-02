@@ -81,3 +81,19 @@ The widget runs inside your page, so your page is trusted completely:
 - The widget has its own abuse limits per visitor, network and workspace. Under a flood of
   anonymous sessions, it slows down new anonymous chats while signed-in visitors continue.
   AI triage for anonymous conversations waits until an agent opens the ticket.
+
+## 5. AI answers (optional)
+
+When a workspace turns on AI answers (Settings > Chat widget, off by default), the AI assistant
+answers first, only from your published, public help articles, and hands the chat to your team
+whenever it cannot answer with every sentence backed by an article, or when the visitor asks for a
+person (ADR-0019).
+
+- The AI label cannot be removed: every AI message has an `AI` chip, the header shows
+  `{assistant name} (AI)`, and the first AI answer is preceded by a disclosure line. These are
+  rendered by the widget, not by the model.
+- A "Talk to a person" button is always shown while the AI answers.
+- Visitor messages are sent to the AI provider in real time, with personal data masked first.
+  Mention AI-assisted chat in your site's privacy notice.
+- After a handover, anonymous visitors may leave an email for follow-up. It is stored unverified,
+  shown to your team and never emailed automatically.
