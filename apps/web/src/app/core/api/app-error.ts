@@ -85,6 +85,12 @@ export const REASON_MESSAGES: Partial<Record<ErrorReason, string>> = {
   AI_PROVIDER_NOT_PERMITTED:
     'This provider is not available on this server (Gemini needs a paid project in production).',
   DEMO_RESTRICTED: 'This is not available in the demo. Create your own workspace to use it.',
+  AI_CHAT_NOT_ACTIVE:
+    'The AI assistant no longer has this chat: it was handed over or resolved in the meantime.',
+  AI_ANSWERS_UNAVAILABLE:
+    'AI answers cannot be turned on right now. The banner in Settings > Chat widget says why.',
+  AI_ANSWERS_CONFIRMATION_REQUIRED:
+    'The AI answers confirmation changed. Read it again and confirm to turn AI answers on.',
 };
 
 const KIND_MESSAGES: Record<AppErrorKind, string> = {

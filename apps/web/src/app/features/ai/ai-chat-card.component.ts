@@ -342,8 +342,8 @@ export class AiChatCardComponent {
       void this.announcer.announce('You took over the chat from the AI assistant', 'polite');
     } catch (err: unknown) {
       const error = toAppError(err);
-      if (error.status === 409) {
-        // AI_CHAT_NOT_ACTIVE: someone else took over, or the AI handed over or resolved it.
+      if (error.reason === 'AI_CHAT_NOT_ACTIVE') {
+        // Someone else took over, or the AI handed over or resolved it meanwhile.
         this.toast.info('The AI no longer has this chat', {
           description: 'It was handed over or resolved in the meantime. The card shows the latest.',
         });

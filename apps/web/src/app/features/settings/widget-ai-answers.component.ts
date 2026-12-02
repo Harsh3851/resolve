@@ -161,13 +161,17 @@ export class WidgetAiAnswersComponent {
       const message =
         error.status === 403
           ? 'Changing AI answers needs the AI settings permission (owners and admins).'
-          : error.status === 422 && key === 'toggle'
+          : error.reason === 'AI_ANSWERS_UNAVAILABLE'
             ? 'AI answers cannot be turned on right now. The banner above says why.'
             : error.message;
       if (key === 'form') this.formError.set(message);
       this.toast.error('Not saved', { description: message });
-      // Availability may have changed under us (AI turned off, consent outdated): reload it.
-      if (error.status === 422) await this.reload(ws);
+      // Availability or the confirmation text changed under us: reload both.
+      if (
+        error.reason === 'AI_ANSWERS_UNAVAILABLE' ||
+        error.reason === 'AI_ANSWERS_CONFIRMATION_REQUIRED'
+      )
+        await this.reload(ws);
     } finally {
       this.saving.set(null);
     }

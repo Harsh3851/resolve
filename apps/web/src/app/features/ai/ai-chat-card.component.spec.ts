@@ -81,7 +81,14 @@ describe('AiChatCardComponent', () => {
   it('reloads instead of failing when the AI no longer has the chat (409)', async () => {
     const { el, emitted } = setup(
       makeChat({ state: 'ai_active', handover: null, handoverReason: null, handoverAt: null }),
-      () => throwError(() => new HttpErrorResponse({ status: 409, error: {} })),
+      () =>
+        throwError(
+          () =>
+            new HttpErrorResponse({
+              status: 409,
+              error: { error: { code: 'CONFLICT', reason: 'AI_CHAT_NOT_ACTIVE', message: 'x' } },
+            }),
+        ),
     );
     el.querySelector<HTMLButtonElement>('[data-testid="ai-take-over"]')?.click();
     await until(() => emitted.length > 0);

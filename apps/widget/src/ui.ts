@@ -722,7 +722,10 @@ export class ChatWidget {
       this.retireFeedback();
       await this.afterAction();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
+      if (
+        err instanceof ApiError &&
+        (err.reason === 'FEEDBACK_NOT_ALLOWED' || err.reason === 'AI_CHAT_STATE')
+      ) {
         // The conversation moved on (answered, handed over or closed): show what it is now.
         this.retireFeedback();
         await this.resync();
@@ -764,7 +767,8 @@ export class ChatWidget {
         this.opts.api.dropSession();
         this.resetConversation();
         this.setStatus(this.t.conversationEnded);
-      } else if (err instanceof ApiError && err.status === 409) {
+      } else if (err instanceof ApiError && err.reason === 'AI_CHAT_STATE') {
+        // Already with the team (or resolved): show the current state.
         await this.resync();
       } else {
         this.actionStatus.textContent =
@@ -949,7 +953,7 @@ export class ChatWidget {
     } catch (err) {
       if (err instanceof ApiError && (err.status === 400 || err.status === 422)) {
         invalid(this.t.followUpInvalid);
-      } else if (err instanceof ApiError && err.status === 409) {
+      } else if (err instanceof ApiError && err.reason === 'AI_CHAT_STATE') {
         error.textContent = this.t.followUpLimit;
         this.followUpEditing = false;
         await this.resync();
