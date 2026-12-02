@@ -706,6 +706,8 @@ describe('expiry job and sweeper racing on the same session', () => {
     await finalPassCleansUp(demo, id, userIds);
   });
 
+  // Not a regression test for the stale-view race (it also passed before that fix, as the
+  // interleaving is left to the scheduler): it guards the single-claim property of the lease.
   it('only one of two concurrent purges of the same session does the first pass', async () => {
     const { demo, id, userIds } = await expiredDemo();
     const results = await Promise.all([
@@ -717,6 +719,63 @@ describe('expiry job and sweeper racing on the same session', () => {
     ]);
     expect(results.filter(Boolean)).toHaveLength(1);
     expect(await sys().find(id)).toMatchObject({ status: 'purged', slot: null });
+    await finalPassCleansUp(demo, id, userIds);
+  });
+
+  it('a purger whose lease expired cannot end or release the lease of the purge that took over', async () => {
+    const { id } = await expiredDemo();
+    const leaseMs = 2 * 60_000;
+    const t0 = inst.clock.now();
+    const first = await sys().claimPurge(id, t0, leaseMs, null);
+    const firstLease = first?.purgeLockedUntil;
+    if (!firstLease) throw new Error('first claim failed');
+    // The first purger stalls past its lease; a second one claims the session.
+    const later = new Date(firstLease.getTime() + 1_000);
+    const second = await sys().claimPurge(id, later, leaseMs, null);
+    const secondLease = second?.purgeLockedUntil;
+    if (!secondLease) throw new Error('second claim failed');
+    expect(secondLease.getTime()).toBeGreaterThan(firstLease.getTime());
+
+    // The first purger wakes up: neither its end nor its failure path touches the new lease.
+    expect(await sys().markPurged(id, firstLease, later)).toBe(false);
+    await sys().releaseLease(id, firstLease, 'stale purger');
+    expect(await sys().find(id)).toMatchObject({
+      status: 'deleting',
+      purgedAt: null,
+      purgeLockedUntil: secondLease,
+      lastError: null,
+    });
+    // A third purge is still kept out by the second one's lease.
+    expect(await sys().claimPurge(id, later, leaseMs, null)).toBeNull();
+    // The owner ends its purge normally.
+    expect(await sys().markPurged(id, secondLease, later)).toBe(true);
+    expect(await sys().find(id)).toMatchObject({ status: 'purged', purgeLockedUntil: null });
+    await service().purge(id, 'test', { final: true });
+    expect(await sys().find(id)).toBeNull();
+  });
+
+  it('the final-pass window starts when the wipe ends, not when the purge was claimed', async () => {
+    const { demo, id, userIds } = await expiredDemo();
+    const repo = inst.api.demo.repo;
+    const purgeMongo = repo.purgeMongo.bind(repo);
+    // A slow wipe: a minute passes while the workspace is being deleted.
+    repo.purgeMongo = async (workspaceId: string) => {
+      inst.clock.advance(60_000);
+      await purgeMongo(workspaceId);
+    };
+    const claimedAt = inst.clock.now().getTime();
+    try {
+      expect(await service().purge(id, 'expired')).toBe(true);
+    } finally {
+      repo.purgeMongo = purgeMongo;
+    }
+    const wipedAt = inst.clock.now().getTime();
+    expect(wipedAt - claimedAt).toBeGreaterThanOrEqual(60_000);
+    expect((await sys().find(id))?.purgedAt?.getTime()).toBe(wipedAt);
+    const job = await runAsSystem('test: final pass job', () =>
+      inst.api.ticketing.queue.model.findOne({ idempotencyKey: `demo.final:${id}` }).lean(),
+    );
+    expect(job?.runAt.getTime()).toBe(wipedAt + inst.api.demo.gate.limits.finalPassDelayMs);
     await finalPassCleansUp(demo, id, userIds);
   });
 });

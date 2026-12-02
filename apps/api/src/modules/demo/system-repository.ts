@@ -310,10 +310,15 @@ export class DemoSystemRepository {
     finalPassDueBefore: Date | null,
   ): Promise<DemoSessionDoc | null> {
     const lease = { $or: [{ purgeLockedUntil: null }, { purgeLockedUntil: op({ $lt: now }) }] };
-    const due = { $or: [{ purgedAt: null }, { purgedAt: op({ $lte: finalPassDueBefore }) }] };
+    const conditions: object[] = [lease];
+    if (finalPassDueBefore) {
+      conditions.push({
+        $or: [{ purgedAt: null }, { purgedAt: op({ $lte: finalPassDueBefore }) }],
+      });
+    }
     return this.sessions
       .findOneAndUpdate(
-        { _id: id, $and: finalPassDueBefore ? [lease, due] : [lease] },
+        { _id: id, $and: conditions },
         {
           $set: {
             status: 'deleting',
@@ -327,29 +332,38 @@ export class DemoSystemRepository {
       .exec();
   }
 
-  /** First pass done: the slot is free again; a tombstone stays for the final pass. */
-  async markPurged(id: string, now: Date): Promise<void> {
-    await this.sessions
+  /**
+   * First pass done: the slot is free again; a tombstone stays for the final pass. `lease` is the
+   * `purgeLockedUntil` its claim set (the ownership token): a purger whose lease expired and was
+   * claimed by another purge changes nothing. False when the lease was lost.
+   */
+  async markPurged(id: string, lease: Date, purgedAt: Date): Promise<boolean> {
+    const res = await this.sessions
       .updateOne(
-        { _id: id },
+        { _id: id, purgeLockedUntil: lease },
         {
           $set: {
             status: 'purged',
             slot: null,
             prefixSlot: null,
             networkSlot: null,
-            purgedAt: now,
+            purgedAt,
             purgeLockedUntil: null,
             lastError: null,
           },
         },
       )
       .exec();
+    return res.modifiedCount === 1;
   }
 
-  async releaseLease(id: string, error: string): Promise<void> {
+  /** Gives up a failed purge's lease, only while it is still this purger's (see markPurged). */
+  async releaseLease(id: string, lease: Date, error: string): Promise<void> {
     await this.sessions
-      .updateOne({ _id: id }, { $set: { purgeLockedUntil: null, lastError: error.slice(0, 300) } })
+      .updateOne(
+        { _id: id, purgeLockedUntil: lease },
+        { $set: { purgeLockedUntil: null, lastError: error.slice(0, 300) } },
+      )
       .exec();
   }
 
