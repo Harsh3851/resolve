@@ -1,5 +1,7 @@
 import type { Page, Route } from '@playwright/test';
 import type { WidgetConversation, WidgetMessage, WidgetPublicConfig } from '@resolve/shared';
+import { type ServerResponse, createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 
 /*
  * A contract-shaped stand-in for the public widget API (packages/shared/src/api/widget.ts),
@@ -7,6 +9,11 @@ import type { WidgetConversation, WidgetMessage, WidgetPublicConfig } from '@res
  * AI-first chat UI through states and failures that are hard to produce with a live model:
  * slow answers, 409/500 on feedback and handover, the follow-up email change limit, typing
  * frames and a mode change pushed over the stream. The real API flow is in widget-ai-live.
+ *
+ * The stream is real: a local SSE server keeps each connection open like the API does, sends
+ * `ready`, and the mock pushes `message` and `conversation` frames when its state changes, so
+ * answers reach the widget through the message-frame catch-up (and can overtake a POST
+ * response), not only through a reconnect.
  */
 
 export const MOCK_API = 'http://127.0.0.1:4699';
@@ -24,9 +31,52 @@ export interface MockState {
   next: 'answer' | 'sensitive' | 'silent';
   /** Failures to return once for these routes (then cleared). */
   fail: { feedback: Failure; handover: Failure; followUp: Failure };
-  /** Frames added to the next stream response after `ready`. */
-  frames: { event: string; data: unknown }[];
   calls: { method: string; path: string; body: unknown }[];
+  /** Pushes a frame to every open stream connection (set by mockVisitorApi). */
+  push: (event: string, data?: unknown) => void;
+}
+
+/** A local SSE endpoint that keeps connections open until the page or the test closes them. */
+export interface LiveStream {
+  readonly url: string;
+  /** Open connections right now. */
+  readonly open: () => number;
+  push(event: string, data?: unknown): void;
+  close(): Promise<void>;
+}
+
+export async function liveStream(): Promise<LiveStream> {
+  const clients = new Set<ServerResponse>();
+  const server = createServer((req, res) => {
+    const origin = req.headers.origin ?? '*';
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-store',
+      'Access-Control-Allow-Origin': origin,
+      Vary: 'Origin',
+    });
+    res.write('event: ready\ndata: {}\n\n');
+    clients.add(res);
+    req.on('close', () => clients.delete(res));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${String(port)}/stream`,
+    open: () => clients.size,
+    push(event, data = {}) {
+      for (const res of clients) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    },
+    close() {
+      for (const res of clients) res.end();
+      clients.clear();
+      return new Promise((resolve) => {
+        server.close(() => {
+          resolve();
+        });
+      });
+    },
+  };
 }
 
 let seq = 0x100;
@@ -49,8 +99,8 @@ export function initialState(over: Partial<MockState> = {}): MockState {
     messages: [],
     next: 'answer',
     fail: { feedback: null, handover: null, followUp: null },
-    frames: [],
     calls: [],
+    push: () => undefined,
     ...over,
   };
 }
@@ -75,17 +125,39 @@ export const COPY = {
   takeover: 'A member of our support team has joined.',
 };
 
+/** Adds a message and announces it on the stream, like the API's `message` frame. */
+export function deliver(state: MockState, message: WidgetMessage): void {
+  state.messages.push(message);
+  state.push('message', { id: message.id, author: message.author });
+}
+
+/** Announces a status or mode change, like the API's `conversation` frame. */
+export function announceConversation(state: MockState): void {
+  if (!state.conversation) return;
+  state.push('conversation', { status: state.conversation.status, mode: state.conversation.mode });
+}
+
 /** Hands the conversation to a person (sticky) with a system line, like the API does. */
 export function handOver(state: MockState, reason: WidgetConversation['handoverReason']): void {
   if (!state.conversation) return;
   for (const m of state.messages) delete m.askFeedback;
   state.conversation = { ...state.conversation, mode: 'human', handoverReason: reason };
-  state.messages.push(system('handover', COPY.handover));
+  deliver(state, system('handover', COPY.handover));
+  announceConversation(state);
+}
+
+/** A teammate takes over in the dashboard (takeover line, human mode). */
+export function takeOver(state: MockState): void {
+  if (!state.conversation) return;
+  for (const m of state.messages) delete m.askFeedback;
+  state.conversation = { ...state.conversation, mode: 'human', handoverReason: 'agent_takeover' };
+  deliver(state, system('takeover', COPY.takeover));
+  announceConversation(state);
 }
 
 /** An agent reply arrives (as after a take-over in the dashboard). */
 export function agentReply(state: MockState, text: string): void {
-  state.messages.push({ id: oid(), author: 'agent', text, createdAt: now() });
+  deliver(state, { id: oid(), author: 'agent', text, createdAt: now() });
 }
 
 function aiTurn(state: MockState): void {
@@ -96,9 +168,8 @@ function aiTurn(state: MockState): void {
     return;
   }
   for (const m of state.messages) delete m.askFeedback;
-  if (!state.messages.some((m) => m.kind === 'intro'))
-    state.messages.push(system('intro', COPY.intro));
-  state.messages.push({
+  if (!state.messages.some((m) => m.kind === 'intro')) deliver(state, system('intro', COPY.intro));
+  deliver(state, {
     id: oid(),
     author: 'ai',
     text: COPY.answer,
@@ -129,8 +200,16 @@ function errorBody(f: NonNullable<Failure>) {
   };
 }
 
-/** Routes every widget call of `page` to the in-memory state. */
-export async function mockVisitorApi(page: Page, state: MockState): Promise<void> {
+/**
+ * Routes every widget call of `page` to the in-memory state; the stream goes to a live SSE
+ * server that closes with the page. Returns it so a test can push frames itself.
+ */
+export async function mockVisitorApi(page: Page, state: MockState): Promise<LiveStream> {
+  const live = await liveStream();
+  state.push = (event, data) => {
+    live.push(event, data);
+  };
+  page.once('close', () => void live.close());
   await page.route(`${MOCK_API}/**`, async (route) => {
     const req = route.request();
     const origin = req.headers()['origin'];
@@ -185,7 +264,7 @@ export async function mockVisitorApi(page: Page, state: MockState): Promise<void
         followUpEmailChangesLeft: 3,
       };
       const message: WidgetMessage = { id: oid(), author: 'visitor', text, createdAt: now() };
-      state.messages.push(message);
+      deliver(state, message);
       const conversation = state.conversation;
       // The answer follows asynchronously (the next stream frame delivers it).
       aiTurn(state);
@@ -201,7 +280,8 @@ export async function mockVisitorApi(page: Page, state: MockState): Promise<void
       delete target.askFeedback;
       if (helpful) {
         state.conversation = { ...state.conversation, status: 'resolved' };
-        state.messages.push(system('resolved', COPY.resolved));
+        deliver(state, system('resolved', COPY.resolved));
+        announceConversation(state);
       } else handOver(state, 'not_resolved');
       return json(200, { conversation: state.conversation });
     }
@@ -230,14 +310,8 @@ export async function mockVisitorApi(page: Page, state: MockState): Promise<void
         body: 'Open **Settings**, choose **Security** and select *Reset password*.',
       });
     if (path === '/widget/typing') return route.fulfill({ status: 204, headers });
-    if (path === '/widget/stream') {
-      const frames = [{ event: 'ready', data: {} }, ...state.frames.splice(0)];
-      return route.fulfill({
-        status: 200,
-        headers: { ...headers, 'Content-Type': 'text/event-stream' },
-        body: frames.map((f) => `event: ${f.event}\ndata: ${JSON.stringify(f.data)}\n\n`).join(''),
-      });
-    }
+    if (path === '/widget/stream') return route.continue({ url: live.url });
     return json(404, { error: { code: 'NOT_FOUND', message: 'mock: no route' } });
   });
+  return live;
 }

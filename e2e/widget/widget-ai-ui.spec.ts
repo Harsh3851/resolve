@@ -1,13 +1,16 @@
 import AxeBuilder from '@axe-core/playwright';
-import { type Locator, type Page, expect, test } from '@playwright/test';
+import { type Locator, type Page, type Route, expect, test } from '@playwright/test';
 import {
   COPY,
+  type LiveStream,
   MOCK_API,
   MOCK_KEY,
   type MockState,
   agentReply,
+  handOver,
   initialState,
   mockVisitorApi,
+  takeOver,
 } from './support/mock-visitor-api.js';
 
 // AI-first widget chat (ADR-0019), UI states and failure paths against a contract-shaped mock
@@ -19,6 +22,7 @@ const demoUrl = `${DEMO_URL}/?key=${encodeURIComponent(MOCK_KEY)}&api=${encodeUR
 interface Opened {
   page: Page;
   state: MockState;
+  live: LiveStream;
   widget: Locator;
   log: Locator;
   errors: string[];
@@ -26,7 +30,7 @@ interface Opened {
 
 async function open(page: Page, over: Partial<MockState> = {}): Promise<Opened> {
   const state = initialState(over);
-  await mockVisitorApi(page, state);
+  const live = await mockVisitorApi(page, state);
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => {
@@ -37,7 +41,32 @@ async function open(page: Page, over: Partial<MockState> = {}): Promise<Opened> 
   await page.goto(demoUrl);
   const widget = page.locator('resolve-chat-widget');
   await widget.getByRole('button', { name: 'Open support chat' }).click();
-  return { page, state, widget, log: widget.getByRole('log', { name: 'Acme help' }), errors };
+  return { page, state, live, widget, log: widget.getByRole('log', { name: 'Acme help' }), errors };
+}
+
+/**
+ * Elements of the widget that stick out of the viewport or scroll sideways. The panel is a
+ * fixed element inside a shadow root, so the document's scrollWidth cannot see it.
+ */
+async function panelOverflow(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const root = document.querySelector('resolve-chat-widget')?.shadowRoot;
+    if (!root) return ['no shadow root'];
+    const vw = document.documentElement.clientWidth;
+    const out: string[] = [];
+    for (const el of Array.from(root.querySelectorAll<HTMLElement>('*'))) {
+      if (el.closest('[hidden]')) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width === 0) continue;
+      if (r.right > vw + 0.5 || r.left < -0.5)
+        out.push(
+          `${el.tagName}.${el.className} ${String(Math.round(r.left))}..${String(Math.round(r.right))}`,
+        );
+      if (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX !== 'visible')
+        out.push(`scrolls ${el.tagName}.${el.className}`);
+    }
+    return out;
+  });
 }
 
 async function ask(o: Opened, text: string): Promise<void> {
@@ -196,18 +225,7 @@ test('failures: feedback and handover errors keep the controls usable; 409 resyn
       status: 409,
       reason: 'FEEDBACK_NOT_ALLOWED',
       then: () => {
-        state.conversation = state.conversation && {
-          ...state.conversation,
-          mode: 'human',
-          handoverReason: 'agent_takeover',
-        };
-        state.messages.push({
-          id: 'f'.repeat(24),
-          author: 'system',
-          kind: 'takeover',
-          text: COPY.takeover,
-          createdAt: new Date().toISOString(),
-        });
+        takeOver(state);
       },
     };
     await group.getByRole('button', { name: 'Yes, thanks' }).click();
@@ -218,12 +236,85 @@ test('failures: feedback and handover errors keep the controls usable; 409 resyn
   expect(o.errors).toEqual([]);
 });
 
+test('race: a handover pushed before a slow POST response keeps the chat with the team', async ({
+  page,
+}) => {
+  // Regression for the review probe: the API hands over at once (rule gate), the stream
+  // delivers the handover line and the human-mode frame, and only 2.5 s later does the POST
+  // response arrive, still saying `ai`. The chat must stay with the team for good.
+  await page.clock.install();
+  const o = await open(page);
+  const { widget, log, state } = o;
+  await ask(o, 'How do I reset my password?');
+  await expect(widget.getByRole('article', { name: 'Answer from AI assistant' })).toBeVisible();
+
+  await page.route(`${MOCK_API}/**/widget/messages`, async (route: Route) => {
+    if (route.request().method() !== 'POST' || !state.conversation) return route.fallback();
+    const text = (route.request().postDataJSON() as { text: string }).text;
+    const message = {
+      id: 'e'.repeat(24),
+      author: 'visitor' as const,
+      text,
+      createdAt: new Date().toISOString(),
+    };
+    state.messages.push(message);
+    const stale = { ...state.conversation, mode: 'ai' as const };
+    handOver(state, 'customer_requested');
+    await new Promise((r) => setTimeout(r, 2_500));
+    return route.fulfill({
+      status: 201,
+      headers: {
+        'Access-Control-Allow-Origin': route.request().headers()['origin'] ?? '*',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ conversation: stale, message }),
+    });
+  });
+  await widget.locator('textarea').last().fill('agent se baat karni hai');
+  await widget.getByRole('button', { name: 'Send' }).click();
+  await expect(log.locator('.sys[data-kind="handover"]')).toBeVisible();
+  await expect(widget.getByTestId('subtitle')).toHaveText('Support team');
+  // The stale POST response lands.
+  await expect(log).toContainText('agent se baat karni hai', { timeout: 10_000 });
+  await expect.poll(() => state.calls.filter((c) => c.path === '/widget/messages').length).toBe(2);
+  await page.waitForTimeout(3_000);
+  await expect(widget.getByTestId('subtitle')).toHaveText('Support team');
+  await expect(widget.getByRole('button', { name: 'Talk to a person', exact: true })).toBeHidden();
+  await expect(widget.getByTestId('follow-up')).toBeVisible();
+  await page.clock.fastForward(21_000);
+  await expect(widget.getByTestId('ai-slow')).toBeHidden();
+  await expect(widget.getByTestId('subtitle')).toHaveText('Support team');
+  expect(o.errors).toEqual([]);
+});
+
+test('the open stream delivers answers by message frame, without reconnecting', async ({
+  page,
+}) => {
+  const o = await open(page);
+  const { widget, live, log } = o;
+  await ask(o, 'How do I reset my password?');
+  await expect(widget.getByRole('article', { name: 'Answer from AI assistant' })).toBeVisible();
+  // One long-lived connection carried everything (no reconnect `ready` catch-up).
+  await expect.poll(() => live.open()).toBe(1);
+  const streams = () => o.state.calls.filter((c) => c.path === '/widget/stream').length;
+  expect(streams()).toBe(1);
+  // A teammate takes over in the dashboard and replies: line, mode frame and reply all stream in.
+  takeOver(o.state);
+  agentReply(o.state, 'Hi, Ravi from Acme here.');
+  await expect(log.locator('.sys[data-kind="takeover"]')).toHaveText(COPY.takeover);
+  await expect(log).toContainText('Ravi from Acme here.');
+  await expect(widget.getByTestId('subtitle')).toHaveText('Support team');
+  await expect(widget.getByRole('button', { name: 'Talk to a person', exact: true })).toBeHidden();
+  expect(streams()).toBe(1);
+  expect(o.errors).toEqual([]);
+});
+
 test('slow answer: after 20 s a person is offered; AI typing is labelled', async ({ page }) => {
   await page.clock.install();
   const o = await open(page, { next: 'silent' });
-  const { widget, state } = o;
-  state.frames.push({ event: 'typing', data: { author: 'ai' } });
+  const { widget, live } = o;
   await ask(o, 'Where is my refund?');
+  live.push('typing', { author: 'ai' });
   await expect(widget.getByText('Asha is typing...')).toBeVisible();
   const slow = widget.getByTestId('ai-slow');
   await expect(slow).toBeHidden();
@@ -274,11 +365,12 @@ for (const width of [375, 768]) {
       const box = await target.boundingBox();
       expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
     }
-    // Nothing in the panel is wider than the viewport.
-    const overflow = await page.evaluate(
-      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
-    );
-    expect(overflow).toBeLessThanOrEqual(0);
+    // Nothing in the panel sticks out of the viewport or scrolls sideways.
+    expect(await panelOverflow(page)).toEqual([]);
+    const close = o.widget.getByRole('button', { name: 'Close support chat' });
+    const closeBox = await close.boundingBox();
+    expect(closeBox?.width ?? 0).toBeGreaterThanOrEqual(44);
+    expect(closeBox?.height ?? 0).toBeGreaterThanOrEqual(44);
     const check = async () => {
       const results = await new AxeBuilder({ page }).include('resolve-chat-widget').analyze();
       return results.violations
@@ -289,6 +381,7 @@ for (const width of [375, 768]) {
     await page.screenshot({ path: test.info().outputPath(`widget-ai-${width}.png`) });
     await talk.click();
     await expect(o.widget.getByTestId('follow-up')).toBeVisible();
+    expect(await panelOverflow(page)).toEqual([]);
     expect(await check()).toEqual([]);
     await page.screenshot({ path: test.info().outputPath(`widget-handover-${width}.png`) });
     await context.close();

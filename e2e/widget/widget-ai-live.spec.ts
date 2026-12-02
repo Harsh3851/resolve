@@ -1,3 +1,4 @@
+import AxeBuilder from '@axe-core/playwright';
 import { type Browser, type Locator, type Page, expect, test } from '@playwright/test';
 import { enableAi } from '../tests/support/ai-seed.js';
 import { createAccount, signIn, type TestAccount } from '../tests/support/identity.js';
@@ -89,9 +90,12 @@ async function ask(widget: Locator, text: string): Promise<void> {
   await widget.getByRole('button', { name: 'Send' }).click();
 }
 
-async function dashboard(browser: Browser, path: string): Promise<Page> {
+async function dashboard(browser: Browser, path: string, width?: number): Promise<Page> {
   const page = await (
-    await browser.newContext({ baseURL: test.info().project.use.baseURL })
+    await browser.newContext({
+      baseURL: test.info().project.use.baseURL,
+      ...(width ? { viewport: { width, height: 900 } } : {}),
+    })
   ).newPage();
   await signIn(page, setup.owner);
   await page.goto(path);
@@ -172,6 +176,50 @@ test('asking for a person hands over: snackbar, summary card, and a human reply 
   });
 });
 
+/** Serious or critical axe findings and sideways scrolling on a dashboard page. */
+async function audit(page: Page): Promise<{ hscroll: number; axe: string[] }> {
+  const hscroll = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  const results = await new AxeBuilder({ page }).analyze();
+  const axe = results.violations
+    .filter((v) => v.impact === 'serious' || v.impact === 'critical')
+    .map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join('; ')}`);
+  return { hscroll, axe };
+}
+
+for (const width of [375, 768, 1280]) {
+  test(`the AI views, the summary card and AI answers settings work at ${String(width)} px`, async ({
+    browser,
+  }) => {
+    const page = await dashboard(browser, '/inbox?ai=handed_over', width);
+    const row = page
+      .getByTestId('ticket-row')
+      .filter({ hasText: 'talk to a person about my refund' });
+    await expect(row.first()).toBeVisible({ timeout: 20_000 });
+    await expect(row.first().getByTestId('ai-chat-badge')).toContainText('AI handover');
+    expect(await audit(page)).toEqual({ hscroll: 0, axe: [] });
+
+    await page.goto('/inbox?ai=resolved&status=all');
+    await expect(page.getByTestId('ticket-row').first()).toBeVisible({ timeout: 20_000 });
+    expect(await audit(page)).toEqual({ hscroll: 0, axe: [] });
+
+    await page.goto('/inbox?ai=handed_over');
+    await row.first().getByRole('link').first().click();
+    await expect(page.getByTestId('ai-chat-card')).toBeVisible({ timeout: 20_000 });
+    expect(await audit(page)).toEqual({ hscroll: 0, axe: [] });
+
+    await page.goto('/settings/widget');
+    await expect(page.getByTestId('widget-ai')).toBeVisible({ timeout: 20_000 });
+    expect(await audit(page)).toEqual({ hscroll: 0, axe: [] });
+    if (width !== 1280)
+      await page
+        .getByTestId('widget-ai')
+        .screenshot({ path: test.info().outputPath(`settings-ai-answers-${String(width)}.png`) });
+    await page.context().close();
+  });
+}
+
 test('a teammate takes over a live AI chat; the visitor sees that a person joined', async ({
   browser,
 }) => {
@@ -195,10 +243,19 @@ test('a teammate takes over a live AI chat; the visitor sees that a person joine
     { timeout: 20_000 },
   );
   await expect(card.getByTestId('ai-chat-turns')).toContainText('Refund policy');
+  // Articles are listed once each, even when retrieval returned several passages of one.
+  const shown = card.getByTestId('ai-chat-turns').locator('.articles').first();
+  await expect(shown.getByRole('link', { name: 'Refund policy' })).toHaveCount(1);
   await card.getByTestId('ai-take-over').click();
   await expect(card.getByTestId('ai-chat-headline')).toContainText('A teammate took over', {
     timeout: 20_000,
   });
+  // The person who took over gets one confirmation, not a "handed over by AI" snackbar.
+  await expect(
+    desk.getByTestId('toast').filter({ hasText: 'You have this chat now' }),
+  ).toBeVisible();
+  await desk.waitForTimeout(3_000);
+  await expect(desk.getByTestId('toast').filter({ hasText: 'handed over by AI' })).toHaveCount(0);
 
   await expect(log.locator('.sys[data-kind="takeover"]')).toContainText(
     'A member of our support team has joined.',
@@ -206,6 +263,14 @@ test('a teammate takes over a live AI chat; the visitor sees that a person joine
   );
   await expect(widget.getByTestId('subtitle')).toHaveText('Support team');
   await expect(widget.getByRole('button', { name: 'Talk to a person', exact: true })).toBeHidden();
+
+  // "AI handovers" means "needs a person": a chat a teammate took over is not listed there.
+  await desk.goto('/inbox?ai=handed_over');
+  await expect(desk.getByTestId('inbox-heading')).toBeVisible();
+  await expect(desk.getByTestId('ticket-row').first()).toBeVisible({ timeout: 20_000 });
+  await expect(
+    desk.getByTestId('ticket-row').filter({ hasText: question.slice(0, 40) }),
+  ).toHaveCount(0);
 });
 
 test('Settings > Chat widget shows AI answers on, with availability and the preview', async ({
@@ -229,4 +294,23 @@ test('Settings > Chat widget shows AI answers on, with availability and the prev
   await page
     .getByTestId('widget-ai')
     .screenshot({ path: test.info().outputPath('settings-ai-answers.png') });
+
+  await test.step('saving another section keeps unsaved AI answers edits, and back', async () => {
+    const name = page.getByTestId('widget-ai').getByTestId('ai-assistant-name');
+    await name.fill('Zed helper');
+    await page.getByTestId('widget-origin-input').fill('https://shop.example.com');
+    await page.getByTestId('widget-origin-input').press('Enter');
+    await expect(
+      page.getByTestId('toast').filter({ hasText: 'shop.example.com allowed' }),
+    ).toBeVisible();
+    await expect(name).toHaveValue('Zed helper');
+
+    await page.getByTestId('widget-title').fill('Unsaved title');
+    await page.getByTestId('widget-ai').getByTestId('ai-answers-save').click();
+    await expect(
+      page.getByTestId('toast').filter({ hasText: 'AI answers saved' }).last(),
+    ).toBeVisible();
+    await expect(page.getByTestId('widget-title')).toHaveValue('Unsaved title');
+    await expect(name).toHaveValue('Zed helper');
+  });
 });
