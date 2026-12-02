@@ -244,10 +244,10 @@ const ENTITY = /^&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([a-zA-Z]{2,8}));/;
 /**
  * Masks card numbers and security codes in sanitised HTML. The visible text (entities decoded,
  * inline tags zero-width, block tags a line break) is searched; each matched digit is replaced
- * in the markup itself (a digit written as an entity is replaced whole), keeping the last four
- * digits of a card. Attribute values are masked as plain text.
+ * in the markup itself (a digit written as an entity is replaced whole) by `mask`, keeping the
+ * last four digits of a card. Attribute values are masked as plain text.
  */
-export function maskHtml(html: string): CardMaskResult {
+export function maskHtml(html: string, mask = MASK): CardMaskResult {
   if (!/[0-9\uFF10-\uFF19]|&#/.test(html)) return { text: html, cards: 0, cvv: 0 };
   // Visible text with, per character, its [start, end) in the markup (-1: synthetic break).
   let visible = '';
@@ -305,7 +305,7 @@ export function maskHtml(html: string): CardMaskResult {
   }
   edits.sort((x, y) => y[0] - x[0]);
   let out = html;
-  for (const [a, b] of edits) out = `${out.slice(0, a)}${MASK}${out.slice(b)}`;
+  for (const [a, b] of edits) out = `${out.slice(0, a)}${mask}${out.slice(b)}`;
   // Attribute values (title, alt): masked as plain text.
   let attrCards = 0;
   let attrCvv = 0;
@@ -322,7 +322,8 @@ export function maskHtml(html: string): CardMaskResult {
         e2?: string,
       ) => {
         const value = v1 ?? v2 ?? '';
-        const r = maskPaymentCards(value);
+        // A custom mask (raw mail, latin1) keeps lengths and stays ASCII.
+        const r = mask === MASK ? maskPaymentCards(value) : maskDigitsInPlace(value, mask);
         if (r.text === value) return whole;
         attrCards += r.cards;
         attrCvv += r.cvv;
@@ -359,6 +360,24 @@ export function replaceCardNumbers(text: string, replace: (digits: string) => st
     at = s.end;
   }
   return out + text.slice(at);
+}
+
+/**
+ * Length-preserving masking for byte-oriented text (a raw MIME message read as latin1): every
+ * digit of a card number except the last four, and every digit of a security code, becomes
+ * `mask` (one ASCII character), so offsets, line lengths and the charset stay valid.
+ */
+export function maskDigitsInPlace(text: string, mask = '*'): CardMaskResult {
+  const spans = findSpans(text);
+  if (spans.length === 0) return { text, cards: 0, cvv: 0 };
+  // Span offsets are code-unit indices, so the text is split by code unit.
+  const chars = text.split('');
+  for (const s of spans) {
+    const at: number[] = [];
+    for (let k = s.start; k < s.end; k++) if (/[0-9]/.test(chars[k] ?? '')) at.push(k);
+    for (const k of at.slice(0, at.length - (s.kind === 'pan' ? 4 : 0))) chars[k] = mask;
+  }
+  return { text: chars.join(''), cards: count(spans, 'pan'), cvv: count(spans, 'cvv') };
 }
 
 /** The security-code pattern, shared with the prompt redactor (ai/privacy/redact.ts). */

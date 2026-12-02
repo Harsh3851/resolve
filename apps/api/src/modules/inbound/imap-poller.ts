@@ -1,6 +1,8 @@
 import type { Logger } from 'pino';
 import type { Clock } from '../../infra/clock.js';
 import type { MailboxConnector, QuarantineRecord } from '../../infra/mail/imap-client.js';
+import { maskPaymentCards } from '../../infra/privacy/card-mask.js';
+import { maskRawMessage } from '../../infra/privacy/mime-mask.js';
 import { isTransientError } from '../../infra/transient.js';
 import type { ChannelsService } from '../channels/service.js';
 import { parseMime, type InboundEmail } from './email.js';
@@ -151,10 +153,16 @@ export class ImapPoller {
     reason: 'poison' | 'transient_exhausted',
     err: unknown,
   ): Promise<void> {
-    const head = raw.subarray(0, 64 * 1024).toString('latin1');
+    // Card data never sits in the quarantine (kept 30 days for re-import): the raw message is
+    // masked in place (headers, every part, base64 decoded and re-encoded) before it is stored.
+    const masked = maskRawMessage(raw);
+    const head = masked.raw.subarray(0, 64 * 1024).toString('latin1');
     const header = (name: string) =>
       new RegExp(`^${name}:[ \\t]*(.*)$`, 'im').exec(head)?.[1]?.trim().slice(0, 500) ?? null;
-    const error = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+    const subject = header('subject');
+    const error = maskPaymentCards(
+      err instanceof Error ? `${err.name}: ${err.message}` : String(err),
+    ).text;
     // Alertable: someone must look at quarantined mail (it is kept 30 days for re-import).
     this.log.error({ uid, reason, error: error.slice(0, 300) }, 'inbound message quarantined');
     await this.deps.quarantine.add({
@@ -164,9 +172,9 @@ export class ImapPoller {
       uid,
       messageId: header('message-id'),
       from: header('from'),
-      subject: header('subject'),
+      subject: subject === null ? null : maskPaymentCards(subject).text,
       error,
-      raw,
+      raw: masked.raw,
       now: this.deps.clock.now(),
     });
   }

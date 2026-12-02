@@ -133,7 +133,9 @@ describe('card numbers and security codes never reach storage', () => {
     expect(msg?.['text']).toBe(
       'My Amex •••• •••• •••• 0005 (CID: ••••) was charged twice. Call +91 98765 43210.',
     );
-    expect(msg?.['htmlSanitized']).toContain('•••• •••• •••• 0005');
+    // HTML is masked in place (digits replaced, markup and grouping kept).
+    expect(msg?.['htmlSanitized']).toContain('<b>•••• •••••• •0005</b>');
+    expect(msg?.['htmlSanitized']).not.toMatch(/3782|822463/);
     expect(msg?.['email']?.subject).toBe('Charged twice on •••• •••• •••• 0005');
     expect(msg?.['redactions']).toEqual({ cards: 3, cvv: 1 });
   });
