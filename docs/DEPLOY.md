@@ -97,6 +97,9 @@ killed connection closes, so nothing needs unlocking. A new migration must be wr
 helpers; the integration suite re-runs every registered step on a migrated schema and fails if
 one is not re-runnable. If a step still fails on re-run, compare the object it names with its
 migration: a name check does not repair an object created by hand with a different definition.
+On TiDB, first run `ADMIN SHOW DDL JOBS;`: TiDB runs DDL as background jobs that keep going after
+the client is gone, so wait until no recent job is `queueing`, `running` or `rollingback` before
+re-running; otherwise the re-run does not see the change yet, starts it a second time and fails.
 
 Mongo collections and indexes need no step: the API creates them at startup (`api.init()`)
 before it listens.

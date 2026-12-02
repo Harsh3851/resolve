@@ -11,9 +11,12 @@ import { EXTERNAL } from './app.js';
  */
 export default async function warmDevServer(config: FullConfig): Promise<void> {
   if (EXTERNAL) return;
-  const baseURL = config.projects[0]?.use.baseURL;
+  const use = config.projects[0]?.use;
+  const baseURL = use?.baseURL;
   if (!baseURL) return;
-  const browser = await chromium.launch();
+  // The project's launch options (headless, flags) apply; its device emulation does not matter
+  // here, as the server prebundles and serves the same modules whatever the viewport.
+  const browser = await chromium.launch(use.launchOptions);
   try {
     const page = await browser.newPage({ baseURL });
     await page.goto('/auth/login', { timeout: 240_000 });

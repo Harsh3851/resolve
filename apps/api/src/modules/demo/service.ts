@@ -588,6 +588,8 @@ export class DemoService {
     const now = this.now();
     // Once the first pass ran, only a due final pass (or a forced one) may claim the session:
     // callers decide on a possibly stale view, and an early removal would skip the window.
+    // Instants come from this instance's clock, not Mongo's: clock skew between instances shifts
+    // the window by the skew (NTP keeps it to milliseconds against a window of minutes).
     const finalPassDueBefore = opts.final
       ? null
       : new Date(now.getTime() - this.deps.limits.finalPassDelayMs);
@@ -598,6 +600,9 @@ export class DemoService {
       finalPassDueBefore,
     );
     if (!session) return false;
+    // The claim's lease is the ownership token for the writes that end this purge.
+    const lease = session.purgeLockedUntil;
+    if (!lease) throw new Error('demo: claimPurge returned a session without a lease');
     const wasPurged = session.purgedAt !== null;
     try {
       const { userIds, workspaceIds } = await this.footprint(session);
@@ -622,19 +627,30 @@ export class DemoService {
         await this.deps.sys.remove(sessionId);
         return true;
       }
-      await this.deps.sys.markPurged(sessionId, now);
+      // The final-pass window starts when the wipe is done, not when it was claimed.
+      const purgedAt = this.now();
+      if (!(await this.deps.sys.markPurged(sessionId, lease, purgedAt))) {
+        // The lease expired mid-wipe and another purge claimed the session: that purge (or, if
+        // it fails, the sweeper) marks the tombstone and schedules the final pass from its end.
+        this.deps.logger.warn({ sessionId }, 'demo: purge lost its lease; left to the newer purge');
+        return true;
+      }
       await this.deps.queue.enqueueSystem({
         type: DEMO_EXPIRE_JOB,
         workspaceId: null,
         payload: { sessionId },
-        runAt: new Date(now.getTime() + this.deps.limits.finalPassDelayMs),
+        runAt: new Date(purgedAt.getTime() + this.deps.limits.finalPassDelayMs),
         priorityClass: 'bulk',
         maxAttempts: 10,
         idempotencyKey: `demo.final:${sessionId}`,
       });
       return true;
     } catch (err) {
-      await this.deps.sys.releaseLease(sessionId, err instanceof Error ? err.message : String(err));
+      await this.deps.sys.releaseLease(
+        sessionId,
+        lease,
+        err instanceof Error ? err.message : String(err),
+      );
       throw err;
     }
   }

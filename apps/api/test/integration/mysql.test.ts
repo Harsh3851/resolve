@@ -209,6 +209,30 @@ describe.skipIf(!cfg)('MySQL (real server, test schema)', () => {
     expect(await state()).toEqual([false, false, false]);
   });
 
+  it('createTable refuses DDL that creates a different table than the one it checks', async () => {
+    const k = db as unknown as Kysely<unknown>;
+    const mismatched = [
+      sql`CREATE TABLE zz_ddl_probe_other (id INT NOT NULL)`,
+      sql`CREATE TABLE zz_ddl_probe2 (id INT NOT NULL)`,
+      sql`CREATE INDEX zz_ddl_probe ON users (id)`,
+    ];
+    for (const ddl of mismatched) {
+      await expect(
+        runAsSystem('test: ddl guard', () => createTable(DDL_PROBE, ddl).up(k)),
+      ).rejects.toThrow(/does not start with CREATE TABLE zz_ddl_probe/);
+    }
+    expect(await runAsSystem('test introspection', () => ddlTableExists(k, DDL_PROBE))).toBe(false);
+    // Backticks and a line break before the column list are accepted.
+    await runAsSystem('test: ddl guard', async () => {
+      await createTable(
+        DDL_PROBE,
+        sql`CREATE TABLE \`zz_ddl_probe\`
+        (id INT NOT NULL)`,
+      ).up(k);
+      await createTable(DDL_PROBE, sql`CREATE TABLE zz_ddl_probe(id INT NOT NULL)`).down?.(k);
+    });
+  });
+
   it('enforces the tenant guard on the real pool (H4)', async () => {
     const tenantDb = db as unknown as Kysely<{
       memberships: { workspace_id: string };
