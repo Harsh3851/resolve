@@ -1,4 +1,4 @@
-import type { TicketPriority, TicketStatus } from '@resolve/shared';
+import type { AiChatGate, AiHandoverReason, TicketPriority, TicketStatus } from '@resolve/shared';
 
 /*
  * Shapes of the demo workspace fixtures. Fixtures are plain, deterministic data: every time is
@@ -10,7 +10,7 @@ import type { TicketPriority, TicketStatus } from '@resolve/shared';
 /** Seeded members (besides the visitor, who signs in as Admin). */
 export type FixtureMember = 'owner' | 'agent';
 
-export interface FixtureMessage {
+export interface FixtureTextMessage {
   /** Minutes before the demo was created. Strictly decreasing within a ticket (oldest first). */
   ago: number;
   /** `customer`: inbound mail/widget message; `agent`: a sent reply; `note`: an internal note. */
@@ -19,6 +19,34 @@ export interface FixtureMessage {
   by?: FixtureMember;
   text: string;
 }
+
+/** An answer the widget AI sent itself (AI-first chat, ADR-0019): cited sentences only. */
+export interface FixtureAiAnswer {
+  ago: number;
+  from: 'ai';
+  sentences: readonly FixtureDraftSentence[];
+}
+
+/** A fixed widget line (disclosure, handover, resolved); the text is the widget's default copy. */
+export interface FixtureSystemLine {
+  ago: number;
+  from: 'system';
+  line: 'intro' | 'handover' | 'resolved';
+}
+
+export type FixtureMessage = FixtureTextMessage | FixtureAiAnswer | FixtureSystemLine;
+
+/**
+ * The outcome of an AI-first widget chat (ADR-0019). Each visitor message before the outcome is
+ * one AI turn: answered when an `ai` message follows it, otherwise the handover turn.
+ */
+export type FixtureAiChat =
+  | {
+      outcome: 'resolved';
+      /** The visitor pressed "Yes" on the last answer. */
+      summary: { intent: string; sentiment: number };
+    }
+  | { outcome: 'handed_over'; reason: AiHandoverReason; gate: AiChatGate };
 
 export interface FixtureTriage {
   category: string;
@@ -65,6 +93,8 @@ export interface FixtureTicket {
   resolvedAgo?: number;
   csat?: { score: 1 | 2 | 3 | 4 | 5; comment: string | null };
   messages: readonly FixtureMessage[];
+  /** AI-first widget chat (widget tickets only). */
+  aiChat?: FixtureAiChat;
   ai?: {
     triage?: FixtureTriage;
     draft?: FixtureDraft;
