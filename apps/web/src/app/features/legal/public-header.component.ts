@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
 import { RouterLink, RouterLinkActive } from '@angular/router';
+import { AuthService } from '../../core/identity/auth.service';
 import { ThemeService } from '../../core/theme/theme.service';
 import { BrandMarkComponent } from '../../ui/brand/brand-mark.component';
 import { ButtonDirective } from '../../ui/button/button.directive';
@@ -35,7 +36,13 @@ import { IconComponent } from '../../ui/icon/icon.component';
           >
             <rs-icon [name]="theme.resolved() === 'dark' ? 'sun' : 'moon'" [size]="16" />
           </button>
-          <a routerLink="/auth/login" rsButton variant="secondary" size="sm">Sign in</a>
+          @if (auth.status() === 'authenticated') {
+            <a routerLink="/inbox" rsButton variant="secondary" size="sm" data-testid="public-back">
+              Back to the app
+            </a>
+          } @else {
+            <a routerLink="/auth/login" rsButton variant="secondary" size="sm">Sign in</a>
+          }
         </div>
       </div>
     </header>
@@ -137,6 +144,12 @@ import { IconComponent } from '../../ui/icon/icon.component';
 })
 export class PublicHeaderComponent {
   protected readonly theme = inject(ThemeService);
+  /** Signed-in readers get a way back to the app instead of "Sign in". */
+  protected readonly auth = inject(AuthService);
+
+  constructor() {
+    void this.auth.ensureRestored();
+  }
 
   protected skip(event: Event): void {
     const main = document.getElementById('main');

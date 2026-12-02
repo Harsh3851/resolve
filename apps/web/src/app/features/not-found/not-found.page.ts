@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
-import { Router, RouterLink } from '@angular/router';
+import { RouterLink } from '@angular/router';
 import { CommandPaletteService } from '../../shell/command-palette/command-palette.service';
 import { ButtonDirective } from '../../ui/button/button.directive';
 import { EmptyStateComponent } from '../../ui/empty-state/empty-state.component';
@@ -17,9 +17,7 @@ import { KbdComponent } from '../../ui/kbd/kbd.component';
           icon="compass"
           heading="Page not found"
           [headingLevel]="1"
-          [description]="
-            'There is nothing at ' + path + '. It may have moved, or the link may be incomplete.'
-          "
+          description="There is nothing at this address. It may have moved, or the link may be incomplete."
         >
           <a rsButton variant="primary" routerLink="/inbox">
             <rs-icon name="inbox" />
@@ -59,5 +57,4 @@ import { KbdComponent } from '../../ui/kbd/kbd.component';
 })
 export class NotFoundPageComponent {
   protected readonly palette = inject(CommandPaletteService);
-  protected readonly path = inject(Router).url;
 }

@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
-import { Router, RouterLink } from '@angular/router';
+import { RouterLink } from '@angular/router';
+import { AuthService } from '../../core/identity/auth.service';
 import { ButtonDirective } from '../../ui/button/button.directive';
 import { EmptyStateComponent } from '../../ui/empty-state/empty-state.component';
 import { IconComponent } from '../../ui/icon/icon.component';
@@ -24,12 +25,12 @@ import { PublicHeaderComponent } from './public-header.component';
         icon="compass"
         heading="Page not found"
         [headingLevel]="1"
-        [description]="
-          'There is nothing at ' + path + '. It may have moved, or the link may be incomplete.'
-        "
+        description="There is nothing at this address. It may have moved, or the link may be incomplete."
       >
         <a rsButton variant="primary" routerLink="/"><rs-icon name="arrow-left" /> Home</a>
-        <a rsButton variant="secondary" routerLink="/auth/login">Sign in</a>
+        @if (auth.status() !== 'authenticated') {
+          <a rsButton variant="secondary" routerLink="/auth/login">Sign in</a>
+        }
       </rs-empty-state>
     </main>
     <rs-public-footer />
@@ -52,5 +53,6 @@ import { PublicHeaderComponent } from './public-header.component';
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class PublicNotFoundPageComponent {
-  protected readonly path = inject(Router).url.split(/[?#]/)[0];
+  // The path is never echoed: it is attacker-chosen text shown on our domain.
+  protected readonly auth = inject(AuthService);
 }

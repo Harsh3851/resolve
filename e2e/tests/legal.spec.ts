@@ -81,6 +81,8 @@ anonymousTest(
   async ({ page }) => {
     await page.goto('/no-such-page/at-all');
     await expect(page.getByTestId('public-not-found')).toContainText('Page not found');
+    // The path is attacker-chosen text: never echoed back on our domain.
+    await expect(page.getByTestId('public-not-found')).not.toContainText('no-such-page');
     await expect(page).toHaveURL(/\/no-such-page\/at-all$/);
     await page.goto('/settings/account');
     await expect(page).toHaveURL(/\/auth\/login\?returnUrl=%2Fsettings%2Faccount/);
@@ -95,6 +97,9 @@ test('signed in: the user menu opens the legal pages; unknown URLs keep the app 
   await page.getByRole('menuitem', { name: 'Privacy notice' }).click();
   await expect(page).toHaveURL(/\/privacy$/);
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Privacy notice');
+  await expect(page.getByRole('link', { name: 'Sign in' })).toHaveCount(0);
+  await page.getByTestId('public-back').click();
+  await expect(page).toHaveURL(/\/inbox$/);
   await page.goto('/no-such-page');
   await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible();
   await expect(page.getByTestId('public-not-found')).toHaveCount(0);
