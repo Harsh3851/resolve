@@ -1374,3 +1374,23 @@ docs/PERFORMANCE.md holds the numbers and how to reproduce them.
 | Exact routing | Every literal API path in `apps/web` and the e2e helpers checked against the OpenAPI paths (case and trailing slashes): no mismatches; the app builds URLs from the shared contracts (`endpoint()`)                                                                                                                                                                                                                                                         |
 | E2E           | The e2e API runs the real demo (`DEMO_ENABLED=true`, daily cap lifted, e2e only): explicit start, banner and budget, the tour on a seeded ticket, a reply never reaches the outbox, the Simulated emails list (status stubbed), `DEMO_RESTRICTED` on API keys, reload, Escape, expiry notice. Gemini opt-in now expects `AI_PROVIDER_NOT_PERMITTED` (box put back). Full suite: 150 passed, 7 failed on the first cold run; all 7 pass on rerun after fixes |
 | Backend ask   | A reply in a demo ticket shows Sent and never reaches the outbox, but `GET /demo/session` lists no simulated email and no "simulated" note is added (e2e `fixme`). Owner: demo backend                                                                                                                                                                                                                                                                      |
+
+## Production audit fix cycle: mail transport and ops (02-12-2026, T1a)
+
+- **Gmail API transport (ADR-0020):** Render's free tier blocks SMTP ports, so outbound mail can
+  go over HTTPS through the Gmail API with an OAuth refresh token
+  (`scripts/gmail-refresh-token.mjs`, DEPLOY-SETUP 5b). Sends are retried in-process only when
+  Gmail cannot have accepted the message (connect-phase errors, 408/429/503); any other failure
+  is "outcome unknown" and left to the job queue, so a reply is never sent twice. Credential
+  failures wait 15 minutes and quota failures wait for the provider's reset (1 h when none is
+  given) instead of spending attempts. The fallback transport is used only for transient errors.
+- **Ops hardening:** empty env values count as unset; production refuses the MySQL root user;
+  MongoDB connect has a 60 s deadline; the job runner backs off when idle (2 s ceiling for
+  `ROLE=worker`); responses are compressed (never SSE); `/api` answers `Cache-Control: no-store`.
+- **CSAT:** survey tokens quoted back in customer replies are redacted from inbound mail before
+  any agent can see them; survey answers thread onto the ticket.
+- **Backups:** `scripts/backup.mjs` / `restore.mjs` (AES-256-GCM with scrypt, hashed manifest,
+  plain file names only). `cross-spawn` 7.1.2 clears the critical audit advisory.
+- **Review:** independent review returned APPROVE WITH NITS; all 10 findings fixed (`7028052` to
+  `4640de6`). Unit 571/571; touched integration files pass (mail-gmail-api and mail-ops 8/8
+  re-run on merge); the backup round-trip test needs `mongodump` and was skipped locally.
