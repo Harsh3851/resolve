@@ -20,13 +20,17 @@ import {
  *   The token comes from the refresh-token grant (client id + secret + refresh token, scope
  *   gmail.send only), is cached until shortly before it expires, refreshed once on a 401, and
  *   concurrent sends share one refresh.
- * - Every request has a timeout. Connection errors, 5xx and rate limits are retried here a few
- *   times with equal-jitter backoff (a provider Retry-After is honoured when it is short); a
- *   longer wait, or the last failure, is thrown so the job queue's own backoff takes over
- *   (ADR-0009). A timeout is not retried here: the outcome is unknown, and the queue's later
- *   retry resends the same Message-ID, which receiving mailboxes collapse.
- * - Failures are classified (MailTransportError.kind): a message Gmail refuses (400, 413) is
- *   permanent and dead-lettered at once; auth/scope problems are logged at error and retried.
+ * - Every request has a timeout. Only failures where Gmail cannot have accepted the message
+ *   are retried here (a few times, equal-jitter backoff, a short provider Retry-After
+ *   honoured): connect-phase errors (refused, DNS), 408, 429/rate limits and 503. A longer wait,
+ *   or the last failure, is thrown so the job queue's own backoff takes over (ADR-0009).
+ * - A failure after the request may have reached Gmail (timeout, connection reset or closed
+ *   mid-request, 500/502/504) is `outcomeUnknown`: never retried here, so one send() posts the
+ *   message at most once for those. The queue's later attempt resends the same Message-ID;
+ *   Gmail recipients see one message, other mailboxes may show a duplicate.
+ * - Failures are classified (MailTransportError.kind): a message Gmail refuses (400
+ *   invalidArgument/badRequest, 413) is permanent and dead-lettered at once; auth, scope and
+ *   account-level refusals (401, 403, other 4xx) are `auth`, logged at error and deferred.
  * - Secrets (client secret, refresh token, access token) never reach logs or error messages;
  *   only Gmail's status and machine-readable reason do.
  */
@@ -36,6 +40,22 @@ const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const API_BASE = 'https://gmail.googleapis.com';
 /** Refresh this long before the token's stated expiry (clock skew, request time). */
 const EXPIRY_SKEW_MS = 60_000;
+/**
+ * Network error codes raised before the request reached Gmail (nothing can have been sent),
+ * found on the fetch error or its cause chain (undici: TypeError('fetch failed') { cause }).
+ */
+const CONNECT_PHASE_CODES = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT',
+]);
+/** 400 reasons that mean this message itself is bad (anything else is account-level: auth). */
+const MESSAGE_REASONS = new Set(['invalidargument', 'invalid_argument', 'badrequest']);
+/** Send statuses Gmail answers before processing the message (safe to retry in-process). */
+const NOT_PROCESSED_STATUSES = new Set([408, 429, 503]);
 /** Gmail rate-limit reasons on 403/429 responses (retryable). */
 const RATE_REASONS = new Set([
   'ratelimitexceeded',
@@ -103,9 +123,27 @@ function retryAfterFromMessage(message: string | undefined, now: number): number
 /** Machine-readable reason of a Google API error (never its free text). */
 function reasonOf(body: GoogleErrorBody | undefined): string | undefined {
   const e = body?.error;
-  if (typeof e === 'string') return e;
-  const raw = e?.errors?.[0]?.reason ?? e?.details?.find((d) => d.reason)?.reason ?? e?.status;
-  return raw && /^[A-Za-z0-9_.-]{1,64}$/.test(raw) ? raw : undefined;
+  const raw =
+    typeof e === 'string'
+      ? e
+      : (e?.errors?.[0]?.reason ?? e?.details?.find((d) => d.reason)?.reason ?? e?.status);
+  // The token endpoint's `error` string is validated like the API's reasons: it reaches logs.
+  return typeof raw === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(raw) ? raw : undefined;
+}
+
+/** True when a fetch rejection happened before the request reached the server. */
+export function isConnectPhaseError(err: unknown): boolean {
+  let e: unknown = err;
+  for (let depth = 0; e !== null && typeof e === 'object' && depth < 5; depth++) {
+    const code = (e as { code?: unknown }).code;
+    if (typeof code === 'string') return CONNECT_PHASE_CODES.has(code);
+    // Happy eyeballs: every address failed to connect.
+    if (e instanceof AggregateError && e.errors.length > 0) {
+      return e.errors.every((inner) => isConnectPhaseError(inner));
+    }
+    e = (e as { cause?: unknown }).cause;
+  }
+  return false;
 }
 
 async function readErrorBody(res: Response): Promise<GoogleErrorBody | undefined> {
@@ -134,8 +172,6 @@ export class GmailApiMailer implements Mailer {
   private refreshing: Promise<string> | undefined;
   /** Send responses that were 401 (the access token, not the refresh token, was refused). */
   private readonly unauthorizedSends = new WeakSet<Error>();
-  /** Requests that timed out (outcome unknown: not retried in-process). */
-  private readonly timedOut = new WeakSet<Error>();
 
   constructor(
     private readonly opts: GmailApiOptions,
@@ -205,15 +241,16 @@ export class GmailApiMailer implements Mailer {
           attempt--;
           continue;
         }
-        const retryable =
-          (err.kind === 'transient' || err.kind === 'quota') && !this.timedOut.has(err);
+        // Only failures where Gmail cannot have taken the message are retried here.
+        const retryable = (err.kind === 'transient' || err.kind === 'quota') && !err.outcomeUnknown;
         const wait =
-          err.retryAfterMs ??
-          backoffDelayMs(attempt, {
-            baseMs: this.retryBaseMs,
-            capMs: this.retryCapMs,
-            random: this.random,
-          });
+          err.retryAfterMs !== undefined
+            ? Math.max(this.retryBaseMs, err.retryAfterMs) // no tight loop on Retry-After: 0
+            : backoffDelayMs(attempt, {
+                baseMs: this.retryBaseMs,
+                capMs: this.retryCapMs,
+                random: this.random,
+              });
         const level = err.kind === 'auth' ? 'error' : 'warn';
         this.logger[level](
           {
@@ -221,6 +258,7 @@ export class GmailApiMailer implements Mailer {
             attempt,
             failure: err.kind,
             status: err.status,
+            ...(err.outcomeUnknown ? { outcomeUnknown: true } : {}),
             reason: err.message,
           },
           'gmail api send failed',
@@ -300,24 +338,31 @@ export class GmailApiMailer implements Mailer {
     return value;
   }
 
-  /** fetch with a timeout; network failures become transient MailTransportErrors. */
+  /**
+   * fetch with a timeout; network failures become transient MailTransportErrors. A send that
+   * failed after connecting (timeout, reset, socket closed while waiting for the answer) may
+   * have been accepted, so it is marked outcomeUnknown; a token request never sends mail.
+   */
   private async request(url: string, what: 'token' | 'send', init: RequestInit) {
     const timeout = AbortSignal.timeout(this.timeoutMs);
     try {
       return await this.fetchImpl(url, { ...init, redirect: 'error', signal: timeout });
     } catch (err) {
       const label = what === 'token' ? 'Gmail token request' : 'Gmail API request';
-      const failure = new MailTransportError(
+      const beforeSend = !timeout.aborted && isConnectPhaseError(err);
+      throw new MailTransportError(
         'transient',
         timeout.aborted
           ? `mail delivery failed: ${label} timed out after ${String(this.timeoutMs)} ms`
-          : `mail delivery failed: ${label} failed (network)`,
-        // The cause is the network error only (never the request, which carries credentials).
-        { cause: err instanceof Error ? new Error(err.message) : undefined },
+          : beforeSend
+            ? `mail delivery failed: ${label} failed (could not connect)`
+            : `mail delivery failed: ${label} failed (network)`,
+        {
+          // The cause is the network error only (never the request, which carries credentials).
+          cause: err instanceof Error ? new Error(err.message) : undefined,
+          outcomeUnknown: what === 'send' && !beforeSend,
+        },
       );
-      // A token request that timed out sent no mail, so only send timeouts are ambiguous.
-      if (timeout.aborted && what === 'send') this.timedOut.add(failure);
-      throw failure;
     }
   }
 
@@ -343,20 +388,29 @@ export class GmailApiMailer implements Mailer {
     } else if (what === 'token') {
       // invalid_grant (revoked or expired refresh token), invalid_client, unauthorized_client.
       kind = status >= 500 || status === 408 ? 'transient' : 'auth';
-    } else if (status === 401 || status === 403) {
-      kind = 'auth';
     } else if (status >= 500 || status === 408) {
       kind = 'transient';
-    } else {
-      // 400 (malformed message or recipient), 413 (too large), other 4xx: this message only.
+    } else if (
+      status === 413 ||
+      (status === 400 && reason !== undefined && MESSAGE_REASONS.has(reason.toLowerCase()))
+    ) {
+      // A malformed message or recipient, or too large: this message can never be sent.
       kind = 'permanent';
+    } else {
+      // 401/403 and account-level refusals (400 failedPrecondition: Gmail not enabled for the
+      // account, unknown 4xx): nothing wrong with the message, the setup needs fixing.
+      kind = 'auth';
     }
+    // Gmail may have accepted the message before failing (500 backendError, gateway errors).
+    const outcomeUnknown =
+      what === 'send' && kind === 'transient' && !NOT_PROCESSED_STATUSES.has(status);
     const hint =
       kind === 'auth'
         ? ' (check GMAIL_CLIENT_ID/GMAIL_CLIENT_SECRET/GMAIL_REFRESH_TOKEN; docs/DEPLOY-SETUP.md section 5)'
         : '';
     return new MailTransportError(kind, `mail delivery failed: ${describe}${hint}`, {
       status,
+      outcomeUnknown,
       ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
     });
   }

@@ -7,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   GMAIL_SEND_SCOPE,
   GmailApiMailer,
+  isConnectPhaseError,
   parseRetryAfter,
   type GmailApiOptions,
 } from '../../src/infra/mail/gmail-api.js';
@@ -259,7 +260,7 @@ describe('Gmail API transport (ADR-0020)', () => {
     expect(sends()).toHaveLength(2);
   });
 
-  it('retries 429 honouring Retry-After and 5xx with backoff, then succeeds', async () => {
+  it('retries 429 honouring Retry-After and 503 with backoff, then succeeds', async () => {
     script.send = [
       (_r, res) => {
         json(
@@ -270,7 +271,7 @@ describe('Gmail API transport (ADR-0020)', () => {
         );
       },
       (_r, res) => {
-        json(res, 500, { error: { code: 500, status: 'INTERNAL' } });
+        json(res, 503, { error: { code: 503, status: 'UNAVAILABLE' } });
       },
     ];
     const { m, slept } = mailer();
@@ -394,7 +395,7 @@ describe('Gmail API transport (ADR-0020)', () => {
     ];
     const { m } = mailer({ requestTimeoutMs: 150 });
     const err = await m.send(reply).catch((e: unknown) => e);
-    expect(err).toMatchObject({ kind: 'transient', status: undefined });
+    expect(err).toMatchObject({ kind: 'transient', status: undefined, outcomeUnknown: true });
     expect((err as Error).message).toContain('timed out after 150 ms');
     expect(sends()).toHaveLength(1);
   });
@@ -411,11 +412,124 @@ describe('Gmail API transport (ADR-0020)', () => {
     expect(sends()).toHaveLength(1);
   });
 
-  it('classifies an unreachable endpoint as transient', async () => {
-    const { m } = mailer({ apiBaseUrl: 'http://127.0.0.1:9', maxAttempts: 2 });
+  it('retries an endpoint that refuses the connection (nothing was sent) as transient', async () => {
+    // A port that was just free: connecting is refused (ECONNREFUSED).
+    const probe = createServer();
+    await new Promise<void>((r) => probe.listen(0, '127.0.0.1', r));
+    const closedPort = (probe.address() as AddressInfo).port;
+    await new Promise((r) => probe.close(r));
+    const { m, slept } = mailer({
+      apiBaseUrl: `http://127.0.0.1:${String(closedPort)}`,
+      maxAttempts: 2,
+    });
     const err = await m.send(reply).catch((e: unknown) => e);
-    expect(err).toMatchObject({ kind: 'transient' });
+    expect(err).toMatchObject({ kind: 'transient', outcomeUnknown: false });
+    expect((err as Error).message).toBe(
+      'mail delivery failed: Gmail API request failed (could not connect)',
+    );
+    expect(slept).toHaveLength(1); // one in-process retry before giving up
+  });
+
+  it('never resends in-process when the connection drops after the request was sent', async () => {
+    // Reviewer reproduction: the stub reads the whole request, then destroys the socket; the
+    // next request would be answered 200. Gmail may have accepted the first one, so one send()
+    // must post it only once and leave the decision to the job queue.
+    script.send = [
+      (_r, res) => {
+        res.socket?.destroy();
+      },
+      sendOk,
+    ];
+    const { m, slept } = mailer();
+    const err = await m.send(reply).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(MailTransportError);
+    expect(err).toMatchObject({ kind: 'transient', outcomeUnknown: true, status: undefined });
     expect((err as Error).message).toBe('mail delivery failed: Gmail API request failed (network)');
+    expect(sends()).toHaveLength(1);
+    expect(slept).toEqual([]);
+  });
+
+  it('does not retry a 500 backendError in-process (Gmail may have sent it)', async () => {
+    for (const status of [500, 502, 504]) {
+      recorded.length = 0;
+      script.send = [
+        (_r, res) => {
+          json(res, status, { error: { code: status, errors: [{ reason: 'backendError' }] } });
+        },
+        sendOk,
+      ];
+      const { m, slept } = mailer();
+      const err = await m.send(reply).catch((e: unknown) => e);
+      expect(err).toMatchObject({ kind: 'transient', status, outcomeUnknown: true });
+      expect(sends()).toHaveLength(1);
+      expect(slept).toEqual([]);
+    }
+  });
+
+  it('treats account-level 400s and other 4xx as auth, not as a bad message', async () => {
+    for (const [status, reason] of [
+      [400, 'failedPrecondition'],
+      [400, undefined],
+      [404, 'notFound'],
+    ] as const) {
+      recorded.length = 0;
+      script.send = [
+        (_r, res) => {
+          json(res, status, {
+            error: { code: status, ...(reason ? { errors: [{ reason }] } : {}) },
+          });
+        },
+      ];
+      const { m } = mailer();
+      const err = await m.send(reply).catch((e: unknown) => e);
+      expect(err).toMatchObject({ kind: 'auth', status });
+      expect(isPermanentMailFailure(err)).toBe(false);
+      expect(sends()).toHaveLength(1);
+    }
+  });
+
+  it('floors a zero Retry-After in-process (no tight retry loop)', async () => {
+    const limited: Reply = (_r, res) => {
+      json(res, 429, { error: { code: 429 } }, { 'retry-after': '0' });
+    };
+    script.send = [limited, limited, limited];
+    const { m, slept } = mailer({ retryBaseMs: 250 });
+    const err = await m.send(reply).catch((e: unknown) => e);
+    expect(err).toMatchObject({ kind: 'quota', retryAfterMs: 0 });
+    expect(slept).toEqual([250, 250]);
+  });
+
+  it('keeps a malformed token-endpoint error string out of the message', async () => {
+    script.token = [
+      (_r, res) => {
+        json(res, 400, { error: 'bad grant for casey@example.org\nX-Injected: 1' });
+      },
+    ];
+    const { m } = mailer();
+    const err = await m.send(reply).catch((e: unknown) => e);
+    expect(err).toMatchObject({ kind: 'auth', status: 400 });
+    expect((err as Error).message).toMatch(/^mail delivery failed: Gmail token endpoint 400 \(/);
+    expect((err as Error).message).not.toContain('casey');
+  });
+
+  it('recognises connect-phase errors through the fetch cause chain', () => {
+    const coded = (code: string) => Object.assign(new Error(code), { code });
+    const fetchFailed = (cause: unknown) => new TypeError('fetch failed', { cause });
+    expect(isConnectPhaseError(fetchFailed(coded('ECONNREFUSED')))).toBe(true);
+    expect(isConnectPhaseError(fetchFailed(coded('ENOTFOUND')))).toBe(true);
+    expect(isConnectPhaseError(fetchFailed(coded('EAI_AGAIN')))).toBe(true);
+    expect(
+      isConnectPhaseError(
+        fetchFailed(new AggregateError([coded('ECONNREFUSED'), coded('ENETUNREACH')])),
+      ),
+    ).toBe(true);
+    expect(isConnectPhaseError(fetchFailed(coded('ECONNRESET')))).toBe(false);
+    expect(isConnectPhaseError(fetchFailed(coded('UND_ERR_SOCKET')))).toBe(false);
+    expect(
+      isConnectPhaseError(fetchFailed(new AggregateError([coded('ECONNREFUSED'), coded('EPIPE')]))),
+    ).toBe(false);
+    expect(isConnectPhaseError(fetchFailed(undefined))).toBe(false);
+    expect(isConnectPhaseError('ECONNREFUSED')).toBe(false);
   });
 
   it('never logs the client secret, refresh token or access token', async () => {
@@ -425,7 +539,7 @@ describe('Gmail API transport (ADR-0020)', () => {
         json(res, 401, { error: { code: 401, status: 'UNAUTHENTICATED' } });
       },
       (_r, res) => {
-        json(res, 500, { error: { code: 500 } });
+        json(res, 503, { error: { code: 503 } });
       },
     ];
     const log = capture();

@@ -33,15 +33,20 @@ it is.
   `scripts/gmail-refresh-token.mjs` (loopback flow with PKCE, gmail.send only). The OAuth
   consent screen must be **In production**: a "Testing" app's refresh tokens expire after 7
   days.
-- **Timeouts and retries.** 15 s per request. Connection errors, 5xx and rate limits are retried
-  in-process (3 attempts, equal-jitter backoff from 500 ms, a provider `Retry-After` honoured up
-  to 10 s); beyond that the error goes to the job queue, whose own backoff and dead letter apply
-  (ADR-0009). A send that timed out is not retried in-process (the outcome is unknown); the
-  queue's later retry resends the same Message-ID, which receiving mailboxes collapse.
-- **Failure classes** (`MailTransportError.kind`): `permanent` (400, 413, other 4xx: this message
-  can never be sent) dead-letters the reply at once; `quota` (429, 403 rate-limit reasons) with
+- **Timeouts and retries.** 15 s per request. Only failures where Gmail cannot have accepted
+  the message are retried in-process (3 attempts, equal-jitter backoff from 500 ms, a provider
+  `Retry-After` honoured from 500 ms up to 10 s): connect-phase errors (connection refused, DNS
+  failure), 408, 429 and 503. Beyond that the error goes to the job queue, whose own backoff
+  and dead letter apply (ADR-0009). A send whose outcome is unknown (timeout, connection reset
+  or closed after the request was sent, Gmail 500/502/504) is never retried in-process, so one
+  attempt posts the message at most once; the queue's later attempt resends the same
+  Message-ID. Gmail recipients see a single message; other providers do not reliably collapse
+  equal Message-IDs, so a rare duplicate is accepted there (at-least-once, as with SMTP).
+- **Failure classes** (`MailTransportError.kind`): `permanent` (400 `invalidArgument` or
+  `badRequest`, 413: this message can never be sent) dead-letters the reply at once; `quota` (429, 403 rate-limit reasons) with
   a reset time defers the reply to that time without spending an attempt, like our own budget
-  (ADR-0018); `auth` (revoked refresh token, missing scope, 401 after a refresh) is not the
+  (ADR-0018); `auth` (revoked refresh token, missing scope, 401 after a refresh, 403, 400
+  `failedPrecondition` and other account-level 4xx) is not the
   message's fault, so it is retried and logged at error with a configuration hint; `transient`
   (network, timeout, 5xx) is retried.
 - **No secrets in logs or errors.** Only Gmail's status and machine-readable reason are logged

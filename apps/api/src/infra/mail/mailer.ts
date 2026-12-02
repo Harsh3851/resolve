@@ -99,6 +99,11 @@ export class MailDeliveryError extends Error {
  * - `auth`: credentials or scope are wrong (revoked refresh token, missing gmail.send scope).
  *   Not the message's fault, so it is retried like `transient` while an operator fixes the
  *   configuration, and logged at error.
+ *
+ * `outcomeUnknown` marks a failure after the request may have reached the provider (timeout,
+ * connection lost mid-request, provider 500): the mail may already be sent, so it is never
+ * retried in-process or handed to a fallback transport; only the job queue's later attempt
+ * resends it, with the same Message-ID.
  */
 export type MailFailureKind = 'permanent' | 'transient' | 'quota' | 'auth';
 
@@ -106,18 +111,26 @@ export class MailTransportError extends MailDeliveryError {
   constructor(
     readonly kind: MailFailureKind,
     message: string,
-    opts: { status?: number; retryAfterMs?: number; cause?: unknown } = {},
+    opts: {
+      status?: number;
+      retryAfterMs?: number;
+      outcomeUnknown?: boolean;
+      cause?: unknown;
+    } = {},
   ) {
     super(opts.cause, message);
     this.name = 'MailTransportError';
     this.status = opts.status;
     this.retryAfterMs = opts.retryAfterMs;
+    this.outcomeUnknown = opts.outcomeUnknown === true;
   }
 
   /** Provider HTTP status, when there was a response. */
   readonly status: number | undefined;
   /** Provider-advised wait before a retry, when known. */
   readonly retryAfterMs: number | undefined;
+  /** The provider may have accepted the message (see MailFailureKind). */
+  readonly outcomeUnknown: boolean;
 }
 
 /** True when retrying the same message can never succeed (dead-letter it at once). */

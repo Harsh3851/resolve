@@ -77,8 +77,9 @@ export interface TicketJobDeps {
  * References) and a Reply-To plus-address carrying the ticket's reply token, so the customer's
  * answer threads back even if their client drops the headers. Failures are retried with
  * backoff; the final failure marks the message `failed` (dead letter, retryable from the API).
- * At-least-once: a crash after the SMTP hand-off resends with the same Message-ID, which
- * receiving mailboxes (Gmail included) collapse.
+ * At-least-once: a crash after the hand-off, or a send whose outcome is unknown (timeout,
+ * connection lost mid-request), resends with the same Message-ID; Gmail recipients see one
+ * message, other mailboxes may show a duplicate.
  */
 export function mailSendHandler(deps: TicketJobDeps): JobHandler {
   return async (job) => {
