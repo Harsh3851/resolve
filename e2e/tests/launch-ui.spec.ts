@@ -176,6 +176,44 @@ test('webhooks: add with the secret shown once, edit, disable, enable, delete', 
   expect(errors).toEqual([]);
 });
 
+anonymousTest('375 px: a webhook disabled by 410 Gone fits the phone width', async ({ page }) => {
+  const owner = await createAccount({ workspaceName: 'Hook Phone' });
+  const desk = await openDesk(owner);
+  const url = `https://example.com/hooks/a-rather-long-receiver-path-${Date.now().toString(36)}`;
+  const created = await desk.api.post(`/api/v1/workspaces/${desk.workspaceId}/webhooks`, {
+    headers: bearer(desk),
+    data: { url, description: 'CRM sync', events: ['ticket.created', 'ticket.resolved'] },
+  });
+  expect([200, 201]).toContain(created.status());
+  // The receiver-disabled state needs a real 410 from a live receiver; the list response is
+  // rewritten into that state so the layout can be checked.
+  await page.route('**/api/v1/workspaces/*/webhooks', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const response = await route.fetch();
+    const body = (await response.json()) as { endpoints: Record<string, unknown>[] };
+    const endpoints = body.endpoints.map((e) => ({
+      ...e,
+      enabled: false,
+      disabledReason: 'gone',
+      disabledAt: '2026-12-01T16:36:00.000Z',
+      consecutiveFailures: 3,
+    }));
+    return route.fulfill({ response, json: { endpoints } });
+  });
+  await signIn(page, owner);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto('/settings/webhooks');
+  const row = page.locator(`[data-testid="webhook-row"][data-url="${url}"]`);
+  await expect(row.getByTestId('webhook-state')).toHaveText('Disabled');
+  await expect(row.getByTestId('webhook-disabled')).toContainText(
+    /410 Gone, so Resolve stopped sending on .+\. Fix the receiver/,
+  );
+  await expectNoHorizontalScroll(page);
+  const menu = await row.getByTestId('webhook-menu').boundingBox();
+  expect(menu).not.toBeNull();
+  expect((menu?.x ?? 0) + (menu?.width ?? 0)).toBeLessThanOrEqual(375);
+});
+
 anonymousTest('agents cannot open Settings > Webhooks', async ({ page }) => {
   const owner = await createAccount({ workspaceName: 'Hook Roles' });
   const agent = await addMember(await openDesk(owner), 'agent', 'Ada Agent');
