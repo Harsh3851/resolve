@@ -232,9 +232,12 @@ export const analyticsDaySchema = z.object({
     /** Tickets created per local hour (23 or 25 entries on DST change days). */
     byHour: z.array(count),
   }),
-  /** Resolution time of tickets resolved this day (resolvedAt - createdAt). */
+  /**
+   * Resolution time of tickets the team resolved this day, from when the team's clock started
+   * (resolvedAt - (slaStartedAt ?? createdAt)); chats the AI resolved are in `aiChat` instead.
+   */
   resolution: durationStatsSchema,
-  /** First response time of tickets first answered this day. */
+  /** First response time of tickets first answered this day (from slaStartedAt ?? createdAt). */
   firstResponse: durationStatsSchema,
   /** Unresolved tickets (open or pending) at the end of the day. */
   backlogEnd: z.object({ total: count, byPriority: byKey }),
@@ -243,7 +246,7 @@ export const analyticsDaySchema = z.object({
     resolution: z.object({ met: count, breached: count }),
   }),
   ai: z.object({
-    /** Tickets resolved this day. */
+    /** Tickets the team resolved this day (AI-resolved chats excluded). */
     resolved: count,
     /** ...of which only approved, unedited AI drafts were sent to the customer. */
     aiHandled: count,

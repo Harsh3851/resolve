@@ -438,7 +438,10 @@ export const AI_CHAT_JUDGE_RESULTS = ['supported', 'failed', 'unavailable', 'ski
 
 /** One AI decision on one visitor message (no prompt or sentence text is ever stored). */
 export const aiChatTurnSchema = z.object({
-  /** 1-based index of the visitor message the AI decided on. */
+  /**
+   * AI turn number: AI answers already sent in the conversation + 1 when the decision was made
+   * (several visitor messages can share a number: superseded ones, then the one decided).
+   */
   turn: z.number().int(),
   at: isoDateTimeSchema,
   decision: z.enum(AI_CHAT_TURN_DECISIONS),
@@ -811,7 +814,7 @@ export const AI_CONTRACTS = {
     method: 'post',
     path: `${TICKET_AI}/chat/take-over`,
     summary:
-      'Take an AI-first widget chat from the AI assistant: it stops answering, the SLA starts now and the visitor sees that a teammate joined (409 AI_CHAT_NOT_ACTIVE when the AI does not have it).',
+      'Take an AI-first widget chat from the AI assistant: it stops answering, the SLA starts now and the visitor sees that a teammate joined (409 AI_CHAT_NOT_ACTIVE when the AI does not hold it: neither answering nor resolved by it).',
     tag: 'ai',
     auth: 'bearer',
     permission: 'messages.reply',

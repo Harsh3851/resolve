@@ -122,6 +122,11 @@ export const messageAiChatSchema = z.object({
   kind: aiChatMessageKindSchema,
   /** `answer` only: up to 3 source articles (link to the KB editor; never raw links). */
   citations: z.array(aiChatCitationSchema).max(3),
+  /**
+   * The assistant name at the time the line was written (answer and intro: the name the visitor
+   * saw). Absent on older messages: show "AI assistant".
+   */
+  assistantName: z.string().max(40).optional(),
 });
 export type MessageAiChat = z.infer<typeof messageAiChatSchema>;
 
@@ -143,6 +148,8 @@ export const AI_ANSWERS_MAX_TURNS_MIN = 1;
 export const AI_ANSWERS_MAX_TURNS_MAX = 5;
 export const AI_ANSWERS_MAX_TOPICS = 12;
 export const AI_ANSWERS_DEFAULT_ASSISTANT_NAME = 'AI assistant';
+/** Time zone of the default AI hours (mode `always`, so it only labels the hours). */
+export const AI_ANSWERS_DEFAULT_TIMEZONE = 'Asia/Kolkata';
 /**
  * Version of the confirmation text an `ai.configure` member accepts when turning AI answers on
  * ("replies are sent without review, labelled as AI; visitor messages go to the AI provider with
