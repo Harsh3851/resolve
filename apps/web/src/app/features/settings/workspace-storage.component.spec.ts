@@ -53,7 +53,9 @@ describe('WorkspaceStorageComponent', () => {
   }
 
   it('shows the workspace and owner meters, what is left and the platform state', async () => {
-    const el = await render((r) => r.flush(storage()));
+    const el = await render((r) => {
+      r.flush(storage());
+    });
     expect(el.querySelector('[data-testid="storage-workspace"]')?.textContent).toContain(
       '5.0 MB of 25.0 MB · 20%',
     );
@@ -64,56 +66,58 @@ describe('WorkspaceStorageComponent', () => {
   });
 
   it('hides the owner aggregate from admins and co-owners', async () => {
-    const el = await render((r) => r.flush(storage({ owner: null })));
+    const el = await render((r) => {
+      r.flush(storage({ owner: null }));
+    });
     expect(el.querySelector('[data-testid="storage-owner"]')).toBeNull();
     expect(el.querySelectorAll('[role="meter"]').length).toBe(1);
   });
 
   it('explains a platform that refuses writes', async () => {
-    const el = await render((r) =>
+    const el = await render((r) => {
       r.flush(
         storage({
           workspace: { usedBytes: MB, quotaBytes: 2 * MB, tier: 'unverified' },
           availableBytes: 0,
           platform: { state: 'restricted', writesAllowed: false },
         }),
-      ),
-    );
+      );
+    });
     const blocked = el.querySelector('[data-testid="storage-blocked"]');
     expect(blocked?.textContent).toContain('cannot be stored');
     expect(blocked?.textContent).toContain('Confirm the owner’s email');
   });
 
   it('says the allowance is used up', async () => {
-    const el = await render((r) =>
+    const el = await render((r) => {
       r.flush(
         storage({
           workspace: { usedBytes: 25 * MB, quotaBytes: 25 * MB, tier: 'verified' },
           availableBytes: 0,
         }),
-      ),
-    );
+      );
+    });
     expect(el.querySelector('[data-testid="storage-full"]')).not.toBeNull();
   });
 
   it('shows a neutral state when storage accounting is off (503)', async () => {
-    const el = await render((r) =>
+    const el = await render((r) => {
       r.flush(
         { error: { code: 'SERVICE_UNAVAILABLE', message: 'x', requestId: 'r' } },
         { status: 503, statusText: 'Service Unavailable' },
-      ),
-    );
+      );
+    });
     expect(el.querySelector('[data-testid="storage-unavailable"]')).not.toBeNull();
     expect(el.querySelector('rs-error-state')).toBeNull();
   });
 
   it('offers a retry on other failures', async () => {
-    const el = await render((r) =>
+    const el = await render((r) => {
       r.flush(
         { error: { code: 'INTERNAL', message: 'x', requestId: 'r' } },
         { status: 500, statusText: 'Server Error' },
-      ),
-    );
+      );
+    });
     expect(el.querySelector('rs-error-state')).not.toBeNull();
   });
 });

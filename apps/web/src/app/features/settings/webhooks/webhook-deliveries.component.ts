@@ -393,11 +393,9 @@ export class WebhookDeliveriesComponent implements OnInit {
       this.toast.success('Queued for delivery again', {
         description: 'Same event id, so your receiver can ignore it if it already has it.',
       });
-      this.details.update((all) => {
-        const next = { ...all };
-        delete next[d.id];
-        return next;
-      });
+      this.details.update((all) =>
+        Object.fromEntries(Object.entries(all).filter(([id]) => id !== d.id)),
+      );
       await this.reload();
     } catch (err: unknown) {
       this.toast.error('Not redelivered', { description: toAppError(err).message });
