@@ -50,6 +50,18 @@ export function contrastOnAccent(hex: string): number {
   return 1.05 / (luminance(hex) + 0.05);
 }
 
+/** The server's appearance values (the Appearance form resets only when these change). */
+export function appearanceKey(s: WidgetSettings): string {
+  return JSON.stringify([
+    s.title,
+    s.greeting,
+    s.accentColor,
+    s.position,
+    s.locale,
+    s.kbSuggestions,
+  ]);
+}
+
 /** Mirrors the API's origin rule (https, or http for localhost; no path, query or wildcard). */
 export function normaliseOrigin(raw: string): string | null {
   const value = raw.trim();
@@ -163,15 +175,22 @@ const signature = crypto
     this.apply(s);
   }
 
+  /**
+   * Takes the server copy. Each form section resets only when its own server values changed,
+   * so saving one section (AI answers, origins, the switch) keeps unsaved edits in another.
+   */
   private apply(s: WidgetSettings): void {
+    const prev = this.settings();
     this.settings.set(s);
-    this.title.set(s.title);
-    this.greeting.set(s.greeting);
-    this.accent.set(s.accentColor);
-    this.position.set(s.position);
-    this.locale.set(s.locale);
-    this.kbSuggestions.set(s.kbSuggestions);
-    this.identityMode.set(s.identity.mode);
+    if (!prev || appearanceKey(prev) !== appearanceKey(s)) {
+      this.title.set(s.title);
+      this.greeting.set(s.greeting);
+      this.accent.set(s.accentColor);
+      this.position.set(s.position);
+      this.locale.set(s.locale);
+      this.kbSuggestions.set(s.kbSuggestions);
+    }
+    if (prev?.identity.mode !== s.identity.mode) this.identityMode.set(s.identity.mode);
   }
 
   private async patch(

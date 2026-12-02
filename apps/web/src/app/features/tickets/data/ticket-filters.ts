@@ -93,8 +93,9 @@ export const BUILT_IN_VIEWS: readonly TicketView[] = [
   {
     id: 'ai-handovers',
     name: 'AI handovers',
-    // Open + pending chats the AI handed to the team. Not sorted by SLA due: that sort lists
-    // only running timers, and a workspace without an SLA policy would see an empty view.
+    // Open + pending chats the AI handed to the team that still need a person (the server leaves
+    // out chats a teammate took over). Not sorted by SLA due: that sort lists only running
+    // timers, and a workspace without an SLA policy would see an empty view.
     filter: { ...DEFAULT_FILTER, ai: ['handed_over'] },
     builtIn: true,
   },
@@ -311,9 +312,13 @@ export function matchesFilter(ticket: Ticket, filter: TicketFilter, meId: string
   if (filter.sla === 'breached' && !ticket.sla.breached) return false;
   if (filter.sla === 'ok' && ticket.sla.breached) return false;
   if (filter.sort === 'slaDueAt' && ticket.sla.nextDueAt === null) return false;
-  // Like the server: no `ai` filter hides chats the AI is still answering (ADR-0019).
+  // Like the server: no `ai` filter hides chats the AI is still answering (ADR-0019), and
+  // `handed_over` means "needs a person", so chats a teammate took over are left out of it.
   const ai = aiFilterValue(ticket);
-  if (filter.ai.length ? !filter.ai.includes(ai) : ai === 'active') return false;
+  if (filter.ai.length) {
+    if (!filter.ai.includes(ai)) return false;
+    if (ai === 'handed_over' && ticket.aiChat?.handoverReason === 'agent_takeover') return false;
+  } else if (ai === 'active') return false;
   if (filter.q) {
     const q = filter.q.toLowerCase();
     const number = /^#?(\d+)$/.exec(q);

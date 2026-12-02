@@ -27,6 +27,7 @@ import {
   sentimentBucket,
   topicLabel,
   turnDecisionLabel,
+  turnRows,
 } from './data/ai-chat';
 
 const SENTIMENT_TEXT = { negative: 'Negative', neutral: 'Neutral', positive: 'Positive' } as const;
@@ -135,10 +136,11 @@ const SENTIMENT_TEXT = { negative: 'Negative', neutral: 'Neutral', positive: 'Po
         <div class="tried">
           <h4 class="sub">What was tried</h4>
           <ol class="turns" role="list" data-testid="ai-chat-turns">
-            @for (turn of c.turnLog; track turn.turn) {
+            @for (row of rows(); track $index) {
+              @let turn = row.turn;
               <li class="turn">
                 <span class="turn-head">
-                  <strong>Message {{ turn.turn }}</strong>
+                  <strong>{{ row.label }}</strong>
                   <time [attr.datetime]="turn.at">{{ formatDateTime(turn.at) }}</time>
                   <rs-badge
                     size="sm"
@@ -149,10 +151,10 @@ const SENTIMENT_TEXT = { negative: 'Negative', neutral: 'Neutral', positive: 'Po
                     <span class="muted">{{ f }}</span>
                   }
                 </span>
-                @if (turn.decision === 'answered' && turn.articles.length) {
+                @if (turn.decision === 'answered' && row.articles.length) {
                   <span class="articles">
                     Articles shown:
-                    @for (a of turn.articles; track a.documentId; let last = $last) {
+                    @for (a of row.articles; track a.documentId; let last = $last) {
                       <a [routerLink]="['/knowledge', a.documentId]">{{ a.title }}</a>{{
                         last ? '' : ', '
                       }}
@@ -165,10 +167,10 @@ const SENTIMENT_TEXT = { negative: 'Negative', neutral: 'Neutral', positive: 'Po
           <details class="details" data-testid="ai-chat-details">
             <summary>Turn details (checks and sources)</summary>
             <ul role="list">
-              @for (turn of c.turnLog; track turn.turn) {
+              @for (row of rows(); track $index) {
+                @let turn = row.turn;
                 <li>
-                  <strong>Message {{ turn.turn }}</strong
-                  >: {{ gateLabels[turn.gate] }} ·
+                  <strong>{{ row.label }}</strong>: {{ gateLabels[turn.gate] }} ·
                   {{ turn.checks.sentences }}
                   {{ turn.checks.sentences === 1 ? 'sentence' : 'sentences' }} · judge
                   {{ turn.checks.judge }}
@@ -178,9 +180,9 @@ const SENTIMENT_TEXT = { negative: 'Negative', neutral: 'Neutral', positive: 'Po
                   @if (turn.latencyMs !== null) {
                     · {{ (turn.latencyMs / 1000).toFixed(1) }} s
                   }
-                  @if (turn.articles.length) {
+                  @if (row.articles.length) {
                     <ul role="list" class="sources">
-                      @for (a of turn.articles; track a.documentId) {
+                      @for (a of row.articles; track a.documentId) {
                         <li>
                           {{ a.title }} (similarity {{ a.similarity.toFixed(2)
                           }}{{ a.verified ? ', verified' : '' }})
@@ -324,6 +326,7 @@ export class AiChatCardComponent {
   protected readonly taking = signal(false);
 
   protected readonly headline = computed(() => chatHeadline(this.chat()));
+  protected readonly rows = computed(() => turnRows(this.chat().turnLog));
   protected readonly why = computed(() => handoverWhy(this.chat()));
   protected readonly sentiment = computed(() => sentimentBucket(this.chat().summary.sentiment));
   protected readonly topic = computed(() => topicLabel(this.chat().summary.topic));

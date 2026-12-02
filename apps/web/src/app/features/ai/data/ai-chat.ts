@@ -101,3 +101,36 @@ export function handoverWhy(chat: AiChatDetail): string | null {
   const label = AI_HANDOVER_REASON_LABELS[h.reason];
   return h.matched ? `${label} ('${defangText(h.matched.slice(0, 60))}')` : label;
 }
+
+export interface TurnRow {
+  readonly turn: AiChatTurn;
+  /**
+   * "Message 2", or "Message 2 (attempt 1 of 2)" when several records belong to the same
+   * visitor message (a superseded answer and the handover that replaced it share the number).
+   */
+  readonly label: string;
+  /** Articles once each (retrieval can return several passages of one article). */
+  readonly articles: AiChatTurn['articles'];
+}
+
+/** Display rows for the turn log: stable labels and de-duplicated articles. */
+export function turnRows(turnLog: readonly AiChatTurn[]): TurnRow[] {
+  const totals = new Map<number, number>();
+  for (const t of turnLog) totals.set(t.turn, (totals.get(t.turn) ?? 0) + 1);
+  const seen = new Map<number, number>();
+  return turnLog.map((turn) => {
+    const total = totals.get(turn.turn) ?? 1;
+    const index = (seen.get(turn.turn) ?? 0) + 1;
+    seen.set(turn.turn, index);
+    const ids = new Set<string>();
+    const articles = turn.articles.filter((a) => !ids.has(a.documentId) && ids.add(a.documentId));
+    return {
+      turn,
+      label:
+        total > 1
+          ? `Message ${String(turn.turn)} (attempt ${String(index)} of ${String(total)})`
+          : `Message ${String(turn.turn)}`,
+      articles,
+    };
+  });
+}

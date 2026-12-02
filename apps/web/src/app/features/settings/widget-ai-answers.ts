@@ -2,6 +2,7 @@ import {
   AI_ANSWERS_MAX_TOPICS,
   type AiAnswersBlocker,
   type SensitiveTopic,
+  type WidgetAiAnswers,
   type WidgetAiHours,
 } from '@resolve/shared';
 
@@ -9,6 +10,23 @@ import {
  * Rules behind Settings > Chat widget > AI answers (ADR-0019), apart from the component so they
  * are unit tested: blocker copy and links, topic ids and keywords, team-hours checks.
  */
+
+/**
+ * The server values behind the AI answers form. The form resets only when these change, so a
+ * save elsewhere on the page (appearance, origins, the on/off switch) keeps unsaved AI edits.
+ */
+export function aiFormKey(ai: WidgetAiAnswers): string {
+  return JSON.stringify([
+    ai.audience,
+    ai.maxTurns,
+    ai.assistantName,
+    ai.sourcesMode,
+    ai.handoverMessage,
+    ai.offlineMessage,
+    ai.sensitiveTopics,
+    ai.hours,
+  ]);
+}
 
 export interface BlockerCopy {
   readonly text: string;

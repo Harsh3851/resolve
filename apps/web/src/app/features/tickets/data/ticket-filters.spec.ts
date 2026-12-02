@@ -192,6 +192,24 @@ describe('ticket filters', () => {
       expect(matchesFilter(chat('ai_resolved'), none, ME)).toBeFalse();
     });
 
+    it('keeps chats a teammate took over out of "AI handovers" (needs a person), not out of default lists', () => {
+      const handovers = BUILT_IN_VIEWS.find((v) => v.id === 'ai-handovers')?.filter ?? BASE_FILTER;
+      const base = chat('handed_over');
+      const takenOver = makeTicket({
+        channel: 'widget',
+        aiChat: {
+          state: 'handed_over',
+          turns: 1,
+          handoverReason: 'agent_takeover',
+          handoverAt: '2026-12-01T10:00:00.000Z',
+          resolvedBy: null,
+        },
+      });
+      expect(matchesFilter(takenOver, handovers, ME)).toBeFalse();
+      expect(matchesFilter(takenOver, DEFAULT_FILTER, ME)).toBeTrue();
+      expect(matchesFilter(base, handovers, ME)).toBeTrue();
+    });
+
     it('round-trips the ai filter through the URL, the list query and saved views', () => {
       const filter = { ...DEFAULT_FILTER, ai: ['resolved', 'handed_over'] as const };
       const params = filterToParams(filter);

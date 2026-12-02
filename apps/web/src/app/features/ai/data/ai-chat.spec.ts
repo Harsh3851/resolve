@@ -7,6 +7,7 @@ import {
   sentimentBucket,
   topicLabel,
   turnDecisionLabel,
+  turnRows,
 } from './ai-chat';
 
 export function makeChat(overrides: Partial<AiChatDetail> = {}): AiChatDetail {
@@ -113,5 +114,26 @@ describe('AI chat card rules', () => {
     expect(turnDecisionLabel({ decision: 'handover' })).toBe('Handed over');
     expect(feedbackLabel({ feedback: 'helpful' })).toBe('Customer: helpful');
     expect(feedbackLabel({ feedback: null })).toBeNull();
+  });
+
+  it('labels turns that share a stored number and lists each article once', () => {
+    const [first] = makeChat().turnLog;
+    if (!first) throw new Error('fixture has a turn');
+    const article = first.articles[0];
+    if (!article) throw new Error('fixture has an article');
+    const superseded = {
+      ...first,
+      turn: 2,
+      decision: 'superseded' as const,
+      articles: [article, { ...article, similarity: 0.7 }],
+    };
+    const handover = { ...first, turn: 2, decision: 'handover' as const, articles: [] };
+    const rows = turnRows([first, superseded, handover]);
+    expect(rows.map((r) => r.label)).toEqual([
+      'Message 1',
+      'Message 2 (attempt 1 of 2)',
+      'Message 2 (attempt 2 of 2)',
+    ]);
+    expect(rows[1]?.articles.map((a) => a.title)).toEqual(['Refund policy']);
   });
 });

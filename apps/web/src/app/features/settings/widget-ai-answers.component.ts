@@ -11,6 +11,7 @@ import {
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
+  AI_ANSWERS_CONFIRMATION_VERSION,
   AI_ANSWERS_DEFAULT_ASSISTANT_NAME,
   AI_ANSWERS_MAX_TOPICS,
   AI_ANSWERS_MAX_TURNS_MAX,
@@ -38,6 +39,7 @@ import {
   DAY_LABELS,
   DEFAULT_HANDOVER_MESSAGE,
   DEFAULT_OFFLINE_MESSAGE,
+  aiFormKey,
   blockerCopies,
   canAddTopic,
   hoursProblem,
@@ -46,6 +48,10 @@ import {
 } from './widget-ai-answers';
 
 type PreviewState = 'answer' | 'handover' | 'offline';
+
+/** Shown when the server expects a newer confirmation text than the one built into this page. */
+const CONFIRMATION_OUTDATED =
+  'The confirmation text for AI answers was updated after this page loaded. Reload the page to read the new text, then turn AI answers on.';
 
 /**
  * Settings > Chat widget > AI answers (ADR-0019): turn the assistant on (with a recorded
@@ -105,6 +111,8 @@ export class WidgetAiAnswersComponent {
   protected readonly topicError = signal<string | null>(null);
 
   protected readonly ai = computed(() => this.settings().aiAnswers);
+  /** Changes only when the server's form values change (not on unrelated saves). */
+  private readonly formKey = computed(() => aiFormKey(this.ai()));
   protected readonly availability = computed(() => this.settings().aiAnswersAvailability);
   protected readonly blockers = computed(() => blockerCopies(this.availability().blockedBy));
   protected readonly canConfigure = computed(() => {
@@ -123,10 +131,12 @@ export class WidgetAiAnswersComponent {
   protected readonly defaultTopicIds = DEFAULT_SENSITIVE_TOPICS.map((t) => t.id);
 
   constructor() {
-    // Reset the form whenever the server copy changes (load, save, toggle).
+    // Reset the form when the server's AI answers values change (load, this form's save). A save
+    // elsewhere on the page or the on/off switch leaves unsaved edits here alone.
     effect(() => {
-      const ai = this.ai();
+      this.formKey();
       untracked(() => {
+        const ai = this.ai();
         this.audience.set(ai.audience);
         this.maxTurns.set(ai.maxTurns);
         this.assistantName.set(ai.assistantName);
@@ -142,9 +152,14 @@ export class WidgetAiAnswersComponent {
     });
   }
 
-  private async patch(body: UpdateWidgetAiAnswers, key: 'toggle' | 'form', done: string) {
+  /** Saves; returns the error reason when the server refused (after showing it). */
+  private async patch(
+    body: UpdateWidgetAiAnswers,
+    key: 'toggle' | 'form',
+    done: string,
+  ): Promise<string | null> {
     const ws = this.auth.activeWorkspace()?.id;
-    if (!ws) return;
+    if (!ws) return null;
     this.saving.set(key);
     try {
       const next = await firstValueFrom(
@@ -156,8 +171,17 @@ export class WidgetAiAnswersComponent {
       );
       this.saved.emit(next);
       this.toast.success(done);
+      return null;
     } catch (err: unknown) {
       const error = toAppError(err);
+      // Availability or the confirmation text changed under us: reload both.
+      if (
+        error.reason === 'AI_ANSWERS_UNAVAILABLE' ||
+        error.reason === 'AI_ANSWERS_CONFIRMATION_REQUIRED'
+      )
+        await this.reload(ws);
+      // setEnabled asks again (or explains) when the confirmation is required.
+      if (error.reason === 'AI_ANSWERS_CONFIRMATION_REQUIRED') return error.reason;
       const message =
         error.status === 403
           ? 'Changing AI answers needs the AI settings permission (owners and admins).'
@@ -166,12 +190,7 @@ export class WidgetAiAnswersComponent {
             : error.message;
       if (key === 'form') this.formError.set(message);
       this.toast.error('Not saved', { description: message });
-      // Availability or the confirmation text changed under us: reload both.
-      if (
-        error.reason === 'AI_ANSWERS_UNAVAILABLE' ||
-        error.reason === 'AI_ANSWERS_CONFIRMATION_REQUIRED'
-      )
-        await this.reload(ws);
+      return error.reason ?? 'ERROR';
     } finally {
       this.saving.set(null);
     }
@@ -189,9 +208,15 @@ export class WidgetAiAnswersComponent {
     }
   }
 
-  protected async setEnabled(enabled: boolean): Promise<void> {
+  protected async setEnabled(enabled: boolean, retry = false): Promise<void> {
     if (!enabled) {
       await this.patch({ enabled: false }, 'toggle', 'AI answers off');
+      return;
+    }
+    // The version sent is the one of the text shown below (built into this page), never one
+    // echoed from the server: a newer server text needs a page reload first.
+    if (this.ai().currentConfirmationVersion !== AI_ANSWERS_CONFIRMATION_VERSION) {
+      this.toast.error('Not turned on', { description: CONFIRMATION_OUTDATED });
       return;
     }
     const ok = await this.confirm.ask({
@@ -202,11 +227,18 @@ export class WidgetAiAnswersComponent {
       cancelLabel: 'Not now',
     });
     if (!ok) return;
-    await this.patch(
-      { enabled: true, confirmationVersion: this.ai().currentConfirmationVersion },
+    const refused = await this.patch(
+      { enabled: true, confirmationVersion: AI_ANSWERS_CONFIRMATION_VERSION },
       'toggle',
       'AI answers on',
     );
+    if (refused !== 'AI_ANSWERS_CONFIRMATION_REQUIRED') return;
+    // Reloaded meanwhile: ask again with the current text once, or explain why we cannot.
+    if (!retry && this.ai().currentConfirmationVersion === AI_ANSWERS_CONFIRMATION_VERSION) {
+      await this.setEnabled(true, true);
+      return;
+    }
+    this.toast.error('Not turned on', { description: CONFIRMATION_OUTDATED });
   }
 
   // ---------------------------------------------------------------- topics
