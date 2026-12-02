@@ -16,12 +16,19 @@ import { TextFieldComponent } from '../../../ui/forms/text-field.component';
 import { applyServerErrors } from '../../../ui/forms/server-errors';
 import { maxLength, minLength, pattern, required } from '../../../ui/forms/validators';
 
-/** Plain-language meaning of each event (docs/webhooks.md). */
-export const EVENT_LABELS: Record<WebhookEventType, string> = {
+/**
+ * Plain-language meaning of each event (docs/webhooks.md). The picker lists the shared
+ * `WEBHOOK_EVENT_TYPES`, so a new event appears without a change here; keyed by string so that
+ * labels for events another branch adds (ticket.deleted, ticket.restored) compile before and
+ * after it merges, and an event without a label still shows its id.
+ */
+export const EVENT_LABELS: Readonly<Record<string, string>> = {
   'ticket.created': 'A ticket was opened',
   'ticket.updated': 'Status, priority, assignee, tags, subject or category changed',
   'ticket.resolved': 'A ticket was resolved',
   'ticket.replied': 'An agent or an approved AI draft replied',
+  'ticket.deleted': 'An owner or admin deleted the ticket or marked it as spam',
+  'ticket.restored': 'A deleted ticket was restored from the trash',
   'message.received': 'The customer wrote',
   'sla.breached': 'A first-response or resolution target passed',
   'draft.approved': 'An AI draft was approved and sent',
@@ -80,7 +87,9 @@ const URL_PATTERN = /^https?:\/\/[^\s/@]+(?:[/?#]\S*)?$/i;
             />
             <span>
               <code class="event-id">{{ event }}</code>
-              <span class="event-label">{{ labels[event] }}</span>
+              @if (labels[event]; as label) {
+                <span class="event-label">{{ label }}</span>
+              }
             </span>
           </label>
         }

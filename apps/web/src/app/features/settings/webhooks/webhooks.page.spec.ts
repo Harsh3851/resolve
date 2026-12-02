@@ -3,7 +3,7 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideNoopAnimations } from '@angular/platform-browser/animations';
 import { provideRouter } from '@angular/router';
-import { type WebhookDelivery, type WebhookEndpoint } from '@resolve/shared';
+import { WEBHOOK_EVENT_TYPES, type WebhookDelivery, type WebhookEndpoint } from '@resolve/shared';
 import { AuthService } from '../../../core/identity/auth.service';
 import { TEST_WORKSPACE_ID, fakeAuth } from '../../../testing/fake-auth';
 import { ConfirmService } from '../../../ui/dialog/confirm.service';
@@ -128,6 +128,14 @@ describe('WebhooksPageComponent', () => {
     expect(el().querySelector('[data-testid="webhook-docs"]')?.textContent).toContain(
       'X-Resolve-Event-Id',
     );
+  });
+
+  it('offers every event of the shared contract, each with its meaning', async () => {
+    await render([]);
+    const form = el().querySelector('[data-testid="webhook-create-form"]');
+    const ids = Array.from(form?.querySelectorAll('.event-id') ?? []).map((n) => n.textContent);
+    expect(ids).toEqual([...WEBHOOK_EVENT_TYPES]);
+    expect(form?.querySelectorAll('.event-label').length).toBe(WEBHOOK_EVENT_TYPES.length);
   });
 
   it('creates an endpoint and shows the signing secret once', async () => {
