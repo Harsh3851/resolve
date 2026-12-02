@@ -27,12 +27,17 @@ export class TicketCounts {
 
   start(workspaceId: string | null): void {
     if (workspaceId === this.workspaceId) return;
+    // Keep a refresh asked for before this start: the inbox can load its views (and ask for a
+    // refetch) before the shell starts this service, and the first refresh below may still be
+    // answered from the browser's 5 s cache with counts from before the reload.
+    const pending = this.debounce !== null;
     this.stop();
     this.workspaceId = workspaceId;
     this._counts.set(null);
     if (!workspaceId) return;
     void this.refresh();
     this.poll = setInterval(() => void this.refresh(), POLL_MS);
+    if (pending) this.schedule();
   }
 
   stop(): void {
