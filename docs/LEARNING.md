@@ -234,7 +234,8 @@ through the Phase 2 system-event bus and closes streams on every instance.
 - Audit via a relay job instead of the same transaction: MySQL and Mongo cannot share one; the
   outbox makes the audit row certain and idempotent, at the price of a few seconds' delay.
 - At-least-once mail: a crash between SMTP hand-off and the status update resends with the same
-  Message-ID (mailboxes collapse duplicates) rather than risking a lost reply.
+  Message-ID (Gmail shows one message; other mailboxes may show a rare duplicate) rather than
+  risking a lost reply.
 - Attachments are metadata only until an object store is chosen (Render's disk is ephemeral).
 
 ### Interview Q&As

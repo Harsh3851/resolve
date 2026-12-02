@@ -1,4 +1,11 @@
-import express, { type Express, type Router } from 'express';
+import compression from 'compression';
+import express, {
+  type Express,
+  type Request,
+  type RequestHandler,
+  type Response,
+  type Router,
+} from 'express';
 import type { Logger } from 'pino';
 import type { Config } from '../config/config.js';
 import type { ReadinessCheck } from '../infra/readiness.js';
@@ -34,6 +41,35 @@ export interface AppDeps {
 
 export const JSON_BODY_LIMIT = '1mb';
 
+/**
+ * Response compression (Render free: 5 GB/month of outbound bandwidth on the Hobby workspace).
+ * JSON and text above 1 KB are gzip/brotli-encoded (brotli at quality 4: cheap on the 0.1 CPU
+ * instance). Never compressed: SSE streams (an encoder buffers frames, breaking realtime and
+ * heartbeats), responses marked `Cache-Control: no-transform`, and anything that already has a
+ * Content-Encoding (the library skips those).
+ */
+export function compressResponses(): RequestHandler {
+  return compression({
+    threshold: 1024,
+    filter: (req: Request, res: Response) => {
+      const type = res.getHeader('Content-Type');
+      if (typeof type === 'string' && type.toLowerCase().startsWith('text/event-stream')) {
+        return false;
+      }
+      return compression.filter(req, res);
+    },
+  });
+}
+
+/**
+ * API responses carry tenant data behind credentials: no browser, proxy or CDN may store them
+ * (review P2-L6). Set first, so a route that knows better (a short private cache) overrides it.
+ */
+const noStore: RequestHandler = (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+};
+
 /** Builds the Express app. Pure: no listening, no connections opened. */
 export function createApp(deps: AppDeps): Express {
   const app = express();
@@ -46,6 +82,7 @@ export function createApp(deps: AppDeps): Express {
 
   app.use(requestContext(deps.logger));
   app.use(securityHeaders());
+  app.use(compressResponses());
   app.use(edgeRequestCounter(deps.config.proxySecret, deps.onEdgeRequest));
 
   // Probes stay outside rate limiting and body parsing.
@@ -70,6 +107,7 @@ export function createApp(deps: AppDeps): Express {
     }),
   );
   app.use(corsAllowlist(deps.config.corsOrigins));
+  app.use('/api', noStore);
 
   for (const r of deps.rawRoutes ?? []) app.use(r.path, r.router);
 

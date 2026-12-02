@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import PostalMime, { addressParser, type Address } from 'postal-mime';
 import sanitizeHtml from 'sanitize-html';
+import { redactCsatTokens } from '../analytics/csat-token.js';
 
 /*
  * Provider-neutral inbound email (ARCHITECTURE 7.1). IMAP (raw MIME), Postmark (JSON), SendGrid
@@ -277,9 +278,14 @@ export function buildInboundEmail(input: {
   headers: ReadonlyMap<string, string>;
   date?: string | null;
 }): InboundEmail {
-  const html = sanitizeEmailHtml(input.html);
+  // Quoted CSAT survey links are redacted before anything is stored (their token alone could
+  // submit the customer's rating); the threading headers are untouched.
+  const sanitized = sanitizeEmailHtml(input.html);
+  const html = sanitized === null ? null : redactCsatTokens(sanitized);
   const rawText = input.text?.trim() ? input.text : html ? htmlToText(html) : '';
-  const text = rawText.replace(/\r\n?/g, '\n').slice(0, MAX_TEXT_CHARS).trim();
+  const text = redactCsatTokens(rawText.slice(0, MAX_TEXT_CHARS * 2).replace(/\r\n?/g, '\n'))
+    .slice(0, MAX_TEXT_CHARS)
+    .trim();
   const subject = (input.subject ?? '')
     .replace(/[\r\n]+/g, ' ')
     .trim()
@@ -432,8 +438,9 @@ export function deserialiseInbound(json: string): InboundEmail | null {
       cc: v.cc ?? [],
       deliveredTo: v.deliveredTo ?? [],
       subject: v.subject ?? '',
-      text: v.text,
-      html: v.html ?? null,
+      // Quarantined before survey links were redacted on ingest: redact on release too.
+      text: redactCsatTokens(v.text),
+      html: v.html ? redactCsatTokens(v.html) : null,
       attachments: v.attachments ?? [],
       attachmentsOmitted: v.attachmentsOmitted ?? 0,
       headers,

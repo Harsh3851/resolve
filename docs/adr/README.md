@@ -24,3 +24,4 @@ changed only by a new ADR that supersedes the old one (update the old one's stat
 | [0017](0017-api-keys-of-departed-members.md)         | API keys of removed, departed or demoted members (and of a reset account) are revoked with the change                               |
 | [0018](0018-outbound-mail-abuse-controls.md)         | Outbound-mail abuse controls for the shared free Gmail sender: partitions, per-tenant floors, fair shares, operator kill switch     |
 | [0019](0019-widget-ai-answers.md)                    | AI-first widget chat: autonomous answers only when every sentence is grounded and judged supported, otherwise human handover        |
+| [0020](0020-gmail-api-mail-transport.md)             | Outbound mail over the Gmail API (HTTPS, OAuth refresh token, gmail.send) because Render free blocks SMTP ports                     |

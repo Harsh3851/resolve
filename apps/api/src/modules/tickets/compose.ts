@@ -46,7 +46,9 @@ import { registerRealtimeRoutes } from '../realtime/router.js';
 import { registerSlaRoutes } from '../sla/router.js';
 import { SlaService } from '../sla/service.js';
 import type { WorkspacesService } from '../workspaces/service.js';
-import { auditRecordHandler, mailSendHandler, slaCheckHandler } from './jobs.js';
+import { auditRecordHandler, mailSendHandler, replyToAddress, slaCheckHandler } from './jobs.js';
+import { ulid } from '../../infra/ids.js';
+import type { MailThreading } from '../../infra/mail/mailer.js';
 import { registerTicketRoutes } from './router.js';
 import {
   AUDIT_RECORD_JOB,
@@ -115,6 +117,12 @@ export interface TicketingModule {
   tapEvents(listener: { onEvent: (e: EventDoc) => void; onGap: () => void }): void;
   /** Realtime sink for the knowledge base (`kb.document.changed`, outbox-backed). */
   kbEvents: KbEventSink;
+  /**
+   * Threading for platform mail about a ticket (the CSAT survey): a new Message-ID, In-Reply-To
+   * and References into the conversation, and the plus-addressed Reply-To, so the customer's
+   * answer lands on the ticket. Null when the ticket is gone.
+   */
+  mailThreading: (workspaceId: string, ticketId: string) => Promise<MailThreading | null>;
   clock: Clock;
   rawRoutes: RawRoute[];
   register(bind: Bind): void;
@@ -343,7 +351,27 @@ export function composeTicketing(deps: {
     ...(opts.inboundPerIpPerMinute ? { perIpPerMinute: opts.inboundPerIpPerMinute } : {}),
   });
 
+  const mailThreading = async (
+    workspaceId: string,
+    ticketId: string,
+  ): Promise<MailThreading | null> => {
+    const ws = toWorkspaceId(workspaceId);
+    const ids = await tickets.mailThreadIds(ws, ticketId);
+    if (!ids) return null;
+    const channel = await channels.replyChannel(ws, ids.channelId);
+    const replyTo = replyToAddress(config.inboundAddress, channel, ids.replyToken);
+    // In-Reply-To: the latest message of the conversation (usually the resolving reply).
+    const parent = ids.references.at(-1) ?? ids.lastInbound;
+    return {
+      messageId: `${ulid(clock.now().getTime()).toLowerCase()}@${config.messageIdDomain}`,
+      ...(parent ? { inReplyTo: parent } : {}),
+      references: ids.references,
+      ...(replyTo ? { replyTo } : {}),
+    };
+  };
+
   return {
+    mailThreading,
     tickets,
     channels,
     sla,

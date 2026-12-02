@@ -1,6 +1,8 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { MailMessage } from '../../src/infra/mail/mailer.js';
-import { createFatalAlerter } from '../../src/observability/alerts.js';
+import { createFatalAlerter, createOpsAlerter, RUNBOOK } from '../../src/observability/alerts.js';
 import { REDACT_PATHS } from '../../src/observability/logger.js';
 import { silentLogger } from '../helpers/test-app.js';
 
@@ -127,5 +129,48 @@ describe('operator alerts (FC2-L2) and log redaction (Phase 6 review L1)', () =>
     expect(redactUrl('/api/v1/csat/v1.abc.def')).toBe('/api/v1/csat/[REDACTED]');
     expect(redactUrl('/api/v1/csat/v1.abc.def?x=1')).toBe('/api/v1/csat/[REDACTED]?x=1');
     expect(redactUrl('/api/v1/tickets/abc')).toBe('/api/v1/tickets/abc');
+  });
+});
+
+describe('alert runbook link (functional audit C)', () => {
+  it('points every alert mail at a DEPLOY.md section that exists', async () => {
+    const deploy = readFileSync(
+      fileURLToPath(new URL('../../../../docs/DEPLOY.md', import.meta.url)),
+      'utf8',
+    );
+    expect(RUNBOOK).toBe('docs/DEPLOY.md section 8, "Incidents and alerts"');
+    expect(deploy).toMatch(/^## 8\. Operations$/m);
+    expect(deploy).toMatch(/^### Incidents and alerts$/m);
+    // Every alert subject the code can send is explained there.
+    for (const subject of [
+      'startupFailed',
+      'uncaughtException',
+      'unhandledRejection',
+      'http server error',
+      'Outbound mail: daily send budget exhausted',
+      'Outbound mail: one workspace is using more than half of the reply budget',
+      'Platform storage admission control',
+      'Platform storage READ-ONLY',
+      'Pages Functions quota',
+    ]) {
+      expect(deploy, subject).toContain(subject);
+    }
+    const sent: MailMessage[] = [];
+    const fatal = createFatalAlerter({
+      to: 'ops@example.com',
+      mailer: { send: (m) => (sent.push(m), Promise.resolve()) },
+      logger: silentLogger,
+      meta: { env: 'production', version: '1' },
+    });
+    await fatal.notify('startupFailed', new Error('x'));
+    createOpsAlerter({
+      to: 'ops@example.com',
+      mailer: { send: (m) => (sent.push(m), Promise.resolve()) },
+      logger: silentLogger,
+      env: 'production',
+    })('k', 'subject', {});
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sent).toHaveLength(2);
+    for (const m of sent) expect(m.text).toContain(RUNBOOK);
   });
 });

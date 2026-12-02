@@ -2,7 +2,12 @@ import { readinessResponseSchema } from '@resolve/shared';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createMongo, mongoReadiness, type MongoHandle } from '../../src/infra/mongo/connection.js';
+import {
+  createMongo,
+  MongoStartupError,
+  mongoReadiness,
+  type MongoHandle,
+} from '../../src/infra/mongo/connection.js';
 import { createMysql, mysqlReadiness, type MysqlDb } from '../../src/infra/mysql/db.js';
 import { mysqlTestConfig, MYSQL_SKIP_REASON } from '../helpers/mysql-env.js';
 import { runAsSystem } from '../../src/infra/tenancy/context.js';
@@ -55,6 +60,48 @@ describe('Mongo (mongodb-memory-server replica set)', () => {
     await new Promise((r) => setTimeout(r, 300));
     await never.close();
     await expect(loop).resolves.toBeUndefined();
+  });
+
+  it('gives up after the startup deadline with a clear error instead of retrying forever', async () => {
+    const handle = createMongo({
+      uri: 'mongodb://app:secret-pw@127.0.0.1:1/x?replicaSet=rs0',
+      autoIndex: false,
+      logger: silentLogger,
+      serverSelectionTimeoutMs: 200,
+      maxBackoffMs: 200,
+      connectDeadlineMs: 1_500,
+    });
+    const started = Date.now();
+    const err = await handle.connect().catch((e: unknown) => e);
+    const elapsed = Date.now() - started;
+    expect(err).toBeInstanceOf(MongoStartupError);
+    expect((err as Error).message).toMatch(
+      /^mongo did not connect within 1500 ms \(\d+ attempts, last error: Mongo(ose)?ServerSelectionError\)/,
+    );
+    // Never the credentials of the URI (the message is mailed by the startup alert).
+    expect((err as Error).message).not.toContain('secret-pw');
+    expect(elapsed).toBeLessThan(1_500 + 1_000);
+    expect(handle.connection.readyState).not.toBe(1);
+    await handle.close();
+
+    // Within the deadline a late server is still picked up (the deadline is not a timeout per try).
+    const probe = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    const uri = probe.getUri('late');
+    await probe.stop({ doCleanup: false });
+    const late = createMongo({
+      uri,
+      autoIndex: false,
+      logger: silentLogger,
+      serverSelectionTimeoutMs: 300,
+      maxBackoffMs: 200,
+      connectDeadlineMs: 30_000,
+    });
+    const connecting = late.connect();
+    await new Promise((r) => setTimeout(r, 600));
+    await probe.start();
+    await expect(connecting).resolves.toBeUndefined();
+    await late.close();
+    await probe.stop();
   });
 
   it('connects to a replica set (needed for change streams and transactions)', async () => {

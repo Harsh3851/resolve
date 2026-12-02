@@ -49,6 +49,8 @@ const SECRETS = [
   'GEMINI_API_KEY',
   'CLOUDFLARE_API_TOKEN',
   'OPERATOR_TOKENS',
+  'GMAIL_CLIENT_SECRET',
+  'GMAIL_REFRESH_TOKEN',
 ];
 
 function renderVars(): Map<string, { value: string | null; sync: boolean }> {
@@ -107,6 +109,11 @@ describe('environment variables are complete everywhere (Phase 9)', () => {
     expect(render.get('MYSQL_SSL_MODE')?.value).toBe('verify-identity');
     expect(render.get('EMBEDDINGS_PROVIDER')?.value).toBe('workers-ai');
     expect(render.get('NODE_OPTIONS')?.value).toBe('--max-old-space-size=400');
+    // Render free blocks outbound SMTP ports: mail must go out over the Gmail API (ADR-0020).
+    expect(render.get('MAIL_TRANSPORT')?.value).toBe('gmail_api');
+    for (const k of ['GMAIL_CLIENT_ID', 'GMAIL_CLIENT_SECRET', 'GMAIL_REFRESH_TOKEN']) {
+      expect(render.get(k)?.sync, k).toBe(true);
+    }
   });
 
   it('passes every non-test variable to the compose API service, secrets from .env', () => {
