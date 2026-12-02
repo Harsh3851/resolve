@@ -24,6 +24,8 @@ const EXTERNAL = process.env['E2E_EXTERNAL'] === '1';
  */
 export default defineConfig({
   testDir: './tests',
+  // Loads the app once on the dev server before the first test (see warm-dev-server.ts).
+  globalSetup: './tests/support/warm-dev-server.ts',
   fullyParallel: true,
   forbidOnly: CI,
   retries: CI ? 2 : 0,
