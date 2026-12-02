@@ -547,10 +547,13 @@ These refine 7.1, 7.4 and 8 as built in Phase 3; code paths are in docs/LEARNING
   the message `failed` (the dead letter), which an agent can re-queue (`.../retry`). Delivery is
   at-least-once; a resend keeps the same Message-ID. The Gmail API transport (ADR-0020; SMTP
   outside Render) with an optional Brevo SMTP fallback (`SMTP_FALLBACK_*`) behind the Phase 2
-  `GuardedMailer` budget. A message the provider refuses outright (400/413) is dead-lettered at
-  once; a provider sending limit with a reset time defers the reply without spending an attempt.
-  The CSAT survey is threaded into the conversation (In-Reply-To/References, the ticket's
-  plus-addressed Reply-To), so an answer to it reaches the ticket.
+  `GuardedMailer` budget. A message the provider refuses outright (400 invalidArgument/413) is
+  dead-lettered at once; a provider sending limit or refused credentials defer the reply without
+  spending an attempt. The CSAT survey is threaded into the conversation (In-Reply-To/References,
+  the ticket's plus-addressed Reply-To), so an answer to it reaches the ticket; because such an
+  answer usually quotes the signed rating links, every inbound body (text and HTML, and
+  quarantined mail on release) has CSAT tokens replaced by `[redacted]` before it is stored
+  (`redactCsatTokens`), so agents never see a token that could rate on the customer's behalf.
 - **Audit of Mongo changes** goes through the outbox: the transaction enqueues an `audit.record`
   job carrying a pre-assigned audit id; the job inserts it into MySQL `audit_logs`, and a re-run hits
   the primary key. Entries appear seconds after the change instead of in the same transaction.
