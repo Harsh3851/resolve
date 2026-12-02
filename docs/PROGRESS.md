@@ -1394,3 +1394,23 @@ docs/PERFORMANCE.md holds the numbers and how to reproduce them.
 - **Review:** independent review returned APPROVE WITH NITS; all 10 findings fixed (`7028052` to
   `4640de6`). Unit 571/571; touched integration files pass (mail-gmail-api and mail-ops 8/8
   re-run on merge); the backup round-trip test needs `mongodump` and was skipped locally.
+
+## Production audit fix cycle: CI stability and data-deletion correctness (02-12-2026, T5)
+
+- **Demo purge race:** `claimPurge` claims atomically only when the first pass has not run or
+  the final pass is due (`final: true` still forces it), so a sweeper or expiry job acting on a
+  stale view can no longer remove a fresh tombstone and skip the race window. 4 regression tests
+  force both interleavings (3 of them fail on the old code); demo.test.ts passed 10 runs in a row.
+- **Re-runnable migrations:** `ddl.ts` helpers check `information_schema` (scoped to
+  `DATABASE()`) before each single DDL statement, on MySQL 8 and TiDB. All 20 steps use them; a
+  test re-runs every step on a migrated schema and replays lost records. The independent review
+  migrated fresh schemas from old and new code and found `SHOW CREATE TABLE` identical for all 16
+  tables. DEPLOY.md section 3 has a recovery note.
+- **a11y e2e flake:** the dev server's first browser load took 52.8 s under load; a global
+  warm-up and a 20 s lazy-route readiness wait fix it (axe stays strict; 66/66, no retries).
+- **CI:** all GitHub Actions moved to their Node 24 majors, pinned by SHA (each verified against
+  the official tag). Dockerfile onnxruntime note corrected.
+- **Review:** APPROVE WITH NITS; the low findings (lease ownership in `markPurged` and
+  `releaseLease`, final-pass window measured after the wipe, a `createTable` name guard, TiDB DDL
+  job note) are a follow-up on the same branch. Merged with T1a: typecheck, lint, format, API unit
+  571/571, and mysql/startup/demo/mail integration 39/39 on a fresh schema.
