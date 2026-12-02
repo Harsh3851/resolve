@@ -5,6 +5,7 @@ import { loadEnvFile } from './config/env-file.js';
 import { readVersion } from './config/version.js';
 import { composeApi } from './compose.js';
 import { createApp } from './http/app.js';
+import { maxIdlePollMsForRole } from './infra/jobs/runner.js';
 import { createMongo, mongoReadiness } from './infra/mongo/connection.js';
 import { createMysql, mysqlReadiness } from './infra/mysql/db.js';
 import { createShutdown } from './lifecycle/shutdown.js';
@@ -72,6 +73,7 @@ if (config.auth.ephemeralSecrets) {
     'ACCESS_TOKEN_SECRET/CSRF_SECRET not set: using per-process secrets (sessions end on restart)',
   );
 }
+const workerIdleCeiling = maxIdlePollMsForRole(config.role);
 const api = composeApi({
   config,
   logger,
@@ -83,6 +85,10 @@ const api = composeApi({
     config: config.ticketing,
     encryptionKeys: config.encryptionKeys,
     runJobs: config.role !== 'http',
+    // A separate worker cannot be woken by the HTTP process's enqueues: poll idle at most 2 s.
+    ...(workerIdleCeiling !== undefined
+      ? { runnerOptions: { maxIdlePollMs: workerIdleCeiling } }
+      : {}),
   },
   ai: {
     config: config.ai,

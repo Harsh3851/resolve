@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { JobDoc, JobQueue } from '../../src/infra/jobs/queue.js';
-import { JobRunner } from '../../src/infra/jobs/runner.js';
+import {
+  JobRunner,
+  maxIdlePollMsForRole,
+  WORKER_MAX_IDLE_POLL_MS,
+} from '../../src/infra/jobs/runner.js';
 import { silentLogger } from '../helpers/test-app.js';
 
 /*
@@ -149,5 +153,14 @@ describe('job runner idle backoff', () => {
     expect(runner.pollDelayMs).toBe(400);
     const gaps = q.claims.slice(1).map((t, i) => t - (q.claims[i] ?? 0));
     expect(Math.max(...gaps)).toBe(400);
+  });
+});
+
+describe('idle ceiling per process role', () => {
+  it('keeps the 8 s default for ROLE=all and lowers it to 2 s for a separate worker', () => {
+    expect(maxIdlePollMsForRole('all')).toBeUndefined();
+    expect(maxIdlePollMsForRole('http')).toBeUndefined();
+    expect(maxIdlePollMsForRole('worker')).toBe(WORKER_MAX_IDLE_POLL_MS);
+    expect(WORKER_MAX_IDLE_POLL_MS).toBe(2_000);
   });
 });

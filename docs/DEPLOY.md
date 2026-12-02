@@ -417,6 +417,9 @@ re-run `db:grants` for the app user, and deploy.
   service there), outbound SMTP ports blocked (mail goes through the Gmail API, ADR-0020),
   limited monthly bandwidth on the Hobby workspace (JSON is compressed, the idle job runner
   polls every 8 s instead of every 500 ms, and API responses are `Cache-Control: no-store`).
+  After a split into `ROLE=http` + `ROLE=worker`, the worker is not woken by the HTTP process's
+  enqueues, so it polls idle every 2 s at most: new replies and triage start within about 2 s,
+  at four times the idle query rate of `ROLE=all`.
   `sync: false` variables added to `render.yaml` later must be added by hand in the dashboard.
 - **Shared limits**: about 500 Gmail mails a day for the whole mailbox (400 budgeted), Groq/Gemini free quotas,
   Workers AI free neurons, Pages Functions 100 000 requests a day (alerted at 70 % and 90 %,

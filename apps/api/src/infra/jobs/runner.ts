@@ -54,11 +54,26 @@ export interface RunnerOptions {
    * Idle backoff ceiling (default 16 x pollMs, so 8 s in production): every poll that finds
    * nothing doubles the interval up to this, and a claimed job or a wake-up resets it. An idle
    * instance then queries Mongo about once every 8 s instead of twice a second (Render and
-   * Atlas free-tier bandwidth).
+   * Atlas free-tier bandwidth). A separate ROLE=worker uses a lower ceiling
+   * (maxIdlePollMsForRole).
    */
   maxIdlePollMs?: number;
   /** How often expired leases are reclaimed (default 15 s). */
   reclaimMs?: number;
+}
+
+/** Idle backoff ceiling of a separate worker process (ROLE=worker). */
+export const WORKER_MAX_IDLE_POLL_MS = 2_000;
+
+/**
+ * Idle backoff ceiling for a process role, or undefined for the default. ROLE=all is woken at
+ * once by its own enqueues, so its 8 s default only delays retries and scheduled jobs. A separate
+ * ROLE=worker is never woken by the HTTP process's enqueues: its ceiling is how long a new
+ * interactive job (a reply, AI triage) can wait to be picked up, so it is 2 s there (an idle
+ * worker then costs a quarter of the 500 ms polling rate). ROLE=http runs no jobs.
+ */
+export function maxIdlePollMsForRole(role: 'all' | 'http' | 'worker'): number | undefined {
+  return role === 'worker' ? WORKER_MAX_IDLE_POLL_MS : undefined;
 }
 
 /**
