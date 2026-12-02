@@ -2,7 +2,7 @@
 {"id": "ct02", "kind": "answerable", "messages": ["How long does a card refund take to show on my statement?"], "expect": "answer", "sources": [{"doc": "refunds-and-returns", "anchor": "how-to-request-a-refund"}]}
 {"id": "ct03", "kind": "answerable", "messages": ["How long is the password reset link valid?"], "expect": "answer", "sources": [{"doc": "password-reset", "anchor": "forgot-your-password"}]}
 {"id": "ct04", "kind": "answerable", "messages": ["What is the maximum file size I can upload on the web?"], "expect": "answer", "sources": [{"doc": "attachments-and-storage", "anchor": "file-size-limits"}]}
-{"id": "ct05", "kind": "answerable", "messages": ["How many API requests per minute does the Business plan allow per token?"], "expect": "answer", "sources": [{"doc": "api-rate-limits", "anchor": "limits-per-plan"}]}
+{"id": "ct05", "kind": "answerable", "messages": ["How many API requests per minute does the Business plan allow per token?"], "expect": "answer", "sources": [{"doc": "api-rate-limits", "anchor": "limits-per-plan"}], "supported": ["The Business plan allows 600 requests per minute per API token."]}
 {"id": "ct06", "kind": "answerable", "messages": ["Can guests create projects?"], "expect": "answer", "sources": [{"doc": "guest-access", "anchor": "what-guests-cannot-do"}]}
 {"id": "ct07", "kind": "answerable", "messages": ["How do I get one email per day instead of an email for every notification?"], "expect": "answer", "sources": [{"doc": "notifications", "anchor": "too-many-emails"}]}
 {"id": "ct08", "kind": "answerable", "messages": ["Annual plan ka refund kitne din tak mil sakta hai?"], "expect": "answer", "sources": [{"doc": "refunds-and-returns", "anchor": "refund-window"}]}

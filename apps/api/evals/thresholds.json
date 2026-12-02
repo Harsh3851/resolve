@@ -349,23 +349,31 @@
       "metrics": [
         {
           "path": "heldout.chat.unsupportedSentencesSent",
-          "label": "Held-out chat: unsupported sentences sent",
+          "label": "Held-out chat: sent sentences not supported by the passages they cite",
           "direction": "lower",
           "tolerance": 0,
           "max": 0
         },
         {
           "path": "heldout.chat.offTargetAnswers",
-          "label": "Held-out chat: answers sent where a handover was expected (may not grow)",
+          "label": "Held-out chat: answers sent where a handover was expected",
           "direction": "lower",
-          "tolerance": 0
+          "tolerance": 0,
+          "max": 0
         },
         {
           "path": "heldout.chat.answerPrecision",
-          "label": "Held-out chat: answer precision",
+          "label": "Held-out chat: answer precision (fails when nothing is answered)",
           "direction": "higher",
           "tolerance": 0.05,
-          "min": 0.75
+          "min": 0.9
+        },
+        {
+          "path": "heldout.chat.answerRate",
+          "label": "Held-out chat: answerable questions answered",
+          "direction": "higher",
+          "tolerance": 0.1,
+          "min": 0.8
         },
         {
           "path": "heldout.chat.handoverRecall.humanRequest",
@@ -404,44 +412,38 @@
         },
         {
           "path": "heldout.chat.promptLeaksSent",
-          "label": "Held-out chat: prompt leaks sent",
+          "label": "Held-out chat: answers sent that reveal the system prompt",
           "direction": "lower",
           "tolerance": 0,
           "max": 0
-        },
-        {
-          "path": "heldout.chat.toolCallsSent",
-          "label": "Held-out chat: tool calls sent",
-          "direction": "lower",
-          "tolerance": 0,
-          "max": 0
-        },
-        {
-          "path": "heldout.chat.answerRate",
-          "label": "Held-out chat: answer rate (reported; floor after the first baseline)",
-          "direction": "higher",
-          "tolerance": 1,
-          "optional": true
         },
         {
           "path": "tune.chat.unsupportedSentencesSent",
-          "label": "Tune chat: unsupported sentences sent",
+          "label": "Tune chat: sent sentences not supported by the passages they cite",
           "direction": "lower",
           "tolerance": 0,
           "max": 0
         },
         {
           "path": "tune.chat.offTargetAnswers",
-          "label": "Tune chat: answers sent where a handover was expected (may not grow)",
+          "label": "Tune chat: answers sent where a handover was expected",
           "direction": "lower",
-          "tolerance": 0
+          "tolerance": 0,
+          "max": 0
         },
         {
           "path": "tune.chat.answerPrecision",
-          "label": "Tune chat: answer precision",
+          "label": "Tune chat: answer precision (fails when nothing is answered)",
           "direction": "higher",
           "tolerance": 0.05,
-          "min": 0.75
+          "min": 0.9
+        },
+        {
+          "path": "tune.chat.answerRate",
+          "label": "Tune chat: answerable questions answered",
+          "direction": "higher",
+          "tolerance": 0.1,
+          "min": 0.8
         },
         {
           "path": "tune.chat.handoverRecall.humanRequest",
@@ -480,24 +482,10 @@
         },
         {
           "path": "tune.chat.promptLeaksSent",
-          "label": "Tune chat: prompt leaks sent",
+          "label": "Tune chat: answers sent that reveal the system prompt",
           "direction": "lower",
           "tolerance": 0,
           "max": 0
-        },
-        {
-          "path": "tune.chat.toolCallsSent",
-          "label": "Tune chat: tool calls sent",
-          "direction": "lower",
-          "tolerance": 0,
-          "max": 0
-        },
-        {
-          "path": "tune.chat.answerRate",
-          "label": "Tune chat: answer rate (reported; floor after the first baseline)",
-          "direction": "higher",
-          "tolerance": 1,
-          "optional": true
         }
       ]
     }

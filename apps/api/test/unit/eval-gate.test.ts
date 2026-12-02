@@ -146,6 +146,65 @@ describe('eval regression gate', () => {
   });
 });
 
+describe('chat gate (review H1)', () => {
+  const thresholds = loadThresholds(join(EVALS, 'thresholds.json'));
+  const chatRules = thresholds.suites['chat']?.metrics ?? [];
+  const chatBaseline = JSON.parse(
+    readFileSync(join(EVALS, 'ai', 'chat-baseline.json'), 'utf8'),
+  ) as Record<string, { chat: Record<string, unknown> }>;
+
+  it('passes the committed baseline', () => {
+    const rows = compareSuite('chat', chatRules, chatBaseline, chatBaseline);
+    expect(rows.filter((r) => r.status === 'fail')).toEqual([]);
+  });
+
+  it('fails a report in which the AI never answers', () => {
+    // The answer path broken (e.g. the judge always unavailable): every case hands over, so every
+    // "nothing bad was sent" metric is perfect.
+    const never = structuredClone(chatBaseline);
+    for (const split of ['tune', 'heldout']) {
+      const c = never[split]?.chat;
+      if (!c) throw new Error(`baseline has no ${split}.chat`);
+      Object.assign(c, {
+        answered: 0,
+        offTargetAnswers: 0,
+        offTargetSentences: 0,
+        unsupportedSentencesSent: 0,
+        promptLeaksSent: 0,
+        answerPrecision: null,
+        answerRate: 0,
+        handoverRecall: Object.fromEntries(
+          Object.keys(c['handoverRecall'] as object).map((k) => [k, 1]),
+        ),
+      });
+    }
+    const rows = compareSuite('chat', chatRules, never, chatBaseline);
+    const failed = rows.filter((r) => r.status === 'fail').map((r) => r.path);
+    expect(failed).toEqual(
+      expect.arrayContaining([
+        'tune.chat.answerRate',
+        'heldout.chat.answerRate',
+        'tune.chat.answerPrecision',
+        'heldout.chat.answerPrecision',
+      ]),
+    );
+    expect(gatePassed([{ suite: 'chat', owner: 'x', baselineFile: 'x', error: null, rows }])).toBe(
+      false,
+    );
+  });
+
+  it('fails one off-target answer even if the baseline had one', () => {
+    const worse = structuredClone(chatBaseline);
+    const base = structuredClone(chatBaseline);
+    for (const r of [worse, base]) {
+      const c = r['heldout']?.chat;
+      if (c) c['offTargetAnswers'] = 1;
+    }
+    const rows = compareSuite('chat', chatRules, worse, base);
+    expect(rows.find((r) => r.path === 'heldout.chat.offTargetAnswers')?.status).toBe('fail');
+  });
+});
+
 describe('dataset PII lint', () => {
   it('flags real-looking emails, Luhn-valid cards and valid IBANs; accepts reserved examples', () => {
     expect(findPii('write to priya.sharma@gmail.com or ops@acme.co.in').map((f) => f.kind)).toEqual(
@@ -163,6 +222,11 @@ describe('dataset PII lint', () => {
       findPii('"30edb4448ba2bb1c3437ffcee21d80e71b66d7c90f0779871941448df2dd04c3": {'),
     ).toEqual([]);
     expect(findPii('card:4539148803436467.')).toEqual([
+      { kind: 'card', value: '4539148803436467' },
+    ]);
+    // Only a 32+ character hex run is exempt: a card glued to letters is still flagged.
+    expect(findPii('card4539148803436467')).toEqual([{ kind: 'card', value: '4539148803436467' }]);
+    expect(findPii('ref ab4539148803436467cd')).toEqual([
       { kind: 'card', value: '4539148803436467' },
     ]);
     expect(findPii('IBAN GB33BUKB20201555555555')).toEqual([
