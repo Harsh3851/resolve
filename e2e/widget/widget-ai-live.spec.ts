@@ -182,6 +182,17 @@ test('asking for a person hands over: snackbar, summary card, and a human reply 
     });
     await expect(log.locator('.msg.agent').filter({ hasText: reply })).not.toContainText('AI');
   });
+
+  await test.step('once a person answered, it leaves "AI handovers" (needs a person)', async () => {
+    const view = await dashboard(browser, '/inbox?ai=handed_over');
+    await expect(view.locator('section.content')).toHaveAttribute('aria-busy', 'false', {
+      timeout: 20_000,
+    });
+    await expect(
+      view.getByTestId('ticket-row').filter({ hasText: question.slice(0, 40) }),
+    ).toHaveCount(0);
+    await view.context().close();
+  });
 });
 
 /** Serious or critical axe findings and sideways scrolling on a dashboard page. */
@@ -292,8 +303,9 @@ test('a teammate takes over a live AI chat; the visitor sees that a person joine
 
   // "AI handovers" means "needs a person": a chat a teammate took over is not listed there.
   await desk.goto('/inbox?ai=handed_over');
-  await expect(desk.getByTestId('inbox-heading')).toBeVisible();
-  await expect(desk.getByTestId('ticket-row').first()).toBeVisible({ timeout: 20_000 });
+  await expect(desk.locator('section.content')).toHaveAttribute('aria-busy', 'false', {
+    timeout: 20_000,
+  });
   await expect(
     desk.getByTestId('ticket-row').filter({ hasText: question.slice(0, 40) }),
   ).toHaveCount(0);
