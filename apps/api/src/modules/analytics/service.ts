@@ -436,7 +436,12 @@ export class AnalyticsService {
     const start = localDayRange(q.from, timezone).start;
     const end = localDayRange(q.to, timezone).end;
     const rows = await ticketingModels(this.deps.connection)
-      .tickets.find({ workspaceId: ctx.workspaceId, 'csat.at': op({ $gte: start, $lt: end }) })
+      .tickets.find({
+        workspaceId: ctx.workspaceId,
+        'csat.at': op({ $gte: start, $lt: end }),
+        // Deleted tickets (the trash) leave exports too.
+        deletedAt: null,
+      })
       .select({ number: 1, subject: 1, csat: 1 })
       .sort({ 'csat.at': 1 })
       .limit(10_000)
@@ -492,7 +497,11 @@ export class AnalyticsService {
     if (!settings.csatEnabled) return 'skipped';
     const m = ticketingModels(this.deps.connection);
     const t = await m.tickets
-      .findOne({ workspaceId, _id: op({ $eq: new mongoose.Types.ObjectId(ticketId) }) })
+      .findOne({
+        workspaceId,
+        _id: op({ $eq: new mongoose.Types.ObjectId(ticketId) }),
+        deletedAt: null,
+      })
       .lean<TicketDoc>()
       .exec();
     if (t?.status !== 'resolved' || t.channel !== 'email' || t.csat || t.csatRequest) {
@@ -510,7 +519,7 @@ export class AnalyticsService {
     const expiresAt = new Date(now.getTime() + CSAT_LINK_TTL_MS);
     const claimed = await m.tickets
       .updateOne(
-        { workspaceId, _id: t._id, csatRequest: null, csat: null },
+        { workspaceId, _id: t._id, csatRequest: null, csat: null, deletedAt: null },
         { $set: { csatRequest: { nonce, sentAt: now, expiresAt } } },
       )
       .exec();
@@ -569,7 +578,12 @@ export class AnalyticsService {
     // The workspace id comes from a verified HMAC, so entering its scope is safe.
     return runInTenant({ workspaceId: toWorkspaceId(p.w) }, async () => {
       const t = await ticketingModels(this.deps.connection)
-        .tickets.findOne({ workspaceId: p.w, _id: op({ $eq: new mongoose.Types.ObjectId(p.t) }) })
+        .tickets.findOne({
+          workspaceId: p.w,
+          _id: op({ $eq: new mongoose.Types.ObjectId(p.t) }),
+          // A survey link of a deleted ticket stops working (it may be an erasure request).
+          deletedAt: null,
+        })
         .lean<TicketDoc>()
         .exec();
       if (t?.csatRequest?.nonce !== p.n) return null;
@@ -608,6 +622,7 @@ export class AnalyticsService {
                 _id: t._id,
                 csat: null,
                 'csatRequest.nonce': t.csatRequest?.nonce,
+                deletedAt: null,
               },
               { $set: { csat: { score: input.rating, comment, at: now }, updatedAt: now } },
               { session: tx.session },

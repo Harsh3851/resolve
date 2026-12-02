@@ -440,6 +440,90 @@ export const bulkTicketsResponseSchema = z.object({
 });
 export type BulkTicketsResponse = z.infer<typeof bulkTicketsResponseSchema>;
 
+// ------------------------------------------------------------------ trash (delete, restore, purge)
+
+/** Days a deleted ticket stays restorable in the trash before it is purged for good. */
+export const TICKET_TRASH_DAYS = 30;
+
+/**
+ * Why a ticket was deleted: `deleted` (removed by an admin, e.g. an erasure request) or `spam`.
+ * Spam is a delete with that label; there is no sender block yet (inbound mail from the same
+ * address opens a new ticket).
+ */
+export const TICKET_DELETE_REASONS = ['deleted', 'spam'] as const;
+export const ticketDeleteReasonSchema = z.enum(TICKET_DELETE_REASONS);
+export type TicketDeleteReason = z.infer<typeof ticketDeleteReasonSchema>;
+
+export const ticketDeletionSchema = z.object({
+  deletedAt: isoDateTimeSchema,
+  /** Member who deleted it (null when the member was since removed or a system job did it). */
+  deletedBy: ulidSchema.nullable(),
+  reason: ticketDeleteReasonSchema,
+  /** The purge job removes the ticket and everything tied to it after this time. */
+  purgeAfter: isoDateTimeSchema,
+});
+export type TicketDeletion = z.infer<typeof ticketDeletionSchema>;
+
+/** A ticket in the trash: its last state plus who deleted it and when it is purged. */
+export const trashedTicketSchema = z.object({
+  ticket: ticketSchema,
+  deletion: ticketDeletionSchema,
+});
+export type TrashedTicket = z.infer<typeof trashedTicketSchema>;
+
+export const ticketTrashQuerySchema = z.object({
+  /** Opaque cursor from the previous page's `nextCursor`. */
+  cursor: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,512}$/)
+    .optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+});
+export type TicketTrashQuery = z.infer<typeof ticketTrashQuerySchema>;
+
+export const ticketTrashResponseSchema = z.object({
+  /** Most recently deleted first. */
+  tickets: z.array(trashedTicketSchema),
+  nextCursor: z.string().nullable(),
+});
+export type TicketTrashResponse = z.infer<typeof ticketTrashResponseSchema>;
+
+/** `DELETE /tickets/:ticketId?reason=spam` (default `deleted`). */
+export const deleteTicketQuerySchema = z.object({
+  reason: ticketDeleteReasonSchema.default('deleted'),
+});
+export type DeleteTicketQuery = z.infer<typeof deleteTicketQuerySchema>;
+
+export const bulkDeleteTicketsRequestSchema = z.object({
+  ticketIds: z
+    .array(objectIdSchema)
+    .min(1)
+    .max(100)
+    .refine((ids) => new Set(ids).size === ids.length, 'ids must be unique'),
+  reason: ticketDeleteReasonSchema.default('deleted'),
+});
+export type BulkDeleteTicketsRequest = z.infer<typeof bulkDeleteTicketsRequestSchema>;
+
+export const bulkDeleteTicketsResponseSchema = z.object({
+  results: z.array(
+    z.object({
+      id: objectIdSchema,
+      /** `not_found`: unknown, another workspace's, or already in the trash. */
+      outcome: z.enum(['deleted', 'not_found']),
+    }),
+  ),
+});
+export type BulkDeleteTicketsResponse = z.infer<typeof bulkDeleteTicketsResponseSchema>;
+
+/**
+ * "Delete permanently now" (erasure requests): the caller types the ticket number to confirm. Only
+ * a ticket already in the trash can be purged.
+ */
+export const purgeTicketRequestSchema = z.object({
+  confirmNumber: z.number().int().positive(),
+});
+export type PurgeTicketRequest = z.infer<typeof purgeTicketRequestSchema>;
+
 // ------------------------------------------------------------------ SLA policies
 
 export const slaPolicySchema = z.object({

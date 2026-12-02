@@ -211,7 +211,9 @@ Cross-store rules: MySQL is authoritative for "does this workspace/user/membersh
 Workspace deletion is a soft delete in MySQL; after a 30-day grace period the daily retention
 sweep (`infra/retention/sweeper.ts`, release security RS-M3) purges every Mongo document with the
 workspace's id (collections discovered at run time), its quarantined mail and storage ledger,
-and every MySQL tenant row except the append-only audit log, then the workspace row. Writes that must be atomic with an event (ticket change + `events` insert,
+and every MySQL tenant row except the append-only audit log, then the workspace row. Single
+tickets follow the same pattern: a deleted ticket stays in the trash for 30 days and is then
+purged with everything tied to it (section 7.9). Writes that must be atomic with an event (ticket change + `events` insert,
 job enqueue) use a Mongo transaction (outbox pattern), which is why Mongo is always a
 replica set (ADR-0004).
 
@@ -755,6 +757,42 @@ cross-origin by nature. Code: `apps/widget` (embed) and `apps/api/src/modules/wi
   submit only on an explicit click, because mail scanners open links and run scripts. Request
   logs redact `/api/v1/csat/<token>`. Links verify with the current and the previous access-token
   secret during a rotation.
+
+### 7.9 Per-ticket delete, trash and purge (T4, 01-12-2026)
+
+Owners and admins (`tickets.delete`; agents, viewers and API keys are refused) can delete a
+ticket, mark it as spam (a delete labelled `spam`; there is no sender block yet, so new mail from
+the address opens a new ticket), or do either from the inbox multi-select (`bulkDeleteTickets`,
+up to 100).
+
+- **Soft delete.** `tickets.deletedAt/deletedBy/deleteReason` are set. The tickets repository
+  matches `deletedAt: null` in every normal read and write (lists, search, counts, saved-view
+  badges, get/update/reply/note/assign/merge/bulk, threading lookups, SLA and AI jobs, CSAT
+  links, analytics rollups and exports), so a deleted ticket disappears everywhere at once;
+  `getTicketMessage` also checks the ticket. Realtime `ticket.deleted` (ids and labels only)
+  drops it from open lists, and the webhook event `ticket.deleted` tells receivers.
+- **Trash view.** `GET /ticket-trash` lists tickets deleted in the last 30 days (index
+  `{workspaceId, deletedAt:-1, _id:-1}`, partial on deleted tickets) with who deleted them and
+  when they are purged; it shows metadata, never the conversation.
+- **Restore** within 30 days puts the ticket back unchanged and re-arms its running SLA checks
+  (`ticket.restored`). Replies still queued when it was deleted are not sent, and inbound mail
+  that arrived meanwhile opened new tickets.
+- **Threading never resurrects.** Inbound mail whose headers or reply token point at a deleted
+  ticket does not see it, so it opens a new ticket. Widget visitors are detached from a deleted
+  conversation (their next message opens a new one and the old thread is no longer readable).
+- **Purge.** The daily retention sweep (`RetentionSweeper`, `purgeTrashedTickets`) purges tickets
+  deleted more than 30 days ago, through a system-only partial index `{deletedAt: 1}` (like a TTL
+  index it never answers a tenant query). Owners/admins can purge a trashed ticket at once by
+  typing its number (erasure requests). `infra/retention/ticket-purge.ts` removes messages and
+  notes, AI triage/drafts/actions/call logs, demo mail copies, webhook delivery copies quoting the
+  ticket, realtime replay events, pending jobs, released quarantine copies, attachment content
+  (GridFS) and any other tenant collection with a `ticketId` field (discovered at run time); it
+  unlinks inbound receipts (kept for Message-ID dedupe) and widget visitors, deletes the customer
+  record with its last ticket, gives the bytes back to the storage ledger and deletes the ticket
+  last (an interrupted purge is finished by the next run; `purgeStartedAt` stops a concurrent
+  restore). The audit log (ids only) and analytics rollups of past days (aggregates) are kept;
+  `ai_cache` entries expire within 7 days. Delete, restore and purge are audited
+  (`ticket.deleted`, `ticket.restored`, `ticket.purged`).
 
 ## 8. Background jobs
 

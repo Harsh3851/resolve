@@ -107,7 +107,8 @@ afterAll(async () => {
 
 describe('Phase 3 authorisation matrix', () => {
   it('covers every workspace-scoped ticketing contract', () => {
-    expect(contracts.length).toBe(27);
+    // 27 Phase 3 routes + per-ticket delete, bulk delete, trash list, restore and purge (T4).
+    expect(contracts.length).toBe(32);
     for (const c of contracts) expect(c.permission).toBeDefined();
   });
 
@@ -136,6 +137,7 @@ describe('Phase 3 authorisation matrix', () => {
     addTicketNote: { text: 'x' },
     assignTicket: { assigneeId: null },
     mergeTickets: { sourceTicketIds: ['000000000000000000000001'] },
+    purgeTicket: { confirmNumber: 1 },
   };
   it.each(contracts.filter((c) => /:(ticketId|channelId)/.test(c.path)))(
     '$operationId with a valid id from another workspace is 404 (IDOR)',

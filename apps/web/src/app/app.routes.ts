@@ -119,6 +119,14 @@ export const routes: Routes = [
           import('./features/inbox/inbox.page').then((m) => m.InboxPageComponent),
       },
       {
+        path: 'inbox/deleted',
+        title: 'Deleted tickets',
+        data: { permission: 'tickets.delete' },
+        canActivate: [permission],
+        loadComponent: () =>
+          import('./features/inbox/trash.page').then((m) => m.TrashPageComponent),
+      },
+      {
         path: 'tickets/new',
         title: 'New ticket',
         data: { permission: 'tickets.update' },

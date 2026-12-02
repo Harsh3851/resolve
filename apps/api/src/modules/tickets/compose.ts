@@ -48,6 +48,8 @@ import { SlaService } from '../sla/service.js';
 import type { WorkspacesService } from '../workspaces/service.js';
 import { auditRecordHandler, mailSendHandler, slaCheckHandler } from './jobs.js';
 import { registerTicketRoutes } from './router.js';
+import { registerTicketTrashRoutes } from './trash-router.js';
+import { TicketTrashService, type TicketTrashDeps } from './trash.js';
 import {
   AUDIT_RECORD_JOB,
   MAIL_SEND_JOB,
@@ -89,10 +91,16 @@ export interface TicketingComposeOptions {
   sseReconnectsPerMinute?: number;
   /** Runs inside the transaction storing a customer message (Phase 5 enqueues AI triage). */
   onCustomerMessage?: TicketsServiceDeps['onCustomerMessage'];
+  /** Restore window of deleted tickets in days (default 30). */
+  trashGraceDays?: number;
 }
 
 export interface TicketingModule {
   tickets: TicketsService;
+  /** Per-ticket delete, trash, restore and purge (T4). */
+  trash: TicketTrashService;
+  /** Late-bound: the widget module detaches visitors from deleted conversations. */
+  setOnTicketsDeleted(fn: NonNullable<TicketTrashDeps['onTicketsDeleted']>): void;
   channels: ChannelsService;
   sla: SlaService;
   hub: RealtimeHub;
@@ -205,6 +213,16 @@ export function composeTicketing(deps: {
     ready,
     ...(opts.inboundLimits ? { inboundLimits: opts.inboundLimits } : {}),
     ...(opts.onCustomerMessage ? { onCustomerMessage: opts.onCustomerMessage } : {}),
+  });
+  let onTicketsDeleted: TicketTrashDeps['onTicketsDeleted'];
+  const trash = new TicketTrashService({
+    connection: deps.mongo,
+    jobs: queue,
+    clock,
+    logger,
+    ready,
+    ...(opts.trashGraceDays ? { graceDays: opts.trashGraceDays } : {}),
+    onTicketsDeleted: (ws, ids) => onTicketsDeleted?.(ws, ids) ?? Promise.resolve(),
   });
   const quarantine = inboundQuarantine(deps.mongo, {
     logger,
@@ -339,6 +357,10 @@ export function composeTicketing(deps: {
 
   return {
     tickets,
+    trash,
+    setOnTicketsDeleted: (fn) => {
+      onTicketsDeleted = fn;
+    },
     channels,
     sla,
     hub,
@@ -373,6 +395,7 @@ export function composeTicketing(deps: {
     rawRoutes: [{ path: '/api/v1', router: rawRouter }],
     register: (bind) => {
       registerTicketRoutes(bind, tickets);
+      registerTicketTrashRoutes(bind, trash);
       registerSlaRoutes(bind, sla);
       registerChannelRoutes(bind, channels);
       registerQuarantineRoutes(bind, quarantineService);

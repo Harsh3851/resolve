@@ -44,6 +44,9 @@ export function webhookEventsFor(event: EventDoc): WebhookEvent[] {
       }
       return out;
     }
+    case 'ticket.deleted':
+      // Ids, number, reason and time only: an erasure never echoes ticket content.
+      return [make('ticket.deleted')];
     case 'message.created': {
       const direction = asRecord(data['message'])['direction'];
       if (direction === 'out') return [make('ticket.replied')];

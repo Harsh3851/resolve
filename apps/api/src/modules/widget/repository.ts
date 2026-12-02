@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-class-instance-assignment -- Mongoose types SchemaTypeOptions as classes; schema definitions are plain option objects by design */
 import { Schema, type Connection, type Model } from 'mongoose';
 import type { WidgetIdentityMode } from '@resolve/shared';
+import { op } from '../../infra/mongo/trusted.js';
 
 /*
  * Chat widget collections (Phase 7). Both are tenant collections: every document carries
@@ -176,6 +177,18 @@ export function widgetRepository(connection: Connection, workspaceId: string) {
     /** Gives a claimed conversation id back (the ticket could not be created). */
     async releaseTicket(id: string, ticketId: string): Promise<void> {
       await m.visitors.updateOne({ ...ws, _id: id, ticketId }, { $set: { ticketId: null } }).exec();
+    },
+
+    /**
+     * Detaches visitors from deleted conversations (per-ticket delete): they no longer see the
+     * thread, and their next message opens a new conversation instead of reviving the old one.
+     */
+    async detachTickets(ticketIds: readonly string[]): Promise<number> {
+      if (ticketIds.length === 0) return 0;
+      const r = await m.visitors
+        .updateMany({ ...ws, ticketId: op({ $in: [...ticketIds] }) }, { $set: { ticketId: null } })
+        .exec();
+      return r.modifiedCount;
     },
   };
 }

@@ -246,6 +246,9 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
           connection: opts.mongo,
           db,
           logger,
+          // Tickets deleted more than the restore window ago (the ticketing module is composed
+          // below; the sweep only runs later, after start).
+          purgeTrashedTickets: (deletedBefore) => ticketing.trash.purgeExpired(deletedBefore),
           onPurged: (ws) => {
             storage?.quota.forgetTier(ws);
             void audit

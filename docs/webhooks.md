@@ -11,6 +11,7 @@ Webhooks (ADR-0013, ARCHITECTURE 7.2). This page is what a receiver needs.
 | `ticket.updated`   | Status, priority, assignee, tags, subject or category changed.      |
 | `ticket.resolved`  | The ticket's status became `resolved` (sent with `ticket.updated`). |
 | `ticket.replied`   | An agent (or an approved AI draft) replied to the customer.         |
+| `ticket.deleted`   | An owner or admin deleted the ticket or marked it as spam.          |
 | `message.received` | The customer wrote (inbound email or widget message).               |
 | `sla.breached`     | A first-response or resolution target passed.                       |
 | `draft.approved`   | An AI draft was approved and sent.                                  |
@@ -28,6 +29,12 @@ Body (JSON, at most 64 KB):
   "data": { "ticket": { "id": "...", "number": 42, "...": "..." } }
 }
 ```
+
+`ticket.deleted` carries ids and labels only, never ticket content (it may be an erasure
+request): `{ "ticketId": "...", "number": 42, "reason": "deleted" | "spam", "deletedAt": "..." }`.
+A deleted ticket can be restored for 30 days (it then reappears with its old id; no event is sent
+for the restore); after that it is erased. Delete your own copy of the ticket's data when you
+receive this event if you hold it only for support purposes.
 
 Messages in `data` are compact (a 280-character preview, never the full body); fetch the ticket
 or message through the API (`getTicketMessage`) with an API key when you need the content.

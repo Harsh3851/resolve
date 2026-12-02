@@ -398,6 +398,8 @@ export class TicketsService {
     const repo = this.repo(ctx.workspaceId);
     const message = await repo.findMessageById(this.parseId(messageId));
     if (!message || String(message.ticketId) !== ticketId) throw notFound();
+    // A deleted ticket's messages are gone with it (the trash hides the whole conversation).
+    if (!(await repo.findTicket(message.ticketId))) throw notFound();
     return toMessage(message);
   }
 

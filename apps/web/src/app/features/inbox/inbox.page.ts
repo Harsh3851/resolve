@@ -59,6 +59,7 @@ import { senderLabel } from '../tickets/data/sender-risk';
 import { SlaClock, slaSummary } from '../tickets/data/sla';
 import { TicketApi } from '../tickets/data/ticket-api';
 import { TicketCounts } from '../tickets/data/ticket-counts';
+import { TicketTrashApi } from '../tickets/data/trash-api';
 import {
   BUILT_IN_VIEWS,
   DEFAULT_FILTER,
@@ -174,6 +175,13 @@ export class InboxPageComponent {
     this.auth.role();
     return this.auth.can('tickets.assign');
   });
+  /** Owners and admins: delete, mark as spam, and the Deleted tickets view. */
+  protected readonly canDelete = computed(() => {
+    this.auth.role();
+    return this.auth.can('tickets.delete');
+  });
+  private readonly trashApi = inject(TicketTrashApi);
+  protected readonly deleting = signal(false);
 
   protected readonly filter = toSignal(
     this.route.queryParamMap.pipe(
@@ -434,6 +442,12 @@ export class InboxPageComponent {
       case 'ticket.merged':
         this.page.update((p) => (p ? removeTickets(p, event.data.sourceIds) : p));
         break;
+      case 'ticket.deleted':
+        this.dropTickets([event.data.ticketId]);
+        break;
+      case 'ticket.restored':
+        this.applyServer(event.data.ticket, false, event.seq);
+        break;
       case 'member.updated':
         this.directory.rename(event.data.userId, event.data.displayName);
         break;
@@ -665,6 +679,77 @@ export class InboxPageComponent {
     } else if (kind === 'assign') {
       void this.assign(value === 'me' ? this.meId() : null, this.selectedTickets());
     }
+  }
+
+  private dropTickets(ids: readonly string[]): void {
+    this.page.update((p) => (p ? removeTickets(p, ids) : p));
+    this.selected.update((s) => {
+      if (!ids.some((id) => s.has(id))) return s;
+      const next = new Set(s);
+      for (const id of ids) next.delete(id);
+      return next;
+    });
+    if (ids.includes(this.focusedId() ?? '')) this.focusedId.set(null);
+  }
+
+  /**
+   * Deletes the selected tickets (or marks them as spam): they move to Deleted tickets, where
+   * they can be restored for 30 days. Undo in the toast restores them at once.
+   */
+  protected async deleteSelected(reason: 'deleted' | 'spam'): Promise<void> {
+    const ws = this.workspaceId();
+    const targets = this.selectedTickets();
+    if (!ws || targets.length === 0 || this.deleting()) return;
+    const n = targets.length;
+    const what = n === 1 ? `ticket #${String(targets[0]?.number)}` : `${String(n)} tickets`;
+    const ok = await this.confirm.ask({
+      title: reason === 'spam' ? `Mark ${what} as spam?` : `Delete ${what}?`,
+      message:
+        (reason === 'spam'
+          ? 'They are deleted and labelled spam. New mail from the same sender still opens a new ticket. '
+          : '') +
+        'Deleted tickets can be restored from Deleted tickets for 30 days, then they are erased with their messages and AI records.',
+      confirmLabel: reason === 'spam' ? 'Mark as spam' : 'Delete',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    this.deleting.set(true);
+    try {
+      const res = await firstValueFrom(
+        this.trashApi.bulkDelete(
+          ws,
+          targets.map((t) => t.id),
+          reason,
+        ),
+      );
+      const done = res.results.filter((r) => r.outcome === 'deleted').map((r) => r.id);
+      this.dropTickets(res.results.map((r) => r.id));
+      this.ticketCounts.schedule();
+      const label = done.length === 1 ? '1 ticket' : `${String(done.length)} tickets`;
+      this.toast.success(reason === 'spam' ? `${label} marked as spam` : `${label} deleted`, {
+        description:
+          done.length < n
+            ? `${String(n - done.length)} had already been deleted.`
+            : 'Find them under Deleted tickets for 30 days.',
+        ...(done.length
+          ? { action: { label: 'Undo', run: () => void this.undoDelete(ws, done) } }
+          : {}),
+      });
+    } catch (err: unknown) {
+      this.toast.error('Could not delete the tickets', { description: toAppError(err).message });
+    } finally {
+      this.deleting.set(false);
+    }
+  }
+
+  private async undoDelete(ws: string, ids: readonly string[]): Promise<void> {
+    const results = await Promise.allSettled(
+      ids.map((id) => firstValueFrom(this.trashApi.restore(ws, id))),
+    );
+    for (const r of results) if (r.status === 'fulfilled') this.applyServer(r.value);
+    const failed = results.filter((r) => r.status === 'rejected').length;
+    if (failed > 0) this.toast.error(`${String(failed)} could not be restored`);
+    else this.toast.success(ids.length === 1 ? 'Ticket restored' : 'Tickets restored');
   }
 
   protected submitBulkTag(event: Event): void {

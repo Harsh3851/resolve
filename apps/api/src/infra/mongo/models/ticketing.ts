@@ -4,6 +4,7 @@ import type {
   DeliveryStatus,
   MessageDirection,
   TicketChannel,
+  TicketDeleteReason,
   TicketPriority,
   TicketStatus,
 } from '@resolve/shared';
@@ -64,6 +65,16 @@ export interface TicketDoc {
   csat?: { score: number; comment: string | null; at: Date } | null;
   /** The outstanding CSAT survey: its single-use nonce and expiry (Phase 6). */
   csatRequest?: { nonce: string; sentAt: Date; expiresAt: Date } | null;
+  /**
+   * Trash (per-ticket delete): set when an admin deletes the ticket. A deleted ticket is invisible
+   * to every normal read (repositories match `deletedAt: null`), restorable for
+   * TICKET_TRASH_DAYS, then purged with everything tied to it (infra/retention/ticket-purge.ts).
+   */
+  deletedAt?: Date | null;
+  deletedBy?: string | null;
+  deleteReason?: TicketDeleteReason | null;
+  /** Set when a purge starts, so a concurrent restore cannot bring back a half-purged ticket. */
+  purgeStartedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -131,6 +142,10 @@ const ticketSchema = new Schema<TicketDoc>(
       ),
       default: null,
     },
+    deletedAt: { type: Date, default: null },
+    deletedBy: { type: String, default: null },
+    deleteReason: { type: String, enum: ['deleted', 'spam'], default: null },
+    purgeStartedAt: { type: Date, default: null },
     createdAt: { type: Date, required: true },
     updatedAt: { type: Date, required: true },
   },
@@ -169,6 +184,14 @@ ticketSchema.index(
   { workspaceId: 1, slaDueAt: 1, _id: 1 },
   { partialFilterExpression: { status: { $in: ['open', 'pending'] } } },
 );
+// Trash view: a workspace's deleted tickets, most recently deleted first.
+ticketSchema.index(
+  { workspaceId: 1, deletedAt: -1, _id: -1 },
+  { partialFilterExpression: { deletedAt: { $type: 'date' } } },
+);
+// Purge sweep (system scope, every workspace): like a TTL index it never answers a tenant query,
+// and being partial it holds only deleted tickets.
+ticketSchema.index({ deletedAt: 1 }, { partialFilterExpression: { deletedAt: { $type: 'date' } } });
 ticketSchema.index(
   { workspaceId: 1, subject: 'text', 'customer.email': 'text', 'customer.name': 'text' },
   { name: 'ticket_text', weights: { subject: 5, 'customer.email': 3, 'customer.name': 2 } },

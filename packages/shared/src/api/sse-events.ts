@@ -8,6 +8,7 @@ import {
   messageSummarySchema,
   objectIdSchema,
   slaKindSchema,
+  ticketDeleteReasonSchema,
   ticketPrioritySchema,
   ticketSchema,
 } from './tickets.js';
@@ -23,6 +24,8 @@ export const SSE_EVENT_TYPES = [
   'ticket.created',
   'ticket.updated',
   'ticket.merged',
+  'ticket.deleted',
+  'ticket.restored',
   'message.created',
   'message.updated',
   'sla.breached',
@@ -44,6 +47,8 @@ export const SSE_EVENT_PERMISSIONS: Readonly<Record<SseEventType, Permission>> =
   'ticket.created': 'tickets.read',
   'ticket.updated': 'tickets.read',
   'ticket.merged': 'tickets.read',
+  'ticket.deleted': 'tickets.read',
+  'ticket.restored': 'tickets.read',
   'message.created': 'tickets.read',
   'message.updated': 'tickets.read',
   'sla.breached': 'tickets.read',
@@ -63,6 +68,15 @@ export const SSE_EVENT_DATA = {
   /** `changes` names the fields that changed (status, priority, assigneeId, tags, ...). */
   'ticket.updated': z.object({ ticket: ticketSchema, changes: z.array(z.string()) }),
   'ticket.merged': z.object({ targetId: objectIdSchema, sourceIds: z.array(objectIdSchema) }),
+  /** Moved to the trash: lists drop it. Ids and labels only (an erasure must not echo content). */
+  'ticket.deleted': z.object({
+    ticketId: objectIdSchema,
+    number: z.number().int(),
+    reason: ticketDeleteReasonSchema,
+    deletedAt: isoDateTimeSchema,
+  }),
+  /** Back from the trash: lists insert it again where their filters match. */
+  'ticket.restored': z.object({ ticket: ticketSchema }),
   /** Compact summary only; fetch the ticket for the message body (review H3). */
   'message.created': z.object({ ticketId: objectIdSchema, message: messageSummarySchema }),
   'message.updated': z.object({
