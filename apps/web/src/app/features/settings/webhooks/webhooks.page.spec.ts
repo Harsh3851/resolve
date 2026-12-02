@@ -50,12 +50,14 @@ function deliveryFixture(overrides: Partial<WebhookDelivery> = {}): WebhookDeliv
 describe('webhook helpers', () => {
   it('describes endpoint states', () => {
     expect(endpointState(endpointFixture()).label).toBe('Active');
-    expect(
-      endpointState(endpointFixture({ enabled: false, disabledReason: 'gone' })).label,
-    ).toContain('410');
-    expect(
-      endpointState(endpointFixture({ enabled: false, disabledReason: 'failing' })).label,
-    ).toContain('repeated failures');
+    expect(endpointState(endpointFixture({ enabled: false, disabledReason: 'gone' }))).toEqual({
+      label: 'Disabled',
+      tone: 'danger',
+    });
+    expect(endpointState(endpointFixture({ enabled: false, disabledReason: 'failing' }))).toEqual({
+      label: 'Disabled',
+      tone: 'danger',
+    });
     expect(endpointState(endpointFixture({ enabled: false, disabledReason: 'manual' })).label).toBe(
       'Disabled',
     );
@@ -197,9 +199,9 @@ describe('WebhooksPageComponent', () => {
         disabledAt: '2026-12-01T11:00:00.000Z',
       }),
     ]);
-    expect(el().querySelector('[data-testid="webhook-disabled"]')?.textContent).toContain(
-      '410 Gone',
-    );
+    const callout = el().querySelector('[data-testid="webhook-disabled"]')?.textContent ?? '';
+    expect(callout).toContain('410 Gone');
+    expect(callout.replace(/\s+/g, ' ')).not.toContain(' .');
     expect(
       el().querySelector<HTMLButtonElement>('[data-testid="webhook-test"]')?.disabled,
     ).toBeTrue();

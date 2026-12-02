@@ -40,14 +40,17 @@ type RowAction = 'edit' | 'enable' | 'disable' | 'rotate' | 'delete';
 
 export function endpointState(e: WebhookEndpoint): { label: string; tone: BadgeTone } {
   if (e.enabled) return { label: 'Active', tone: 'success' };
-  switch (e.disabledReason) {
-    case 'gone':
-      return { label: 'Disabled: receiver answered 410 Gone', tone: 'danger' };
-    case 'failing':
-      return { label: 'Disabled after repeated failures', tone: 'danger' };
-    default:
-      return { label: 'Disabled', tone: 'neutral' };
-  }
+  // Short on purpose (it sits in the row's action cluster); the callout below the row says why.
+  return { label: 'Disabled', tone: e.disabledReason === 'manual' ? 'neutral' : 'danger' };
+}
+
+/** Why the endpoint stopped, as one sentence ("… on 01-12-2026 22:06."). */
+export function disabledSentence(e: WebhookEndpoint): string {
+  const why =
+    e.disabledReason === 'gone'
+      ? 'The receiver answered 410 Gone, so Resolve stopped sending'
+      : 'Twenty deliveries in a row gave up, so Resolve stopped sending';
+  return e.disabledAt ? `${why} on ${formatDateTime(e.disabledAt)}.` : `${why}.`;
 }
 
 /** The previous secret still signs (second `v1=`) until this time after a rotation. */
@@ -97,6 +100,7 @@ export class WebhooksPageComponent implements OnInit {
   protected readonly snippet = VERIFY_SNIPPET;
   protected readonly state = endpointState;
   protected readonly previousActive = previousSecretActive;
+  protected readonly disabledSentence = disabledSentence;
   protected readonly formatDateTime = formatDateTime;
   protected readonly formatRelative = formatRelative;
 

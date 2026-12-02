@@ -170,15 +170,7 @@
           </div>
           @if (!e.enabled && e.disabledReason !== 'manual') {
             <rs-callout class="inline" tone="danger" data-testid="webhook-disabled">
-              @if (e.disabledReason === 'gone') {
-                The receiver answered 410 Gone, so Resolve stopped sending
-              } @else {
-                Twenty deliveries in a row gave up, so Resolve stopped sending
-              }
-              @if (e.disabledAt) {
-                on {{ formatDateTime(e.disabledAt) }}
-              }
-              . Fix the receiver, then choose Enable in the menu.
+              {{ disabledSentence(e) }} Fix the receiver, then choose Enable in the menu.
             </rs-callout>
           }
           @if (previousActive(e) && e.previousSecretExpiresAt) {

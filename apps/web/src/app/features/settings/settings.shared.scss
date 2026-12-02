@@ -104,7 +104,9 @@
 
 .row-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  min-width: 0;
   gap: var(--rs-space-1-5);
   margin-inline-start: auto;
 }
