@@ -3,6 +3,7 @@ import {
   type Page,
   expect,
   request as playwrightRequest,
+  test,
 } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { markVerifiedInTestDatabase } from './test-database.js';
@@ -15,6 +16,16 @@ export const MAIL_OUTBOX =
 
 export const API_URL = process.env['E2E_API_URL'] ?? 'http://127.0.0.1:3210';
 export const PASSWORD = 'Correct-horse-battery-42';
+
+/**
+ * Production-image runs (CI compose smoke, E2E_EXTERNAL=1) cannot create accounts: the API only
+ * answers its edge proxy (ADR-0016), and confirming an account needs the dev mail outbox or the
+ * test database, neither of which the shipped stack has. Tests that need an account skip there
+ * with this reason; the dev-servers e2e job runs them against the same code.
+ */
+export const NEEDS_ACCOUNT_SKIP_REASON =
+  'needs a confirmed account (dev mail outbox or test database); runs in the dev-servers e2e job';
+export const ACCOUNTS_UNAVAILABLE = process.env['E2E_EXTERNAL'] === '1';
 
 export interface TestAccount {
   readonly email: string;
@@ -41,6 +52,7 @@ interface OutboxMessage {
 
 /** Waits for the newest mail of `tag` to `to` and returns the `#token=` from its link. */
 export async function mailToken(to: string, tag: string, after = 0): Promise<string> {
+  test.skip(ACCOUNTS_UNAVAILABLE, NEEDS_ACCOUNT_SKIP_REASON);
   const found = { token: '' };
   await expect
     .poll(
@@ -78,6 +90,7 @@ export async function apiContext(): Promise<APIRequestContext> {
 export async function createAccount(
   overrides: Partial<TestAccount> & { verified?: boolean } = {},
 ): Promise<TestAccount> {
+  test.skip(ACCOUNTS_UNAVAILABLE, NEEDS_ACCOUNT_SKIP_REASON);
   const account: TestAccount = {
     email: overrides.email ?? uniqueEmail('owner'),
     password: overrides.password ?? PASSWORD,
@@ -90,7 +103,7 @@ export async function createAccount(
     const res = await api.post('/api/v1/auth/signup', { data: account });
     expect(res.status(), await res.text()).toBe(202);
     if (overrides.verified !== false && !(await markVerifiedInTestDatabase(account.email))) {
-      // External stacks (CI compose) have no database access: use the emailed link.
+      // No test database (for example a dev stack on another schema): use the emailed link.
       const token = await mailToken(account.email, 'verify_email', since);
       const verified = await api.post('/api/v1/auth/email/verify', { data: { token } });
       expect(verified.status(), await verified.text()).toBe(204);

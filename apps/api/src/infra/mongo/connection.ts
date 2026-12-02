@@ -24,11 +24,33 @@ export interface MongoOptions {
   logger: Logger;
   maxBackoffMs?: number;
   serverSelectionTimeoutMs?: number;
+  /**
+   * Give up connecting after this long (startup deadline, like MySQL's 60 s in main.ts):
+   * connect() then rejects with MongoStartupError so the boot fails loudly (log + alert) and the
+   * platform restarts the instance, instead of retrying forever without listening. Unset: retry
+   * until connected or closed.
+   */
+  connectDeadlineMs?: number;
+}
+
+/** Mongo did not connect before the startup deadline. */
+export class MongoStartupError extends Error {
+  constructor(deadlineMs: number, attempts: number, cause: unknown) {
+    const reason = cause instanceof Error ? cause.name : 'unknown error';
+    super(
+      `mongo did not connect within ${String(deadlineMs)} ms (${String(attempts)} attempts, last error: ${reason}); check MONGO_URI, Atlas network access and status`,
+      { cause },
+    );
+    this.name = 'MongoStartupError';
+  }
 }
 
 export interface MongoHandle {
   readonly connection: Connection;
-  /** Connects, retrying with capped exponential backoff until connected or closed. */
+  /**
+   * Connects, retrying with capped exponential backoff until connected, closed, or past
+   * `connectDeadlineMs` (then rejects with MongoStartupError).
+   */
   connect(): Promise<void>;
   close(): Promise<void>;
 }
@@ -54,6 +76,7 @@ export function createMongo(opts: MongoOptions): MongoHandle {
   return {
     connection,
     async connect() {
+      const started = Date.now();
       for (let attempt = 1; !isClosed(); attempt++) {
         try {
           await connection.openUri(opts.uri, {
@@ -68,6 +91,12 @@ export function createMongo(opts: MongoOptions): MongoHandle {
         } catch (err) {
           if (isClosed()) return;
           const delay = Math.min(maxBackoff, 500 * 2 ** (attempt - 1));
+          const deadline = opts.connectDeadlineMs;
+          if (deadline !== undefined && Date.now() - started + delay > deadline) {
+            // Stop the driver's own background monitoring of the unreachable deployment.
+            await connection.close().catch(() => undefined);
+            throw new MongoStartupError(deadline, attempt, err);
+          }
           opts.logger.warn({ err, attempt, retryInMs: delay }, 'mongo connection failed');
           await sleep(delay);
         }

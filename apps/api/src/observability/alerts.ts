@@ -15,6 +15,8 @@ export interface FatalAlerter {
 }
 
 const MAX_TEXT = 4_000;
+/** Where every alert mail points; the heading exists in docs/DEPLOY.md (unit-tested). */
+export const RUNBOOK = 'docs/DEPLOY.md section 8, "Incidents and alerts"';
 
 function describe(err: unknown): string {
   if (err instanceof Error) return `${err.name}: ${err.message}\n\n${err.stack ?? ''}`;
@@ -45,7 +47,7 @@ export function createFatalAlerter(opts: {
         '',
         describe(err).slice(0, MAX_TEXT),
         '',
-        'Logs: Render dashboard > resolve-api > Logs. Runbook: docs/DEPLOY.md, "Incidents".',
+        `Logs: Render dashboard > resolve-api > Logs. Runbook: ${RUNBOOK}.`,
       ].join('\n');
       const send = opts.mailer.send({
         to: opts.to,
@@ -73,8 +75,8 @@ export function createFatalAlerter(opts: {
 /**
  * Operator alerts for abuse and budget signals (Phase 3 final check FC2-L2): mailed to
  * ALERT_EMAIL through the raw transport (not the guarded mailer, so an exhausted budget can still
- * be reported), at most one mail per key per `minIntervalMs`. Runbook: docs/DEPLOY.md,
- * "Operator alerts". Never throws, never blocks the caller.
+ * be reported), at most one mail per key per `minIntervalMs`. Runbook: docs/DEPLOY.md section 8,
+ * "Incidents and alerts". Never throws, never blocks the caller.
  */
 export function createOpsAlerter(opts: {
   to: string | undefined;
@@ -99,7 +101,7 @@ export function createOpsAlerter(opts: {
       '',
       ...Object.entries(details).map(([k, v]) => `${k}: ${String(v)}`),
       '',
-      'Runbook: docs/DEPLOY.md, "Operator alerts" (pause with /api/v1/ops/mail-pauses).',
+      `Runbook: ${RUNBOOK} (pause mail with /api/v1/ops/mail-pauses).`,
     ].join('\n');
     opts.mailer
       .send({

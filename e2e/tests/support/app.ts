@@ -26,6 +26,28 @@ export async function freshPreferences(
   }, prefs);
 }
 
+/**
+ * Budget for a page to finish loading: every app page is a lazily loaded route, so a first visit
+ * fetches and evaluates its chunk (on the dev server, unbundled and with dev-mode checks), runs
+ * the session guard against the API and only then renders. The heavy dev-only /design-system
+ * gallery took longer than the 5 s default expect timeout on a loaded CI runner although nothing
+ * was wrong. Sized for that environment, not for retries: a page that never renders still fails.
+ * Callers keep their test timeout above it (sign-in + this + their own checks).
+ */
+export const ROUTE_READY_TIMEOUT_MS = 20_000;
+
+/**
+ * Opens a page and waits until its route has rendered: its single h1 (every page, the 404 and the
+ * public pages have one) is the readiness signal, so checks that follow (axe) see the real page,
+ * never the bootstrap state.
+ */
+export async function openPage(page: Page, path: string): Promise<void> {
+  await page.goto(path);
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible({
+    timeout: ROUTE_READY_TIMEOUT_MS,
+  });
+}
+
 export async function expectNoHorizontalScroll(page: Page): Promise<void> {
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,

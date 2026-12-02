@@ -1,8 +1,9 @@
 import { appendFile, mkdir } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import nodemailer, { type Transporter } from 'nodemailer';
+import nodemailer, { type SendMailOptions, type Transporter } from 'nodemailer';
 import type { Logger } from 'pino';
 import type { Config } from '../../config/config.js';
+import { GmailApiMailer } from './gmail-api.js';
 import type { SenderReputation } from './guarded-mailer.js';
 
 export type MailTag =
@@ -82,10 +83,85 @@ export interface Mailer {
 }
 
 export class MailDeliveryError extends Error {
-  constructor(cause: unknown) {
-    super('mail delivery failed', { cause });
+  constructor(cause: unknown, message = 'mail delivery failed') {
+    super(message, { cause });
     this.name = 'MailDeliveryError';
   }
+}
+
+/**
+ * How a transport failure should be handled (HTTP mail APIs, ADR-0020):
+ * - `permanent`: the provider refused this message (malformed, too large); retrying the same
+ *   message cannot succeed, so the reply is dead-lettered at once.
+ * - `transient`: network error, timeout or provider 5xx; retried with backoff.
+ * - `quota`: the provider's rate or daily sending limit; the reply waits for the reset
+ *   (`retryAfterMs` when the provider says when) without spending a delivery attempt.
+ * - `auth`: credentials, scope or account setup are wrong (revoked refresh token, missing
+ *   gmail.send scope). Not the message's fault: the reply waits, re-checked every 15 minutes
+ *   without spending a delivery attempt, while an operator fixes the configuration (logged at
+ *   error each time).
+ *
+ * `outcomeUnknown` marks a failure after the request may have reached the provider (timeout,
+ * connection lost mid-request, provider 500): the mail may already be sent, so it is never
+ * retried in-process or handed to a fallback transport; only the job queue's later attempt
+ * resends it, with the same Message-ID.
+ */
+export type MailFailureKind = 'permanent' | 'transient' | 'quota' | 'auth';
+
+export class MailTransportError extends MailDeliveryError {
+  constructor(
+    readonly kind: MailFailureKind,
+    message: string,
+    opts: {
+      status?: number;
+      retryAfterMs?: number;
+      outcomeUnknown?: boolean;
+      cause?: unknown;
+    } = {},
+  ) {
+    super(opts.cause, message);
+    this.name = 'MailTransportError';
+    this.status = opts.status;
+    this.retryAfterMs = opts.retryAfterMs;
+    this.outcomeUnknown = opts.outcomeUnknown === true;
+  }
+
+  /** Provider HTTP status, when there was a response. */
+  readonly status: number | undefined;
+  /** Provider-advised wait before a retry, when known. */
+  readonly retryAfterMs: number | undefined;
+  /** The provider may have accepted the message (see MailFailureKind). */
+  readonly outcomeUnknown: boolean;
+}
+
+/** True when retrying the same message can never succeed (dead-letter it at once). */
+export function isPermanentMailFailure(err: unknown): boolean {
+  return err instanceof MailTransportError && err.kind === 'permanent';
+}
+
+/**
+ * The nodemailer message for one MailMessage. Shared by every transport (SMTP, Gmail API), so
+ * From/Reply-To, the loop marker and the RFC 5322 threading headers are identical whichever
+ * transport sends the mail.
+ */
+export function nodemailerMessage(from: string, message: MailMessage): SendMailOptions {
+  const t = message.threading;
+  return {
+    from: formatFrom(from, message.fromName),
+    to: message.to,
+    subject: message.subject,
+    text: message.text,
+    html: message.html,
+    headers: { [LOOP_HEADER]: LOOP_HEADER_VALUE },
+    ...(t
+      ? {
+          messageId: bracket(t.messageId),
+          ...(t.inReplyTo ? { inReplyTo: bracket(t.inReplyTo) } : {}),
+          ...(t.references?.length ? { references: t.references.map(bracket) } : {}),
+          ...(t.replyTo ? { replyTo: t.replyTo } : {}),
+        }
+      : {}),
+  };
 }
 
 /**
@@ -120,7 +196,11 @@ export class OutboxMailer implements Mailer {
   }
 }
 
-/** SMTP transport (Gmail SMTP with an app password in production). */
+/**
+ * SMTP transport (local Mailpit, the compose stack, a self-hosted deployment, or Gmail SMTP with
+ * an app password where outbound SMTP ports are open). Render's free plan blocks ports 25, 465
+ * and 587, so production on Render uses the Gmail API transport (gmail-api.ts, ADR-0020).
+ */
 export class SmtpMailer implements Mailer {
   private readonly transport: Transporter;
 
@@ -148,23 +228,7 @@ export class SmtpMailer implements Mailer {
 
   async send(message: MailMessage): Promise<void> {
     try {
-      const t = message.threading;
-      await this.transport.sendMail({
-        from: formatFrom(this.from, message.fromName),
-        to: message.to,
-        subject: message.subject,
-        text: message.text,
-        html: message.html,
-        headers: { [LOOP_HEADER]: LOOP_HEADER_VALUE },
-        ...(t
-          ? {
-              messageId: bracket(t.messageId),
-              ...(t.inReplyTo ? { inReplyTo: bracket(t.inReplyTo) } : {}),
-              ...(t.references?.length ? { references: t.references.map(bracket) } : {}),
-              ...(t.replyTo ? { replyTo: t.replyTo } : {}),
-            }
-          : {}),
-      });
+      await this.transport.sendMail(nodemailerMessage(this.from, message));
     } catch (err) {
       throw new MailDeliveryError(err);
     }
@@ -173,9 +237,14 @@ export class SmtpMailer implements Mailer {
 }
 
 /**
- * Primary transport with an optional fallback (Gmail SMTP, then Brevo SMTP relay): a message is
- * handed to the fallback only when the primary rejects it. Both failing rejects with the
- * primary's error wrapped, so the caller's retry policy applies.
+ * Primary transport with an optional fallback (Gmail API or SMTP, then Brevo SMTP relay). A
+ * message is handed to the fallback only when the primary certainly did not send it and the
+ * failure is not the message's or the quota's: connect-phase network errors, 503/408, refused
+ * credentials, or any SMTP error. It is NOT handed over when the primary refused the message
+ * (`permanent`: dead letter), hit its sending limit (`quota`: the reply is deferred to the
+ * reset) or may already have sent it (`outcomeUnknown`: a fallback copy would be a duplicate);
+ * then the primary's error is rethrown unchanged. Both failing rejects with the primary's error,
+ * so the caller's dead-letter and deferral policy applies to the primary's failure class.
  */
 export class FailoverMailer implements Mailer {
   constructor(
@@ -188,18 +257,35 @@ export class FailoverMailer implements Mailer {
     try {
       await this.primary.send(message);
     } catch (err) {
+      if (
+        err instanceof MailTransportError &&
+        (err.kind === 'permanent' || err.kind === 'quota' || err.outcomeUnknown)
+      ) {
+        throw err;
+      }
       this.logger.warn(
         { err, mailTag: message.tag },
         'primary mail transport failed; trying fallback',
       );
-      await this.fallback.send(message);
+      try {
+        await this.fallback.send(message);
+      } catch (fallbackErr) {
+        this.logger.warn(
+          { err: fallbackErr, mailTag: message.tag },
+          'fallback mail transport failed too',
+        );
+        throw err;
+      }
     }
   }
 }
 
 export function createMailer(cfg: Config['mail'], logger: Logger): Mailer {
-  if (cfg.transport !== 'smtp') return new OutboxMailer(cfg.outboxPath, cfg.from, logger);
-  const primary = new SmtpMailer(cfg, logger);
+  if (cfg.transport === 'outbox') return new OutboxMailer(cfg.outboxPath, cfg.from, logger);
+  const primary =
+    cfg.transport === 'gmail_api'
+      ? new GmailApiMailer({ from: cfg.from, ...cfg.gmail }, logger)
+      : new SmtpMailer(cfg, logger);
   if (!cfg.fallback) return primary;
   const fallback = new SmtpMailer({ transport: 'smtp', from: cfg.from, ...cfg.fallback }, logger);
   return new FailoverMailer(primary, fallback, logger);

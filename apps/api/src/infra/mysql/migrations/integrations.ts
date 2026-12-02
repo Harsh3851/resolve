@@ -1,4 +1,5 @@
-import { sql, type Kysely, type Migration } from 'kysely';
+import { sql } from 'kysely';
+import { createTable } from './ddl.js';
 
 /*
  * Phase 6 relational table: outbound webhook endpoints (ADR-0013). Pre-classified as a tenant
@@ -12,9 +13,9 @@ const TEXT = (n: number) =>
 const ASCII = (n: number) => sql.raw(`VARCHAR(${n}) CHARACTER SET ascii COLLATE ascii_bin`);
 const TABLE_OPTS = sql.raw('ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci');
 
-export const createWebhookEndpoints: Migration = {
-  async up(db: Kysely<unknown>) {
-    await sql`CREATE TABLE webhook_endpoints (
+export const createWebhookEndpoints = createTable(
+  'webhook_endpoints',
+  sql`CREATE TABLE webhook_endpoints (
       id ${ID} NOT NULL,
       workspace_id ${ID} NOT NULL,
       url ${TEXT(2048)} NOT NULL,
@@ -37,9 +38,5 @@ export const createWebhookEndpoints: Migration = {
         REFERENCES workspaces (id) ON DELETE CASCADE,
       CONSTRAINT fk_webhook_endpoints_created_by FOREIGN KEY (created_by)
         REFERENCES users (id) ON DELETE SET NULL
-    ) ${TABLE_OPTS}`.execute(db);
-  },
-  async down(db: Kysely<unknown>) {
-    await sql`DROP TABLE webhook_endpoints`.execute(db);
-  },
-};
+    ) ${TABLE_OPTS}`,
+);

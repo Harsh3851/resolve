@@ -2,7 +2,8 @@
 
 Click-by-click setup of every account for the free production topology (ADR-0016):
 Cloudflare Pages (web + `/api` proxy), Render free (API), MongoDB Atlas M0, TiDB Cloud Starter,
-Cloudflare Workers AI (embeddings), Groq (LLM), Gmail (support inbox, IMAP + SMTP).
+Cloudflare Workers AI (embeddings), Groq (LLM), Gmail (support inbox: IMAP in, Gmail API out,
+ADR-0020) with a small Google Cloud project for the Gmail API, and GitHub settings.
 
 Accounts already exist (created 28-11-2026 under **harsh.shukla.dev@gmail.com**, support inbox
 **resolve.support.demo@gmail.com**). Nothing here deploys anything: the deploy itself follows
@@ -53,7 +54,9 @@ the end lists them.
    - Note the shown values:
      - **Host**, e.g. `gateway01.ap-southeast-1.prod.aws.tidbcloud.com` **[keep: TIDB_HOST]**
      - **Port** `4000`
-     - **User**, e.g. `4BxxxxxxXXX.root` (the prefix is part of the username) **[keep: TIDB_USER]**
+     - **User**, e.g. `4BxxxxxxXXX.root` (the prefix is part of the username) **[keep: TIDB_USER]**.
+       This root user is for the SQL editor and the grants bootstrap below only: the API refuses
+       to boot in production as `root` or `<prefix>.root`.
    - _CA cert_: TiDB Starter uses a public CA (ISRG Root X1 / Let's Encrypt), already in Node's
      bundled roots. So the API uses `MYSQL_SSL_CA=system` with `MYSQL_SSL_MODE=verify-identity`
      (chain and hostname verified); no file to download.
@@ -117,12 +120,21 @@ Do this after the GitHub repository exists and the code is pushed (the push need
    - `NODE_VERSION` = `22`
    - `API_ORIGIN` = `https://resolve-api.onrender.com` (your Render URL from step 4) **[from step 4]**
    - `PROXY_SHARED_SECRET` = the value from step 6, click **Encrypt**
-   - optional: `UPSTREAM_TIMEOUT_MS` = `45000` (time to response headers; covers a Render cold
-     start), `MAX_BODY_BYTES` = `12582912`
+   - optional: `UPSTREAM_TIMEOUT_MS` = `75000` (time to response headers, the default; a Render
+     free cold start takes about a minute), `MAX_BODY_BYTES` = `12582912`
+   - **Preview gets no `PROXY_SHARED_SECRET`.** Set `NODE_VERSION` and `API_ORIGIN` for Preview
+     too, but the secret only for **Production**: a preview deployment (any branch or pull
+     request) then answers `/api` with 502 instead of being a second, unreviewed front door to
+     the production API.
 4. **Save and Deploy**. The first build can run before the API exists; the web loads, but `/api`
    answers 502 until `API_ORIGIN` and the secret are set (then **Retry deployment**).
 5. Settings checks after the first deploy: **Settings → Functions → Compatibility date**: any
    recent date is fine (the proxy only uses standard fetch and streams). No KV/D1 bindings.
+6. **Production deploys only after CI.** **Settings → Builds & deployments → Branch control**:
+   untick **Enable automatic production branch deployments** and set preview branches to
+   **None** (or a custom list). Deploy production by hand (**Deployments → Create deployment**,
+   branch `main`) once CI is green on that commit, the same way the API is deployed
+   (DEPLOY.md section 1). Menu names as of 12-2026.
 
 ## 4. Render (API, free web service)
 
@@ -137,6 +149,16 @@ Do this after the GitHub repository exists and the code is pushed (the push need
    purpose: deploys are manual (DEPLOY.md).
 5. **Notifications**: account **Settings → Notifications** → email on _Deploy failed_ and
    _Service unhealthy / crashed_ for `resolve-api`.
+6. **Keep `resolve-api` the only free service in this Render workspace.** The free plan gives
+   750 instance hours a month per workspace, shared by every free service; one always-warm
+   service uses about 730, so a second one stops both before the month ends. Outbound bandwidth
+   on the Hobby workspace is limited too (5 GB a month): the API compresses JSON and the job
+   runner backs off when idle, but keep an eye on **Workspace → Billing → Usage**.
+7. **New `sync: false` variables are not re-synced.** Render asks for `sync: false` values only
+   when the Blueprint is first applied. A later commit that adds one (for example the `GMAIL_*`
+   variables) needs it added by hand: `resolve-api` → **Environment** → **Add Environment
+   Variable** → save (this restarts the service). Optional variables may be left empty; the API
+   treats an empty value as unset.
 
 Values to enter on Render (all **secret** unless noted):
 
@@ -152,11 +174,14 @@ Values to enter on Render (all **secret** unless noted):
 | `ACCESS_TOKEN_PREVIOUS_SECRET`     | leave empty (used only during a rotation)                                 |
 | `MONGO_URI`                        | step 1                                                                    |
 | `MYSQL_HOST`                       | `TIDB_HOST`                                                               |
-| `MYSQL_USER`                       | `TIDB_USER` (with the prefix)                                             |
-| `MYSQL_PASSWORD`                   | `TIDB_PASSWORD`                                                           |
+| `MYSQL_USER`                       | `TIDB_APP_USER` (`<prefix>.resolve_app`, step 2.4; never the root user)   |
+| `MYSQL_PASSWORD`                   | `TIDB_APP_PASSWORD` (step 2.4)                                            |
 | `MAIL_FROM`                        | `Resolve Support <resolve.support.demo@gmail.com>` (not secret)           |
-| `SMTP_USER`                        | `resolve.support.demo@gmail.com` (not secret)                             |
-| `SMTP_PASSWORD`                    | Gmail app password (step 5)                                               |
+| `GMAIL_CLIENT_ID`                  | step 5b (not secret, but per deployment)                                  |
+| `GMAIL_CLIENT_SECRET`              | step 5b                                                                   |
+| `GMAIL_REFRESH_TOKEN`              | step 5b                                                                   |
+| `SMTP_USER`                        | leave empty (only used with `MAIL_TRANSPORT=smtp`, blocked on Render)     |
+| `SMTP_PASSWORD`                    | leave empty (as above)                                                    |
 | `IMAP_USER`                        | `resolve.support.demo@gmail.com` (not secret)                             |
 | `IMAP_PASSWORD`                    | the same Gmail app password                                               |
 | `INBOUND_ADDRESS`                  | `resolve.support.demo@gmail.com` (not secret)                             |
@@ -166,12 +191,13 @@ Values to enter on Render (all **secret** unless noted):
 | `CLOUDFLARE_API_TOKEN`             | step 3a                                                                   |
 | `ALERT_EMAIL`                      | where crash alerts go, e.g. `harsh.shukla.dev@gmail.com` (not secret)     |
 | `MAIL_MESSAGE_ID_DOMAIN`           | leave empty (defaults to the Pages host)                                  |
-| `SMTP_FALLBACK_HOST/USER/PASSWORD` | leave empty unless you set up Brevo                                       |
+| `SMTP_FALLBACK_HOST/USER/PASSWORD` | leave empty unless you set up Brevo (`SMTP_FALLBACK_PORT=2525` on Render) |
 
-### Keep-warm ping (free)
+### Keep-warm ping and readiness monitor (free)
 
-Render free spins down after 15 idle minutes; the first request then waits ~30-45 s. Ping every
-10 minutes through the Pages host (this also exercises the proxy):
+Render free spins down after 15 idle minutes; the first request then waits about a minute (cold
+start; the Pages proxy waits up to 75 s for it). Ping every 10 minutes through the Pages host
+(this also exercises the proxy):
 
 - **cron-job.org** (recommended, free): sign up → **Create cronjob** → URL `PAGES_URL/health`,
   schedule _every 10 minutes_, enable _Notify on failure_ → **Create**.
@@ -180,16 +206,83 @@ Render free spins down after 15 idle minutes; the first request then waits ~30-4
   private repository each run uses Actions minutes (about 4 300 a month), so cron-job.org is
   the better choice there.
 
+`/health` only says the process is alive. Also monitor **readiness** (Mongo, MySQL and startup
+done), directly on Render because the Pages proxy only forwards `/api/*` and `/health`:
+
+- **UptimeRobot** (free): **Add New Monitor** → type **Keyword** → URL `RENDER_URL/ready` →
+  keyword `"status":"ready"`, alert when the keyword is **not** present → interval 5 minutes →
+  alert contact `ALERT_EMAIL`. (`/ready` is exempt from the proxy secret, like `/health`, and
+  returns 503 with `"status":"not_ready"` or `"draining"` otherwise.)
+- Or a second **cron-job.org** job on `RENDER_URL/ready` with _Notify on failure_: it fails on
+  the 503 that `/ready` returns when a dependency is down.
+
 ## 5. Gmail (support inbox resolve.support.demo@gmail.com)
+
+Inbound mail is read over IMAP with an app password (5a). Outbound mail is sent through the
+**Gmail API over HTTPS** (5b), because Render's free plan blocks the SMTP ports 25, 465 and 587
+(ADR-0020).
+
+### 5a. App password and inbox settings (IMAP, inbound)
 
 1. Sign in to the support account → <https://myaccount.google.com/security> → **2-Step
    Verification** → turn on (phone or authenticator).
-2. <https://myaccount.google.com/apppasswords> → app name `resolve-api` → **Create** → copy the
-   16-character password without spaces **[keep: GMAIL_APP_PASSWORD]**. It is both
-   `SMTP_PASSWORD` and `IMAP_PASSWORD`.
+2. <https://myaccount.google.com/apppasswords> → app name `resolve-imap` → **Create** → copy the
+   16-character password without spaces **[keep: GMAIL_APP_PASSWORD]**. It is `IMAP_PASSWORD`
+   (and `SMTP_PASSWORD` only if you ever self-host with `MAIL_TRANSPORT=smtp`).
 3. Gmail → ⚙ **See all settings** → **Forwarding and POP/IMAP** → **Enable IMAP** → **Save**.
-4. Limits to know: about 500 sent mails a day (the API keeps a 400/day budget, ADR-0018);
-   customers write to `resolve.support.demo+<channel key>@gmail.com`.
+4. **Never send customer mail to Spam.** The API reads **INBOX only**; a mail Gmail files as spam
+   is never seen. Gmail → search box → **Show search options** → _To_:
+   `resolve.support.demo+*@gmail.com OR resolve.support.demo@gmail.com` → **Create filter** →
+   tick **Never send it to Spam** (and nothing else) → **Create filter**. Check the Spam folder
+   now and then anyway (DEPLOY.md, "Support address and inbound mail").
+
+### 5b. Gmail API for outbound mail (OAuth, once)
+
+1. <https://console.cloud.google.com> signed in **as the support account** → project picker →
+   **New project** → name `resolve-mail` → **Create**, and select it.
+2. **APIs & Services → Library** → search **Gmail API** → **Enable**.
+3. **APIs & Services → OAuth consent screen** (Google Auth Platform → **Branding** / **Audience**
+   in the newer console):
+   - User type **External** → app name `Resolve`, support email and developer contact
+     `resolve.support.demo@gmail.com` → save.
+   - **Data access / Scopes** → **Add or remove scopes** → add only
+     `https://www.googleapis.com/auth/gmail.send` ("Send email on your behalf") → save. No
+     other scope: the API never reads the mailbox through OAuth.
+   - **Audience → Publishing status → Publish app** → confirm, so the status is **In
+     production**. In "Testing" the refresh token expires after 7 days and outbound mail stops.
+     Google does not need to verify an app used only by its own account; the consent screen
+     then shows "Google hasn't verified this app" (continue via **Advanced**).
+4. **APIs & Services → Credentials → Create credentials → OAuth client ID** → application type
+   **Desktop app**, name `resolve-api` → **Create** → copy the **Client ID** and **Client
+   secret** **[keep: GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET]**.
+5. Get the refresh token on your laptop (nothing is stored; the token is printed once):
+
+   ```
+   umask 077 && printf 'GMAIL_CLIENT_ID=%s\nGMAIL_CLIENT_SECRET=%s\n' '<client id>' '<client secret>' \
+     > ~/.config/resolve/gmail-oauth.env
+   node --env-file=$HOME/.config/resolve/gmail-oauth.env scripts/gmail-refresh-token.mjs
+   ```
+
+   Open the printed URL, sign in as **resolve.support.demo@gmail.com**, allow **Send email on
+   your behalf**. The terminal prints the token **[keep: GMAIL_REFRESH_TOKEN]**; clear the
+   terminal afterwards. If it says "no refresh token", remove the app at
+   <https://myaccount.google.com/permissions> and run it again.
+
+6. On Render set `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN` (secrets);
+   `MAIL_TRANSPORT=gmail_api` comes from the blueprint. `MAIL_FROM` must be this mailbox (or a
+   verified send-as alias of it), or Gmail rewrites the From address.
+7. Rotation or revocation: create a new client secret (Credentials → the client → **Add
+   secret**), run step 5 again, update Render, then delete the old secret. Revoking the app at
+   <https://myaccount.google.com/permissions> stops outbound mail at once (kill switch of last
+   resort; prefer the operator pause, DEPLOY.md section 8).
+
+### 5c. Limits to know
+
+- About **500 sent mails a day** for a free Gmail account, **shared** by everything this
+  mailbox sends (the API, alerts, and anything you send by hand from it). The API keeps a
+  400/day budget (ADR-0018); when Gmail itself refuses with a reset time, replies wait for it.
+- Customers write to `resolve.support.demo+<channel key>@gmail.com`. Mail to the bare address
+  (no `+key`) cannot be routed to a workspace and creates no ticket (DEPLOY.md section 8).
 
 ## 6. Generate the app secrets (locally)
 
@@ -210,31 +303,53 @@ Already created (28-11). Groq: <https://console.groq.com/keys> → `GROQ_API_KEY
 (`AI_GEMINI_ENABLED=true` and `AI_GEMINI_PAID_TIER=true`), because the free tier may use prompts
 for training (docs/legal/subprocessors.md).
 
+## 8. GitHub repository settings
+
+1. **Protect `main`**: repository → **Settings → Branches → Add branch ruleset** (or _Branch
+   protection rule_) for `main`: require a pull request, require the CI status checks to pass,
+   block force pushes and deletions. Pages and Render deploy from `main`, so this is what keeps
+   an unreviewed commit out of production.
+2. **Nightly live eval secret**: `.github/workflows/nightly.yml` runs the live AI eval with
+   `GROQ_API_KEY`. Create a **separate Groq organisation and key** for it (console.groq.com →
+   organisation switcher → **Create organisation** → API keys) so CI never spends the
+   production key's free daily quota, then **Settings → Secrets and variables → Actions → New
+   repository secret** `GROQ_API_KEY`. Without it the nightly job skips the live eval and says
+   so in its summary.
+3. Never add a workflow that stores database dumps or production secrets: backups stay on your
+   laptop and an off-provider copy (DEPLOY.md section 8, "Backups").
+
 ---
 
 ## Checklist: values to collect
 
-| #   | Value                                           | From                      | Goes to                                            |
-| --- | ----------------------------------------------- | ------------------------- | -------------------------------------------------- |
-| 1   | `MONGO_URI`                                     | Atlas (step 1)            | Render                                             |
-| 2   | `TIDB_HOST`, `TIDB_USER`, `TIDB_PASSWORD`       | TiDB (step 2)             | Render (`MYSQL_*`)                                 |
-| 3   | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | Cloudflare (step 3a)      | Render                                             |
-| 4   | `PAGES_URL`                                     | Pages (step 3b)           | Render (`CORS_ORIGINS`, `APP_BASE_URL`), keep-warm |
-| 5   | `RENDER_URL`                                    | Render (step 4)           | Pages (`API_ORIGIN`)                               |
-| 6   | `GMAIL_APP_PASSWORD`                            | Gmail (step 5)            | Render (`SMTP_PASSWORD`, `IMAP_PASSWORD`)          |
-| 7   | `GROQ_API_KEY` (+ `GEMINI_API_KEY`)             | Groq/Gemini               | Render                                             |
-| 8   | Generated secrets + operator token              | `scripts/gen-secrets.mjs` | Render, Pages, password manager                    |
-| 9   | `ALERT_EMAIL`                                   | you                       | Render                                             |
-| 10  | GitHub repository + push approval               | you                       | Pages, Render                                      |
+| #   | Value                                                           | From                      | Goes to                                               |
+| --- | --------------------------------------------------------------- | ------------------------- | ----------------------------------------------------- |
+| 1   | `MONGO_URI`                                                     | Atlas (step 1)            | Render                                                |
+| 2   | `TIDB_HOST`, `TIDB_APP_USER`, `TIDB_APP_PASSWORD`               | TiDB (step 2.4)           | Render (`MYSQL_HOST`, `MYSQL_USER`, `MYSQL_PASSWORD`) |
+| 2b  | `TIDB_MIGRATE_USER`, `TIDB_MIGRATE_PASSWORD`                    | TiDB (step 2.4)           | laptop `.env.production` only (`MIGRATION_MYSQL_*`)   |
+| 3   | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`                 | Cloudflare (step 3a)      | Render                                                |
+| 4   | `PAGES_URL`                                                     | Pages (step 3b)           | Render (`CORS_ORIGINS`, `APP_BASE_URL`), keep-warm    |
+| 5   | `RENDER_URL`                                                    | Render (step 4)           | Pages (`API_ORIGIN`)                                  |
+| 6   | `GMAIL_APP_PASSWORD`                                            | Gmail (step 5a)           | Render (`IMAP_PASSWORD`)                              |
+| 6b  | `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN` | Google Cloud (step 5b)    | Render                                                |
+| 7   | `GROQ_API_KEY` (+ `GEMINI_API_KEY`)                             | Groq/Gemini               | Render                                                |
+| 8   | Generated secrets + operator token                              | `scripts/gen-secrets.mjs` | Render, Pages, password manager                       |
+| 9   | `ALERT_EMAIL`                                                   | you                       | Render                                                |
+| 10  | GitHub repository + push approval                               | you                       | Pages, Render                                         |
+| 11  | `BACKUP_PASSPHRASE`                                             | you (password manager)    | laptop only (DEPLOY.md section 8, "Backups")          |
 
 - [ ] Atlas M0 in Singapore, user `resolve_app` (readWrite@resolve), `0.0.0.0/0`, URI with `/resolve`
-- [ ] TiDB Starter in Singapore, `CREATE DATABASE resolve;`, host/user/password noted
+- [ ] TiDB Starter in Singapore, `CREATE DATABASE resolve;`, `resolve_app` and `resolve_migrate` users created (root stays in the SQL editor)
 - [ ] Workers AI token (template, one account), account id noted
-- [ ] Gmail 2FA, app password, IMAP enabled
+- [ ] Gmail 2FA, app password, IMAP enabled, "Never send to Spam" filter
+- [ ] Google Cloud project: Gmail API enabled, consent screen External + **In production**, gmail.send only, Desktop client, refresh token obtained
 - [ ] Secrets generated; operator token stored
-- [ ] Repo pushed (approved) → Pages project (root `apps/web`, build command, output, env)
+- [ ] Repo pushed (approved), `main` protected, nightly `GROQ_API_KEY` secret (separate Groq org)
+- [ ] Pages project (root `apps/web`, build command, output, env; secret on Production only; automatic production deploys off)
 - [ ] Render blueprint applied with every value; notifications on
 - [ ] `API_ORIGIN` set on Pages → redeploy
 - [ ] Migrations run against TiDB (DEPLOY.md, step 3)
-- [ ] cron-job.org keep-warm every 10 min
+- [ ] cron-job.org keep-warm every 10 min; readiness monitor on `RENDER_URL/ready`
+- [ ] `resolve-api` is the only free service in its Render workspace
+- [ ] First encrypted backup taken and a restore drill passed (DEPLOY.md section 8)
 - [ ] Smoke passes: `node scripts/smoke-prod.mjs --base PAGES_URL --api RENDER_URL`

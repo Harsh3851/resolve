@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { anonymousTest, expect, test } from './support/fixtures.js';
-import { AUTH_ROUTES, EXTERNAL, SHELL_ROUTES, freshPreferences } from './support/app.js';
+import { AUTH_ROUTES, EXTERNAL, SHELL_ROUTES, freshPreferences, openPage } from './support/app.js';
 
 const TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 const PAGES = [
@@ -12,14 +12,15 @@ const PAGES = [
 
 for (const theme of ['light', 'dark'] as const) {
   test.describe(`axe (${theme})`, () => {
+    // Sign-in, a first visit to a lazy route (openPage) and a full axe run of a large page.
+    test.describe.configure({ timeout: 60_000 });
     for (const path of PAGES) {
       const runner = AUTH_ROUTES.includes(path) ? anonymousTest : test;
       runner(`${path} has no WCAG A/AA violations`, async ({ page }) => {
         await freshPreferences(page, { 'rs.theme': theme, 'rs.sidebar': 'expanded' });
         // No entrance animations: contrast is measured on final colours without sleeping.
         await page.emulateMedia({ reducedMotion: 'reduce' });
-        await page.goto(path);
-        await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+        await openPage(page, path);
         const results = await new AxeBuilder({ page }).withTags(TAGS).analyze();
         const summary = results.violations.map(
           (v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`,

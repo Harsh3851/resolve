@@ -58,10 +58,21 @@ export interface ImapPollerDeps {
   batchSize?: number;
 }
 
+/** Why a message in the shared inbox could not be routed to a channel. */
+export type UnroutedReason = 'no_plus_address' | 'unknown_address_key';
+
 export class ImapPoller {
   private readonly log: Logger;
   private readonly maxBytes: number;
   private readonly batch: number;
+  /**
+   * Messages dropped since this process started, by reason (the operator's metric: Render log
+   * search on `inbound mail not routed`, which carries the running totals).
+   */
+  readonly unroutedTotals: Record<UnroutedReason, number> = {
+    no_plus_address: 0,
+    unknown_address_key: 0,
+  };
 
   constructor(private readonly deps: ImapPollerDeps) {
     this.log = deps.logger.child({ component: 'imap', mailbox: deps.connector.id.split('|')[1] });
@@ -171,21 +182,36 @@ export class ImapPoller {
     const tag = plusTagFor(email, this.deps.inboxAddress);
     const route = tag ? splitPlusTag(tag) : null;
     if (!route) {
-      stats.unrouted++;
-      this.log.info('message without a plus-address dropped');
+      this.unrouted('no_plus_address', email, stats);
       return;
     }
     const outcome = await this.deps.channels.withAddressKey(route.addressKey, (channel) =>
       this.deps.pipeline.deliver(channel, email, { raw }),
     );
     if (!outcome) {
-      stats.unrouted++;
-      this.log.info('message for an unknown address key dropped');
+      this.unrouted('unknown_address_key', email, stats);
       return;
     }
     if (outcome.status === 'accepted') stats.accepted++;
     else if (outcome.status === 'duplicate') stats.duplicates++;
     else if (outcome.status === 'throttled') stats.quarantined++;
     else stats.ignored++;
+  }
+
+  /**
+   * The inbox is shared by every tenant, so mail without a valid plus-address cannot be routed
+   * safely (guessing would leak one tenant's mail to another): it creates no ticket and gets no
+   * auto-reply (no backscatter to spoofed senders). It is counted and logged at warn so the
+   * operator notices customers writing to the bare address (docs/DEPLOY.md, "Support address").
+   * Only the sender's domain is logged, never the address or the subject.
+   */
+  private unrouted(reason: UnroutedReason, email: InboundEmail, stats: PollStats): void {
+    stats.unrouted++;
+    this.unroutedTotals[reason]++;
+    const domain = email.from?.address.split('@')[1]?.toLowerCase().slice(0, 253) ?? null;
+    this.log.warn(
+      { reason, fromDomain: domain, unroutedTotals: { ...this.unroutedTotals } },
+      'inbound mail not routed (no ticket created)',
+    );
   }
 }
