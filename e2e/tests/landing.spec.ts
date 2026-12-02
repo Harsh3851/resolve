@@ -1,5 +1,10 @@
 import { anonymousTest as test, expect } from './support/fixtures.js';
-import { expectNoHorizontalScroll, freshPreferences, trackConsole } from './support/app.js';
+import {
+  EXTERNAL,
+  expectNoHorizontalScroll,
+  freshPreferences,
+  trackConsole,
+} from './support/app.js';
 import { createAccount } from './support/identity.js';
 import { outbox } from './support/ticketing.js';
 
@@ -95,6 +100,9 @@ test('the demo is explained, not broken, while the backend is not there (flag of
 test('demo (flag on, real endpoint): explicit start, banner, tour, simulated email, limits', async ({
   page,
 }) => {
+  // The shipped stack runs with the production default DEMO_ENABLED unset; the dev-servers job
+  // enables the demo on its API and runs this test there.
+  test.skip(EXTERNAL, 'needs DEMO_ENABLED=true on the API; runs in the dev-servers e2e job');
   test.setTimeout(180_000);
   let calls = 0;
   page.on('request', (r) => {

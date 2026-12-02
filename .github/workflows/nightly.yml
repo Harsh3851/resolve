@@ -15,6 +15,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # onnxruntime-node's postinstall otherwise downloads the CUDA build from NuGet on every
+  # npm ci (hundreds of MB, and a network failure point); the bundled CPU binaries are all the
+  # local embeddings in tests use, and production never loads it (ADR-0016).
+  ONNXRUNTIME_NODE_INSTALL: skip
   NODE_VERSION: 22
   MONGOMS_VERSION: 7.0.24
   MYSQL_HOST: 127.0.0.1
