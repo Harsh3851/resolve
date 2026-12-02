@@ -219,7 +219,8 @@ describe('inbound mail attachments', () => {
       previewable: false,
     });
     expect(byName.get('photo.webp')?.previewable).toBe(true);
-    expect(byName.get('scan.txt')).toMatchObject({ contentType: 'image/jpeg', note: null });
+    // Stored under an extension that matches what it really is.
+    expect(byName.get('scan.jpg')).toMatchObject({ contentType: 'image/jpeg', note: null });
     expect(byName.get('photo.png')).toMatchObject({
       id: null,
       note: 'unsupported_type',
@@ -228,6 +229,55 @@ describe('inbound mail attachments', () => {
     expect(byName.get('big.pdf')).toMatchObject({ id: null, note: 'too_large' });
     expect(byName.get('page.html')).toMatchObject({ id: null, note: 'unsupported_type' });
     for (const a of message.attachments) expect(a.id === null).toBe(a.note !== null);
+  });
+
+  it('saves files under their real extension, strips bidi characters and refuses image polyglots', async () => {
+    const pdfPage = Buffer.from('%PDF-1.4\n<html><script>alert(1)</script></html>');
+    const res = await mail([
+      pm(
+        'receipt\u202Egnp.html',
+        'image/png',
+        Buffer.concat([Buffer.from(PNG_MAGIC), Buffer.from('<html><script>alert(1)</script>')]),
+      ),
+      pm('invoice.html', 'text/html', pdfPage),
+      pm('invoice\u202Efdp.exe', 'application/pdf', file('pdf', 200)),
+    ]);
+    expect(res.status).toBe(200);
+    const { ticket, message } = await latest(owner);
+    expect(message.attachments.map((a) => [a.name, a.note])).toEqual([
+      ['receiptgnp.html', 'unsupported_type'],
+      ['invoice.pdf', null],
+      ['invoicefdp.pdf', null],
+    ]);
+    const dl = await download(owner, {
+      ticketId: ticket.id,
+      messageId: message.id,
+      attachmentId: stored(message.attachments[1]),
+    });
+    expect(dl.status).toBe(200);
+    expect(dl.headers['content-disposition']).toBe(
+      `attachment; filename="invoice.pdf"; filename*=UTF-8''invoice.pdf`,
+    );
+  });
+
+  it('a file stored under a misleading name before the fix still downloads with its real extension', async () => {
+    await mail([pm('old.png', 'image/png', file('png', 120))]);
+    const { ticket, message } = await latest(owner);
+    const id = stored(message.attachments[0]);
+    const db = stores.mongo.connection.db;
+    if (!db) throw new Error('no db');
+    await db
+      .collection(`${ATTACHMENT_BUCKET}.files`)
+      .updateOne(
+        { _id: new mongoose.Types.ObjectId(id) },
+        { $set: { 'metadata.name': 'old.html' } },
+      );
+    const dl = await download(owner, {
+      ticketId: ticket.id,
+      messageId: message.id,
+      attachmentId: id,
+    });
+    expect(dl.headers['content-disposition']).toContain('filename="old.png"');
   });
 
   it('stores at most 5 files per message; the rest are kept as metadata (too_many)', async () => {

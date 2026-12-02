@@ -8,7 +8,12 @@ import {
   input,
   signal,
 } from '@angular/core';
-import { type Attachment, type AttachmentNote } from '@resolve/shared';
+import {
+  attachmentFileName,
+  isAttachmentContentType,
+  type Attachment,
+  type AttachmentNote,
+} from '@resolve/shared';
 import { firstValueFrom } from 'rxjs';
 import { toAppError } from '../../core/api/app-error';
 import { AuthService } from '../../core/identity/auth.service';
@@ -58,8 +63,8 @@ const MAX_PREVIEWS = 5;
           <span class="meta">
             <span class="name">
               <rs-icon name="paperclip" [size]="14" />
-              <span class="text">{{ a.name }}</span>
-              <span class="muted">({{ size(a.size) }})</span>
+              <span class="text" [attr.title]="a.name">{{ a.name }}</span>
+              <span class="muted size">({{ size(a.size) }})</span>
             </span>
             @if (!a.id && a.note) {
               <span class="muted note" data-testid="attachment-note">{{ noteText[a.note] }}</span>
@@ -129,6 +134,10 @@ const MAX_PREVIEWS = 5;
     .text {
       overflow: hidden;
       text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .size {
+      flex: none;
       white-space: nowrap;
     }
     .muted {
@@ -201,7 +210,10 @@ export class MessageAttachmentsComponent {
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = a.name;
+      // Saved under an extension that matches the verified type, whatever the sender named it.
+      link.download = isAttachmentContentType(a.contentType)
+        ? attachmentFileName(a.name, a.contentType)
+        : a.name;
       link.rel = 'noopener';
       document.body.append(link);
       link.click();

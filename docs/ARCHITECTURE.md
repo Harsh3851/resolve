@@ -788,11 +788,15 @@ up to 100).
   `{workspaceId, deletedAt:-1, _id:-1}`, partial on deleted tickets) with who deleted them and
   when they are purged; it shows metadata, never the conversation.
 - **Restore** within 30 days puts the ticket back unchanged and re-arms its running SLA checks
-  (`ticket.restored`). Replies still queued when it was deleted are not sent, and inbound mail
+  (realtime and webhook `ticket.restored`, with the ticket). A reply still queued when the ticket
+  was deleted is held as failed by its `mail.send` job ("Not sent: the ticket was deleted before
+  sending", retryable) and the restore queues it again. The widget visitor gets the conversation
+  back unless they started a new one meanwhile (`widget_visitors.detachedTicketId`). Inbound mail
   that arrived meanwhile opened new tickets.
 - **Threading never resurrects.** Inbound mail whose headers or reply token point at a deleted
   ticket does not see it, so it opens a new ticket. Widget visitors are detached from a deleted
-  conversation (their next message opens a new one and the old thread is no longer readable).
+  conversation (while it is deleted their next message opens a new one and the old thread is not
+  readable).
 - **Purge.** The daily retention sweep (`RetentionSweeper`, `purgeTrashedTickets`) purges tickets
   deleted more than 30 days ago, through a system-only partial index `{deletedAt: 1}` (like a TTL
   index it never answers a tenant query). Owners/admins can purge a trashed ticket at once by
@@ -802,8 +806,9 @@ up to 100).
   (GridFS) and any other tenant collection with a `ticketId` field (discovered at run time); it
   unlinks inbound receipts (kept for Message-ID dedupe) and widget visitors, deletes the customer
   record with its last ticket, gives the bytes back to the storage ledger and deletes the ticket
-  last (an interrupted purge is finished by the next run; `purgeStartedAt` stops a concurrent
-  restore). The audit log (ids only) and analytics rollups of past days (aggregates) are kept;
+  last (an interrupted purge is finished by the next run). `purgeStartedAt` is a 15-minute lease:
+  it stops a concurrent restore and a second purge (409 `PURGE_IN_PROGRESS`), and a purge that
+  crashed is taken over after it; only the run that deletes the ticket document releases bytes. The audit log (ids only) and analytics rollups of past days (aggregates) are kept;
   `ai_cache` entries expire within 7 days. Delete, restore and purge are audited
   (`ticket.deleted`, `ticket.restored`, `ticket.purged`).
 
@@ -811,8 +816,10 @@ up to 100).
 
 - **What is stored.** PNG, JPEG, WebP and PDF files of at most 2 MB, at most 5 per message, from
   inbound mail (IMAP, Postmark, SendGrid, Mailgun) and the chat widget. The type is decided by the
-  file's magic bytes (`sniffAttachmentType`), never by the declared type or name; a stored file's
-  `contentType` is the verified one. Parsers keep the bytes of small files only; quarantine copies
+  file's magic bytes (`sniffAttachmentType`; image signatures followed by markup are refused),
+  never by the declared type or name; a stored file's `contentType` is the verified one and its
+  name ends in a matching extension (`attachmentFileName`); every name is a base name without
+  control or bidi characters (`safeFileName`). Parsers keep the bytes of small files only; quarantine copies
   never hold file bytes. Anything else is kept as metadata with a `note`
   (`unsupported_type`, `too_large`, `too_many`, `quota_exceeded`, `not_stored`), shown in the thread.
 - **Where.** GridFS bucket `attachments` on the main cluster (`infra/storage/attachment-store.ts`,
@@ -820,13 +827,19 @@ up to 100).
   and `note`; the API exposes `id` (download id or null), `note` and `previewable` (stored raster
   image).
 - **Write path.** `AttachmentService.storeAll` runs before the message transaction with
-  pre-assigned message/ticket ids: each file is reserved against the workspace tier and owner
-  quotas (`StorageQuota.reserve`), then written. Mail is lenient (a refusal becomes a note and the
+  pre-assigned message/ticket ids: each file takes the workspace's attachment budget
+  (`attachment_usage`, `STORAGE_ATTACHMENT_PERCENT` of the tier) and is reserved against the tier
+  and owner quotas as attachment bytes (never the last `STORAGE_CORE_RESERVE_PERCENT`, nothing
+  under platform pressure), then written. Mail is lenient (a refusal becomes a note and the
   ticket is still created); the widget is strict (`POST /widget/attachments`, one file, optional
-  caption: 415 `ATTACHMENT_TYPE_NOT_ALLOWED`, 413 `ATTACHMENT_TOO_LARGE` or a `STORAGE_*` reason,
-  429 past 5 files per visitor per 10 minutes or 200 per workspace per day; 403 `DEMO_RESTRICTED`
-  in the live demo, which stores no file content). When the transaction does not commit the files
-  are deleted and their bytes given back.
+  caption: 415 `ATTACHMENT_TYPE_NOT_ALLOWED`, 413 `ATTACHMENT_TOO_LARGE` or
+  `ATTACHMENT_STORAGE_FULL`, 429 past 5 files per visitor per 10 minutes, 200 per workspace per
+  day, or 5 per 10 minutes / 20 and 8 MiB a day per client prefix (taken before the body is read),
+  503 when the widget's own upload slots are taken (2 per site, 1 per client, 6 per process; KB
+  uploads have their own pool), 408 `UPLOAD_TIMEOUT` for a body idle 10 s or longer than a minute;
+  403 `DEMO_RESTRICTED` in the live demo, which stores no file content). When the transaction does
+  not commit the files are deleted and their bytes given back; a mail refused for its files' bytes
+  is written again with them as `quota_exceeded` notes.
 - **Download.** `GET /workspaces/:ws/tickets/:t/messages/:m/attachments/:id` (`tickets.read`, so
   viewers and agents too; read-only in the demo): 404 unless the ticket is live, the message is on
   it, the file is listed on the message and its metadata names the workspace and message. Always
@@ -835,10 +848,13 @@ up to 100).
   `Content-Disposition: attachment` (RFC 6266 names); `?disposition=inline` is honoured for raster
   images only. The dashboard fetches files with the bearer token: thumbnails through a `blob:` URL
   in an `<img>` (at most 5 per message), downloads saved through a temporary `blob:` link.
-- **Lifecycle.** Ticket purge removes files by ticket and by message (merged-in conversations),
-  chunks included, and gives the bytes back; workspace purge removes all of a workspace's files
-  first; reconciliation adds GridFS lengths per workspace to the ledger; the daily retention run
-  removes orphans (uploaded 49 to 1 hours ago and not listed on their message).
+- **Lifecycle.** A merge re-points the files of the moved messages to the target ticket in the
+  same transaction. Ticket purge removes files by the messages still on the ticket (before the
+  messages), chunks included, and gives the bytes back once (only the run that removes the ticket
+  document releases; parallel purges get 409 `PURGE_IN_PROGRESS`); workspace purge removes all of
+  a workspace's files first; reconciliation adds GridFS lengths per workspace to the storage
+  ledger and rewrites the attachment budget; the daily retention run removes orphans (uploaded 49
+  to 1 hours ago and not listed on their message), paging through the whole window.
 
 ## 8. Background jobs
 

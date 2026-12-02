@@ -1,5 +1,5 @@
 import { pipeline } from 'node:stream/promises';
-import { CONTRACTS } from '@resolve/shared';
+import { attachmentFileName, CONTRACTS } from '@resolve/shared';
 import type { Bind } from '../../http/contract-route.js';
 import { tenantContext } from '../../http/middleware/auth.js';
 import { sanitizeEmailHtml } from '../inbound/email.js';
@@ -78,7 +78,11 @@ export function registerTicketRoutes(bind: Bind, tickets: TicketsService): void 
     res.status(200).set({
       'Content-Type': file.meta.contentType,
       'Content-Length': String(file.length),
-      'Content-Disposition': contentDisposition(disposition, file.meta.name),
+      // The extension always matches the verified type (files stored before names were fixed too).
+      'Content-Disposition': contentDisposition(
+        disposition,
+        attachmentFileName(file.meta.name, file.meta.contentType),
+      ),
       'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': "sandbox; default-src 'none'",
       'Cache-Control': 'private, no-store',

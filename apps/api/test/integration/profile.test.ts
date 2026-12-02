@@ -96,6 +96,13 @@ describe('PATCH /auth/me (display name)', () => {
     const r2 = await patchMe(agent.accessToken, { displayName: 'José García' });
     expect(r2.status).toBe(200);
     expect(r2.body.user.displayName).toBe('José García'.normalize('NFC'));
+    // Direction marks and zero-width characters are dropped; a joiner inside a word is kept.
+    const marked = await patchMe(agent.accessToken, { displayName: '\u200FAli\u200Bce\u200E' });
+    expect(marked.status).toBe(200);
+    expect(marked.body.user.displayName).toBe('Alice');
+    const joined = 'क्\u200Dष';
+    const r4 = await patchMe(agent.accessToken, { displayName: `\u200D${joined}\u200C` });
+    expect(r4.body.user.displayName).toBe(joined);
     const r3 = await patchMe(agent.accessToken, { displayName: 'x'.repeat(80) });
     expect(r3.status).toBe(200);
   });
@@ -108,6 +115,7 @@ describe('PATCH /auth/me (display name)', () => {
     ['a newline', 'Eve\nAdmin'],
     ['a bidi override', 'Eve‮nimda'],
     ['only zero-width characters', '​​'],
+    ['only direction marks', '\u200E\u200F\u061C'],
     ['only punctuation', '---'],
   ])('refuses %s with 400 and leaves the name unchanged', async (_label, displayName) => {
     const before = await request(inst.app).get(`${API}/auth/me`).set(bearer(owner.accessToken));

@@ -84,6 +84,31 @@ describe('MessageAttachmentsComponent', () => {
     expect(click).toHaveBeenCalledTimes(1);
   });
 
+  it('saves a file under an extension that matches its verified type', async () => {
+    const fetch = jasmine
+      .createSpy('fetch')
+      .and.returnValue(of(new Blob(['%PDF-1.7'], { type: 'application/pdf' })));
+    const { fixture, el } = setup(
+      [
+        att({
+          id: 'ffffffffffffffffffffffff',
+          name: 'invoice.html',
+          contentType: 'application/pdf',
+        }),
+      ],
+      fetch,
+    );
+    let saved = '';
+    spyOn(HTMLAnchorElement.prototype, 'click').and.callFake(function (this: HTMLAnchorElement) {
+      saved = this.download;
+    });
+    el.querySelector<HTMLButtonElement>('[data-testid="attachment-download"]')?.click();
+    await fixture.whenStable();
+    expect(saved).toBe('invoice.pdf');
+    // Long names are truncated on screen; the full name stays available as a tooltip.
+    expect(el.querySelector('.text')?.getAttribute('title')).toBe('invoice.html');
+  });
+
   it('explains why a file was not kept and offers no download', () => {
     const { el } = setup([
       att({ name: 'page.html', note: 'unsupported_type' }),

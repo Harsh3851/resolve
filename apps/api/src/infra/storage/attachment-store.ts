@@ -55,11 +55,29 @@ const ascii = (s: string): number[] => Array.from(Buffer.from(s, 'latin1'));
  * ever served as a sandboxed download).
  */
 export function sniffAttachmentType(data: Uint8Array): AttachmentType | null {
+  const raster = rasterType(data);
+  if (raster) return looksLikeMarkup(data) ? null : raster;
+  if (startsWith(data, ascii('%PDF-'))) return 'application/pdf';
+  return null;
+}
+
+function rasterType(data: Uint8Array): AttachmentType | null {
   if (startsWith(data, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'image/png';
   if (startsWith(data, [0xff, 0xd8, 0xff])) return 'image/jpeg';
   if (startsWith(data, ascii('RIFF')) && startsWith(data, ascii('WEBP'), 8)) return 'image/webp';
-  if (startsWith(data, ascii('%PDF-'))) return 'application/pdf';
   return null;
+}
+
+/**
+ * A page behind image magic bytes (a polyglot such as PNG signature + `<html><script>`): markup
+ * in the first KiB. Real images do not carry it there; it is refused even though every download is
+ * already sandboxed and saved under an image extension. (PDFs may legitimately contain anything.)
+ */
+const MARKUP = /<(?:!doctype|html|head|body|script|svg|iframe|object|embed|meta)\b/i;
+function looksLikeMarkup(data: Uint8Array): boolean {
+  return MARKUP.test(
+    Buffer.from(data.buffer, data.byteOffset, Math.min(1024, data.byteLength)).toString('latin1'),
+  );
 }
 
 export interface StoredFileMeta {

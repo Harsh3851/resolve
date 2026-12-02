@@ -1,4 +1,9 @@
-import { ATTACHMENT_LIMITS, type AttachmentNote } from '@resolve/shared';
+import {
+  ATTACHMENT_LIMITS,
+  attachmentFileName,
+  safeFileName,
+  type AttachmentNote,
+} from '@resolve/shared';
 import type mongoose from 'mongoose';
 import type { Logger } from 'pino';
 import { AppError } from '../../http/errors.js';
@@ -70,7 +75,7 @@ export const attachmentStorageFull = () =>
   );
 
 const metadataOnly = (f: OfferedFile, note: AttachmentNote | null): AttachmentDoc => ({
-  name: f.name,
+  name: safeFileName(f.name),
   size: f.size,
   contentType: f.contentType,
   sha256: f.sha256,
@@ -190,6 +195,8 @@ export class AttachmentService {
       return refuse('quota_exceeded', attachmentStorageFull);
     }
     const sha256 = sha256Of(content);
+    // Saved under an extension that matches the verified type (review M2).
+    const name = attachmentFileName(f.name, type);
     let id: ObjectId;
     try {
       id = await this.deps.store.put(
@@ -198,7 +205,7 @@ export class AttachmentService {
           ticketId: String(ticketId),
           messageId: String(messageId),
           contentType: type,
-          name: f.name,
+          name,
           sha256,
         },
         Buffer.from(content.buffer, content.byteOffset, content.byteLength),
@@ -213,7 +220,7 @@ export class AttachmentService {
       return metadataOnly(f, 'not_stored');
     }
     ctx.written.push({ id, length });
-    return { name: f.name, size: length, contentType: type, sha256, fileId: id, note: null };
+    return { name, size: length, contentType: type, sha256, fileId: id, note: null };
   }
 
   /**

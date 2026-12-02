@@ -1,5 +1,5 @@
 import { AsyncResource } from 'node:async_hooks';
-import { basename } from 'node:path';
+import { safeFileName } from '@resolve/shared';
 import busboy from 'busboy';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { AppError } from '../../http/errors.js';
@@ -34,18 +34,9 @@ export interface UploadOptions {
   deadlineMs?: number;
 }
 
-/**
- * A file name as stored and shown: the base name only, without control characters (`\p{Cc}`) or
- * invisible format characters (`\p{Cf}`: bidi overrides such as U+202E that make
- * `invoice\u202Efdp.exe` display as `invoiceexe.pdf`, zero-width characters), at most 255
- * characters.
- */
+/** A file name as stored and shown (base name, UTF-8 NFC, no control or bidi characters). */
 export function cleanFileName(raw: string, fallback = 'upload'): string {
-  const base = basename(raw.replace(/\\/g, '/'))
-    .normalize('NFC')
-    .replace(/[\p{Cc}\p{Cf}]/gu, '')
-    .trim();
-  return base.slice(0, 255) || fallback;
+  return safeFileName(raw, fallback);
 }
 
 export function kbUpload(

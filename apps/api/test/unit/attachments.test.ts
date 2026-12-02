@@ -1,3 +1,4 @@
+import { attachmentFileName, safeFileName } from '@resolve/shared';
 import { describe, expect, it } from 'vitest';
 import { sniffAttachmentType } from '../../src/infra/storage/attachment-store.js';
 import {
@@ -34,8 +35,33 @@ describe('sniffAttachmentType', () => {
     ['a truncated PNG signature', bytes([0x89], 'PNG')],
     ['a PDF marker not at the start', bytes(' %PDF-1.4')],
     ['nothing', new Uint8Array()],
+    [
+      'a PNG signature followed by a page (polyglot)',
+      bytes([0x89], 'PNG', [0x0d, 0x0a, 0x1a, 0x0a], '<html><script>alert(1)</script>'),
+    ],
+    ['a JPEG signature followed by SVG', bytes([0xff, 0xd8, 0xff, 0xe0], '<svg onload=alert(1)>')],
   ])('refuses %s', (_label, data) => {
     expect(sniffAttachmentType(data)).toBeNull();
+  });
+});
+
+describe('file names (review M2)', () => {
+  it('always ends in an extension that matches the verified type', () => {
+    expect(attachmentFileName('receipt.html', 'image/png')).toBe('receipt.png');
+    expect(attachmentFileName('invoice.html', 'application/pdf')).toBe('invoice.pdf');
+    expect(attachmentFileName('scan.txt', 'image/jpeg')).toBe('scan.jpg');
+    expect(attachmentFileName('photo.JPEG', 'image/jpeg')).toBe('photo.JPEG');
+    expect(attachmentFileName('no-extension', 'image/webp')).toBe('no-extension.webp');
+    expect(attachmentFileName('.htaccess', 'image/png')).toBe('.htaccess.png');
+    expect(attachmentFileName('dots...', 'application/pdf')).toBe('dots.pdf');
+  });
+
+  it('drops folders, control and bidi characters before choosing the extension', () => {
+    // U+202E makes "invoice\u202Efdp.exe" display as "invoiceexe.pdf".
+    expect(attachmentFileName('invoice\u202Efdp.exe', 'application/pdf')).toBe('invoicefdp.pdf');
+    expect(attachmentFileName('../../x\u0000.png', 'image/png')).toBe('x.png');
+    expect(safeFileName('a\u200Bb\u2066c\u0085.pdf')).toBe('abc.pdf');
+    expect(safeFileName('\u202E')).toBe('attachment');
   });
 });
 
