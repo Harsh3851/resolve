@@ -44,6 +44,14 @@ const triageCalls: CustomerMessageEvent[] = [];
 const nextIp = () => `198.51.100.${String((++ipCounter % 250) + 1)}`;
 
 const w = (path: string) => `${API}/widget${path}`;
+/** An expiring identity signature, as the company's backend mints it on every page view. */
+function signedIdentity(secret: string, email: string, clock: { now(): Date }) {
+  const expires = Math.floor(clock.now().getTime() / 1000) + 3_600;
+  const signature = createHmac('sha256', secret)
+    .update(`${email}|${String(expires)}`)
+    .digest('hex');
+  return { email, expires, signature };
+}
 const settingsPath = (ws: string) => `${API}/workspaces/${ws}/widget`;
 
 async function enable(user: TestUser, body: Record<string, unknown> = {}): Promise<any> {
@@ -373,7 +381,7 @@ describe('identity verification', () => {
   let ws: TestUser;
   let k = '';
   let secret = '';
-  const sign = (email: string, s = secret) => createHmac('sha256', s).update(email).digest('hex');
+  const sign = (email: string, s = secret) => signedIdentity(s, email, inst.clock);
 
   beforeAll(async () => {
     ws = await createUser(inst);
@@ -403,12 +411,15 @@ describe('identity verification', () => {
 
   it('forged signatures are refused: wrong secret, other email, garbage', async () => {
     const email = 'priya@customer.example';
-    for (const signature of [
+    const good = sign(email);
+    for (const identity of [
       sign(email, 'rs_wis_not-the-secret'),
-      sign('someone.else@customer.example'),
-      sign(email).replace(/^./, (c) => (c === '0' ? '1' : '0')),
+      { ...sign('someone.else@customer.example'), email },
+      { ...good, signature: good.signature.replace(/^./, (c) => (c === '0' ? '1' : '0')) },
+      // The signature covers the expiry: moving it invalidates the signature.
+      { ...good, expires: good.expires + 60 },
     ]) {
-      const res = await start({ identity: { email, signature } });
+      const res = await start({ identity });
       expect(res.status).toBe(401);
       expect(res.body.error.reason).toBe('IDENTITY_INVALID');
     }
@@ -416,7 +427,7 @@ describe('identity verification', () => {
 
   it('a valid signature makes the verified email the ticket customer', async () => {
     const email = 'priya@customer.example';
-    const res = await start({ identity: { email, name: 'Priya', signature: sign(email) } });
+    const res = await start({ identity: { ...sign(email), name: 'Priya' } });
     expect(res.status).toBe(201);
     expect(res.body.identity).toEqual({ email, verified: true });
     const sent = await send(res.body.token, 'Where is my order?');
@@ -435,8 +446,8 @@ describe('identity verification', () => {
       .post(`${settingsPath(ws.workspaceId)}/identity-secret/rotate`)
       .set(bearer(ws.accessToken));
     secret = res.body.secret;
-    expect((await start({ identity: { email, signature: oldSig } })).status).toBe(401);
-    expect((await start({ identity: { email, signature: sign(email) } })).status).toBe(201);
+    expect((await start({ identity: oldSig })).status).toBe(401);
+    expect((await start({ identity: sign(email) })).status).toBe(201);
   });
 
   it('with identity verification off, a claimed email is ignored (no impersonation)', async () => {
@@ -795,8 +806,7 @@ describe('review fixes (docs/reviews/phase-7.md)', () => {
       .set(bearer(ws.accessToken))
       .send({ identityMode: 'optional' });
     const email = 'verified@customer.example';
-    const signature = createHmac('sha256', secret).update(email).digest('hex');
-    const v = await session(k, { body: { identity: { email, signature } } });
+    const v = await session(k, { body: { identity: signedIdentity(secret, email, inst.clock) } });
     const before = triageCalls.length;
     for (let m = 0; m < 3; m++)
       expect((await send(v.token, `verified ${String(m)}`)).status).toBe(201);
@@ -844,6 +854,14 @@ describe('review fixes (docs/reviews/phase-7.md)', () => {
       expect(res.status).toBe(401);
       expect(res.body.error.reason).toBe('IDENTITY_INVALID');
     }
+    // A signature without an expiry is refused with its own, explicit reason (P2 hardening).
+    const plain = await start({
+      email,
+      signature: createHmac('sha256', secret).update(email).digest('hex'),
+    });
+    expect(plain.status).toBe(401);
+    expect(plain.body.error.reason).toBe('IDENTITY_EXPIRY_REQUIRED');
+    expect(plain.body.error.message).toMatch(/expires/);
   });
 
   it('M3: repeated suggestion queries reuse one embedding (normalised query cache)', async () => {
@@ -941,7 +959,7 @@ describe('review fixes (docs/reviews/phase-7.md)', () => {
         .send({ identityMode: 'optional' });
       const email = 'real@customer.example';
       const v = await start('192.0.2.200', {
-        identity: { email, signature: createHmac('sha256', secret).update(email).digest('hex') },
+        identity: signedIdentity(secret, email, tight.clock),
       });
       const sent = await request(tight.app)
         .post(w('/messages'))

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import PostalMime, { addressParser, type Address } from 'postal-mime';
 import sanitizeHtml from 'sanitize-html';
+import { maskOptional, maskPaymentCards } from '../../infra/privacy/card-mask.js';
 
 /*
  * Provider-neutral inbound email (ARCHITECTURE 7.1). IMAP (raw MIME), Postmark (JSON), SendGrid
@@ -397,9 +398,16 @@ const STORED_HEADERS = new Set([
 /**
  * Serialises a normalised mail for the quarantine (admin release, re-review RM1). Only the fields
  * ingestion needs and a few headers are kept; the HTML part is dropped when the result would not
- * fit `maxBytes`. Returns null when even the text alone is too large.
+ * fit `maxBytes`. Returns null when even the text alone is too large. Payment card numbers and
+ * security codes are masked first, like every stored message (infra/privacy/card-mask.ts).
  */
-export function serialiseInbound(email: InboundEmail, maxBytes: number): string | null {
+export function serialiseInbound(input: InboundEmail, maxBytes: number): string | null {
+  const email: InboundEmail = {
+    ...input,
+    subject: maskPaymentCards(input.subject).text,
+    text: maskPaymentCards(input.text).text,
+    html: maskOptional(input.html).value,
+  };
   const headers = [...email.headers].filter(([k]) => STORED_HEADERS.has(k));
   const full = JSON.stringify({ ...email, headers });
   if (Buffer.byteLength(full) <= maxBytes) return full;

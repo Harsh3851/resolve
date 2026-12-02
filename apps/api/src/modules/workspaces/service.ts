@@ -67,8 +67,13 @@ export function slugify(name: string): string {
   return base.length >= 3 ? base : `workspace${base ? `-${base}` : ''}`;
 }
 
-/** Workspaces one user may own (review L4). */
-export const MAX_OWNED_WORKSPACES = 10;
+/**
+ * Workspaces one user may own (review L4). Three on the free tier (release fixes P1-3): with the
+ * aggregate owner storage cap (STORAGE_QUOTA_OWNER_MB) more workspaces would not add capacity,
+ * and fewer workspaces per account also bounds per-workspace fair shares (widget streams, AI and
+ * embedding slices) that one account could otherwise multiply.
+ */
+export const MAX_OWNED_WORKSPACES = 3;
 
 const slugTaken = () =>
   AppError.withReason(409, 'CONFLICT', 'SLUG_TAKEN', 'That workspace URL is already taken');
@@ -176,13 +181,18 @@ export class WorkspacesService {
   /** Plan and owner verification, for storage tiers (RS-H2). Undefined for deleted workspaces. */
   async storageProfile(
     workspaceId: string,
-  ): Promise<{ plan: string; verifiedOwner: boolean } | undefined> {
+  ): Promise<{ plan: string; verifiedOwner: boolean; ownerUserId: string | null } | undefined> {
     const ws = toWorkspaceId(workspaceId);
     return runInTenant({ workspaceId: ws }, async () => {
       const row = await repo.findWorkspace(this.db, ws);
       if (!row) return undefined;
       const profile = await repo.outboundProfile(this.db, ws);
-      return { plan: row.plan, verifiedOwner: profile?.verifiedOwner === true };
+      return {
+        plan: row.plan,
+        verifiedOwner: profile?.verifiedOwner === true,
+        // The account charged for the workspace's storage (aggregate owner quota, P1-3).
+        ownerUserId: profile?.ownerUserId ?? null,
+      };
     });
   }
 

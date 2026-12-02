@@ -33191,7 +33191,8 @@
                   "AI_CHAT_NOT_ACTIVE",
                   "AI_ANSWERS_UNAVAILABLE",
                   "AI_ANSWERS_CONFIRMATION_REQUIRED",
-                  "DEMO_RESTRICTED"
+                  "DEMO_RESTRICTED",
+                  "IDENTITY_EXPIRY_REQUIRED"
                 ]
               },
               "requestId": {

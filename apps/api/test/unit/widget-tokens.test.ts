@@ -54,13 +54,20 @@ describe('widget visitor tokens', () => {
 });
 
 describe('identity signatures and keys', () => {
-  it('verifies hex HMAC-SHA256 of the email in constant time', () => {
-    const sig = createHmac('sha256', 'rs_wis_s').update('a@b.example').digest('hex');
-    expect(verifyIdentitySignature('rs_wis_s', 'a@b.example', sig)).toBe(true);
-    expect(verifyIdentitySignature('rs_wis_s', 'a@b.example', sig.toUpperCase())).toBe(true);
-    expect(verifyIdentitySignature('rs_wis_s', 'c@b.example', sig)).toBe(false);
-    expect(verifyIdentitySignature('other', 'a@b.example', sig)).toBe(false);
-    expect(verifyIdentitySignature('rs_wis_s', 'a@b.example', 'zz')).toBe(false);
+  it('verifies hex HMAC-SHA256 of email|expires in constant time', () => {
+    const exp = 1_800_000_000;
+    const sig = createHmac('sha256', 'rs_wis_s')
+      .update(`a@b.example|${String(exp)}`)
+      .digest('hex');
+    expect(verifyIdentitySignature('rs_wis_s', 'a@b.example', sig, exp)).toBe(true);
+    expect(verifyIdentitySignature('rs_wis_s', 'a@b.example', sig.toUpperCase(), exp)).toBe(true);
+    expect(verifyIdentitySignature('rs_wis_s', 'c@b.example', sig, exp)).toBe(false);
+    expect(verifyIdentitySignature('other', 'a@b.example', sig, exp)).toBe(false);
+    expect(verifyIdentitySignature('rs_wis_s', 'a@b.example', sig, exp + 1)).toBe(false);
+    expect(verifyIdentitySignature('rs_wis_s', 'a@b.example', 'zz', exp)).toBe(false);
+    // The bare-email form is no longer accepted.
+    const bare = createHmac('sha256', 'rs_wis_s').update('a@b.example').digest('hex');
+    expect(verifyIdentitySignature('rs_wis_s', 'a@b.example', bare, exp)).toBe(false);
   });
 
   it('reads the workspace from a publishable key only when well-formed', () => {

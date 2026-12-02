@@ -16,6 +16,9 @@ import {
   withinHours,
 } from '../../src/modules/widget/ai-copy.js';
 import { retargetSla, slaStart } from '../../src/modules/tickets/sla-timers.js';
+import { parseAiConfig } from '../../src/config/ai-config.js';
+import { MemoryQuotaStore } from '../../src/infra/quota/quota-store.js';
+import { chatTokenHeadroom } from '../../src/modules/ai/compose.js';
 
 /** ADR-0019 free gates (rules.ts), the fixed widget copy (ai-copy.ts) and SLA start. */
 
@@ -230,5 +233,56 @@ describe('SLA start (slaStartedAt)', () => {
     ).toEqual(sla);
     expect(slaStart({ createdAt })).toEqual(createdAt);
     expect(slaStart({ createdAt, slaStartedAt: null })).toBeNull();
+  });
+});
+
+describe('chat token headroom (AI_CHAT_TOKEN_SHARE of the Groq token budget)', () => {
+  const now = () => 5_000;
+
+  it("allows chat until the day's Groq tokens reach the chat share, then refuses", async () => {
+    const quotas = new MemoryQuotaStore();
+    const ok = chatTokenHeadroom(
+      quotas,
+      { dailyTokenBudgets: { groq: 1_000 }, chatTokenShare: 0.5 },
+      now,
+    );
+    expect(await ok()).toBe(true);
+    await quotas.add('ai:tokens:groq', 86_400_000, 499, now());
+    expect(await ok()).toBe(true);
+    await quotas.add('ai:tokens:groq', 86_400_000, 1, now());
+    expect(await ok()).toBe(false);
+  });
+
+  it('counts tokens spent by every purpose, not only chat', async () => {
+    const quotas = new MemoryQuotaStore();
+    // Drafts and triage share the same counter: spending it elsewhere closes chat first.
+    await quotas.add('ai:tokens:groq', 86_400_000, 300, now());
+    const ok = chatTokenHeadroom(
+      quotas,
+      { dailyTokenBudgets: { groq: 1_000 }, chatTokenShare: 0.3 },
+      now,
+    );
+    expect(await ok()).toBe(false);
+  });
+
+  it('defaults to half the budget and is open without a token budget', async () => {
+    const quotas = new MemoryQuotaStore();
+    await quotas.add('ai:tokens:groq', 86_400_000, 500, now());
+    expect(await chatTokenHeadroom(quotas, { dailyTokenBudgets: { groq: 1_000 } }, now)()).toBe(
+      false,
+    );
+    expect(await chatTokenHeadroom(quotas, {}, now)()).toBe(true);
+  });
+
+  it('parses AI_CHAT_TOKEN_SHARE and rejects values outside (0, 1]', () => {
+    const def = parseAiConfig({});
+    expect(def.ok && def.config.chatTokenShare).toBe(0.5);
+    const set = parseAiConfig({ AI_CHAT_TOKEN_SHARE: '0.25' });
+    expect(set.ok && set.config.chatTokenShare).toBe(0.25);
+    for (const bad of ['0', '1.5', '-0.1', 'half']) {
+      const r = parseAiConfig({ AI_CHAT_TOKEN_SHARE: bad });
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.issues.join(' ')).toMatch(/AI_CHAT_TOKEN_SHARE/);
+    }
   });
 });

@@ -1,5 +1,6 @@
 import type { Connection } from 'mongoose';
 import type { Logger } from 'pino';
+import type { WorkspaceId } from '../../infra/tenancy/context.js';
 import { DEFAULT_KB_CONFIG, type KbConfig } from '../../config/kb-config.js';
 import type { Bind } from '../../http/contract-route.js';
 import { JobQueue } from '../../infra/jobs/queue.js';
@@ -56,6 +57,8 @@ export function composeKb(deps: {
   audit: AuditService;
   /** Cluster-wide signals: a deleted workspace's vector matrix is dropped at once (L5). */
   systemEvents?: SystemEventBus;
+  /** The account charged for a workspace: its daily embedding slice (release fixes). */
+  ownerOf?: (ws: WorkspaceId) => Promise<string | null>;
   options?: KbComposeOptions;
 }): KbModule {
   const opts = deps.options ?? {};
@@ -106,9 +109,15 @@ export function composeKb(deps: {
       maxChunksPerWorkspace: config.maxChunksPerWorkspace,
       dailyEmbeddingQuota: config.dailyEmbeddingQuota,
       connection: deps.mongo,
-      ...(opts.platformDailyEmbeddings
-        ? { platformDailyEmbeddings: opts.platformDailyEmbeddings }
+      ...(config.ownerDailyEmbeddings !== undefined
+        ? { ownerDailyEmbeddings: config.ownerDailyEmbeddings }
         : {}),
+      ...((opts.platformDailyEmbeddings ?? config.platformDailyEmbeddings) !== undefined
+        ? {
+            platformDailyEmbeddings: opts.platformDailyEmbeddings ?? config.platformDailyEmbeddings,
+          }
+        : {}),
+      ...(deps.ownerOf ? { ownerOf: deps.ownerOf } : {}),
     }),
   );
 

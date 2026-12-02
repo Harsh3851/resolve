@@ -455,6 +455,8 @@ export class DemoGate {
         if (!(await isDemoKey(key))) await inner.refund(key, windowMs, now);
       },
       hit: (key, windowMs, now) => inner.hit(key, windowMs, now),
+      // Live demo calls use real provider tokens: they count against the platform token budget.
+      add: (key, windowMs, n, now) => inner.add(key, windowMs, n, now),
       peek: (key, windowMs, now) => inner.peek(key, windowMs, now),
       mark: (key, ttlMs, now) => inner.mark(key, ttlMs, now),
       has: (key, now) => inner.has(key, now),
