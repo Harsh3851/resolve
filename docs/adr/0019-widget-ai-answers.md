@@ -40,8 +40,9 @@ tenant AI (`AI_TENANT_ENABLE_ALLOWED`, RS-M6), and EU AI Act Art. 50 transparenc
   abstention, account-specific questions, budget exhaustion, slow mode, provider failure, timeout
   (13 s turn deadline, 20 s watchdog) and switches off. Reasons come from a fixed enum set by code.
 - Handover is sticky (no AI after a person has the conversation, including after an agent reply,
-  assignment, a status change, a bulk action or explicit take-over). A chat the AI resolved is
-  still AI-held: any member action on it takes it over first; the SLA starts at handover (`slaStartedAt`); the agent sees an
+  assignment, any change to the ticket (single or bulk: status, priority, tags, subject, category),
+  a merge on either side or explicit take-over). A chat the AI resolved is still AI-held: any member
+  action on it takes it over first; the SLA starts at handover (`slaStartedAt`); the agent sees an
   AI summary card (intent, turns, articles shown, reason, sentiment). AI and system messages never
   count as a first response, never count as outbound, and never make the chat "answered".
 - Resolution is reported honestly: confirmed by the visitor ("Yes"), or assumed after 30 minutes
@@ -103,8 +104,12 @@ tenant AI (`AI_TENANT_ENABLE_ALLOWED`, RS-M6), and EU AI Act Art. 50 transparenc
 - A recurring system job (`ai.chat.sweep`, every 2 minutes, `modules/ai/sweep.ts`) backs up the
   per-chat jobs: an AI-active chat whose latest visitor message has had no answer or handover for
   2 minutes gets the watchdog (hand over, `ai_unavailable`); one whose last message is an answer
-  idle for 35 minutes gets the assumed-resolution check. A chat can therefore not stay hidden
-  from the inbox because a job died.
+  idle for 35 minutes gets the assumed-resolution check. Merged and closed chats are excluded
+  (query and partial index `ai_chat_sweep`), and a merge takes AI-held chats over on both sides,
+  so no AI state outlives a merge. A watchdog never hands over a message that was already
+  answered (`aiChat.answeredInboundId`: the answer is stored before its turn record). Together
+  with the takeover on every member action, an AI-active chat is always either still being
+  answered or swept within about 4 minutes of its last message (35 for an idle answer).
 
 **Retrieval floor (review H3, 02-12-2026).** `CHAT_MIN_TOP_SIMILARITY` is **0.80**, above the KB
 floor of 0.70. Chosen on the tune split only, by a rule fixed before looking at held-out: the
@@ -128,9 +133,26 @@ multilingual embedding model, not a lower floor, is the fix. Unsupported sentenc
 floor; 0.75 would have been chosen had held-out been consulted, which is exactly what the rule
 forbids.
 
+**The floor sits on a knife edge (re-review).** The sweep also probes 0.79 and 0.81: tune answer
+rate is 0.917 at 0.79 and 0.80 but **0.667 at 0.81**, because 3 of the 11 tune answers have a top
+similarity in [0.80, 0.81). Held-out reason accuracy has no headroom either (14/17 = 0.824 against
+the 0.8 floor; 13/17 fails). So any change that moves similarities by about 0.01 (embedding model
+or version, chunking, heading text, the passage template, score rounding) fails CI. That is
+deterministic, not flaky: the replay is exact and the same commit always gives the same result.
+When it happens, re-tune instead of loosening the gate:
+
+1. Run `npm run eval:chat -w @resolve/api` (replay; no tokens unless prompts changed, then
+   `-- --record` within the shared Groq budget) and read `floorSweep.tune` in the output.
+2. Apply the same rule on tune only: the lowest grid floor (0.60 to 0.80 in steps of 0.05, extend
+   upwards if needed) with zero unsupported sentences and zero off-target answers.
+3. Set `CHAT_MIN_TOP_SIMILARITY`, re-run with `-- --write-baseline`, and record the new table
+   here with the date. Held-out is read only after the choice; if it then fails a floor, that is a
+   finding to report (more or better cases, a retrieval fix), never a reason to move the floor
+   towards it.
+
 **Metric definitions (review H1/H2).** The reference check is independent of the production gate
-and stricter: each sent sentence must contain every number and at least 75 % of its content
-words (5-letter prefixes) in the passages that sentence cites, without a polarity conflict, or be
+and stricter: each sent sentence must contain every number (as a whole token: "20" is not in
+"1,200") and at least 75 % of its content words (5-letter prefixes) in the passages that sentence cites, without a polarity conflict, or be
 on the case's reviewed `supported` allow-list (one entry: a paraphrase, "allows" for "Business:
 600 requests per minute"). A correct citation elsewhere in the answer exempts nothing. Answer
 precision is null (and fails) when nothing is answered. Labelled sources must name a section that
