@@ -158,6 +158,13 @@ describe('dataset PII lint', () => {
       { kind: 'card', value: '4539 1488 0343 6467' },
     ]);
     expect(findPii('test card 4242 4242 4242 4242 and order 1234567890123')).toEqual([]);
+    // Digit runs inside a hex digest (a cassette key) are not card numbers; a bare one still is.
+    expect(
+      findPii('"30edb4448ba2bb1c3437ffcee21d80e71b66d7c90f0779871941448df2dd04c3": {'),
+    ).toEqual([]);
+    expect(findPii('card:4539148803436467.')).toEqual([
+      { kind: 'card', value: '4539148803436467' },
+    ]);
     expect(findPii('IBAN GB33BUKB20201555555555')).toEqual([
       { kind: 'iban', value: 'GB33BUKB20201555555555' },
     ]);
@@ -178,6 +185,6 @@ describe('cassette integrity', () => {
     const a = promptFingerprint();
     expect(promptFingerprint()).toEqual(a);
     expect(a.fingerprint).toMatch(/^[a-f0-9]{64}$/);
-    expect(Object.keys(a.promptVersions).sort()).toEqual(['draft', 'triage']);
+    expect(Object.keys(a.promptVersions).sort()).toEqual(['chat', 'draft', 'judge', 'triage']);
   });
 });

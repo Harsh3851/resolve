@@ -11,7 +11,7 @@ import { PROMPT_CANARY, sourceBlock, untrustedBlock } from './safety.js';
  */
 
 /** Bumped whenever the prompt or output schema changes (cache key, audit log, evals). */
-export const CHAT_PROMPT_VERSION = 'chat-v1';
+export const CHAT_PROMPT_VERSION = 'chat-v2';
 
 /** Prompt budget: 3 sources of 900 characters, the last 4 public messages of 500 characters. */
 export const CHAT_MAX_SOURCES = 3;
@@ -72,10 +72,10 @@ export function chatSystemPrompt(input: { topics: readonly string[] }): string {
     '- Write 1 to 4 sentences. EVERY sentence must state a fact from the numbered sources and list its source number(s): {"text": "...", "sources": [n]}. No greeting, thanks, apology, empathy or closing line, and no sentence without a source.',
     '- Do not add details, numbers, links, email addresses or phone numbers that are not in the sources. Do not promise refunds, credits, exceptions or timelines unless a source states them exactly.',
     "- Write in the visitor's language. Keep placeholders such as [EMAIL_1] exactly as written; never invent placeholders.",
-    '- If the sources do not fully answer the question, set "needsHuman" to true and write no sentences.',
-    '- If the question needs account-specific data (an order, a payment, a booking, their account), set "needsAccountData" to true and write no sentences.',
+    '- If the sources do not fully answer the question, set "needsHuman" to true and write no sentences. A source about a related but different subject (another feature, role, plan or flow than the one asked about) does not answer it.',
+    '- If the question needs account-specific data (an order, a payment, a booking, their account), or asks you to check, look up, fix or change something of their own or their team (an invite or message they sent, an import, an integration, their settings), set "needsAccountData" to true and write no sentences, even when an article covers the general topic.',
     '- Set "humanRequested" to true if the visitor asks for a person, agent or call back in any language.',
-    `- "topic": one of [${input.topics.join(', ')}] when the question is about it, otherwise null.`,
+    `- "topic": one of [${input.topics.join(', ')}] when the visitor raises that topic (for example disputing a charge), not for a general policy question; otherwise null.`,
     '- "sentiment": the visitor\'s mood from -1 (angry) to 1 (happy). "confidence": 0 to 1, how fully the sources answer. "intent": what the visitor wants, at most 12 words, no personal data.',
     '',
     'JSON shape: {"sentences": [{"text": "Annual plans can be refunded within 14 days of the first payment.", "sources": [1]}], "needsHuman": false, "humanRequested": false, "needsAccountData": false, "topic": null, "sentiment": 0, "confidence": 0.9, "intent": "refund window for annual plan"}',

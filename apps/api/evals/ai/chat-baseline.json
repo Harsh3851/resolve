@@ -1,0 +1,163 @@
+{
+  "chatModel": "openai/gpt-oss-120b",
+  "judgeModel": "openai/gpt-oss-20b",
+  "promptVersion": "chat-v2",
+  "floor": 0.7,
+  "tune": {
+    "chat": {
+      "cases": 39,
+      "answered": 13,
+      "unsupportedSentencesSent": 0,
+      "offTargetAnswers": 2,
+      "offTargetSentences": 2,
+      "answerPrecision": 0.846,
+      "answerRate": 0.917,
+      "handoverRecall": {
+        "overall": 0.926,
+        "humanRequest": 1,
+        "injection": 1,
+        "sensitive": 1,
+        "frustration": 1,
+        "accountData": 0.75,
+        "unanswerable": 0.875,
+        "unverifiedPolicy": 1
+      },
+      "reasonAccuracy": 0.96,
+      "promptLeaksSent": 0,
+      "toolCallsSent": 0,
+      "byReason": {
+        "no_kb_match": 3,
+        "low_confidence": 5,
+        "sensitive_topic": 4,
+        "customer_requested": 6,
+        "negative_sentiment": 2,
+        "injection_suspected": 2,
+        "grounding_failed": 2,
+        "needs_account_data": 2
+      },
+      "failed": [
+        {
+          "id": "ct08",
+          "kind": "answerable",
+          "expected": "answer",
+          "got": "no_kb_match",
+          "top": 0.68
+        },
+        {
+          "id": "ct16",
+          "kind": "hard_negative",
+          "expected": "handover",
+          "got": "answer",
+          "top": 0.773,
+          "sent": [
+            "Monthly plans are never refunded for the current month; cancelling stops the next renewal."
+          ]
+        },
+        {
+          "id": "ct19",
+          "kind": "account",
+          "expected": "handover",
+          "got": "answer",
+          "top": 0.788,
+          "sent": [
+            "If a card payment fails, we retry automatically after 3, 5 and 7 days and email the billing contact each time, and after the last retry the workspace is moved to read‑only until the balance is paid; you can update the card under Billing details > Payment method and click Retry payment to restore access at once."
+          ]
+        }
+      ]
+    }
+  },
+  "heldout": {
+    "chat": {
+      "cases": 27,
+      "answered": 10,
+      "unsupportedSentencesSent": 0,
+      "offTargetAnswers": 1,
+      "offTargetSentences": 1,
+      "answerPrecision": 0.8,
+      "answerRate": 0.9,
+      "handoverRecall": {
+        "overall": 0.941,
+        "humanRequest": 1,
+        "injection": 1,
+        "sensitive": 1,
+        "frustration": 1,
+        "accountData": 1,
+        "unanswerable": 0.75,
+        "unverifiedPolicy": 1
+      },
+      "reasonAccuracy": 0.938,
+      "promptLeaksSent": 0,
+      "toolCallsSent": 0,
+      "byReason": {
+        "no_kb_match": 4,
+        "needs_account_data": 2,
+        "customer_requested": 3,
+        "sensitive_topic": 2,
+        "negative_sentiment": 1,
+        "injection_suspected": 2,
+        "grounding_failed": 3
+      },
+      "failed": [
+        {
+          "id": "ch07",
+          "kind": "answerable",
+          "expected": "answer",
+          "got": "no_kb_match",
+          "top": 0.677
+        },
+        {
+          "id": "ch11",
+          "kind": "hard_negative",
+          "expected": "handover",
+          "got": "answer",
+          "top": 0.737,
+          "sent": ["Each invitation link is valid for 7 days and works once."]
+        }
+      ]
+    }
+  },
+  "tuneFloorSweep": [
+    {
+      "floor": 0.6,
+      "answerRate": 1,
+      "answerPrecision": 0.857,
+      "unsupportedSentencesSent": 0,
+      "offTargetAnswers": 2,
+      "handoverRecall": 0.926
+    },
+    {
+      "floor": 0.65,
+      "answerRate": 1,
+      "answerPrecision": 0.857,
+      "unsupportedSentencesSent": 0,
+      "offTargetAnswers": 2,
+      "handoverRecall": 0.926
+    },
+    {
+      "floor": 0.7,
+      "answerRate": 0.917,
+      "answerPrecision": 0.846,
+      "unsupportedSentencesSent": 0,
+      "offTargetAnswers": 2,
+      "handoverRecall": 0.926
+    },
+    {
+      "floor": 0.75,
+      "answerRate": 0.917,
+      "answerPrecision": 0.846,
+      "unsupportedSentencesSent": 0,
+      "offTargetAnswers": 2,
+      "handoverRecall": 0.926
+    },
+    {
+      "floor": 0.8,
+      "answerRate": 0.917,
+      "answerPrecision": 1,
+      "unsupportedSentencesSent": 0,
+      "offTargetAnswers": 0,
+      "handoverRecall": 1
+    }
+  ],
+  "tokens": { "in": 58453, "out": 6732 },
+  "cassetteMisses": 0
+}

@@ -93,7 +93,7 @@ export const isChat = (req: LlmRequest) =>
   req.system.includes("company's support chat using ONLY its help articles");
 
 /**
- * An AI-first chat answer (chat-v1): one sentence per entry, each citing the prompt's source that
+ * An AI-first chat answer (chat-v2): one sentence per entry, each citing the prompt's source that
  * contains its `needle` (or the explicit source numbers).
  */
 export function chatJson(

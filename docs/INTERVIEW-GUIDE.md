@@ -547,6 +547,9 @@ not model text, so a prompt injection cannot remove the AI label.
 
 **Measured.** The chat eval (`npm run eval:chat`) gates zero unsupported sentences sent and 100 %
 handover on human requests, injections and sensitive topics; see `evals/ai/chat-baseline.json`.
+The honest weak spot it shows: a few answers are true and cited but answer a neighbouring
+question (a 7-day invite rule quoted for guest invites), so "off-target answers" is tracked and
+may not grow.
 
 **Follow-ups.**
 

@@ -80,7 +80,7 @@ tenant AI (`AI_TENANT_ENABLE_ALLOWED`, RS-M6), and EU AI Act Art. 50 transparenc
 
 - Code: `modules/ai/chat.ts` (`decideChatTurn`, gates G2-G10, and `ChatAnswerService`: jobs,
   watchdog, idle resolution, feedback, "talk to a person"), `modules/ai/rules.ts` (free gates),
-  `modules/ai/prompts/chat.ts` (`chat-v1`), `modules/ai/pipeline.ts` (retrieval and judge shared
+  `modules/ai/prompts/chat.ts` (`chat-v2`), `modules/ai/pipeline.ts` (retrieval and judge shared
   with drafts), `modules/widget/ai-copy.ts` (fixed lines), tickets service (`widgetAiAnswer`,
   `widgetHandover`, `widgetAiResolve`, take-over in reply/assign), widget service (settings,
   availability, AI-turn caps, visitor routes).
