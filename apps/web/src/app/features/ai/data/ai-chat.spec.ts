@@ -130,9 +130,9 @@ describe('AI chat card rules', () => {
     const handover = { ...first, turn: 2, decision: 'handover' as const, articles: [] };
     const rows = turnRows([first, superseded, handover]);
     expect(rows.map((r) => r.label)).toEqual([
-      'Message 1',
-      'Message 2 (attempt 1 of 2)',
-      'Message 2 (attempt 2 of 2)',
+      'AI reply 1',
+      'AI reply 2 (message 1 of 2)',
+      'AI reply 2 (message 2 of 2)',
     ]);
     expect(rows[1]?.articles.map((a) => a.title)).toEqual(['Refund policy']);
   });

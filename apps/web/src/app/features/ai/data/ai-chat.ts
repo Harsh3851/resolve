@@ -105,8 +105,9 @@ export function handoverWhy(chat: AiChatDetail): string | null {
 export interface TurnRow {
   readonly turn: AiChatTurn;
   /**
-   * "Message 2", or "Message 2 (attempt 1 of 2)" when several records belong to the same
-   * visitor message (a superseded answer and the handover that replaced it share the number).
+   * "AI reply 2" (the turn number: AI answers already sent + 1 when the AI decided), or
+   * "AI reply 2 (message 1 of 2)" when several visitor messages share it: superseded ones, then
+   * the one the AI decided on.
    */
   readonly label: string;
   /** Articles once each (retrieval can return several passages of one article). */
@@ -128,8 +129,8 @@ export function turnRows(turnLog: readonly AiChatTurn[]): TurnRow[] {
       turn,
       label:
         total > 1
-          ? `Message ${String(turn.turn)} (attempt ${String(index)} of ${String(total)})`
-          : `Message ${String(turn.turn)}`,
+          ? `AI reply ${String(turn.turn)} (message ${String(index)} of ${String(total)})`
+          : `AI reply ${String(turn.turn)}`,
       articles,
     };
   });

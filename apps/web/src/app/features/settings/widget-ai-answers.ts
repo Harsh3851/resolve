@@ -1,4 +1,5 @@
 import {
+  AI_ANSWERS_DEFAULT_TIMEZONE,
   AI_ANSWERS_MAX_TOPICS,
   type AiAnswersBlocker,
   type SensitiveTopic,
@@ -114,7 +115,7 @@ export function hoursProblem(hours: WidgetAiHours): string | null {
   try {
     new Intl.DateTimeFormat('en-IN', { timeZone: hours.timezone });
   } catch {
-    return `"${hours.timezone}" is not a time zone. Use a name such as Asia/Kolkata.`;
+    return `"${hours.timezone}" is not a time zone. Use a name such as ${AI_ANSWERS_DEFAULT_TIMEZONE}.`;
   }
   if (hours.windows.length === 0)
     return 'Add at least one day with hours, or choose Always available.';

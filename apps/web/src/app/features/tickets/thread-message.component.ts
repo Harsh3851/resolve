@@ -12,7 +12,7 @@ import {
 } from '@angular/core';
 import { DomSanitizer } from '@angular/platform-browser';
 import { RouterLink } from '@angular/router';
-import { type Message } from '@resolve/shared';
+import { AI_ANSWERS_DEFAULT_ASSISTANT_NAME, type Message } from '@resolve/shared';
 import { formatDateTime, formatRelative } from '../../core/format/date';
 import { AvatarComponent } from '../../ui/avatar/avatar.component';
 import { BadgeComponent } from '../../ui/badge/badge.component';
@@ -175,13 +175,21 @@ export class ThreadMessageComponent {
     const chat = this.message().chat;
     return !!chat && chat.kind !== 'answer';
   });
-  protected readonly displayName = computed(() =>
-    this.aiAnswer() ? 'AI assistant' : this.author(),
-  );
+  /** The assistant name the visitor saw (stored per message; older messages have none). */
+  private readonly assistantName = computed(() => {
+    const name = this.message().chat?.assistantName?.trim() ?? '';
+    return name.length > 0 ? name : AI_ANSWERS_DEFAULT_ASSISTANT_NAME;
+  });
+  /** "Asha (AI)"; the default name already says it is the AI assistant. */
+  protected readonly displayName = computed(() => {
+    if (!this.aiAnswer()) return this.author();
+    const name = this.assistantName();
+    return name === AI_ANSWERS_DEFAULT_ASSISTANT_NAME ? name : `${name} (AI)`;
+  });
 
   protected readonly kindLabel = computed(() => {
     const m = this.message();
-    if (m.chat?.kind === 'answer') return 'AI assistant (sent automatically)';
+    if (m.chat?.kind === 'answer') return 'AI answer (sent automatically)';
     if (m.direction === 'internal') return 'Internal note';
     if (m.direction === 'in') return m.authorType === 'customer' ? 'Customer' : 'Inbound';
     return m.authorType === 'ai' ? 'AI reply' : 'Reply';

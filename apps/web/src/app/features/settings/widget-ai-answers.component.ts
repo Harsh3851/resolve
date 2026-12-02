@@ -13,6 +13,7 @@ import { RouterLink } from '@angular/router';
 import {
   AI_ANSWERS_CONFIRMATION_VERSION,
   AI_ANSWERS_DEFAULT_ASSISTANT_NAME,
+  AI_ANSWERS_DEFAULT_TIMEZONE,
   AI_ANSWERS_MAX_TOPICS,
   AI_ANSWERS_MAX_TURNS_MAX,
   AI_ANSWERS_MAX_TURNS_MIN,
@@ -103,7 +104,7 @@ export class WidgetAiAnswersComponent {
   protected readonly topics = signal<readonly SensitiveTopic[]>([]);
   protected readonly hours = signal<WidgetAiHours>({
     mode: 'always',
-    timezone: 'Asia/Kolkata',
+    timezone: AI_ANSWERS_DEFAULT_TIMEZONE,
     windows: [],
   });
   protected readonly newTopic = signal('');

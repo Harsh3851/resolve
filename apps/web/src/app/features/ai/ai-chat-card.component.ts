@@ -54,7 +54,7 @@ const SENTIMENT_TEXT = { negative: 'Negative', neutral: 'Neutral', positive: 'Po
           <rs-icon name="bot" [size]="16" />
           <span data-testid="ai-chat-headline">{{ headline() }}</span>
         </h3>
-        @if (c.state === 'ai_active' && canTakeOver()) {
+        @if ((c.state === 'ai_active' || c.state === 'ai_resolved') && canTakeOver()) {
           <button
             type="button"
             rsButton
@@ -70,8 +70,13 @@ const SENTIMENT_TEXT = { negative: 'Negative', neutral: 'Neutral', positive: 'Po
       </header>
       @if (c.state === 'ai_active') {
         <p class="muted">
-          No SLA runs while the AI answers. Taking over, replying or assigning a teammate stops the
-          AI and starts the SLA.
+          No SLA runs while the AI answers. Taking over, replying, assigning or changing the status
+          stops the AI and starts the SLA.
+        </p>
+      } @else if (c.state === 'ai_resolved') {
+        <p class="muted">
+          The AI resolved this chat. Taking over reopens it for the team, starts the SLA and tells
+          the customer a teammate joined.
         </p>
       }
 
@@ -338,17 +343,20 @@ export class AiChatCardComponent {
       const ticket = await firstValueFrom(
         this.api.takeOverChat(this.workspaceId(), this.ticket().id),
       );
+      const reopened = this.chat().state === 'ai_resolved';
       this.takenOver.emit(ticket);
       this.toast.success('You have this chat now', {
-        description: 'The AI has stopped and the customer sees that a teammate joined.',
+        description: reopened
+          ? 'It is open again for the team and the customer sees that a teammate joined.'
+          : 'The AI has stopped and the customer sees that a teammate joined.',
       });
       void this.announcer.announce('You took over the chat from the AI assistant', 'polite');
     } catch (err: unknown) {
       const error = toAppError(err);
       if (error.reason === 'AI_CHAT_NOT_ACTIVE') {
-        // Someone else took over, or the AI handed over or resolved it meanwhile.
+        // The AI neither answers nor resolved it any more: handed over or taken over meanwhile.
         this.toast.info('The AI no longer has this chat', {
-          description: 'It was handed over or resolved in the meantime. The card shows the latest.',
+          description: 'It is already with the team. The card shows the latest.',
         });
         this.takenOver.emit(null);
       } else {

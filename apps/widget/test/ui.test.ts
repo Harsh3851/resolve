@@ -74,6 +74,7 @@ class FakeApi {
   push: ((frame: SseFrame) => void) | null = null;
   dropped = 0;
   failMessagesAfter = false;
+  failConversation = false;
   onSessionReset: () => void = () => undefined;
 
   readonly calls = { feedback: 0, requestHuman: 0, followUpEmail: 0, send: 0 };
@@ -117,6 +118,7 @@ class FakeApi {
   // ------------------------------------------------ WidgetApi surface used by ChatWidget
 
   conversationCall(): Promise<WidgetConversationResponse> {
+    if (this.failConversation) return Promise.reject(new TypeError('offline'));
     return Promise.resolve({
       conversation: this.conversation ? { ...this.conversation } : null,
       messages: [...this.messages],
@@ -508,6 +510,36 @@ describe('ChatWidget follow-up email', () => {
     await flush();
     expect(api.dropped).toBe(1);
     expect(ui.status().textContent).toBe(t.conversationEnded);
+  });
+});
+
+describe('ChatWidget send on a stale view', () => {
+  it('AI_CHAT_STATE: catches up and sends once more, with no error shown', async () => {
+    const { api, ui, start, reply } = setup();
+    await start();
+    const original = api.sendImpl;
+    let refusals = 1;
+    api.sendImpl = (text) => {
+      if (refusals-- > 0)
+        return Promise.reject(new ApiError(409, 'CONFLICT', 'AI_CHAT_STATE', 'changed'));
+      return original(text);
+    };
+    await reply('one more question');
+    expect(api.calls.send).toBe(3);
+    expect(ui.status().textContent).toBe('');
+    expect(ui.composer.value).toBe('');
+    expect(api.messages.at(-1)?.text).toBe('one more question');
+  });
+
+  it('shows the error and keeps the text when the catch-up fails', async () => {
+    const { api, ui, start, reply } = setup();
+    await start();
+    api.sendImpl = () => Promise.reject(new ApiError(409, 'CONFLICT', 'AI_CHAT_STATE', 'changed'));
+    api.failConversation = true;
+    await reply('one more question');
+    expect(api.calls.send).toBe(2);
+    expect(ui.status().textContent).toBe(t.failed);
+    expect(ui.composer.value).toBe('one more question');
   });
 });
 

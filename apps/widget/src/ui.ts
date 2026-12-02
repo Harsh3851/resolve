@@ -857,15 +857,20 @@ export class ChatWidget {
     this.refreshAi();
   }
 
-  /** Re-reads the conversation (mode, handover reason, follow-up email) and any missed message. */
-  private async resync(): Promise<void> {
+  /**
+   * Re-reads the conversation (mode, handover reason, follow-up email) and any missed message.
+   * Resolves false when the read failed (callers that depend on it can say so).
+   */
+  private async resync(): Promise<boolean> {
     try {
       const res = await this.opts.api.conversation();
-      if (!res.conversation || res.conversation.id !== this.conversation?.id) return;
+      if (!res.conversation || res.conversation.id !== this.conversation?.id) return true;
       this.applyConversation(res.conversation);
       this.appendMessages(res.messages, true);
+      return true;
     } catch {
       // Best effort: the stream keeps delivering frames.
+      return false;
     }
   }
 
@@ -1107,7 +1112,7 @@ export class ChatWidget {
     button.disabled = true;
     button.textContent = this.t.sending;
     try {
-      const res = await this.opts.api.send(text);
+      const res = await this.sendOnce(text);
       this.setStatus('');
       const first = !this.conversation;
       // A response that left the server before a handover still says `ai`: setConversation keeps
@@ -1132,6 +1137,23 @@ export class ChatWidget {
       this.sending = false;
       button.disabled = false;
       button.textContent = this.t.send;
+    }
+  }
+
+  /**
+   * POST the message. AI_CHAT_STATE means the server decided on a view that changed meanwhile
+   * (e.g. the AI resolved or handed over a moment ago) and did not store it: catch up and send it
+   * once more, without an error banner unless the catch-up itself fails.
+   */
+  private async sendOnce(
+    text: string,
+  ): Promise<{ conversation: WidgetConversation; message: WidgetMessage }> {
+    try {
+      return await this.opts.api.send(text);
+    } catch (err) {
+      if (!(err instanceof ApiError && err.reason === 'AI_CHAT_STATE')) throw err;
+      if (!(await this.resync())) throw err;
+      return this.opts.api.send(text);
     }
   }
 
@@ -1358,7 +1380,11 @@ export class ChatWidget {
   private showError(err: unknown): void {
     if (err instanceof ApiError) {
       if (err.status === 429) this.setStatus(this.t.rateLimited);
-      else if (err.reason === 'IDENTITY_INVALID' || err.reason === 'IDENTITY_REQUIRED')
+      else if (
+        err.reason === 'IDENTITY_INVALID' ||
+        err.reason === 'IDENTITY_REQUIRED' ||
+        err.reason === 'IDENTITY_EXPIRY_REQUIRED'
+      )
         this.setStatus(this.t.identityRejected);
       else if (err.status === 403 || err.status === 404) this.setStatus(this.t.unavailable);
       else this.setStatus(this.t.failed);

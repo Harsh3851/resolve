@@ -75,7 +75,9 @@ import {
               <li class="tile">
                 <span class="label">Handover rate</span>
                 <span class="value" data-testid="ai-rate-handover">{{ rate(s.handoverRate) }}</span>
-                <span class="def">{{ s.handovers }} handed to your team</span>
+                <span class="def"
+                  >{{ s.handovers }} went to your team (handed over or taken over)</span
+                >
               </li>
               <li class="tile">
                 <span class="label">Answer helpfulness</span>

@@ -95,6 +95,15 @@ describe('AiChatCardComponent', () => {
     expect(emitted).toEqual([null]);
   });
 
+  it('offers "Take over" on a chat the AI resolved (it reopens it for the team)', () => {
+    const { el } = setup(
+      makeChat({ state: 'ai_resolved', resolvedBy: 'visitor_confirmed', handover: null }),
+      () => of(makeTicket()),
+    );
+    expect(el.querySelector('[data-testid="ai-take-over"]')).not.toBeNull();
+    expect(el.textContent).toContain('Taking over reopens it for the team');
+  });
+
   it('hides "Take over" from roles that cannot reply', () => {
     const { el } = setup(
       makeChat({ state: 'ai_active', handover: null }),
