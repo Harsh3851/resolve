@@ -112,6 +112,7 @@ afterAll(async () => {
 function runTokenScript(
   env: Record<string, string>,
   onConsent: (consent: URL) => Promise<void>,
+  timeoutArg = '--timeout-s=20',
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     const child = spawn(
@@ -120,7 +121,7 @@ function runTokenScript(
         'scripts/gmail-refresh-token.mjs',
         `--auth-url=${googleBase}/auth`,
         `--token-url=${googleBase}/token`,
-        '--timeout-s=20',
+        timeoutArg,
       ],
       { cwd: ROOT, env: { PATH: process.env['PATH'] ?? '', ...env } },
     );
@@ -182,18 +183,63 @@ describe('scripts/gmail-refresh-token.mjs (loopback OAuth with PKCE)', () => {
     expect(form?.get('client_secret')).toBe('GOCSPX-stub');
   }, 30_000);
 
-  it('refuses a callback with the wrong state and never exchanges the code', async () => {
+  it('ignores a callback with the wrong state and keeps waiting for its own', async () => {
     tokenRequests.length = 0;
+    tokenReply = (form) =>
+      form.get('code') === 'auth-code-2'
+        ? { status: 200, body: { access_token: 'at', refresh_token: '1//rt-2', scope: SEND } }
+        : { status: 400, body: { error: 'invalid_grant' } };
     const r = await runTokenScript(CREDS, async (consent) => {
-      const redirect = new URL(consent.searchParams.get('redirect_uri') ?? '');
-      redirect.searchParams.set('code', 'stolen');
-      redirect.searchParams.set('state', 'forged');
-      expect((await fetch(redirect)).status).toBe(400);
+      const forged = new URL(consent.searchParams.get('redirect_uri') ?? '');
+      forged.searchParams.set('code', 'stolen');
+      forged.searchParams.set('state', 'forged');
+      expect((await fetch(forged)).status).toBe(400);
+      const real = new URL(consent.searchParams.get('redirect_uri') ?? '');
+      real.searchParams.set('code', 'auth-code-2');
+      real.searchParams.set('state', consent.searchParams.get('state') ?? '');
+      expect((await fetch(real)).status).toBe(200);
     });
+    expect(r.code).toBe(0);
+    expect(r.stderr).toContain('Ignored a callback with the wrong state');
+    expect(r.stdout).toBe('1//rt-2\n');
+    // Only the real code was exchanged; the forged one never reached the token endpoint.
+    expect(tokenRequests.map((t) => t.form.get('code'))).toEqual(['auth-code-2']);
+  }, 30_000);
+
+  it('times out, without exchanging anything, when only wrong-state callbacks arrive', async () => {
+    tokenRequests.length = 0;
+    const r = await runTokenScript(
+      CREDS,
+      async (consent) => {
+        const forged = new URL(consent.searchParams.get('redirect_uri') ?? '');
+        forged.searchParams.set('code', 'stolen');
+        forged.searchParams.set('state', 'forged');
+        expect((await fetch(forged)).status).toBe(400);
+      },
+      '--timeout-s=2',
+    );
     expect(r.code).toBe(1);
-    expect(r.stderr).toContain('state mismatch');
+    expect(r.stderr).toContain('no answer from the browser within 2 s');
     expect(r.stdout).toBe('');
     expect(tokenRequests).toHaveLength(0);
+  }, 30_000);
+
+  it('validates --timeout-s and keeps Google error text out of its output', async () => {
+    for (const bad of ['--timeout-s=0', '--timeout-s=abc', '--timeout-s=3601', '--timeout-s=1.5']) {
+      const r = await runTokenScript(CREDS, () => Promise.resolve(), bad);
+      expect(r.code).toBe(1);
+      expect(r.stderr).toContain('--timeout-s must be a whole number of seconds from 1 to 3600');
+    }
+    tokenReply = () => ({ status: 400, body: { error: 'bad grant for someone@example.org' } });
+    const r = await runTokenScript(CREDS, async (consent) => {
+      const redirect = new URL(consent.searchParams.get('redirect_uri') ?? '');
+      redirect.searchParams.set('code', 'c');
+      redirect.searchParams.set('state', consent.searchParams.get('state') ?? '');
+      await fetch(redirect);
+    });
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain('token exchange failed: 400 (no error code)');
+    expect(r.stderr).not.toContain('someone@example.org');
   }, 30_000);
 
   it('refuses tokens with extra scopes or without a refresh token', async () => {

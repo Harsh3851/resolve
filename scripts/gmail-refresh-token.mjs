@@ -7,14 +7,16 @@
  *
  * The env file (chmod 600, never committed) holds GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET of
  * the "Desktop app" OAuth client. The script runs the OAuth 2.0 loopback flow (RFC 8252) with
- * PKCE and a state check: it listens on 127.0.0.1 on a random port, prints the Google consent
+ * PKCE and a state check (a callback with another state, e.g. a stale tab or a forged link, is
+ * answered 400 and ignored; the run keeps waiting for its own): it listens on 127.0.0.1 on a
+ * random port, prints the Google consent
  * URL, and when you sign in AS THE SUPPORT MAILBOX and allow "Send email on your behalf" it
  * exchanges the code and prints the refresh token once. Nothing is written to disk. The only
  * scope requested is gmail.send (no read access to the mailbox).
  *
  * Options:
  *   --login-hint=<address>   preselect the Google account (default resolve.support.demo@gmail.com)
- *   --timeout-s=<seconds>    give up waiting for the browser (default 300)
+ *   --timeout-s=<seconds>    give up waiting for the browser (whole seconds, 1..3600, default 300)
  *   --auth-url / --token-url  override Google's endpoints; loopback http URLs only (tests)
  */
 import { createHash, randomBytes } from 'node:crypto';
@@ -51,7 +53,14 @@ if (!clientId || !clientSecret) {
 const authUrl = endpoint(opt('auth-url'), AUTH_URL);
 const tokenUrl = endpoint(opt('token-url'), TOKEN_URL);
 const loginHint = opt('login-hint') ?? 'resolve.support.demo@gmail.com';
-const timeoutMs = Number(opt('timeout-s') ?? 300) * 1_000;
+const timeoutRaw = opt('timeout-s') ?? '300';
+if (!/^\d{1,4}$/.test(timeoutRaw) || Number(timeoutRaw) < 1 || Number(timeoutRaw) > 3_600) {
+  fail('--timeout-s must be a whole number of seconds from 1 to 3600');
+}
+const timeoutMs = Number(timeoutRaw) * 1_000;
+/** Google's machine-readable error code, or a placeholder (never free text from the response). */
+const errorCode = (value) =>
+  typeof value === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(value) ? value : '(no error code)';
 
 const verifier = randomBytes(32).toString('base64url');
 const challenge = createHash('sha256').update(verifier).digest('base64url');
@@ -71,15 +80,21 @@ const done = new Promise((resolve, reject) => {
     const error = url.searchParams.get('error');
     const code = url.searchParams.get('code');
     if (url.searchParams.get('state') !== state) {
+      // Not this run's callback (an old tab, or a forged link): refuse it without exchanging
+      // anything, and keep waiting for the real one until the timeout.
       res.writeHead(400, { 'content-type': 'text/html' });
-      res.end(page('State mismatch', 'Start again from the terminal.'));
-      reject(new Error('state mismatch (possible CSRF); nothing was exchanged'));
+      res.end(
+        page('State mismatch', 'This link does not belong to the current run; use the latest URL.'),
+      );
+      process.stderr.write(
+        'Ignored a callback with the wrong state (stale tab or possible CSRF); still waiting ...\n',
+      );
       return;
     }
     if (error || !code) {
       res.writeHead(400, { 'content-type': 'text/html' });
       res.end(page('Not authorised', 'Consent was not given. You can close this tab.'));
-      reject(new Error(`authorisation failed: ${error ?? 'no code'}`));
+      reject(new Error(`authorisation failed: ${error ? errorCode(error) : 'no code'}`));
       return;
     }
     res.writeHead(200, { 'content-type': 'text/html' });
@@ -133,7 +148,7 @@ try {
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
     // Google's machine-readable error only (never echo the request, it carries the secret).
-    fail(`token exchange failed: ${String(res.status)} ${String(body.error ?? '')}`);
+    fail(`token exchange failed: ${String(res.status)} ${errorCode(body.error)}`);
   }
   const scopes = String(body.scope ?? '').split(' ');
   if (!scopes.includes(SCOPE)) fail('the token does not carry the gmail.send scope');
