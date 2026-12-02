@@ -3,7 +3,7 @@
 Production topology (ADR-0016): browser → **Cloudflare Pages** (Angular app, `widget.js`, and a
 Pages Function that proxies `/api/*` and `/health`) → **Render** free web service (API, SSE, job
 runner; `ROLE=all`, 400 MB heap) → **MongoDB Atlas M0** + **TiDB Cloud Starter**; Cloudflare
-Workers AI (embeddings), Groq (LLM), Gmail IMAP/SMTP (support inbox).
+Workers AI (embeddings), Groq (LLM), Gmail (support inbox: IMAP in, Gmail API out, ADR-0020).
 
 One-time account setup: [DEPLOY-SETUP.md](DEPLOY-SETUP.md). Every deploy needs Harsh's approval.
 
@@ -22,9 +22,9 @@ One-time account setup: [DEPLOY-SETUP.md](DEPLOY-SETUP.md). Every deploy needs H
 2. **API**: Render → `resolve-api` → **Manual Deploy** → _Deploy latest commit_ (auto-deploy is
    off). Wait for the health check to pass (Render waits for `/health`; the app listens only
    after Mongo, MySQL and every index are ready).
-3. **Web**: Cloudflare Pages deploys on push to `main` (or **Retry deployment** /
-   **Create deployment**). Pages builds are atomic; the old version serves until the new one is
-   live.
+3. **Web**: automatic production deploys are off (DEPLOY-SETUP.md step 3b.6): once CI is green
+   on the commit, Pages → **Deployments → Create deployment** (branch `main`). Pages builds are
+   atomic; the old version serves until the new one is live.
 4. **Smoke** (section 4). On failure: rollback (section 5).
 
 ## 2. Environment
@@ -36,12 +36,21 @@ validation refuses to boot (exit 1, readable message in the Render log) on:
 - missing secrets (access/CSRF, `PROXY_SHARED_SECRET` < 32 chars, `ENCRYPTION_KEYS`);
 - http origins (`CORS_ORIGINS`, `APP_BASE_URL`);
 - Mongo without credentials or TLS;
-- MySQL without `MYSQL_SSL_MODE=verify-identity` and a CA;
-- the dev mail transport, or SMTP without credentials;
+- MySQL without `MYSQL_SSL_MODE=verify-identity` and a CA, or as a root user (`root` or
+  `<prefix>.root`: the API runs as `<prefix>.resolve_app`, RS-M4; there is no override, root
+  stays in the TiDB SQL editor);
+- the dev mail transport; `MAIL_TRANSPORT=gmail_api` without `GMAIL_CLIENT_ID`,
+  `GMAIL_CLIENT_SECRET` and `GMAIL_REFRESH_TOKEN`; `smtp` without credentials (`smtp` is still
+  accepted for self-hosting, but Render free blocks ports 25/465/587, so the API logs a warning
+  when it runs there with `smtp`);
 - IMAP without verified TLS;
 - the in-process embedding model or its fallback;
 - Gemini enabled without a paid tier;
 - test-only switches (`AUTH_RATE_LIMIT_SCALE`, `MAIL_NEW_ACCOUNT_SCALE`, `AI_REPLAY_CASSETTES`).
+
+An empty value (or only spaces) counts as unset everywhere: optional variables left blank in the
+Render form take their default, while a required one fails with "(the variable is set but
+empty)".
 
 **Live demo (`DEMO_*`).** `POST /api/v1/demo/sessions` hands out temporary accounts and
 workspaces without sign-up, so it is **off** (`DEMO_ENABLED=false`, also the default) until the
@@ -58,7 +67,8 @@ Render, then the web flag `DEMO_ENABLED_BY_DEFAULT`; check `POST /api/v1/demo/se
 the app's Origin) answers 201, and 404 again after switching it off.
 
 Pages variables: `NODE_VERSION=22`, `API_ORIGIN` (https Render URL), `PROXY_SHARED_SECRET`
-(encrypted, same value as on Render), optional `UPSTREAM_TIMEOUT_MS` (45 000), `MAX_BODY_BYTES`.
+(encrypted, same value as on Render; **Production only**, never Preview), optional
+`UPSTREAM_TIMEOUT_MS` (75 000: a cold start takes about a minute), `MAX_BODY_BYTES`.
 
 ## 3. Migrations (TiDB)
 
@@ -78,6 +88,19 @@ ENV_FILE=$PWD/.env.production npm run db:migrate -- latest
 
 The log line `connecting for migrations` says `"user":"migration"` when the DDL user is used.
 
+**Interrupted run** (laptop asleep, connection lost, Ctrl-C): just run `latest` again. MySQL and
+TiDB commit each DDL statement on its own, so a step can be applied without being recorded in
+`kysely_migration`; every step runs one statement and first checks `information_schema`, skipping
+a table, column or index that already exists (`apps/api/src/infra/mysql/migrations/ddl.ts`), and
+the re-run records it. The migration lock is a session lock (`GET_LOCK`) and is released when the
+killed connection closes, so nothing needs unlocking. A new migration must be written with those
+helpers; the integration suite re-runs every registered step on a migrated schema and fails if
+one is not re-runnable. If a step still fails on re-run, compare the object it names with its
+migration: a name check does not repair an object created by hand with a different definition.
+On TiDB, first run `ADMIN SHOW DDL JOBS;`: TiDB runs DDL as background jobs that keep going after
+the client is gone, so wait until no recent job is `queueing`, `running` or `rollingback` before
+re-running; otherwise the re-run does not see the change yet, starts it a second time and fails.
+
 Mongo collections and indexes need no step: the API creates them at startup (`api.init()`)
 before it listens.
 
@@ -91,7 +114,7 @@ node scripts/smoke-prod.mjs --base https://resolve.pages.dev --api https://resol
 
 The smoke script checks:
 
-- `/health` through the proxy (cold start allowed: 60 s);
+- `/health` through the proxy (cold start allowed: 90 s);
 - request-id echo;
 - CSP, frame, nosniff, referrer and COOP headers on the shell;
 - SPA deep links;
@@ -169,11 +192,8 @@ node scripts/smoke-prod.mjs --base http://127.0.0.1:8788 --api http://127.0.0.1:
   - credentials redacted (authorization, cookies, proxy secret, operator token, signatures).
     Search by request id: the proxy sends `X-Request-Id` (generated, or the client's when it is
     well formed), the API logs and echoes it, and error envelopes carry it as `requestId`.
-- **Alerts**:
-  - `ALERT_EMAIL` gets one mail per 10 minutes on startup failure, uncaught exception or
-    unhandled rejection, and the operator alerts below (one per alert key per hour).
-  - Render notifications cover failed deploys and an unhealthy service.
-  - cron-job.org mails when the keep-warm ping fails (site down).
+- **Alerts**: what each alert mail means and what to do first is in "Incidents and alerts"
+  below; monitors in "Monitoring".
 - **Outbound-mail kill switch** (ADR-0018):
 
   ```
@@ -293,18 +313,160 @@ node scripts/smoke-prod.mjs --base http://127.0.0.1:8788 --api http://127.0.0.1:
   - Encryption keys: prepend `k2:...` to `ENCRYPTION_KEYS` and keep `k1` while old rows exist.
   - Proxy secret: change it on Render and Pages together (expect a minute of 403s).
   - Operator tokens: generate a new one per operator and replace its `label:sha256` pair.
-- **Incidents**:
-  1. Check `/health` and `/ready` on the Render URL.
-  2. Read the Render log for `fatal` lines; Atlas and TiDB status pages.
-  3. Pause mail if it is involved.
-  4. Rollback if a deploy caused it.
-  5. Note the timeline in PROGRESS.md.
+
+### Monitoring
+
+| Monitor                                | Checks                                                        | Alerts                       |
+| -------------------------------------- | ------------------------------------------------------------- | ---------------------------- |
+| Keep-warm ping (cron-job.org, 10 min)  | `PAGES_URL/health`: the proxy and the process are up          | cron-job.org mail on failure |
+| Readiness (UptimeRobot keyword, 5 min) | `RENDER_URL/ready` contains `"status":"ready"` (Mongo, MySQL) | UptimeRobot mail             |
+| Render notifications                   | failed deploy, unhealthy or crashed service                   | Render mail                  |
+| `ALERT_EMAIL`                          | the API's own alerts below                                    | mail from the support inbox  |
+
+`/ready` is only reachable on the Render URL (the Pages proxy forwards `/api/*` and `/health`
+only; `/health` and `/ready` are exempt from the proxy secret). Setup: DEPLOY-SETUP.md section 4.
+The API's alert mails go out through the same Gmail API transport, so a broken Gmail token
+cannot report itself: the readiness monitor and Render notifications cover that case, and the
+log says `gmail api send failed` with `failure: auth`.
+
+### Incidents and alerts
+
+Every alert mail links here. Fatal alerts are sent at most once per 10 minutes, operator alerts
+once per alert key per hour; all go to `ALERT_EMAIL`.
+
+| Subject (`[resolve-api] ...`)                                              | Meaning                                                                                                   | First steps                                                                                                                                                                                                           |
+| -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `startupFailed`                                                            | The process could not start: config error, Mongo or MySQL unreachable within 60 s, index creation failed. | Render log: the `startup failed` line names it (`mongo did not connect within 60000 ms`, `Invalid configuration: ...`). Fix the variable or check the Atlas/TiDB status page; Render restarts the instance by itself. |
+| `uncaughtException`, `unhandledRejection`                                  | A bug crashed the process; Render restarts it.                                                            | Render log around the `fatal` line (stack in the mail). If it repeats after a deploy, roll back (section 5).                                                                                                          |
+| `http server error`                                                        | The HTTP listener failed (for example the port is taken).                                                 | Render log; redeploy. Persisting: roll back.                                                                                                                                                                          |
+| `Outbound mail: daily send budget exhausted`                               | A shared mail budget is empty; replies wait until 00:00 UTC.                                              | "Operator alerts" above: find the sender in the log, pause the workspace or account if abusive.                                                                                                                       |
+| `Outbound mail: one workspace is using more than half of the reply budget` | One tenant dominates outbound mail.                                                                       | Check it (log, audit log); pause it if it is not legitimate.                                                                                                                                                          |
+| `Platform storage admission control` / `Platform storage READ-ONLY`        | Atlas M0 is 80 % / 95 % full.                                                                             | "Storage" above: purge, lower quotas, or move to a paid cluster. Clears itself (`Platform storage back to normal`).                                                                                                   |
+| `Pages Functions quota at N % today`                                       | The proxy is at 70 % / 90 % of its free daily requests.                                                   | "Pages Functions quota" above.                                                                                                                                                                                        |
+
+Without an alert mail (readiness monitor, Render notification or a user report):
+
+1. Check `/health` and `/ready` on the Render URL (a cold start takes about a minute).
+2. Render log: `fatal` and `error` lines; Atlas and TiDB status pages.
+3. Mail problems: `gmail api send failed` (`failure: auth` means the refresh token or scope is
+   wrong: "Mail transport credentials refused" below; `quota` means Gmail's own daily limit).
+   Pause outbound mail if it misbehaves (kill switch above).
+4. Roll back if a deploy caused it (section 5).
+5. Note the timeline in PROGRESS.md.
+
+#### Mail transport credentials refused
+
+Symptom: Render log lines `reply deferred: the mail transport refused its credentials` and
+`gmail api send failed` with `failure: auth` (level error), repeating about every 15 minutes
+per waiting reply; in the app, replies stay "Sending…" with `mail transport credentials
+refused; retrying at ...`. Causes: the refresh token was revoked or expired (a password change,
+"Remove access" in the Google account, a consent screen left in "Testing"), the token lacks
+`gmail.send`, or the Gmail API is not enabled for the account (400 `failedPrecondition`).
+
+1. Fix the credentials: DEPLOY-SETUP.md 5b step 5 (new refresh token), then update
+   `GMAIL_REFRESH_TOKEN` (and the client id/secret if those changed) on Render; the service
+   restarts.
+2. Nothing else is needed for waiting replies: they spend no delivery attempt while deferred
+   and go out at their next 15-minute check (verify a `mail sent` line follows).
+3. Replies that reached the dead letter anyway (before this deferral existed, or after
+   `MAIL_SEND_MAX_ATTEMPTS` network/5xx failures) show "Not delivered" on the ticket. Find them with
+   a read-only query in the Atlas Data Explorer, collection `messages`:
+   `{ "delivery.status": "failed" }` (project `workspaceId`, `ticketId`, `delivery.lastError`).
+   Requeue each through the app, never by editing documents: a member of that workspace clicks
+   **Retry sending** on the message, or calls
+   `POST /api/v1/workspaces/<workspaceId>/tickets/<ticketId>/messages/<messageId>/retry` with
+   their session. The retry reuses the reply's Message-ID, so threading is kept.
+4. Survey mail (`csat.request` jobs, 5 attempts) is not deferred: a survey lost in the window is
+   not resent; the ticket simply has no rating.
+
+### Support address and inbound mail
+
+- Customers write to `resolve.support.demo+<channel key>@gmail.com` (the address shown on each
+  email channel). The key routes the mail to that workspace's channel; replies carry a
+  `+<key>.<ticket token>` Reply-To, so answers (also to the CSAT survey) land on their ticket.
+- The bare address `resolve.support.demo@gmail.com` is shared by every workspace, so mail sent to
+  it (or to an unknown key) cannot be routed safely. It creates **no ticket** and gets **no
+  auto-reply** (an auto-reply to a forged sender is backscatter). The API logs it at warn:
+  `inbound mail not routed (no ticket created)` with `reason` (`no_plus_address` or
+  `unknown_address_key`), the sender's domain only and running totals (`unroutedTotals`).
+  Search the Render log for it now and then; if real customers write to the bare address, tell
+  the workspace owner to publish their channel address. The mail itself stays in the Gmail inbox.
+- The poller reads **INBOX only**. Mail Gmail files as **Spam** is never seen: keep the "Never
+  send it to Spam" filter (DEPLOY-SETUP.md 5a step 4) and look at the Spam folder weekly.
+- Mail is polled every 60 s; a ticket appears within about a minute.
+
+### Backups and restore drill
+
+Atlas M0 has no backups and TiDB Starter's are not downloadable, so backups are taken from your
+laptop with `scripts/backup.mjs` and kept off both providers. No GitHub workflow stores dumps.
+
+**Tools** (once): MySQL 8 client tools (`mysqldump`, `mysql`; Ubuntu `sudo apt install
+mysql-client`, macOS `brew install mysql-client`) and MongoDB Database Tools 100.x
+(`mongodump`, `mongorestore`; <https://www.mongodb.com/try/download/database-tools>, macOS
+`brew install mongodb-database-tools`). `npm ci` at the repository root (the scripts use the
+`mysql2` and `mongodb` packages). TiDB's own Dumpling also works for TiDB, but mysqldump with
+the flags the script sets (`--single-transaction --skip-lock-tables --no-tablespaces
+--column-statistics=0 --set-gtid-purged=OFF`) is enough at this size and restores into MySQL or
+TiDB alike.
+
+**Run** (weekly):
+
+```
+BACKUP_PASSPHRASE="$(pass show resolve/backup)" \
+  node --env-file=.env.production scripts/backup.mjs --dir="$HOME/resolve-backups" --keep=8
+```
+
+- It reads `MONGO_URI`, `MYSQL_*` and the DDL user `MIGRATION_MYSQL_*` (it reads every table,
+  migration bookkeeping included) from `.env.production`, and `BACKUP_PASSPHRASE` (at least 20
+  characters) from your password manager, never from a file in the repository.
+- Output: `resolve-<UTC time>/` with `tidb.sql.gz.enc`, `mongo.archive.enc`, `counts.json.enc`
+  (row and document counts before and after each dump) and `manifest.json` (sizes, SHA-256,
+  tool versions; no secrets). Each file is AES-256-GCM encrypted with a scrypt key from the
+  passphrase (format in `scripts/lib/backup-crypto.mjs`); the script verifies every file
+  before it reports success, deletes a failed attempt, and keeps the newest `--keep` backups.
+- **Schedule**: `crontab -e` on your laptop, Sundays 10:00 IST, with the passphrase from a
+  root-only file or keyring (cron has no password manager):
+  `0 10 * * 0 cd ~/personal/resolve && BACKUP_PASSPHRASE="$(cat ~/.config/resolve/backup.pass)" node --env-file=.env.production scripts/backup.mjs >> ~/resolve-backups/backup.log 2>&1`
+  (`chmod 600` on both files).
+- **Off-provider copy**: copy the newest directory to a second place you control (an external
+  disk, or a personal cloud drive: it is encrypted). Not to Atlas, TiDB, Render or GitHub.
+- **Escrow**: the backup is useless without `BACKUP_PASSPHRASE`, and the restored data's
+  encrypted columns (`*_enc`: channel secrets, AI keys) are useless without the
+  `ENCRYPTION_KEYS` that were live when it was taken. Keep both in your password manager, with
+  an offline copy (printed or on the external disk, separately from the backups). After
+  rotating `ENCRYPTION_KEYS`, keep the old key until no backup that needs it is retained.
+
+**Restore drill** (monthly, and after any change to the scripts or schema): restore into empty
+scratch databases and check the counts. Locally, against a throwaway MySQL database and mongod:
+
+```
+mysql -e 'CREATE DATABASE resolve_drill'
+RESTORE_MYSQL_HOST=127.0.0.1 RESTORE_MYSQL_USER=... RESTORE_MYSQL_PASSWORD=... \
+RESTORE_MYSQL_DATABASE=resolve_drill RESTORE_MONGO_URI=mongodb://127.0.0.1:27017/resolve_drill \
+BACKUP_PASSPHRASE=... node scripts/restore.mjs ~/resolve-backups/resolve-<time>
+```
+
+It checks the manifest hashes, authenticates every file before streaming it, refuses a target
+that is not empty or is the backup's own source, and prints each table and collection as
+`ok`/`FAIL` (the restored count must lie between the counts taken before and after the dump).
+Drop the scratch databases afterwards. **Disaster recovery** is the same command against a new,
+empty TiDB database (`RESTORE_MYSQL_SSL_MODE=verify-identity`, `RESTORE_MYSQL_SSL_CA=system`, the
+migrate user) and a new Atlas database; then point `MYSQL_DATABASE`/`MONGO_URI` on Render at them,
+re-run `db:grants` for the app user, and deploy.
 
 ## 9. Known limits (free tier) and Phase 9 follow-ups
 
-- **Cold start** about 30-45 s after 15 idle minutes (keep-warm ping; the proxy waits 45 s for
-  headers).
-- **Shared limits**: about 500 Gmail mails a day (400 budgeted), Groq/Gemini free quotas,
+- **Cold start** about a minute after 15 idle minutes (keep-warm ping; the proxy waits 75 s
+  for headers).
+- **Render free**: 750 instance hours a month per workspace (keep `resolve-api` the only free
+  service there), outbound SMTP ports blocked (mail goes through the Gmail API, ADR-0020),
+  limited monthly bandwidth on the Hobby workspace (JSON is compressed, the idle job runner
+  polls every 8 s instead of every 500 ms, and API responses are `Cache-Control: no-store`).
+  After a split into `ROLE=http` + `ROLE=worker`, the worker is not woken by the HTTP process's
+  enqueues, so it polls idle every 2 s at most: new replies and triage start within about 2 s,
+  at four times the idle query rate of `ROLE=all`.
+  `sync: false` variables added to `render.yaml` later must be added by hand in the dashboard.
+- **Shared limits**: about 500 Gmail mails a day for the whole mailbox (400 budgeted), Groq/Gemini free quotas,
   Workers AI free neurons, Pages Functions 100 000 requests a day (alerted at 70 % and 90 %,
   see "Pages Functions quota" in section 8).
 - **Alerts still to wire** (Phase 9 items):
@@ -313,7 +475,7 @@ volume high` and on AI provider budget exhaustion or breaker open;
   - `inbound quarantine over its record cap`;
   - `webhook endpoint disabled`.
   - Today they are error/warn log lines only; Render log search or a log drain is needed.
-- **Backups**: Atlas M0 has no automated backups. Weekly `mongodump` + TiDB export runbook still
-  to write.
+- **Backups** are manual from a laptop (section 8, "Backups and restore drill"): the data since
+  the last weekly backup is at risk if Atlas or TiDB loses it.
 - **Atlas and TiDB open to 0.0.0.0/0** (no static outbound IPs on Render free). Mitigated by TLS
   and generated passwords; revisit with a paid plan.

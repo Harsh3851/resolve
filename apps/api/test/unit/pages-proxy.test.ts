@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { gzipSync } from 'node:zlib';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { proxyToApi, type ProxyEnv } from '../../../web/functions/_lib/proxy.js';
 
 // The Pages Function runs on Workers; Node 22 provides the same fetch/streams APIs.
@@ -25,6 +26,15 @@ const routes: Record<string, (req: IncomingMessage, res: ServerResponse) => void
   '/api/v1/slow': () => undefined, // never answers
   '/api/v1/redirect': (_req, res) => {
     res.writeHead(302, { Location: 'https://evil.example/' }).end();
+  },
+  '/api/v1/gzipped': (_req, res) => {
+    const body = gzipSync(JSON.stringify({ items: Array.from({ length: 100 }, (_, i) => i) }));
+    res.writeHead(200, {
+      'Content-Type': 'application/json',
+      'Content-Encoding': 'gzip',
+      'Content-Length': String(body.length),
+    });
+    res.end(body);
   },
   '/api/v1/events': (_req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -127,6 +137,44 @@ describe('Pages Function API proxy (ADR-0016)', () => {
     for (const path of ['/api/v1/echo', '/api/v1/opsx', '/api/v1/auth/me', '/api/v2/ops/x']) {
       await send(path);
       expect(lastRequest.headers['x-resolve-operator-token'], path).toBeUndefined();
+    }
+  });
+
+  it('asks the API for gzip and delivers the decoded body without stale encoding headers', async () => {
+    const res = await proxyToApi(
+      req('/api/v1/gzipped', { headers: { 'Accept-Encoding': 'br, zstd' } }),
+      env(),
+    );
+    expect(lastRequest.headers['accept-encoding']).toBe('gzip');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-encoding')).toBeNull();
+    expect(res.headers.get('content-length')).toBeNull();
+    expect(await res.json()).toEqual({ items: Array.from({ length: 100 }, (_, i) => i) });
+  });
+
+  it('defaults the time-to-headers timeout to 75 s (Render cold start is about a minute)', async () => {
+    vi.useFakeTimers();
+    try {
+      // An upstream that only gives up when the proxy aborts it.
+      const hang: typeof fetch = (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new Error('aborted'));
+          });
+        });
+      let settled: Response | undefined;
+      const pending = proxyToApi(
+        req('/api/v1/echo'),
+        { API_ORIGIN: origin, PROXY_SHARED_SECRET: SECRET },
+        { fetch: hang },
+      ).then((r) => (settled = r));
+      await vi.advanceTimersByTimeAsync(74_000);
+      expect(settled).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await pending;
+      expect(settled?.status).toBe(504);
+    } finally {
+      vi.useRealTimers();
     }
   });
 

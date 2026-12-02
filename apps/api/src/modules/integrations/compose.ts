@@ -22,6 +22,7 @@ import {
   ANALYTICS_ROLLUP_JOB,
   ANALYTICS_SCHEDULE_JOB,
   AnalyticsService,
+  type AnalyticsServiceDeps,
   CSAT_REQUEST_JOB,
   ROLLUP_INTERVAL_MS,
 } from '../analytics/service.js';
@@ -48,6 +49,8 @@ export interface IntegrationsModule {
 
 /** Phase 6: outbound webhooks and analytics, on the shared job queue and runner. */
 export function composeIntegrations(deps: {
+  /** Threading of the CSAT survey into the ticket's conversation (TicketingModule). */
+  mailThreading?: AnalyticsServiceDeps['threading'];
   db: Kysely<Database>;
   mongo: Connection;
   logger: Logger;
@@ -101,6 +104,7 @@ export function composeIntegrations(deps: {
       ...(deps.previousAccessTokenSecret ? [deps.previousAccessTokenSecret] : []),
     ].map(csatKey),
     quotas: deps.quotas,
+    ...(deps.mailThreading ? { threading: deps.mailThreading } : {}),
   });
 
   const workspaceOf = (id: string | null) => {

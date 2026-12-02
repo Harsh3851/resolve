@@ -4,6 +4,7 @@ import * as z from 'zod';
 import { parseEncryptionKeys, type EncryptionKey } from '../infra/security/encryption.js';
 import { AI_ENV_KEYS, parseAiConfig, type AiConfig } from './ai-config.js';
 import { DEMO_ENV_KEYS } from './demo-config.js';
+import { emptyKeys, withoutEmptyValues } from './env-file.js';
 import { KB_ENV_KEYS, parseKbConfig, type KbConfig } from './kb-config.js';
 import { DEFAULT_MAIL_LIMITS } from '../infra/mail/guarded-mailer.js';
 
@@ -137,8 +138,11 @@ const envSchema = z
     ACCESS_TOKEN_PREVIOUS_SECRET: z.string().min(32, 'must be at least 32 characters').optional(),
     /** HMAC key binding the CSRF token to the refresh-token family. Required in production. */
     CSRF_SECRET: z.string().min(32, 'must be at least 32 characters').optional(),
-    /** outbox (dev/test: JSON lines file) | smtp. Production rejects outbox. */
-    MAIL_TRANSPORT: z.enum(['outbox', 'smtp']).default('outbox'),
+    /**
+     * outbox (dev/test: JSON lines file) | smtp | gmail_api (HTTPS, for hosts that block outbound
+     * SMTP such as Render free, ADR-0020). Production rejects outbox.
+     */
+    MAIL_TRANSPORT: z.enum(['outbox', 'smtp', 'gmail_api']).default('outbox'),
     MAIL_OUTBOX_PATH: z.string().min(1).default('.data/mail-outbox.jsonl'),
     MAIL_FROM: z.string().min(3).max(320).default('Resolve <no-reply@localhost>'),
     SMTP_HOST: z.string().min(1).default('smtp.gmail.com'),
@@ -199,8 +203,14 @@ const envSchema = z
       .optional(),
     /** Shared support inbox whose plus-addresses route mail to channels (defaults to IMAP_USER). */
     INBOUND_ADDRESS: z.email().optional(),
-    /** Receiving MTA ids whose Authentication-Results we trust for sender verification (M1). */
-    INBOUND_TRUSTED_AUTHSERV_IDS: csv.default(['mx.google.com']),
+    /**
+     * Receiving MTA ids whose Authentication-Results we trust for sender verification (M1).
+     * Unset or empty means the default `mx.google.com` (empty variables count as unset); `none`
+     * trusts no header, so every IMAP sender is unverified.
+     */
+    INBOUND_TRUSTED_AUTHSERV_IDS: csv
+      .default(['mx.google.com'])
+      .transform((ids) => (ids.length === 1 && ids[0]?.toLowerCase() === 'none' ? [] : ids)),
     /** Poll the shared inbox over IMAP (production adapter on the free plan, ADR-0016). */
     IMAP_ENABLED: bool.default(false),
     IMAP_HOST: z.string().min(1).default('imap.gmail.com'),
@@ -241,6 +251,14 @@ const envSchema = z
      */
     MIGRATION_MYSQL_USER: z.string().min(1).optional(),
     MIGRATION_MYSQL_PASSWORD: z.string().optional(),
+    /**
+     * Gmail API transport (MAIL_TRANSPORT=gmail_api, ADR-0020): an OAuth client of the support
+     * mailbox's Google Cloud project and a refresh token with the gmail.send scope only
+     * (scripts/gmail-refresh-token.mjs, docs/DEPLOY-SETUP.md section 5).
+     */
+    GMAIL_CLIENT_ID: z.string().regex(/^\S+$/, 'must not contain whitespace').optional(),
+    GMAIL_CLIENT_SECRET: z.string().regex(/^\S+$/, 'must not contain whitespace').optional(),
+    GMAIL_REFRESH_TOKEN: z.string().regex(/^\S+$/, 'must not contain whitespace').optional(),
   })
   .superRefine((env, ctx) => {
     if (env.MAIL_TRANSPORT === 'smtp' && Boolean(env.SMTP_USER) !== Boolean(env.SMTP_PASSWORD)) {
@@ -249,6 +267,21 @@ const envSchema = z
         path: ['SMTP_PASSWORD'],
         message: 'SMTP_USER and SMTP_PASSWORD must be set together',
       });
+    }
+    if (env.MAIL_TRANSPORT === 'gmail_api') {
+      for (const key of [
+        'GMAIL_CLIENT_ID',
+        'GMAIL_CLIENT_SECRET',
+        'GMAIL_REFRESH_TOKEN',
+      ] as const) {
+        if (!env[key]) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [key],
+            message: 'is required when MAIL_TRANSPORT=gmail_api',
+          });
+        }
+      }
     }
     if (Boolean(env.SMTP_FALLBACK_USER) !== Boolean(env.SMTP_FALLBACK_PASSWORD)) {
       ctx.addIssue({
@@ -329,13 +362,20 @@ const envSchema = z
       issue('APP_BASE_URL', 'must be https in production');
     }
     if (env.MAIL_TRANSPORT === 'outbox') {
-      issue('MAIL_TRANSPORT', 'the outbox (dev) transport is not allowed in production; use smtp');
+      issue(
+        'MAIL_TRANSPORT',
+        'the outbox (dev) transport is not allowed in production; use gmail_api or smtp',
+      );
     } else {
       // Fail at boot, not on the first invite (review L11).
-      if (!env.SMTP_USER) issue('SMTP_USER', 'required in production (with SMTP_PASSWORD)');
       if (/@localhost\b|@[^@>]*\.local\b/i.test(env.MAIL_FROM) || !env.MAIL_FROM.includes('@')) {
         issue('MAIL_FROM', 'must be a real sender address in production');
       }
+    }
+    // gmail_api needs no SMTP settings (its OAuth variables are checked above for every env).
+    // smtp stays allowed in production (self-hosting), but Render free blocks ports 25/465/587.
+    if (env.MAIL_TRANSPORT === 'smtp') {
+      if (!env.SMTP_USER) issue('SMTP_USER', 'required in production (with SMTP_PASSWORD)');
       const tlsPort = env.SMTP_SECURE ? 465 : 587;
       if (env.SMTP_PORT !== tlsPort) {
         issue(
@@ -354,6 +394,13 @@ const envSchema = z
       issue('ENCRYPTION_KEYS', 'required in production (kid:<base64 32-byte key>)');
     }
     if (env.MYSQL_PASSWORD.length === 0) issue('MYSQL_PASSWORD', 'required in production');
+    // The API runs as the least-privilege DML user (RS-M4); root stays in the TiDB SQL editor.
+    if (/^root$|\.root$/i.test(env.MYSQL_USER.trim())) {
+      issue(
+        'MYSQL_USER',
+        'must not be a root user in production; use the least-privilege <prefix>.resolve_app user (docs/DEPLOY-SETUP.md section 2)',
+      );
+    }
     if (env.STORAGE_ADMISSION_PERCENT >= env.STORAGE_READ_ONLY_PERCENT) {
       issue('STORAGE_ADMISSION_PERCENT', 'must be below STORAGE_READ_ONLY_PERCENT');
     }
@@ -446,6 +493,14 @@ export interface Config {
   mail:
     | { transport: 'outbox'; from: string; outboxPath: string }
     | {
+        /** Gmail API over HTTPS (ADR-0020): Render free blocks outbound SMTP. */
+        transport: 'gmail_api';
+        from: string;
+        gmail: { clientId: string; clientSecret: string; refreshToken: string };
+        /** Optional SMTP relay tried when the Gmail API rejects a message (see DEPLOY.md). */
+        fallback?: MailFallback;
+      }
+    | {
         transport: 'smtp';
         from: string;
         host: string;
@@ -454,13 +509,7 @@ export interface Config {
         user?: string;
         password?: string;
         /** Fallback relay (Brevo) tried when the primary rejects a message. */
-        fallback?: {
-          host: string;
-          port: number;
-          secure: boolean;
-          user?: string;
-          password?: string;
-        };
+        fallback?: MailFallback;
       };
   /** all | http | worker (ARCHITECTURE 1, runtime units). */
   role: 'all' | 'http' | 'worker';
@@ -484,6 +533,15 @@ export interface Config {
   pagesFunctionsDailyLimit: number;
   /** Credentials `npm run db:migrate` uses instead of `mysql.user` (RS-M4); undefined: same user. */
   migrationMysql: { user: string; password: string } | undefined;
+}
+
+/** SMTP relay used when the primary transport rejects a message (SMTP_FALLBACK_*). */
+export interface MailFallback {
+  host: string;
+  port: number;
+  secure: boolean;
+  user?: string;
+  password?: string;
 }
 
 /** Phase 3 settings (tickets, inbound/outbound mail, realtime). */
@@ -522,19 +580,37 @@ export const ENV_KEYS: readonly string[] = [
   ...new Set([...Object.keys(envSchema.shape), ...AI_ENV_KEYS, ...KB_ENV_KEYS, ...DEMO_ENV_KEYS]),
 ];
 
-export function loadConfig(source: NodeJS.ProcessEnv): Config {
+export function loadConfig(rawSource: NodeJS.ProcessEnv): Config {
+  // Empty variables count as unset (env-file.ts), in every parser.
+  const source = withoutEmptyValues(rawSource);
+  const empty = emptyKeys(rawSource);
   const result = envSchema.safeParse(source);
   const kb = parseKbConfig(source);
   const ai = parseAiConfig(source);
   if (!result.success || !kb.ok || !ai.ok) {
+    const describe = (path: PropertyKey[], message: string) => {
+      const key = String(path[0] ?? '');
+      if (!empty.has(key)) return `${path.map(String).join('.') || '(root)'}: ${message}`;
+      const text = message.includes('received undefined') ? 'is required' : message;
+      return `${path.map(String).join('.')}: ${text} (the variable is set but empty)`;
+    };
     throw new ConfigError([
-      ...(result.error?.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`) ?? []),
+      ...(result.error?.issues.map((i) => describe(i.path, i.message)) ?? []),
       ...(kb.ok ? [] : kb.issues),
       ...(ai.ok ? [] : ai.issues),
     ]);
   }
   const e = result.data;
   const sslMode = e.MYSQL_SSL_MODE ?? 'disabled';
+  const fallback: MailFallback | undefined = e.SMTP_FALLBACK_HOST
+    ? {
+        host: e.SMTP_FALLBACK_HOST,
+        port: e.SMTP_FALLBACK_PORT,
+        secure: e.SMTP_FALLBACK_SECURE,
+        ...(e.SMTP_FALLBACK_USER ? { user: e.SMTP_FALLBACK_USER } : {}),
+        ...(e.SMTP_FALLBACK_PASSWORD ? { password: e.SMTP_FALLBACK_PASSWORD } : {}),
+      }
+    : undefined;
   return {
     env: e.NODE_ENV,
     host: e.HOST,
@@ -605,26 +681,28 @@ export function loadConfig(source: NodeJS.ProcessEnv): Config {
     mail:
       e.MAIL_TRANSPORT === 'outbox'
         ? { transport: 'outbox', from: e.MAIL_FROM, outboxPath: e.MAIL_OUTBOX_PATH }
-        : {
-            transport: 'smtp',
-            from: e.MAIL_FROM,
-            host: e.SMTP_HOST,
-            port: e.SMTP_PORT,
-            secure: e.SMTP_SECURE,
-            ...(e.SMTP_USER ? { user: e.SMTP_USER } : {}),
-            ...(e.SMTP_PASSWORD ? { password: e.SMTP_PASSWORD } : {}),
-            ...(e.SMTP_FALLBACK_HOST
-              ? {
-                  fallback: {
-                    host: e.SMTP_FALLBACK_HOST,
-                    port: e.SMTP_FALLBACK_PORT,
-                    secure: e.SMTP_FALLBACK_SECURE,
-                    ...(e.SMTP_FALLBACK_USER ? { user: e.SMTP_FALLBACK_USER } : {}),
-                    ...(e.SMTP_FALLBACK_PASSWORD ? { password: e.SMTP_FALLBACK_PASSWORD } : {}),
-                  },
-                }
-              : {}),
-          },
+        : e.MAIL_TRANSPORT === 'gmail_api'
+          ? {
+              transport: 'gmail_api',
+              from: e.MAIL_FROM,
+              // Presence is enforced by the schema above whenever MAIL_TRANSPORT=gmail_api.
+              gmail: {
+                clientId: e.GMAIL_CLIENT_ID ?? '',
+                clientSecret: e.GMAIL_CLIENT_SECRET ?? '',
+                refreshToken: e.GMAIL_REFRESH_TOKEN ?? '',
+              },
+              ...(fallback ? { fallback } : {}),
+            }
+          : {
+              transport: 'smtp',
+              from: e.MAIL_FROM,
+              host: e.SMTP_HOST,
+              port: e.SMTP_PORT,
+              secure: e.SMTP_SECURE,
+              ...(e.SMTP_USER ? { user: e.SMTP_USER } : {}),
+              ...(e.SMTP_PASSWORD ? { password: e.SMTP_PASSWORD } : {}),
+              ...(fallback ? { fallback } : {}),
+            },
     role: e.ROLE,
     encryptionKeys: parseEncryptionKeys(e.ENCRYPTION_KEYS),
     ticketing: {

@@ -11,7 +11,7 @@ import { AppError } from '../../http/errors.js';
 import type { Clock } from '../../infra/clock.js';
 import { PermanentJobError, type JobQueue, type JobSpec } from '../../infra/jobs/queue.js';
 import { MailQuotaError } from '../../infra/mail/guarded-mailer.js';
-import type { Mailer } from '../../infra/mail/mailer.js';
+import type { Mailer, MailThreading } from '../../infra/mail/mailer.js';
 import type { QuotaStore } from '../../infra/quota/quota-store.js';
 import {
   DURATION_BUCKETS_SEC,
@@ -59,6 +59,11 @@ export interface AnalyticsServiceDeps {
   csatKeys: readonly Buffer[];
   /** Rebuild rate limit (Phase 6 review M1). */
   quotas: QuotaStore;
+  /**
+   * Threads the survey into the ticket's conversation (In-Reply-To/References, plus-addressed
+   * Reply-To), so a customer who answers the survey mail reaches the ticket, not the bare inbox.
+   */
+  threading?: (workspaceId: string, ticketId: string) => Promise<MailThreading | null>;
 }
 
 /** Days one rollup job recomputes before it hands the rest of a range to a follow-up job. */
@@ -534,6 +539,7 @@ export class AnalyticsService {
     const links = [5, 4, 3, 2, 1].map((r) => ({ r, url: `${base}&rating=${String(r)}` }));
     const label: Record<number, string> = { 5: 'Great', 4: 'Good', 3: 'Okay', 2: 'Poor', 1: 'Bad' };
     try {
+      const threading = (await this.deps.threading?.(workspaceId, ticketId)) ?? undefined;
       await this.deps.mailer.send({
         to: t.customer.email,
         tag: 'csat_request',
@@ -551,6 +557,7 @@ export class AnalyticsService {
         workspaceId,
         unsolicited: false,
         fromName: 'Support via Resolve',
+        ...(threading ? { threading } : {}),
       });
     } catch (err) {
       // Not sent: release the claim so a retry (or a later resolve) can try again.

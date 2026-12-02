@@ -1,4 +1,5 @@
-import { sql, type Kysely, type Migration } from 'kysely';
+import { sql } from 'kysely';
+import { createTable } from './ddl.js';
 
 /*
  * Phase 3 relational tables (channels, SLA policies). Same rules as identity.ts: one DDL per
@@ -12,17 +13,6 @@ const TEXT = (n: number) =>
   sql.raw(`VARCHAR(${n}) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci`);
 const ASCII = (n: number) => sql.raw(`VARCHAR(${n}) CHARACTER SET ascii COLLATE ascii_bin`);
 const TABLE_OPTS = sql.raw('ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci');
-
-function createTable(name: string, ddl: ReturnType<typeof sql>): Migration {
-  return {
-    async up(db: Kysely<unknown>) {
-      await ddl.execute(db);
-    },
-    async down(db: Kysely<unknown>) {
-      await sql`DROP TABLE ${sql.table(name)}`.execute(db);
-    },
-  };
-}
 
 /*
  * An email channel is a support address of a workspace: the public plus-address key of the

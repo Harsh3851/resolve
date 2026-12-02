@@ -7,6 +7,14 @@ import {
   TenantScopeError,
   toWorkspaceId,
 } from '../../src/infra/tenancy/context.js';
+import {
+  addColumn,
+  addIndex,
+  columnExists,
+  createTable,
+  indexExists,
+  tableExists as ddlTableExists,
+} from '../../src/infra/mysql/migrations/ddl.js';
 import { migrations } from '../../src/infra/mysql/migrations/index.js';
 import {
   createMigrator,
@@ -37,6 +45,7 @@ const probeMigrations: Record<string, Migration> = {
     },
   },
 };
+const DDL_PROBE = 'zz_ddl_probe';
 const migratorTables = {
   migrationTableName: 'zz_probe_migration',
   migrationLockTableName: 'zz_probe_migration_lock',
@@ -63,6 +72,7 @@ describe.skipIf(!cfg)('MySQL (real server, test schema)', () => {
     await runAsSystem('test cleanup', async () => {
       for (const t of [
         PROBE_TABLE,
+        DDL_PROBE,
         'zz_collation_probe',
         migratorTables.migrationTableName,
         migratorTables.migrationLockTableName,
@@ -120,6 +130,107 @@ describe.skipIf(!cfg)('MySQL (real server, test schema)', () => {
     await expect(migrateToLatest(migrator)).resolves.toBeInstanceOf(Array);
     const pending = (await listMigrations(migrator)).filter((m) => m.executedAt === undefined);
     expect(pending).toEqual([]);
+  });
+
+  /*
+   * MySQL/TiDB DDL commits on its own: a migrate killed after a step's statement but before Kysely
+   * recorded it leaves the step applied and unrecorded. Every registered step must then be safe
+   * to run again (it used to fail for ever with `Duplicate column name provider_consents`).
+   */
+  it('every registered migration is re-runnable on a schema that already has its change', async () => {
+    await migrateToLatest(createMigrator(db, migrations));
+    for (const [name, m] of Object.entries(migrations)) {
+      await expect(
+        runAsSystem('test: re-run migration', () => m.up(db as unknown as Kysely<unknown>)),
+        name,
+      ).resolves.toBeUndefined();
+    }
+  });
+
+  it('a migrate interrupted after its DDL (applied, not recorded) completes on the next run', async () => {
+    const migrator = createMigrator(db, migrations);
+    await migrateToLatest(migrator);
+    // The last three steps ran but their records were lost, as when the process dies right after
+    // each statement (it includes 202612011200_ai_settings_provider_consents).
+    const lost = Object.keys(migrations).sort().slice(-3);
+    expect(lost).toContain('202612011200_ai_settings_provider_consents');
+    await runAsSystem('test: lose migration records', () =>
+      sql`DELETE FROM kysely_migration WHERE name IN (${sql.join(lost)})`.execute(db),
+    );
+    expect(
+      (await listMigrations(migrator)).filter((m) => !m.executedAt).map((m) => m.name),
+    ).toEqual(lost);
+    const rerun = await migrateToLatest(migrator);
+    expect(rerun.map((r) => [r.migrationName, r.status])).toEqual(
+      lost.map((name) => [name, 'Success']),
+    );
+    expect((await listMigrations(migrator)).filter((m) => !m.executedAt)).toEqual([]);
+    const cols = await runAsSystem('test introspection', () =>
+      sql<{ n: number }>`SELECT COUNT(*) AS n FROM information_schema.columns
+        WHERE table_schema = DATABASE() AND table_name = 'ai_settings'
+          AND column_name = 'provider_consents'`.execute(db),
+    );
+    expect(Number(cols.rows[0]?.n)).toBe(1);
+  });
+
+  it('the re-runnable DDL helpers apply each change once and undo it once', async () => {
+    const k = db as unknown as Kysely<unknown>;
+    const steps = [
+      createTable(DDL_PROBE, sql`CREATE TABLE zz_ddl_probe (id INT NOT NULL, PRIMARY KEY (id))`),
+      addColumn(DDL_PROBE, 'note', sql`VARCHAR(20) NULL`),
+      addIndex(DDL_PROBE, 'idx_zz_ddl_probe_note', ['note', 'id']),
+    ];
+    const state = () =>
+      runAsSystem('test introspection', async () => [
+        await ddlTableExists(k, DDL_PROBE),
+        await columnExists(k, DDL_PROBE, 'note'),
+        await indexExists(k, DDL_PROBE, 'idx_zz_ddl_probe_note'),
+      ]);
+    await runAsSystem('test: ddl helpers', async () => {
+      for (const step of steps) {
+        await step.up(k);
+        await step.up(k); // interrupted and repeated: no duplicate error
+      }
+    });
+    expect(await state()).toEqual([true, true, true]);
+    await runAsSystem('test: ddl helpers', async () => {
+      for (const step of [...steps].reverse()) {
+        await step.down?.(k);
+        await step.down?.(k);
+      }
+    });
+    expect(await state()).toEqual([false, false, false]);
+    // A partial down (index gone, column still there) also finishes on the next run.
+    await runAsSystem('test: ddl helpers', async () => {
+      for (const step of steps) await step.up(k);
+      await sql`DROP INDEX idx_zz_ddl_probe_note ON zz_ddl_probe`.execute(db);
+      for (const step of [...steps].reverse()) await step.down?.(k);
+    });
+    expect(await state()).toEqual([false, false, false]);
+  });
+
+  it('createTable refuses DDL that creates a different table than the one it checks', async () => {
+    const k = db as unknown as Kysely<unknown>;
+    const mismatched = [
+      sql`CREATE TABLE zz_ddl_probe_other (id INT NOT NULL)`,
+      sql`CREATE TABLE zz_ddl_probe2 (id INT NOT NULL)`,
+      sql`CREATE INDEX zz_ddl_probe ON users (id)`,
+    ];
+    for (const ddl of mismatched) {
+      await expect(
+        runAsSystem('test: ddl guard', () => createTable(DDL_PROBE, ddl).up(k)),
+      ).rejects.toThrow(/does not start with CREATE TABLE zz_ddl_probe/);
+    }
+    expect(await runAsSystem('test introspection', () => ddlTableExists(k, DDL_PROBE))).toBe(false);
+    // Backticks and a line break before the column list are accepted.
+    await runAsSystem('test: ddl guard', async () => {
+      await createTable(
+        DDL_PROBE,
+        sql`CREATE TABLE \`zz_ddl_probe\`
+        (id INT NOT NULL)`,
+      ).up(k);
+      await createTable(DDL_PROBE, sql`CREATE TABLE zz_ddl_probe(id INT NOT NULL)`).down?.(k);
+    });
   });
 
   it('enforces the tenant guard on the real pool (H4)', async () => {
