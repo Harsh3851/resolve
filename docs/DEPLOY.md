@@ -293,6 +293,7 @@ node scripts/smoke-prod.mjs --base http://127.0.0.1:8788 --api http://127.0.0.1:
   | Email verification and reset tokens          | 7 days after use or expiry                | daily sweep                            |
   | Dead jobs / finished jobs                    | 30 days / 1 day                           | daily sweep / TTL                      |
   | AI call logs / AI cache                      | 90 days / 7 days                          | TTL                                    |
+  | AI chat turn log (`ai_chat_turns`)           | 90 days                                   | TTL                                    |
   | Quarantined inbound mail                     | 7 days                                    | TTL                                    |
   | Webhook delivery log / inbound receipts      | 30 days                                   | TTL                                    |
   | Outbox events                                | 24 hours                                  | TTL                                    |
