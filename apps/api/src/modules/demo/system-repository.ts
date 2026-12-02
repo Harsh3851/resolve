@@ -6,7 +6,9 @@ import { counterModel } from '../../infra/mongo/outbox.js';
 import { markSystemSchema } from '../../infra/mongo/tenancy-plugin.js';
 import { op } from '../../infra/mongo/trusted.js';
 import type { MysqlDb } from '../../infra/mysql/db.js';
+import { storageOwnerUsageModel } from '../../infra/storage/storage-quota.js';
 import { runAsSystem } from '../../infra/tenancy/context.js';
+import { kbPlatformSystemRepository } from '../kb/system-repository.js';
 import { DEMO_EMAIL_DOMAIN } from './config.js';
 
 /*
@@ -419,6 +421,21 @@ export class DemoSystemRepository {
       // Held inbound mail routed to the workspace (a demo has no channel, but stay complete).
       await ticketingModels(this.connection)
         .quarantine.deleteMany({ routedWorkspaceId: workspaceId })
+        .exec();
+    });
+  }
+
+  /**
+   * Deletes the accounts' entries in system collections keyed by the account: the daily KB
+   * embedding slice counters and the storage aggregate of an owner (release fixes). Without it
+   * an embedding job of the demo leaves a counter naming its owner for up to two days.
+   */
+  async deleteAccountKeys(userIds: readonly string[]): Promise<void> {
+    if (userIds.length === 0) return;
+    await kbPlatformSystemRepository.deleteOwnerCounters(this.connection, userIds);
+    await runAsSystem('demo purge: storage aggregates of demo accounts', async () => {
+      await storageOwnerUsageModel(this.connection)
+        .deleteMany({ _id: op({ $in: [...userIds] }) })
         .exec();
     });
   }

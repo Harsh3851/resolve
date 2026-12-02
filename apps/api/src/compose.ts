@@ -80,6 +80,7 @@ import {
   type IntegrationsModule,
 } from './modules/integrations/compose.js';
 import { composeKb, type KbComposeOptions, type KbModule } from './modules/kb/compose.js';
+import { kbPlatformSystemRepository } from './modules/kb/system-repository.js';
 import {
   composeTicketing,
   type TicketingComposeOptions,
@@ -293,6 +294,10 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     // Account deletion, workspace side (RS-M3).
     prepareAccountDeletion: (trx, userId, meta, now) =>
       workspaces.prepareAccountDeletion(trx, userId, meta, now),
+    forgetAccountCounters: async (userId) => {
+      await kbPlatformSystemRepository.deleteOwnerCounters(opts.mongo, [userId]);
+      await storage?.quota.dropOwner(userId);
+    },
     publishApiKeysRevoked: (keys) => apiKeys.publishRevoked(keys),
     // RL5 follow-up: owners learn which integrations a member's password reset cut off.
     notifyKeysRevokedByReset: async (keys) => {

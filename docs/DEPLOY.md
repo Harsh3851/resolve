@@ -239,6 +239,9 @@ node scripts/smoke-prod.mjs --base http://127.0.0.1:8788 --api http://127.0.0.1:
     instead of 250 MB. Over it: 413 `STORAGE_OWNER_QUOTA_EXCEEDED`. The aggregate
     (`storage_owner_usage`) is charged with the workspace ledger and recounted by the same daily
     reconciliation; after an ownership change the old account keeps the bytes until that recount.
+    Account deletion and a demo purge remove the account's aggregate and its daily KB embedding
+    slice counters (`kb_platform_usage`, `embed:<day>:owner:<id>`); the recount drops the
+    aggregate of an account that owns nothing.
   - `GET /api/v1/workspaces/:id/storage` (owners and admins) shows a workspace its usage, the
     owner aggregate (to that owner only) and the coarse platform state (`normal`, `restricted`,
     `read_only`); no platform byte counts are exposed.

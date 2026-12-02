@@ -545,6 +545,8 @@ describe('expiry', () => {
     expect(inst.api.kb.index.has(demo.workspaceId)).toBe(true);
     const before = await leftovers(stores, { workspaceId: demo.workspaceId, userIds });
     expect(Object.keys(before.mongo).length).toBeGreaterThan(10);
+    // The KB article charged the owner's daily embedding slice: a counter naming the account.
+    expect(before.mongo['kb_platform_usage']).toBeGreaterThan(0);
 
     // Past the TTL the guard answers 404 at once, before any purge ran.
     inst.clock.advance(DEMO_TTL_MINUTES * 60_000 + 1_000);

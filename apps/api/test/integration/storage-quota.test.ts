@@ -10,6 +10,7 @@ import {
   API,
   bearer,
   createUser,
+  PASSWORD,
   resetDatabase,
   startStores,
   stopStores,
@@ -268,6 +269,39 @@ describe('aggregate storage per owner account (P1-3)', () => {
     const bBytes = await ledger(b);
     await inst.api.storage?.quota.forget(b.workspaceId);
     expect(await ownerLedger(a)).toBe(before - bBytes);
+  });
+
+  it('reconciliation drops the aggregate of an account that owns nothing; real owners stay', async () => {
+    const a = await createUser(inst);
+    expect((await ticket(a, 5_000)).status).toBe(201);
+    const gone = '01JZZZZZZZZZZZZZZZZZZZZZZZ';
+    await storageOwnerUsageModel(stores.mongo.connection).updateOne(
+      { _id: gone },
+      { $set: { bytes: 4_096 } },
+      { upsert: true },
+    );
+    await inst.api.storage?.reconcile();
+    const ids = await inst.api.storage?.quota.ownerLedgerIds();
+    expect(ids).not.toContain(gone);
+    expect(ids).toContain(a.userId);
+    expect(await ownerLedger(a)).toBe(await ledger(a));
+  });
+
+  it('account deletion removes the account aggregate and leaves other owners alone', async () => {
+    const a = await createUser(inst);
+    const other = await createUser(inst);
+    expect((await ticket(a, 5_000)).status).toBe(201);
+    expect((await ticket(other, 5_000)).status).toBe(201);
+    expect(await ownerLedger(a)).toBeGreaterThan(0);
+    const res = await request(inst.app)
+      .delete(`${API}/auth/me`)
+      .set(bearer(a.accessToken))
+      .send({ confirmEmail: a.email, password: PASSWORD });
+    expect(res.status).toBe(204);
+    expect(
+      await storageOwnerUsageModel(stores.mongo.connection).findById(a.userId).lean(),
+    ).toBeNull();
+    expect(await ownerLedger(other)).toBeGreaterThan(0);
   });
 });
 

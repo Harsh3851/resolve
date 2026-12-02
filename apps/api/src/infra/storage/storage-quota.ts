@@ -370,6 +370,14 @@ export class StorageQuota {
     if (owner && doc && doc.bytes > 0) await this.decrement(this.ownerModel, owner, doc.bytes);
   }
 
+  /**
+   * Removes an account's aggregate (account deletion, demo purge, or reconciliation once it owns
+   * nothing): a missing document counts as zero, so nothing naming the account is kept.
+   */
+  async dropOwner(ownerUserId: string): Promise<void> {
+    await this.ownerModel.deleteOne({ _id: ownerUserId });
+  }
+
   /** Every workspace with a ledger entry (reconciliation). */
   async ledgerIds(): Promise<string[]> {
     const rows = await this.model.find({}, { _id: 1 }).lean<{ _id: string }[]>();

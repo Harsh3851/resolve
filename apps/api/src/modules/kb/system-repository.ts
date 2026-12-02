@@ -111,6 +111,23 @@ export const kbPlatformSystemRepository = {
     });
   },
 
+  /**
+   * Deletes every daily slice counter of these accounts (`embed:<day>:owner:<id>`), whatever the
+   * day: a deleted account or a purged demo leaves no counter naming it behind. Ids are ULIDs.
+   */
+  deleteOwnerCounters(connection: Connection, ownerUserIds: readonly string[]): Promise<void> {
+    if (ownerUserIds.length === 0) return Promise.resolve();
+    for (const id of ownerUserIds) {
+      if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) throw new Error('not an account id');
+    }
+    const pattern = `^embed:\\d{4}-\\d{2}-\\d{2}:owner:(?:${ownerUserIds.join('|')})$`;
+    return runAsSystem('delete owner account slices of KB embeddings', async () => {
+      await kbModels(connection)
+        .platformUsage.deleteMany({ _id: mongoose.trusted({ $regex: pattern }) })
+        .exec();
+    });
+  },
+
   ownerUsage(connection: Connection, ownerUserId: string, now = new Date()): Promise<number> {
     return runAsSystem('read an owner account slice of KB embeddings', async () => {
       const doc = await kbModels(connection)
