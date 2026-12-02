@@ -149,10 +149,7 @@ export class AttachmentStore {
       .project<{ _id: mongoose.Types.ObjectId; length: number }>({ _id: 1, length: 1 })
       .toArray();
     let bytes = 0;
-    for (const d of docs) {
-      await this.bucket().delete(d._id);
-      bytes += d.length;
-    }
+    for (const d of docs) if (await this.deleteOne(d._id)) bytes += d.length;
     return bytes;
   }
 
@@ -162,7 +159,7 @@ export class AttachmentStore {
       .find({ 'metadata.workspaceId': workspaceId })
       .project<{ _id: mongoose.Types.ObjectId }>({ _id: 1 })
       .toArray();
-    for (const d of docs) await this.bucket().delete(d._id);
+    for (const d of docs) await this.deleteOne(d._id);
     return docs.length;
   }
 
@@ -180,38 +177,166 @@ export class AttachmentStore {
   }
 
   /**
+   * Points the files of merged tickets at the ticket they were merged into (same transaction as
+   * the message move), so the files follow their messages and a purge of a merged source ticket
+   * can never find them by ticket.
+   */
+  async retarget(
+    workspaceId: string,
+    fromTicketIds: readonly string[],
+    toTicketId: string,
+    session?: mongoose.mongo.ClientSession,
+  ): Promise<number> {
+    if (fromTicketIds.length === 0) return 0;
+    const r = await this.files().updateMany(
+      { 'metadata.workspaceId': workspaceId, 'metadata.ticketId': { $in: [...fromTicketIds] } },
+      { $set: { 'metadata.ticketId': toTicketId } },
+      session ? { session } : {},
+    );
+    return r.modifiedCount;
+  }
+
+  /**
+   * Deletes the files of one ticket being purged; returns their bytes. Files go by the messages
+   * still on that ticket. A file recorded under the ticket whose message now lives on another
+   * ticket (merged before files followed their messages) is re-pointed there and kept; one whose
+   * message does not exist at all (never committed) is deleted.
+   */
+  async purgeTicket(
+    workspaceId: string,
+    ticketId: string,
+    messageIds: readonly string[],
+  ): Promise<{ files: number; bytes: number }> {
+    const onTicket = new Set(messageIds);
+    const docs = await this.files()
+      .find({
+        'metadata.workspaceId': workspaceId,
+        $or: [
+          { 'metadata.messageId': { $in: [...messageIds] } },
+          { 'metadata.ticketId': ticketId },
+        ],
+      })
+      .project<FileDoc>({ _id: 1, length: 1, metadata: 1 })
+      .toArray();
+    const messages = this.db().collection('messages');
+    const doomed: FileDoc[] = [];
+    for (const d of docs) {
+      const mid = d.metadata?.messageId;
+      if (mid !== undefined && onTicket.has(mid)) {
+        doomed.push(d);
+        continue;
+      }
+      const owner =
+        mid !== undefined && mongoose.isValidObjectId(mid)
+          ? await messages.findOne(
+              { workspaceId, _id: new mongoose.Types.ObjectId(mid) },
+              { projection: { ticketId: 1 } },
+            )
+          : null;
+      if (owner) {
+        await this.files().updateOne(
+          { _id: d._id, 'metadata.workspaceId': workspaceId },
+          { $set: { 'metadata.ticketId': String(owner['ticketId']) } },
+        );
+      } else {
+        doomed.push(d);
+      }
+    }
+    let bytes = 0;
+    let files = 0;
+    for (const d of doomed) {
+      if (!(await this.deleteOne(d._id))) continue;
+      bytes += d.length;
+      files++;
+    }
+    return { files, bytes };
+  }
+
+  /**
+   * Deletes one file and its chunks; false when it was already gone (a racing purge removed it),
+   * so its bytes are given back by exactly one caller.
+   */
+  private async deleteOne(id: mongoose.Types.ObjectId): Promise<boolean> {
+    try {
+      await this.bucket().delete(id);
+      return true;
+    } catch (err) {
+      if (err instanceof mongoose.mongo.MongoRuntimeError && /not found/i.test(err.message)) {
+        return false;
+      }
+      throw err;
+    }
+  }
+
+  /**
    * Files whose message never committed (a crash between the upload and the transaction, or a
    * transaction that failed after it): uploaded between `uploadedAfter` and `uploadedBefore` and
    * not referenced by their message. The daily sweep passes a two-day window ending an hour ago, so
-   * every file is checked about twice and in-flight uploads never are.
+   * every file is checked about twice and in-flight uploads never are. The window is read in pages
+   * (oldest first, keyset on upload time and id), so every file in it is examined however many
+   * there are.
    */
   async orphans(
     uploadedAfter: Date,
     uploadedBefore: Date,
-    limit = 1_000,
+    pageSize = 500,
   ): Promise<{ workspaceId: string; id: mongoose.Types.ObjectId; length: number }[]> {
-    const candidates = await this.files()
-      .find({ uploadDate: { $gte: uploadedAfter, $lt: uploadedBefore } })
-      .project<FileDoc>({ _id: 1, length: 1, uploadDate: 1, metadata: 1 })
-      .limit(limit)
-      .toArray();
     const out: { workspaceId: string; id: mongoose.Types.ObjectId; length: number }[] = [];
     const messages = this.db().collection('messages');
-    for (const doc of candidates) {
-      const m = doc.metadata;
-      if (!m?.workspaceId) continue;
-      const alive =
-        m.messageId !== undefined && mongoose.isValidObjectId(m.messageId)
-          ? await messages.countDocuments(
-              {
-                workspaceId: m.workspaceId,
-                _id: new mongoose.Types.ObjectId(m.messageId),
-                'attachments.fileId': doc._id,
-              },
-              { limit: 1 },
+    let after: { uploadDate: Date; id: mongoose.Types.ObjectId } | null = null;
+    for (;;) {
+      const page: FileDoc[] = await this.files()
+        .find({
+          uploadDate: { $gte: uploadedAfter, $lt: uploadedBefore },
+          ...(after
+            ? {
+                $or: [
+                  { uploadDate: { $gt: after.uploadDate } },
+                  { uploadDate: after.uploadDate, _id: { $gt: after.id } },
+                ],
+              }
+            : {}),
+        })
+        .sort({ uploadDate: 1, _id: 1 })
+        .project<FileDoc>({ _id: 1, length: 1, uploadDate: 1, metadata: 1 })
+        .limit(pageSize)
+        .toArray();
+      // Which candidates are referenced by their message: one query per workspace in the page.
+      const byWorkspace = new Map<string, FileDoc[]>();
+      for (const doc of page) {
+        const ws = doc.metadata?.workspaceId;
+        if (!ws) continue;
+        byWorkspace.set(ws, [...(byWorkspace.get(ws) ?? []), doc]);
+      }
+      for (const [workspaceId, docs] of byWorkspace) {
+        const ids = docs
+          .map((d) => d.metadata?.messageId)
+          .filter((m): m is string => m !== undefined && mongoose.isValidObjectId(m))
+          .map((m) => new mongoose.Types.ObjectId(m));
+        const referenced = new Set<string>();
+        if (ids.length > 0) {
+          const rows = await messages
+            .find(
+              { workspaceId, _id: { $in: ids } },
+              { projection: { _id: 1, 'attachments.fileId': 1 } },
             )
-          : 0;
-      if (alive === 0) out.push({ workspaceId: m.workspaceId, id: doc._id, length: doc.length });
+            .toArray();
+          for (const r of rows) {
+            const list = (r['attachments'] ?? []) as { fileId?: mongoose.Types.ObjectId | null }[];
+            for (const a of list) {
+              if (a.fileId) referenced.add(`${String(r._id)}:${a.fileId.toHexString()}`);
+            }
+          }
+        }
+        for (const d of docs) {
+          if (!referenced.has(`${d.metadata?.messageId ?? ''}:${String(d._id)}`)) {
+            out.push({ workspaceId, id: d._id, length: d.length });
+          }
+        }
+      }
+      const last = page.at(-1);
+      if (!last || page.length < pageSize) break;
+      after = { uploadDate: last.uploadDate, id: last._id };
     }
     return out;
   }

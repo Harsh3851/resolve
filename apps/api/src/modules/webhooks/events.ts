@@ -47,6 +47,9 @@ export function webhookEventsFor(event: EventDoc): WebhookEvent[] {
     case 'ticket.deleted':
       // Ids, number, reason and time only: an erasure never echoes ticket content.
       return [make('ticket.deleted')];
+    case 'ticket.restored':
+      // The ticket as it is again (same id), so a receiver that deleted its copy can recover.
+      return [make('ticket.restored')];
     case 'message.created': {
       const direction = asRecord(data['message'])['direction'];
       if (direction === 'out') return [make('ticket.replied')];

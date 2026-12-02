@@ -278,10 +278,25 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
         .exec();
     },
 
-    /** Marks a deleted ticket as being purged (one caller wins); null when not in the trash. */
-    claimPurge(id: ObjectId, now: Date): Promise<TicketDoc | null> {
+    /**
+     * Marks a deleted ticket as being purged; null when it is not in the trash or another purge
+     * holds it. One caller wins: the claim is taken only when no purge started, or when the last
+     * one started more than `leaseMs` ago (it crashed; the purge steps are idempotent).
+     */
+    claimPurge(id: ObjectId, now: Date, leaseMs: number): Promise<TicketDoc | null> {
       return m.tickets
-        .findOneAndUpdate({ ...trashed, _id: id }, { $set: { purgeStartedAt: now } }, { new: true })
+        .findOneAndUpdate(
+          {
+            ...trashed,
+            _id: id,
+            $or: op([
+              { purgeStartedAt: null },
+              { purgeStartedAt: op({ $lt: new Date(now.getTime() - leaseMs) }) },
+            ]),
+          },
+          { $set: { purgeStartedAt: now } },
+          { new: true },
+        )
         .lean<TicketDoc>()
         .exec();
     },
@@ -431,6 +446,25 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
       return m.messages
         .findOneAndUpdate({ ...ws, _id: messageId }, update, { new: true, ...opts(session) })
         .lean<MessageDoc>()
+        .exec();
+    },
+
+    /** Replies of a ticket held as failed with `lastError` (the ticket was deleted unsent). */
+    heldReplies(
+      ticketId: ObjectId,
+      lastError: string,
+      session?: ClientSession,
+    ): Promise<MessageDoc[]> {
+      return m.messages
+        .find({
+          ...ws,
+          ticketId,
+          direction: 'out',
+          'delivery.status': 'failed',
+          'delivery.lastError': lastError,
+        })
+        .session(session ?? null)
+        .lean<MessageDoc[]>()
         .exec();
     },
 

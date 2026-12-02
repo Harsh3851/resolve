@@ -12,6 +12,7 @@ Webhooks (ADR-0013, ARCHITECTURE 7.2). This page is what a receiver needs.
 | `ticket.resolved`  | The ticket's status became `resolved` (sent with `ticket.updated`). |
 | `ticket.replied`   | An agent (or an approved AI draft) replied to the customer.         |
 | `ticket.deleted`   | An owner or admin deleted the ticket or marked it as spam.          |
+| `ticket.restored`  | A deleted ticket was restored from the trash (same id as before).   |
 | `message.received` | The customer wrote (inbound email or widget message).               |
 | `sla.breached`     | A first-response or resolution target passed.                       |
 | `draft.approved`   | An AI draft was approved and sent.                                  |
@@ -32,9 +33,15 @@ Body (JSON, at most 64 KB):
 
 `ticket.deleted` carries ids and labels only, never ticket content (it may be an erasure
 request): `{ "ticketId": "...", "number": 42, "reason": "deleted" | "spam", "deletedAt": "..." }`.
-A deleted ticket can be restored for 30 days (it then reappears with its old id; no event is sent
-for the restore); after that it is erased. Delete your own copy of the ticket's data when you
-receive this event if you hold it only for support purposes.
+A deleted ticket can be restored for 30 days; after that it is erased. Delete your own copy of the
+ticket's data when you receive this event if you hold it only for support purposes.
+
+`ticket.restored` is sent when a deleted ticket comes back. It carries the ticket as it is again,
+with the same id as before (`{ "ticket": { "id": "...", "number": 42, "...": "..." } }`), so a
+receiver that deleted its copy on `ticket.deleted` can recreate it and fetch the messages through
+the API. A widget visitor who has not started another conversation since the delete gets the
+thread back; one who has keeps the new conversation, and the restored ticket stays with the
+agents only. Replies that were still queued when the ticket was deleted are sent after the restore.
 
 Messages in `data` are compact (a 280-character preview, never the full body); fetch the ticket
 or message through the API (`getTicketMessage`) with an API key when you need the content.

@@ -108,6 +108,8 @@ export interface TicketingModule {
   attachments: AttachmentService;
   /** Late-bound: the widget module detaches visitors from deleted conversations. */
   setOnTicketsDeleted(fn: NonNullable<TicketTrashDeps['onTicketsDeleted']>): void;
+  /** Late-bound: the widget module re-links the visitor of a restored conversation. */
+  setOnTicketRestored(fn: NonNullable<TicketTrashDeps['onTicketRestored']>): void;
   channels: ChannelsService;
   sla: SlaService;
   hub: RealtimeHub;
@@ -238,6 +240,7 @@ export function composeTicketing(deps: {
     attachments,
   });
   let onTicketsDeleted: TicketTrashDeps['onTicketsDeleted'];
+  let onTicketRestored: TicketTrashDeps['onTicketRestored'];
   const trash = new TicketTrashService({
     connection: deps.mongo,
     jobs: queue,
@@ -246,6 +249,8 @@ export function composeTicketing(deps: {
     ready,
     ...(opts.trashGraceDays ? { graceDays: opts.trashGraceDays } : {}),
     onTicketsDeleted: (ws, ids) => onTicketsDeleted?.(ws, ids) ?? Promise.resolve(),
+    onTicketRestored: (ws, id) => onTicketRestored?.(ws, id) ?? Promise.resolve(),
+    mailMaxAttempts: config.mailMaxAttempts,
   });
   const quarantine = inboundQuarantine(deps.mongo, {
     logger,
@@ -404,6 +409,9 @@ export function composeTicketing(deps: {
     attachments,
     setOnTicketsDeleted: (fn) => {
       onTicketsDeleted = fn;
+    },
+    setOnTicketRestored: (fn) => {
+      onTicketRestored = fn;
     },
     channels,
     sla,

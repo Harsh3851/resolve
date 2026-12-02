@@ -17765,7 +17765,7 @@
     "/api/v1/workspaces/{workspaceId}/ticket-trash/{ticketId}/restore": {
       "post": {
         "operationId": "restoreTicket",
-        "summary": "Restore a deleted ticket as it was (SLA timers that are still running are re-armed). Inbound mail that arrived while it was deleted opened new tickets and stays there.",
+        "summary": "Restore a deleted ticket as it was (SLA timers that are still running are re-armed). Replies that were still queued when it was deleted are sent. Its widget visitor gets the conversation back unless they started a new one meanwhile. Inbound mail that arrived while it was deleted opened new tickets and stays there. Emits `ticket.restored`.",
         "tags": ["tickets"],
         "security": [
           {
@@ -18221,6 +18221,16 @@
           },
           "404": {
             "description": "Not found, or the workspace is not visible to the caller (never 403 for non-members)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict with current state (`CONFLICT`; see `reason`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -27219,6 +27229,7 @@
                                 "ticket.resolved",
                                 "ticket.replied",
                                 "ticket.deleted",
+                                "ticket.restored",
                                 "message.received",
                                 "sla.breached",
                                 "draft.approved",
@@ -27409,6 +27420,7 @@
                               "ticket.resolved",
                               "ticket.replied",
                               "ticket.deleted",
+                              "ticket.restored",
                               "message.received",
                               "sla.breached",
                               "draft.approved",
@@ -27584,7 +27596,7 @@
                   },
                   "events": {
                     "minItems": 1,
-                    "maxItems": 9,
+                    "maxItems": 10,
                     "type": "array",
                     "items": {
                       "type": "string",
@@ -27594,6 +27606,7 @@
                         "ticket.resolved",
                         "ticket.replied",
                         "ticket.deleted",
+                        "ticket.restored",
                         "message.received",
                         "sla.breached",
                         "draft.approved",
@@ -27670,6 +27683,7 @@
                           "ticket.resolved",
                           "ticket.replied",
                           "ticket.deleted",
+                          "ticket.restored",
                           "message.received",
                           "sla.breached",
                           "draft.approved",
@@ -27818,7 +27832,7 @@
                   },
                   "events": {
                     "minItems": 1,
-                    "maxItems": 9,
+                    "maxItems": 10,
                     "type": "array",
                     "items": {
                       "type": "string",
@@ -27828,6 +27842,7 @@
                         "ticket.resolved",
                         "ticket.replied",
                         "ticket.deleted",
+                        "ticket.restored",
                         "message.received",
                         "sla.breached",
                         "draft.approved",
@@ -27997,6 +28012,7 @@
                               "ticket.resolved",
                               "ticket.replied",
                               "ticket.deleted",
+                              "ticket.restored",
                               "message.received",
                               "sla.breached",
                               "draft.approved",
@@ -28213,6 +28229,7 @@
                                 "ticket.resolved",
                                 "ticket.replied",
                                 "ticket.deleted",
+                                "ticket.restored",
                                 "message.received",
                                 "sla.breached",
                                 "draft.approved",
@@ -28520,6 +28537,7 @@
                                   "ticket.resolved",
                                   "ticket.replied",
                                   "ticket.deleted",
+                                  "ticket.restored",
                                   "message.received",
                                   "sla.breached",
                                   "draft.approved",
@@ -28735,6 +28753,7 @@
                                 "ticket.resolved",
                                 "ticket.replied",
                                 "ticket.deleted",
+                                "ticket.restored",
                                 "message.received",
                                 "sla.breached",
                                 "draft.approved",
@@ -29020,6 +29039,7 @@
                                 "ticket.resolved",
                                 "ticket.replied",
                                 "ticket.deleted",
+                                "ticket.restored",
                                 "message.received",
                                 "sla.breached",
                                 "draft.approved",
@@ -31248,7 +31268,9 @@
                   "ATTACHMENT_TYPE_NOT_ALLOWED",
                   "ATTACHMENT_TOO_LARGE",
                   "ATTACHMENT_TOO_MANY",
-                  "ATTACHMENTS_DISABLED"
+                  "ATTACHMENTS_DISABLED",
+                  "ATTACHMENT_STORAGE_FULL",
+                  "PURGE_IN_PROGRESS"
                 ]
               },
               "requestId": {

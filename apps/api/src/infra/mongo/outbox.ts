@@ -141,6 +141,7 @@ export const WEBHOOK_SOURCE_TYPES: ReadonlySet<SseEventType> = new Set<SseEventT
   'ticket.created',
   'ticket.updated',
   'ticket.deleted',
+  'ticket.restored',
   'message.created',
   'sla.breached',
   'ai.draft.changed',

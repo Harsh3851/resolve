@@ -64,6 +64,11 @@ import {
 import { maskPaymentCards } from '../../infra/privacy/card-mask.js';
 
 export const MAIL_SEND_JOB = 'mail.send';
+/**
+ * `delivery.lastError` of a reply whose ticket was deleted before it was sent: the reply is
+ * marked failed (so it can be retried) and restoring the ticket queues it again.
+ */
+export const DELIVERY_HELD_TICKET_DELETED = 'Not sent: the ticket was deleted before sending';
 export const AUDIT_RECORD_JOB = 'audit.record';
 const THREAD_LIMIT = 500;
 /** Inbox badge counts are cached this long per workspace and caller. */
@@ -959,6 +964,13 @@ export class TicketsService {
       }
       const now = this.now();
       await repo.moveMessages(sourceIds, t._id, tx.session);
+      // Files follow their messages (a later purge of a source must not find them by ticket).
+      await this.deps.attachments?.store.retarget(
+        ws,
+        sourceIds.map((s) => String(s)),
+        String(t._id),
+        tx.session,
+      );
       const numbers = sources.map((s) => s.number).sort((a, b) => a - b);
       const note = await repo.insertMessage(
         {
@@ -1382,6 +1394,25 @@ export class TicketsService {
     if (this.reputationCache.size > 5_000) this.reputationCache.clear();
     this.reputationCache.set(workspaceId, { value, expires: nowMs + 10 * 60_000 });
     return value;
+  }
+
+  /**
+   * A queued reply whose ticket is in the trash: marked failed with DELIVERY_HELD_TICKET_DELETED
+   * instead of being dropped silently, so it is visible, retryable, and queued again on restore.
+   * False when the message is not such a reply.
+   */
+  async holdDeliveryOfDeletedTicket(workspaceId: WorkspaceId, messageId: string): Promise<boolean> {
+    if (!mongoose.isValidObjectId(messageId)) return false;
+    const repo = this.repo(workspaceId);
+    const m = await repo.findMessageById(this.parseId(messageId));
+    if (m?.direction !== 'out' || m.delivery?.status !== 'queued') return false;
+    if (!(await repo.findTrashedTicket(m.ticketId))) return false;
+    await this.recordDelivery(workspaceId, messageId, {
+      status: 'failed',
+      attempts: m.delivery.attempts,
+      error: DELIVERY_HELD_TICKET_DELETED,
+    });
+    return true;
   }
 
   /** Records a delivery attempt's outcome and emits `message.updated`. */

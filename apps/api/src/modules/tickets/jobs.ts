@@ -128,7 +128,13 @@ export function mailSendHandler(deps: TicketJobDeps): JobHandler {
     const ws = requireWorkspace(job.workspaceId);
     const messageId = typeof job.payload['messageId'] === 'string' ? job.payload['messageId'] : '';
     const loaded = await deps.tickets.loadForDelivery(ws, messageId);
-    if (!loaded?.message.email || !loaded.message.delivery) return; // deleted or not a reply
+    if (!loaded) {
+      // The ticket is in the trash: the reply is held as failed (visible, retryable, and queued
+      // again when the ticket is restored). Otherwise the message or ticket is gone.
+      await deps.tickets.holdDeliveryOfDeletedTicket(ws, messageId);
+      return;
+    }
+    if (!loaded.message.email || !loaded.message.delivery) return; // not a reply
     if (loaded.message.delivery.status === 'sent') return;
     const { message, ticket } = loaded;
     const now = deps.clock.now();

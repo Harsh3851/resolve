@@ -337,7 +337,7 @@ export const TICKETING_CONTRACTS = {
     method: 'post',
     path: `${WS}/ticket-trash/:ticketId/restore`,
     summary:
-      'Restore a deleted ticket as it was (SLA timers that are still running are re-armed). Inbound mail that arrived while it was deleted opened new tickets and stays there.',
+      'Restore a deleted ticket as it was (SLA timers that are still running are re-armed). Replies that were still queued when it was deleted are sent. Its widget visitor gets the conversation back unless they started a new one meanwhile. Inbound mail that arrived while it was deleted opened new tickets and stays there. Emits `ticket.restored`.',
     tag: 'tickets',
     auth: 'bearer',
     permission: 'tickets.delete',
@@ -357,6 +357,8 @@ export const TICKETING_CONTRACTS = {
     params: ticketParamsSchema,
     body: purgeTicketRequestSchema,
     responses: { 204: null },
+    // 409 PURGE_IN_PROGRESS: another permanent delete of this ticket is running.
+    errors: [409],
   }),
 
   listSlaPolicies: contract({

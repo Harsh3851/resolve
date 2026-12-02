@@ -29,6 +29,7 @@ import {
   openSse,
   settleJobs,
   startTicketingInstance,
+  ticketMails,
   type CreatedChannel,
   type TicketingInstance,
 } from '../helpers/ticketing.js';
@@ -332,6 +333,77 @@ describe('soft delete', () => {
     expect(visitor?.['ticketId']).toBeNull();
   });
 
+  it('a restore gives the conversation back to its visitor unless they started a new one', async () => {
+    const t = await createTicket(inst, owner);
+    const visitors = mongo().collection('widget_visitors');
+    await visitors.insertMany([
+      {
+        _id: 'VISITOR0000000000000000002' as never,
+        workspaceId: owner.workspaceId,
+        ticketId: t.id,
+      },
+      {
+        _id: 'VISITOR0000000000000000003' as never,
+        workspaceId: owner.workspaceId,
+        ticketId: t.id,
+      },
+    ]);
+    expect((await del(owner, t.id)).status).toBe(200);
+    // The second visitor wrote again meanwhile and has a new conversation.
+    const fresh = String(new mongoose.Types.ObjectId());
+    await visitors.updateOne(
+      { _id: 'VISITOR0000000000000000003' as never },
+      { $set: { ticketId: fresh, detachedTicketId: null } },
+    );
+    expect((await restore(owner, t.id)).status).toBe(200);
+    const [back, moved] = await Promise.all([
+      visitors.findOne({ _id: 'VISITOR0000000000000000002' as never }),
+      visitors.findOne({ _id: 'VISITOR0000000000000000003' as never }),
+    ]);
+    expect(back).toMatchObject({ ticketId: t.id, detachedTicketId: null });
+    expect(moved?.['ticketId']).toBe(fresh);
+  });
+
+  it('a reply still queued when the ticket is deleted is held as failed, then sent after the restore', async () => {
+    const user = await createUser(inst);
+    await createChannel(inst, user);
+    const t = await createTicket(inst, user, { customer: { email: 'held.reply@example.com' } });
+    const { runner } = inst.api.ticketing;
+    await runner.stop();
+    let replyId = '';
+    try {
+      const reply = await request(inst.app)
+        .post(`${ws(user)}/tickets/${t.id}/replies`)
+        .set(bearer(user.accessToken))
+        .send({ text: 'Your refund is on its way.' });
+      expect(reply.status).toBe(201);
+      replyId = reply.body.message.id as string;
+      expect((await del(user, t.id)).status).toBe(200);
+    } finally {
+      runner.start();
+    }
+    await settleJobs(inst);
+    expect(ticketMails(inst, 'held.reply@example.com')).toHaveLength(0);
+    const held = await mongo()
+      .collection('messages')
+      .findOne({ _id: new mongoose.Types.ObjectId(replyId) });
+    expect(held?.['delivery']).toMatchObject({
+      status: 'failed',
+      lastError: 'Not sent: the ticket was deleted before sending',
+    });
+
+    expect((await restore(user, t.id)).status).toBe(200);
+    await settleJobs(inst);
+    expect(ticketMails(inst, 'held.reply@example.com')).toHaveLength(1);
+    const sent = await request(inst.app)
+      .get(`${ws(user)}/tickets/${t.id}`)
+      .set(bearer(user.accessToken));
+    const message = (sent.body.messages as { id: string; delivery: unknown }[]).find(
+      (m) => m.id === replyId,
+    );
+    expect(message?.delivery).toMatchObject({ status: 'sent', lastError: null });
+  });
+
   it('leaves analytics rollups of deleted tickets out (aggregates of other tickets stay)', async () => {
     const user = await createUser(inst);
     await createTicket(inst, user);
@@ -513,6 +585,82 @@ describe('purge', () => {
     expect(await auditActions(user.workspaceId, t.id)).toEqual(
       expect.arrayContaining(['ticket.created', 'ticket.deleted', 'ticket.purged']),
     );
+  });
+
+  it('parallel permanent deletes: one runs, the others are refused; one audit entry; bytes released once', async () => {
+    const user = await createUser(inst);
+    const t = await createTicket(inst, user, { customer: { email: 'race.me@example.com' } });
+    for (let i = 0; i < 3; i++) {
+      await request(inst.app)
+        .post(`${ws(user)}/tickets/${t.id}/notes`)
+        .set(bearer(user.accessToken))
+        .send({ text: `note ${String(i)}` });
+    }
+    expect((await del(user, t.id)).status).toBe(200);
+    const oid = new mongoose.Types.ObjectId(t.id);
+    const scope = { workspaceId: user.workspaceId };
+    // A stale claim from a crashed purge: the claim then only changes the date's value, so the
+    // ticket's size measured here is the size the purge gives back.
+    await mongo()
+      .collection('tickets')
+      .updateOne(
+        { _id: oid },
+        { $set: { purgeStartedAt: new Date(inst.clock.now().getTime() - 3_600_000) } },
+      );
+    const sizeOf = async (collection: string, filter: object) =>
+      (
+        await mongo()
+          .collection(collection)
+          .aggregate<{ b: number }>([
+            { $match: { ...scope, ...filter } },
+            { $group: { _id: null, b: { $sum: { $bsonSize: '$$ROOT' } } } },
+          ])
+          .toArray()
+      )[0]?.b ?? 0;
+    const expected =
+      (await sizeOf('tickets', { _id: oid })) +
+      (await sizeOf('messages', { ticketId: oid })) +
+      (await sizeOf('customers', { email: 'race.me@example.com' }));
+    const ledger = async () =>
+      (await storageUsageModel(stores.mongo.connection).findById(user.workspaceId).lean())?.bytes ??
+      0;
+    // A known ledger well above what the purge gives back (the ledger never goes below zero).
+    await storageUsageModel(stores.mongo.connection).updateOne(
+      { _id: user.workspaceId },
+      { $set: { bytes: 10 * MIB } },
+      { upsert: true },
+    );
+    const before = await ledger();
+
+    const statuses = (
+      await Promise.all(Array.from({ length: 4 }, () => purge(user, t.id, t.number)))
+    ).map((r) => r.status);
+    expect(statuses.filter((s) => s === 204)).toHaveLength(1);
+    expect(statuses.filter((s) => s !== 204).every((s) => s === 409 || s === 404)).toBe(true);
+    expect(before - (await ledger())).toBe(expected);
+    await settleJobs(inst);
+    expect(
+      (await auditActions(user.workspaceId, t.id)).filter((a) => a === 'ticket.purged'),
+    ).toHaveLength(1);
+  });
+
+  it('a purge in progress holds the ticket (409 PURGE_IN_PROGRESS); a stalled one is taken over after the lease', async () => {
+    const user = await createUser(inst);
+    const t = await createTicket(inst, user);
+    expect((await del(user, t.id)).status).toBe(200);
+    const tickets = mongo().collection('tickets');
+    const oid = new mongoose.Types.ObjectId(t.id);
+    await tickets.updateOne({ _id: oid }, { $set: { purgeStartedAt: inst.clock.now() } });
+    const busy = await purge(user, t.id, t.number);
+    expect(busy.status).toBe(409);
+    expect(busy.body.error.reason).toBe('PURGE_IN_PROGRESS');
+    // A purge that started 16 minutes ago crashed: the next one finishes the job.
+    await tickets.updateOne(
+      { _id: oid },
+      { $set: { purgeStartedAt: new Date(inst.clock.now().getTime() - 16 * 60_000) } },
+    );
+    expect((await purge(user, t.id, t.number)).status).toBe(204);
+    expect(await count('tickets', { _id: oid })).toBe(0);
   });
 
   it('the retention sweep purges tickets deleted more than 30 days ago, and only those', async () => {

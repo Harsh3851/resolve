@@ -1,6 +1,6 @@
 import mongoose, { type Connection } from 'mongoose';
 import type { Logger } from 'pino';
-import { ATTACHMENT_BUCKET } from '../storage/attachment-store.js';
+import { ATTACHMENT_BUCKET, AttachmentStore } from '../storage/attachment-store.js';
 import { CHARGED_COLLECTIONS, storageQuotaFor } from '../storage/storage-quota.js';
 
 /*
@@ -12,16 +12,20 @@ import { CHARGED_COLLECTIONS, storageQuotaFor } from '../storage/storage-quota.j
  *   removed     messages and notes, AI triage/drafts/actions/call logs, demo mail copies, webhook
  *               delivery copies that quote the ticket (their body contains its id), realtime
  *               replay events about it, pending jobs about it, released quarantine copies of its
- *               mail, attachment content (GridFS, ADR-0022; by ticket and by message, so files
- *               of a merged-in conversation go too), and any other tenant collection with a
- *               `ticketId` field (discovered at run time, so a new AI collection is covered)
+ *               mail, attachment content (GridFS, ADR-0022; by the messages still on the ticket,
+ *               so files of a conversation merged elsewhere stay with it), and any other tenant
+ *               collection with a `ticketId` field (discovered at run time, so a new AI
+ *               collection is covered)
  *   unlinked    inbound receipts (kept for Message-ID dedupe, ticket id cleared), widget visitors
  *               (their conversation pointer is cleared), other tickets' merge cue
  *   customer    deleted when no other ticket refers to it, else its ticket count drops by one
  *   kept        the audit log (append-only; ids only) and analytics rollups (aggregates only);
  *               `ai_cache` holds prompt hashes and expires within 7 days
  *
- * The storage ledger gets the purged bytes back.
+ * Attachment content goes before the messages that list it, so an interrupted purge never strands
+ * files without a message pointing at them. The storage ledger gets the purged bytes back only from
+ * the run that removes the ticket document itself, so concurrent or resumed runs release once (a
+ * resumed run under-releases what an interrupted one removed; reconciliation corrects that).
  */
 
 type ObjectId = mongoose.Types.ObjectId;
@@ -176,6 +180,15 @@ export async function purgeTicketData(
     removed['jobs'] = r.deletedCount;
   }
 
+  // Files before the messages that list them (an interrupted purge leaves no unlisted files).
+  const files = await new AttachmentStore(connection).purgeTicket(
+    workspaceId,
+    idString,
+    messageIds,
+  );
+  releasedBytes += files.bytes;
+  if (files.files > 0) removed[`${ATTACHMENT_BUCKET}.files`] = files.files;
+
   await remove('messages', { ticketId: id });
   await remove('ai_triage', { ticketId: id });
   await remove('ai_drafts', { ticketId: id });
@@ -205,14 +218,6 @@ export async function purgeTicketData(
     await remove(name, { ticketId: { $in: [id, idString] } });
   }
 
-  releasedBytes += await purgeAttachmentContent(
-    connection,
-    workspaceId,
-    idString,
-    messageIds,
-    removed,
-  );
-
   if (has('inbound_receipts')) {
     await db
       .collection('inbound_receipts')
@@ -228,6 +233,12 @@ export async function purgeTicketData(
     await db
       .collection('widget_visitors')
       .updateMany({ workspaceId, ticketId: idString }, { $set: { ticketId: null } });
+    await db
+      .collection('widget_visitors')
+      .updateMany(
+        { workspaceId, detachedTicketId: idString },
+        { $set: { detachedTicketId: null } },
+      );
   }
   await db
     .collection('tickets')
@@ -253,50 +264,27 @@ export async function purgeTicketData(
     }
   }
 
-  await remove('tickets', { _id: id, deletedAt: { $type: 'date' } });
+  // The ticket document last; only the run that removes it gives the bytes back.
+  const ticketFilter = { workspaceId, _id: id, deletedAt: { $type: 'date' } };
+  const [own] = await db
+    .collection('tickets')
+    .aggregate<{ bytes: number }>([
+      { $match: ticketFilter },
+      { $project: { _id: 0, bytes: { $bsonSize: '$$ROOT' } } },
+    ])
+    .toArray();
+  const gone = await db.collection('tickets').deleteOne(ticketFilter);
+  if (gone.deletedCount === 0) {
+    logger?.info({ workspaceId, ticketId }, 'ticket purge finished by another run');
+    return { purged: false, removed, releasedBytes: 0 };
+  }
+  removed['tickets'] = (removed['tickets'] ?? 0) + 1;
+  releasedBytes += own?.bytes ?? 0;
   if (releasedBytes > 0) {
     await storageQuotaFor(connection)?.release(workspaceId, releasedBytes, 'ticket_purge');
   }
   logger?.info({ workspaceId, ticketId, removed, releasedBytes }, 'ticket purged');
   return { purged: true, removed, releasedBytes };
-}
-
-/**
- * Deletes the GridFS files (and their chunks) of a ticket's attachments; returns their bytes.
- * Attachment content is not charged per insert by the accounting plugin (GridFS writes bypass
- * Mongoose), so its bytes are counted here from the files' lengths.
- */
-async function purgeAttachmentContent(
-  connection: Connection,
-  workspaceId: string,
-  ticketId: string,
-  messageIds: readonly string[],
-  removed: Record<string, number>,
-): Promise<number> {
-  const db = connection.db;
-  if (!db) return 0;
-  const filesName = `${ATTACHMENT_BUCKET}.files`;
-  const names = new Set(
-    (await db.listCollections({ name: filesName }, { nameOnly: true }).toArray()).map(
-      (c) => c.name,
-    ),
-  );
-  if (!names.has(filesName)) return 0;
-  const bucket = new mongoose.mongo.GridFSBucket(db, { bucketName: ATTACHMENT_BUCKET });
-  const files = await bucket
-    .find({
-      'metadata.workspaceId': workspaceId,
-      $or: [{ 'metadata.ticketId': ticketId }, { 'metadata.messageId': { $in: [...messageIds] } }],
-    })
-    .project<{ _id: ObjectId; length: number }>({ _id: 1, length: 1 })
-    .toArray();
-  let bytes = 0;
-  for (const f of files) {
-    await bucket.delete(f._id);
-    bytes += f.length;
-  }
-  if (files.length > 0) removed[filesName] = files.length;
-  return bytes;
 }
 
 /** Deleted tickets of every workspace whose restore window ended before `deletedBefore`. */

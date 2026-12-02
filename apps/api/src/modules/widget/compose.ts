@@ -77,6 +77,11 @@ export function composeWidget(deps: {
   deps.ticketing.setOnTicketsDeleted(async (workspaceId, ticketIds) => {
     await widgetRepository(deps.mongo, workspaceId).detachTickets(ticketIds);
   });
+  // A restored conversation goes back to its visitor (if the session still exists and they have
+  // not started a new conversation meanwhile).
+  deps.ticketing.setOnTicketRestored(async (workspaceId, ticketId) => {
+    await widgetRepository(deps.mongo, workspaceId).reattachTicket(ticketId);
+  });
   deps.ticketing.tapEvents({
     onEvent: (e) => {
       streams.dispatch(e);

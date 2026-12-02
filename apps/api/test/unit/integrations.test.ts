@@ -74,7 +74,7 @@ describe('webhook event mapping', () => {
     expect(webhookEventsFor(ev('channel.changed', {}))).toEqual([]);
   });
 
-  it('sends ticket.deleted with ids only; restores and profile changes send nothing', () => {
+  it('sends ticket.deleted with ids only and ticket.restored with the ticket; profile changes send nothing', () => {
     const data = {
       ticketId: '6748a1f2c3d4e5f6a7b8c9d0',
       number: 7,
@@ -84,7 +84,10 @@ describe('webhook event mapping', () => {
     const [deleted] = webhookEventsFor(ev('ticket.deleted', data));
     expect(deleted?.type).toBe('ticket.deleted');
     expect(deleted?.data).toEqual(data);
-    expect(webhookEventsFor(ev('ticket.restored', { ticket: {} }))).toEqual([]);
+    const ticket = { id: '6748a1f2c3d4e5f6a7b8c9d0', number: 7 };
+    const [restored] = webhookEventsFor(ev('ticket.restored', { ticket }));
+    expect(restored?.type).toBe('ticket.restored');
+    expect(restored?.data).toEqual({ ticket });
     expect(webhookEventsFor(ev('member.updated', { userId: 'U', displayName: 'X' }))).toEqual([]);
   });
 });

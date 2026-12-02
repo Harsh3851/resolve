@@ -32,24 +32,32 @@ import { runInTenant, toWorkspaceId, type WorkspaceId } from '../../infra/tenanc
 import type { AuditRecord } from '../audit/service.js';
 import type { TenantContext } from '../context.js';
 import { sseActorOf, SYSTEM_ACTOR } from '../realtime/publisher.js';
-import { toTicket } from './mapping.js';
+import { toMessage, toTicket } from './mapping.js';
 import { decodeCursor, encodeCursor, ticketsRepository, toObjectId } from './repository.js';
-import { AUDIT_RECORD_JOB } from './service.js';
+import { AUDIT_RECORD_JOB, DELIVERY_HELD_TICKET_DELETED, MAIL_SEND_JOB } from './service.js';
 import { slaJobs } from './sla-timers.js';
 
 /*
  * Per-ticket delete with a trash (T4). Deleting moves a ticket to the trash: every normal read
  * stops seeing it at once (repositories match `deletedAt: null`), realtime clients drop it and
- * webhook receivers get `ticket.deleted`. It can be restored for TICKET_TRASH_DAYS; after that the
- * daily retention sweep purges it, or an owner/admin purges it at once ("Delete permanently now",
- * erasure requests). Delete, restore and purge are audited.
+ * webhook receivers get `ticket.deleted` (and `ticket.restored` if it comes back). It can be
+ * restored for TICKET_TRASH_DAYS; after that the daily retention sweep purges it, or an
+ * owner/admin purges it at once ("Delete permanently now", erasure requests). Delete, restore and
+ * purge are audited.
  *
  * Inbound mail that threads to a deleted ticket (headers or reply token) never brings it back:
  * the lookup does not see it, so the mail opens a new ticket. Widget visitors are detached from
- * a deleted conversation, so their next message also opens a new one.
+ * a deleted conversation, so their next message meanwhile opens a new one; a restore re-links a
+ * visitor who has not. Replies still queued when the ticket was deleted are held as failed (the
+ * mail job finds the ticket in the trash) and queued again by the restore.
  */
 
 const DAY = 86_400_000;
+/**
+ * A purge holds its ticket this long; a second purge (a double click, a parallel request, the
+ * retention sweep) is refused meanwhile. A purge that crashed is taken over after it.
+ */
+export const PURGE_LEASE_MS = 15 * 60_000;
 type ObjectId = mongoose.Types.ObjectId;
 
 export interface TicketTrashDeps {
@@ -63,6 +71,13 @@ export interface TicketTrashDeps {
   graceDays?: number;
   /** Detaches widget visitors from deleted conversations (widget module); best effort. */
   onTicketsDeleted?: (workspaceId: WorkspaceId, ticketIds: readonly string[]) => Promise<void>;
+  /**
+   * Re-links the widget visitor of a restored conversation (widget module; best effort): the
+   * visitor gets the thread back unless they started a new conversation meanwhile.
+   */
+  onTicketRestored?: (workspaceId: WorkspaceId, ticketId: string) => Promise<void>;
+  /** Attempts of a re-queued reply (same as a new reply). */
+  mailMaxAttempts?: number;
 }
 
 interface Actor {
@@ -275,10 +290,49 @@ export class TicketTrashService {
       // Breach checks that ran while it was deleted found nothing; deadlines still running (or
       // already passed) get their check again, so a breach is still recorded.
       for (const job of slaJobs(ws, ticketId, t)) tx.enqueue(job);
+      await this.requeueHeldReplies(tx, ws, t._id, actor);
       return ticket;
     });
     if (!restored) throw notFound();
+    if (this.deps.onTicketRestored) {
+      try {
+        await this.deps.onTicketRestored(ws, ticketId);
+      } catch (err) {
+        this.deps.logger.warn({ err, workspaceId: ws, ticketId }, 'widget visitor not re-linked');
+      }
+    }
     return restored;
+  }
+
+  /** Replies held because the ticket was deleted before they were sent go out again. */
+  private async requeueHeldReplies(
+    tx: OutboxTx,
+    workspaceId: WorkspaceId,
+    ticketId: ObjectId,
+    actor: Actor,
+  ): Promise<void> {
+    const r = this.repo(workspaceId);
+    for (const m of await r.heldReplies(ticketId, DELIVERY_HELD_TICKET_DELETED, tx.session)) {
+      const updated = await r.updateMessage(
+        m._id,
+        { $set: { 'delivery.status': 'queued', 'delivery.lastError': null } },
+        tx.session,
+      );
+      const delivery = updated ? toMessage(updated).delivery : null;
+      if (!delivery) continue;
+      const messageId = String(m._id);
+      const key = `mail:${messageId}`;
+      if (!(await this.deps.jobs.requeue(key, workspaceId, tx.session))) {
+        tx.enqueue({
+          type: MAIL_SEND_JOB,
+          workspaceId,
+          payload: { messageId },
+          idempotencyKey: key,
+          ...(this.deps.mailMaxAttempts ? { maxAttempts: this.deps.mailMaxAttempts } : {}),
+        });
+      }
+      tx.emit('message.updated', { ticketId: String(ticketId), messageId, delivery }, actor.sse);
+    }
   }
 
   /**
@@ -297,7 +351,15 @@ export class TicketTrashService {
         'Type the ticket number exactly to confirm',
       );
     }
-    await this.purge(ctx.workspaceId, id, actorOf(ctx), 'manual');
+    const claimed = await this.purge(ctx.workspaceId, id, actorOf(ctx), 'manual');
+    if (claimed === 'busy') {
+      throw AppError.withReason(
+        409,
+        'CONFLICT',
+        'PURGE_IN_PROGRESS',
+        'This ticket is already being deleted permanently',
+      );
+    }
   }
 
   private async purge(
@@ -305,9 +367,12 @@ export class TicketTrashService {
     id: ObjectId,
     actor: Actor,
     trigger: 'manual' | 'retention',
-  ): Promise<TicketPurgeResult | null> {
-    const claimed = await this.repo(workspaceId).claimPurge(id, this.now());
-    if (!claimed) return null;
+  ): Promise<TicketPurgeResult | 'busy' | null> {
+    const claimed = await this.repo(workspaceId).claimPurge(id, this.now(), PURGE_LEASE_MS);
+    if (!claimed) {
+      // Still in the trash: another purge holds it. Gone: nothing to do.
+      return (await this.repo(workspaceId).findTrashedTicket(id)) ? 'busy' : null;
+    }
     const ticketId = String(id);
     const result = await purgeTicketData(
       this.deps.connection,
@@ -342,7 +407,7 @@ export class TicketTrashService {
         const r = await runInTenant({ workspaceId }, () =>
           this.purge(workspaceId, this.parseId(due.ticketId), SYSTEM, 'retention'),
         );
-        if (r) purged++;
+        if (r && r !== 'busy') purged++;
       } catch (err) {
         this.deps.logger.error(
           { err, workspaceId, ticketId: due.ticketId },

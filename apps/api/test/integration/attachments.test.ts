@@ -354,10 +354,120 @@ describe('download', () => {
       .collection(`${ATTACHMENT_BUCKET}.files`)
       .updateOne({ _id: kept }, { $set: { uploadDate: new Date(Date.now() - 2 * 3_600_000) } });
 
+    // More orphans than one page of the scan: every one of them is examined.
+    const more = [];
+    for (let i = 0; i < 5; i++) {
+      more.push(
+        await store.put(
+          {
+            workspaceId: ws,
+            ticketId: String(new mongoose.Types.ObjectId()),
+            messageId: String(new mongoose.Types.ObjectId()),
+            contentType: 'image/png',
+            name: `orphan${String(i)}.png`,
+            sha256: 'x',
+          },
+          file('png', 100),
+        ),
+      );
+    }
+    await db
+      .collection(`${ATTACHMENT_BUCKET}.files`)
+      .updateMany(
+        { _id: { $in: more } },
+        { $set: { uploadDate: new Date(Date.now() - 3 * 3_600_000) } },
+      );
+    const scanned = await store.orphans(
+      new Date(Date.now() - 49 * 3_600_000),
+      new Date(Date.now() - 3_600_000),
+      2,
+    );
+    const found = new Set(scanned.map((o) => String(o.id)));
+    for (const id of [orphanId, ...more]) expect(found.has(String(id))).toBe(true);
+    expect(found.has(String(kept))).toBe(false);
+
     const removed = await inst.api.ticketing.attachments.sweepOrphans(new Date());
-    expect(removed).toBeGreaterThanOrEqual(1);
-    expect(await chunkCount([orphanId])).toBe(0);
+    expect(removed).toBeGreaterThanOrEqual(6);
+    expect(await chunkCount([orphanId, ...more])).toBe(0);
     expect(await chunkCount([kept])).toBeGreaterThan(0);
+  });
+});
+
+describe('merge and purge', () => {
+  it("files follow merged messages: purging the merged source keeps the target ticket's files", async () => {
+    const aBytes = file('png', 700);
+    const bBytes = file('png', 900);
+    await mail([pm('a.png', 'image/png', aBytes)]);
+    const a = await latest(owner);
+    await mail([pm('b.png', 'image/png', bBytes)]);
+    const b = await latest(owner);
+    const bFile = stored(b.message.attachments[0]);
+
+    const merged = await request(inst.app)
+      .post(`${wsPath(owner)}/tickets/${a.ticket.id}/merge`)
+      .set(bearer(owner.accessToken))
+      .send({ sourceTicketIds: [b.ticket.id] });
+    expect(merged.status).toBe(200);
+    const meta = (await filesOf(owner.workspaceId)).find((f) => String(f._id) === bFile);
+    expect(meta?.['metadata']).toMatchObject({ ticketId: a.ticket.id });
+
+    expect(
+      (
+        await request(inst.app)
+          .delete(`${wsPath(owner)}/tickets/${b.ticket.id}`)
+          .set(bearer(owner.accessToken))
+      ).status,
+    ).toBe(200);
+    const purge = await request(inst.app)
+      .delete(`${wsPath(owner)}/ticket-trash/${b.ticket.id}`)
+      .set(bearer(owner.accessToken))
+      .send({ confirmNumber: b.ticket.number });
+    expect(purge.status).toBe(204);
+
+    const ref = { ticketId: a.ticket.id, messageId: b.message.id, attachmentId: bFile };
+    const dl = await download(owner, ref);
+    expect(dl.status).toBe(200);
+    expect(Buffer.compare(dl.body as Buffer, bBytes)).toBe(0);
+  });
+
+  it('a file still recorded under a purged ticket while its message lives elsewhere is kept and re-pointed', async () => {
+    // Data merged before files followed their messages: the file names the old ticket.
+    await mail([pm('x.png', 'image/png', file('png', 400))]);
+    const a = await latest(owner);
+    await mail([pm('y.png', 'image/png', file('png', 500))]);
+    const b = await latest(owner);
+    const yFile = stored(b.message.attachments[0]);
+    expect(
+      (
+        await request(inst.app)
+          .post(`${wsPath(owner)}/tickets/${a.ticket.id}/merge`)
+          .set(bearer(owner.accessToken))
+          .send({ sourceTicketIds: [b.ticket.id] })
+      ).status,
+    ).toBe(200);
+    const db = stores.mongo.connection.db;
+    if (!db) throw new Error('no db');
+    await db
+      .collection(`${ATTACHMENT_BUCKET}.files`)
+      .updateOne(
+        { _id: new mongoose.Types.ObjectId(yFile) },
+        { $set: { 'metadata.ticketId': b.ticket.id } },
+      );
+    await request(inst.app)
+      .delete(`${wsPath(owner)}/tickets/${b.ticket.id}`)
+      .set(bearer(owner.accessToken));
+    await request(inst.app)
+      .delete(`${wsPath(owner)}/ticket-trash/${b.ticket.id}`)
+      .set(bearer(owner.accessToken))
+      .send({ confirmNumber: b.ticket.number });
+    const meta = (await filesOf(owner.workspaceId)).find((f) => String(f._id) === yFile);
+    expect(meta?.['metadata']).toMatchObject({ ticketId: a.ticket.id });
+    const dl = await download(owner, {
+      ticketId: a.ticket.id,
+      messageId: b.message.id,
+      attachmentId: yFile,
+    });
+    expect(dl.status).toBe(200);
   });
 });
 
