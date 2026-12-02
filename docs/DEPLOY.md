@@ -217,10 +217,16 @@ node scripts/smoke-prod.mjs --base http://127.0.0.1:8788 --api http://127.0.0.1:
     `CLOUDFLARE_API_TOKEN`) and redeploy; tickets meanwhile show "AI unavailable".
   - _AI provider groq: 80 % of the daily token budget used_ / _daily token budget used up_:
     Groq is counted in tokens as well as requests (`AI_DAILY_TOKEN_BUDGET_GROQ`, 180 000, below
-    the free tier's ~200 000 tokens/day). When a call would not fit, Groq is skipped like an open
-    circuit and AI work degrades to "AI unavailable" until 00:00 UTC (retry jobs pick it up).
-    Check `ai_calls` for the workspaces using the most tokens; lower `AI_WORKSPACE_BUDGET_SHARE`
-    if one tenant dominates.
+    the free tier's ~200 000 tokens/day). Tokens have the same fair share as requests: one
+    workspace gets at most `AI_WORKSPACE_BUDGET_SHARE` of the day (25 %: about 12 drafts of
+    ~3 500 tokens; its widget a fifth of that), and busy workspaces together at most 80 %, so a
+    reserve stays for quiet ones. Each call takes its estimate up front and is settled to the
+    reported usage (no usage reported: the estimate; a timeout, 5xx or 429: the prompt). When a
+    call would not fit, Groq is skipped like an open circuit and AI work degrades to "AI
+    unavailable" until 00:00 UTC (retry jobs pick it up); only the platform total alerts. Check
+    `ai_calls` for the workspaces using the most tokens; lower `AI_WORKSPACE_BUDGET_SHARE` if
+    one tenant dominates. Counters: `ai:tokens:groq` (platform total, read by other features for
+    headroom), `ai:tokens:groq:<workspace>[:widget]`, `ai:tokens:groq:busy`.
   - _Outbound mail: daily send budget exhausted_: a shared pool is empty, so customer replies
     wait until the next UTC day.
     1. Render logs: search `workspace reply volume high` and `mail refused` to find which

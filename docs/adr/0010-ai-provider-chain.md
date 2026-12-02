@@ -140,3 +140,12 @@ provider for the run instead of retrying its second model with the same key. Gem
 set the thinking level per model family (Gemini 3 Flash/Flash-Lite `minimal`, Pro `low`,
 Gemini 2.5 Flash/Flash-Lite `thinkingBudget: 0`), so the fallback answers inside the triage
 budget.
+
+**Review fixes (02-12-2026).** The token budget was one platform pool, so one busy workspace
+could spend it and leave every tenant without AI until midnight UTC. Tokens now follow the
+request fair share: a call atomically takes its estimate from the platform total, the
+workspace's share (widget slice apart) and, past a light allowance, the busy pool capped at
+80 %, and the grant is settled to the real cost afterwards. A response without usage is charged
+its estimate, and a timeout, 5xx, 429 or dropped connection at least its prompt, since the
+provider may have processed it; a rejected key or request costs nothing. Gemini's 400
+`API_KEY_INVALID` counts as a rejected key.

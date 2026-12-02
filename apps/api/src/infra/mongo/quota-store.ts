@@ -84,6 +84,35 @@ export function createMongoQuotaStore(connection: Connection): QuotaStore {
     reserve(key, windowMs, limit, now = Date.now()) {
       return reserve(windowKey(key, windowMs, now), limit, windowEnd(windowMs, now));
     },
+    async take(key, windowMs, n, limit, now = Date.now()) {
+      const units = Math.max(0, Math.round(n));
+      if (units > limit) return false;
+      const id = windowKey(key, windowMs, now);
+      // Same shape as reserve(): the predicate `count <= limit - n` is part of the filter.
+      try {
+        await model.findOneAndUpdate(
+          { _id: id, count: lessThan(limit - units + 1) },
+          { $inc: { count: units }, $setOnInsert: { expiresAt: windowEnd(windowMs, now) } },
+          { upsert: true, new: true },
+        );
+        return true;
+      } catch (err) {
+        if (!isDuplicate(err)) throw err;
+        const r = await model.updateOne(
+          { _id: id, count: lessThan(limit - units + 1) },
+          { $inc: { count: units } },
+        );
+        return r.modifiedCount === 1;
+      }
+    },
+    async give(key, windowMs, n, now = Date.now()) {
+      const units = Math.max(0, Math.round(n));
+      if (units === 0) return;
+      // Pipeline update: clamps at zero in one atomic operation.
+      await model.updateOne({ _id: windowKey(key, windowMs, now) }, [
+        { $set: { count: { $max: [0, { $subtract: ['$count', units] }] } } },
+      ]);
+    },
     async refund(key, windowMs, now = Date.now()) {
       await model.updateOne(
         { _id: windowKey(key, windowMs, now), count: greaterThan(0) },
