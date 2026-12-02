@@ -573,6 +573,8 @@ describe('CSAT link', () => {
   });
 
   it('stores a reply that quotes the survey without its rating links’ token', async () => {
+    // Its own customer: surveys are capped per recipient (2 an hour), and other tests mail Ann.
+    const customer = 'quoting.customer@customer.example';
     const owner = await createUser(inst);
     const c = await createChannel(inst, owner, { webhookProvider: 'postmark' });
     const basic = `Basic ${Buffer.from(`${c.basicAuth?.username ?? ''}:${c.basicAuth?.password ?? ''}`).toString('base64')}`;
@@ -583,7 +585,7 @@ describe('CSAT link', () => {
         .send(body);
     const first = await inbound({
       MessageID: 'pm-csat-quote-1',
-      FromFull: { Email: 'ann@customer.example', Name: 'Ann' },
+      FromFull: { Email: customer, Name: 'Quinn' },
       ToFull: [{ Email: 'support@inbound.example.com', Name: '' }],
       Subject: 'csat-quote',
       TextBody: 'Help please',
@@ -600,11 +602,18 @@ describe('CSAT link', () => {
       (x) => x.subject === 'csat-quote',
     )?.id;
     if (!ticketId) throw new Error('fixture');
-    const token = await resolveAndSurvey(owner, ticketId);
-    if (!token) throw new Error('no survey mail');
+    const resolved = await request(inst.app)
+      .patch(`${ws(owner)}/tickets/${ticketId}`)
+      .set(bearer(owner.accessToken))
+      .send({ status: 'resolved' });
+    expect(resolved.status).toBe(200);
+    await settle(['csat.request'], true);
+    await inst.api.background.drain();
     const survey = readOutbox(inst.outbox)
-      .filter((m) => m.tag === 'csat_request' && m.to === 'ann@customer.example')
+      .filter((m) => m.tag === 'csat_request' && m.to === customer)
       .at(-1);
+    const token = /#token=(v1\.[A-Za-z0-9_.-]+)&rating=5/.exec(survey?.text ?? '')?.[1];
+    if (!token) throw new Error('no survey mail');
     // The customer answers the survey; their client quotes it, links and all.
     const quotedText = (survey?.text ?? '')
       .split('\n')
@@ -612,7 +621,7 @@ describe('CSAT link', () => {
       .join('\n');
     const reply = await inbound({
       MessageID: 'pm-csat-quote-2',
-      FromFull: { Email: 'ann@customer.example', Name: 'Ann' },
+      FromFull: { Email: customer, Name: 'Quinn' },
       ToFull: [{ Email: survey?.threading?.replyTo ?? '', Name: '' }],
       Subject: `Re: ${survey?.subject ?? ''}`,
       TextBody: `Still broken, actually.\n\nOn Tue, Support wrote:\n${quotedText}`,
