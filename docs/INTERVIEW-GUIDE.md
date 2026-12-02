@@ -545,8 +545,14 @@ tier, from anonymous visitors.
 could flip the meaning of a policy, so chat sends everything or nothing. Disclosure is UI chrome,
 not model text, so a prompt injection cannot remove the AI label.
 
-**Measured.** The chat eval (`npm run eval:chat`) gates zero unsupported sentences sent and 100 %
-handover on human requests, injections and sensitive topics; see `evals/ai/chat-baseline.json`.
+**Measured.** The chat eval (`npm run eval:chat`) checks every sent sentence on its own against
+the passages it cites (stricter than the production gate), and gates zero unsupported sentences,
+zero off-target answers, precision >= 0.9, answer rate >= 0.8 (a gate that passes when the AI
+never answers is worthless, and a unit test proves it fails) and 100 % handover on human
+requests, injections and sensitive topics. The weak spot the first run showed: true, cited answers
+to a neighbouring question at similarities 0.74-0.79. The similarity floor went from 0.70 to 0.80,
+chosen on the tune split by a fixed rule; held-out then had 0 off-target answers, precision 1.0
+and answer rate 0.8 (one answerable question at 0.758 now goes to a person). See ADR-0019.
 
 **Follow-ups.**
 

@@ -18,7 +18,12 @@ import type { KbModule } from '../kb/compose.js';
 import type { TicketsService } from '../tickets/service.js';
 import type { WorkspacesService } from '../workspaces/service.js';
 import { ActionService } from './actions.js';
-import { ChatAnswerService, type ChatConfigPort } from './chat.js';
+import {
+  CHAT_VETTED_MODELS,
+  ChatAnswerService,
+  type ChatConfigPort,
+  type ChatVettedModels,
+} from './chat.js';
 import { DraftService, type KbPort } from './drafts.js';
 import { AiGateway } from './gateway.js';
 import {
@@ -35,8 +40,16 @@ import {
   triagePayloadSchema,
 } from './jobs.js';
 import { GeminiProvider, GroqProvider, WorkersAiProvider } from './providers/adapters.js';
-import { ProviderChain, type ChainOptions, type ProviderBudget } from './providers/chain.js';
+import {
+  AUTH_ALERT_WINDOW_MS,
+  ProviderChain,
+  type ChainAlert,
+  type ChainOptions,
+  type ProviderBudget,
+} from './providers/chain.js';
 import { ReplayProvider } from './providers/replay.js';
+import { AI_CHAT_SWEEP_INTERVAL_MS, AI_CHAT_SWEEP_JOB, staleChatJob } from './sweep.js';
+import { findStaleChats } from './system-repository.js';
 import type { FetchLike, LlmProvider } from './providers/types.js';
 import { AiRepository } from './repository.js';
 import { registerAiRoutes } from './router.js';
@@ -69,6 +82,12 @@ export interface AiComposeOptions {
   chatTokensAvailable?: () => Promise<boolean>;
   /** Retrieval floor for AI chat answers (tests); default CHAT_MIN_TOP_SIMILARITY. */
   chatMinTopSimilarity?: number;
+  /**
+   * Models an autonomous chat send may come from (default CHAT_VETTED_MODELS, the ones the chat
+   * eval measures; tests with scripted providers pass their own). null accepts any model and is
+   * the default only with AI_REPLAY_CASSETTES (test-only replay).
+   */
+  chatVettedModels?: ChatVettedModels | null;
 }
 
 export interface AiModule {
@@ -114,12 +133,36 @@ export function providersFromConfig(config: AiConfig, fetchImpl: FetchLike = fet
  */
 export function fairShareBudget(
   quotas: QuotaStore,
-  config: Pick<AiConfig, 'dailyBudgets' | 'workspaceBudgetShare'>,
+  config: Pick<AiConfig, 'dailyBudgets' | 'workspaceBudgetShare' | 'dailyTokenBudgets'>,
   now: () => number,
+  alert?: ChainAlert,
 ): ProviderBudget {
+  const tokenKey = (provider: AiProvider) => `ai:tokens:${provider}`;
+  // Every refused call would otherwise log the same alert: once per provider per window.
+  const exhaustedAt = new Map<AiProvider, number>();
   return {
-    reserve: async (provider, workspaceId, slice = 'main') => {
+    reserve: async (provider, workspaceId, slice = 'main', estimatedTokens = 0) => {
       const at = now();
+      // Token budget (Groq free tier: ~200 000 tokens/day per organisation, besides ~1 000
+      // requests): a call that would not fit is not made, so the day ends below the provider's
+      // limit instead of in 429s. Concurrent calls can pass the check together and overshoot by
+      // at most their estimates; the default budget leaves that margin below the real limit.
+      const tokenBudget = config.dailyTokenBudgets?.[provider];
+      if (tokenBudget !== undefined) {
+        const used = await quotas.peek(tokenKey(provider), DAY_MS, at);
+        if (used + estimatedTokens > tokenBudget) {
+          const last = exhaustedAt.get(provider);
+          if (last === undefined || at - last >= AUTH_ALERT_WINDOW_MS) {
+            exhaustedAt.set(provider, at);
+            alert?.(
+              `ai:tokens:${provider}:exhausted`,
+              `AI provider ${provider}: daily token budget used up; its calls are skipped until 00:00 UTC`,
+              { provider, usedTokens: used, budgetTokens: tokenBudget },
+            );
+          }
+          return false;
+        }
+      }
       const total = config.dailyBudgets[provider];
       if (!(await quotas.reserve(`ai:provider:${provider}`, DAY_MS, total, at))) return false;
       if (!workspaceId) return true;
@@ -146,8 +189,43 @@ export function fairShareBudget(
       await quotas.refund(`ai:provider:${provider}`, DAY_MS, at);
       return false;
     },
+    spend: async (provider, tokens) => {
+      const tokenBudget = config.dailyTokenBudgets?.[provider];
+      if (tokenBudget === undefined || !(tokens > 0)) return;
+      const total = await quotas.add(tokenKey(provider), DAY_MS, tokens, now());
+      // One warning when the day crosses 80 % (the alerter also limits mail to one per hour).
+      const warnAt = Math.floor(tokenBudget * TOKEN_WARN_SHARE);
+      if (total >= warnAt && total - tokens < warnAt) {
+        alert?.(
+          `ai:tokens:${provider}:warn`,
+          `AI provider ${provider}: ${String(Math.round(TOKEN_WARN_SHARE * 100))} % of the daily token budget used`,
+          { provider, usedTokens: total, budgetTokens: tokenBudget },
+        );
+      }
+    },
   };
 }
+
+/**
+ * AI-first widget chat's share of the platform Groq token budget (ADR-0019 5.7): chat may call the
+ * model only while the day's Groq tokens (T1b's `ai:tokens:groq` counter, every purpose) are below
+ * `budget * AI_CHAT_TOKEN_SHARE`. Soft by one call, accepted. Without a token budget: always true.
+ */
+export function chatTokenHeadroom(
+  quotas: QuotaStore,
+  config: Pick<AiConfig, 'dailyTokenBudgets' | 'chatTokenShare'>,
+  now: () => number,
+): () => Promise<boolean> {
+  return async () => {
+    const budget = config.dailyTokenBudgets?.groq;
+    if (budget === undefined) return true;
+    const used = await quotas.peek('ai:tokens:groq', DAY_MS, now());
+    return used < Math.floor(budget * (config.chatTokenShare ?? 0.5));
+  };
+}
+
+/** Share of a daily token budget at which operators are warned. */
+export const TOKEN_WARN_SHARE = 0.8;
 
 /** Units a workspace takes before counting as busy, and the share kept back for quiet ones. */
 export const LIGHT_SHARE = 0.02;
@@ -182,6 +260,10 @@ export function composeAi(deps: {
   tickets: TicketsService;
   queue: JobQueue;
   runner: JobRunner;
+  /** False for ROLE=http: no recurring sweep is scheduled from this process. */
+  runJobs?: boolean;
+  /** The job queue's clock: the recurring sweep schedules and ages chats on the queue's time. */
+  jobsClock?: Clock;
   kb: KbPort;
   quotas: QuotaStore;
   /** The workspace's own domains from its settings (default link allowlist for drafts). */
@@ -193,6 +275,8 @@ export function composeAi(deps: {
   isDemoWorkspace?: (ws: WorkspaceId) => Promise<boolean>;
   /** The widget's AI-answers settings, read lazily (the widget is composed after AI). */
   chatConfig?: () => ChatConfigPort | null;
+  /** Operator alerts (bad provider key, token budget): logged, mailed to ALERT_EMAIL hourly. */
+  alert?: ChainAlert;
   options?: AiComposeOptions;
 }): AiModule {
   const opts = deps.options ?? {};
@@ -225,7 +309,8 @@ export function composeAi(deps: {
   const chain = new ProviderChain({
     providers: opts.providers ?? providersFromConfig(config, opts.fetch),
     providerTimeoutMs: config.providerTimeoutMs,
-    budget: fairShareBudget(deps.quotas, config, () => clock.now().getTime()),
+    budget: fairShareBudget(deps.quotas, config, () => clock.now().getTime(), deps.alert),
+    ...(deps.alert ? { alert: deps.alert } : {}),
     ...opts.chain,
   });
   // https only, to ports 443/8443, in every environment; tests inject their own client (L3).
@@ -301,10 +386,18 @@ export function composeAi(deps: {
     clock,
     logger,
     config: () => deps.chatConfig?.() ?? null,
-    ...(opts.chatTokensAvailable ? { chatTokensAvailable: opts.chatTokensAvailable } : {}),
+    chatTokensAvailable:
+      opts.chatTokensAvailable ??
+      chatTokenHeadroom(deps.quotas, config, () => clock.now().getTime()),
     ...(opts.chatMinTopSimilarity !== undefined
       ? { minTopSimilarity: opts.chatMinTopSimilarity }
       : {}),
+    vettedModels:
+      opts.chatVettedModels !== undefined
+        ? opts.chatVettedModels
+        : config.replayDir
+          ? null
+          : CHAT_VETTED_MODELS,
   });
   const service = new AiService({
     settings,
@@ -354,6 +447,28 @@ export function composeAi(deps: {
     await ready();
     await chat.idle(scopeWorkspace(), p.data);
   });
+  // Backstop sweep (ai/sweep.ts): a recurring system job, one per slot cluster-wide; the next
+  // slot is queued before sweeping, so a failing sweep never stops the schedule.
+  const sweepSlot = (at: number) => Math.floor(at / AI_CHAT_SWEEP_INTERVAL_MS);
+  const sweepJob = (at: number) => ({
+    type: AI_CHAT_SWEEP_JOB,
+    workspaceId: null,
+    payload: { slot: sweepSlot(at) },
+    runAt: new Date(sweepSlot(at) * AI_CHAT_SWEEP_INTERVAL_MS),
+    priorityClass: 'bulk' as const,
+    maxAttempts: 3,
+    idempotencyKey: `${AI_CHAT_SWEEP_JOB}:${String(sweepSlot(at))}`,
+  });
+  const jobsClock = deps.jobsClock ?? clock;
+  deps.runner.register(AI_CHAT_SWEEP_JOB, async () => {
+    const now = jobsClock.now();
+    await deps.queue.enqueueSystem(
+      sweepJob((sweepSlot(now.getTime()) + 1) * AI_CHAT_SWEEP_INTERVAL_MS),
+    );
+    const stale = await findStaleChats(deps.mongo, now);
+    for (const s of stale) await deps.queue.enqueue(staleChatJob(s, sweepSlot(now.getTime())));
+    if (stale.length > 0) logger.info({ stale: stale.length }, 'ai chat sweep');
+  });
   deps.runner.register(AI_ACTION_JOB, async (job) => {
     const p = actionPayloadSchema.safeParse(job.payload);
     if (!p.success) throw new PermanentJobError('invalid ai.action.execute payload');
@@ -377,6 +492,10 @@ export function composeAi(deps: {
     start: () => {
       ready().catch((err: unknown) => {
         logger.error({ err }, 'ai collections/indexes could not be ensured');
+      });
+      if (deps.runJobs === false) return;
+      deps.queue.enqueueSystem(sweepJob(jobsClock.now().getTime())).catch((err: unknown) => {
+        logger.warn({ err }, 'could not schedule the AI chat sweep');
       });
     },
   };

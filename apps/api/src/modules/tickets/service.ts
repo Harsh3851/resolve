@@ -67,6 +67,8 @@ import {
   slaSummary,
   type SlaTargets,
 } from './sla-timers.js';
+import { maskPaymentCards } from '../../infra/privacy/card-mask.js';
+import { TAKEOVER_TEXT } from '../widget/ai-copy.js';
 
 export const MAIL_SEND_JOB = 'mail.send';
 export const AUDIT_RECORD_JOB = 'audit.record';
@@ -106,6 +108,11 @@ export interface TicketsServiceDeps {
   onAiChatMessage?: (tx: OutboxTx, event: AiChatMessageEvent) => void;
   /** Called inside the transaction that stores an AI answer (assumed-resolution check). */
   onAiAnswer?: (tx: OutboxTx, event: AiAnswerEvent) => void;
+  /**
+   * The workspace's current AI assistant name (widget settings), stored on AI-authored lines so
+   * agents see the name the visitor saw even after a rename. Null: widget inactive.
+   */
+  aiAssistantName?: (workspaceId: string) => Promise<string | null>;
 }
 
 /** A visitor message of an AI-active widget conversation was stored. */
@@ -268,6 +275,13 @@ export interface AiHandoverInput {
 
 /** States in which the AI may still act on a conversation. */
 const AI_OPEN_STATES: AiChatState[] = ['ai_active', 'ai_resolved'];
+/**
+ * The AI holds the conversation (answering, or resolved by it and reopened to it by the next
+ * visitor message): any member action on it (reply, assign, status change, take-over) takes it
+ * over first, so the AI never answers again (ADR-0019).
+ */
+const aiHeld = (t: Pick<TicketDoc, 'aiChat'> | null | undefined): boolean =>
+  t?.aiChat?.state === 'ai_active' || t?.aiChat?.state === 'ai_resolved';
 
 class DuplicateInbound extends Error {}
 
@@ -280,12 +294,12 @@ const aiChatNotActive = () =>
     'The AI assistant is not answering this conversation',
   );
 
-/** A member replying to, assigning or taking over an AI-active chat (ADR-0019). */
+/** A member replying to, assigning, changing or taking over an AI-held chat (ADR-0019). */
 const takeoverInput = (): AiHandoverInput => ({
   reason: 'agent_takeover',
   gate: 'agent',
   matched: null,
-  text: 'A member of our support team has joined.',
+  text: TAKEOVER_TEXT,
   triage: 'defer',
   by: 'system',
 });
@@ -674,15 +688,38 @@ export class TicketsService {
     const reopenTargets = needsTargetsForReopen
       ? (targets ?? (await this.targets(ws, input.priority ?? current.priority)))
       : null;
+    // A status change on a chat the AI holds takes it over first (SLA from the current priority).
+    const takeoverTargets =
+      input.status !== undefined && input.status !== current.status && aiHeld(current)
+        ? await this.targets(ws, current.priority)
+        : null;
 
     return this.tx(async (tx) => {
       const repo = this.repo(ws);
-      const t = this.requireOpenForChange(await repo.findTicket(id, tx.session));
+      let t = this.requireOpenForChange(await repo.findTicket(id, tx.session));
       const now = this.now();
       const changes: string[] = [];
+      let tookOver = false;
+      if (input.status !== undefined && input.status !== t.status && aiHeld(t)) {
+        const taken = await this.applyHandover(
+          tx,
+          ws,
+          t,
+          takeoverInput(),
+          takeoverTargets,
+          now,
+          actor,
+        );
+        if (taken) {
+          t = taken;
+          tookOver = true;
+        }
+      }
       const set: Partial<TicketDoc> = {};
-      if (input.subject !== undefined && input.subject !== t.subject) {
-        set.subject = input.subject;
+      const subject =
+        input.subject === undefined ? undefined : maskPaymentCards(input.subject).text;
+      if (subject !== undefined && subject !== t.subject) {
+        set.subject = subject;
         changes.push('subject');
       }
       if (input.category !== undefined && input.category !== t.category) {
@@ -717,7 +754,12 @@ export class TicketsService {
         );
         changes.push('priority');
       }
-      if (changes.length === 0) return toTicket(t);
+      if (changes.length === 0) {
+        if (tookOver) {
+          this.audit(tx, ws, actor, 'ticket.updated', String(t._id), { changes: ['aiChat'] });
+        }
+        return toTicket(t);
+      }
       const state = {
         sla,
         status,
@@ -750,17 +792,15 @@ export class TicketsService {
     const actor = actorFromContext(ctx);
     const ws = ctx.workspaceId;
     const id = this.parseId(ticketId);
-    // Assigning an AI-active chat to a member takes it over (ADR-0019).
+    // Assigning a chat the AI holds to a member takes it over (ADR-0019).
     const pre = await this.repo(ws).findTicket(id);
     const takeoverTargets =
-      assigneeId !== null && pre?.aiChat?.state === 'ai_active'
-        ? await this.targets(ws, pre.priority)
-        : null;
+      assigneeId !== null && aiHeld(pre) && pre ? await this.targets(ws, pre.priority) : null;
     return this.tx(async (tx) => {
       const repo = this.repo(ws);
       let t = this.requireOpenForChange(await repo.findTicket(id, tx.session));
-      if (t.assigneeId === assigneeId) return toTicket(t);
-      if (assigneeId !== null && t.aiChat?.state === 'ai_active') {
+      if (t.assigneeId === assigneeId && !(assigneeId !== null && aiHeld(t))) return toTicket(t);
+      if (assigneeId !== null && aiHeld(t)) {
         t =
           (await this.applyHandover(
             tx,
@@ -811,9 +851,8 @@ export class TicketsService {
         'EMAIL_NOT_VERIFIED',
       );
     }
-    const aiHeld = pre.aiChat?.state === 'ai_active' || pre.aiChat?.state === 'ai_resolved';
     const reopenTargets =
-      pre.status === 'resolved' || pre.status === 'closed' || aiHeld
+      pre.status === 'resolved' || pre.status === 'closed' || aiHeld(pre)
         ? await this.targets(ws, pre.priority)
         : null;
     const fromAddress = addressOf(this.deps.mailFrom);
@@ -823,7 +862,7 @@ export class TicketsService {
       const now = this.now();
       // A member replying to a chat the AI holds takes it over first (ADR-0019): the AI stops,
       // the SLA starts now and this reply is the first (human) response.
-      if (t.aiChat?.state === 'ai_active' || t.aiChat?.state === 'ai_resolved') {
+      if (aiHeld(t)) {
         t = (await this.applyHandover(tx, ws, t, takeoverInput(), reopenTargets, now, actor)) ?? t;
       }
       const thread = await repo.threadEmailIds(t._id, tx.session);
@@ -1141,7 +1180,12 @@ export class TicketsService {
     const priorityTargets =
       action.type === 'priority' ? await this.targets(ws, action.priority) : null;
     const reopenTargets = new Map<TicketPriority, SlaTargets | null>();
-    if (action.type === 'status') {
+    // Status changes and assignment to a member take AI-held chats over first (ADR-0019).
+    const takesOver = (t: TicketDoc) =>
+      aiHeld(t) &&
+      ((action.type === 'status' && t.status !== action.status) ||
+        (action.type === 'assign' && action.assigneeId !== null));
+    if (action.type === 'status' || action.type === 'assign') {
       for (const p of ['low', 'normal', 'high', 'urgent'] as const) {
         reopenTargets.set(p, await this.targets(ws, p));
       }
@@ -1155,7 +1199,7 @@ export class TicketsService {
       const results: BulkTicketsResponse['results'] = [];
       const updatedIds: string[] = [];
       for (const id of input.ticketIds) {
-        const t = found.get(id);
+        let t = found.get(id);
         if (!t) {
           results.push({ id, outcome: 'not_found', ticket: null });
           continue;
@@ -1170,6 +1214,22 @@ export class TicketsService {
         if (t.mergedIntoId) {
           results.push({ id, outcome: 'unchanged', ticket: toTicket(t) });
           continue;
+        }
+        let tookOver = false;
+        if (takesOver(t)) {
+          const taken = await this.applyHandover(
+            tx,
+            ws,
+            t,
+            takeoverInput(),
+            reopenTargets.get(t.priority) ?? null,
+            now,
+            actor,
+          );
+          if (taken) {
+            t = taken;
+            tookOver = true;
+          }
         }
         let update: UpdateQuery<TicketDoc> | null = null;
         let changes: string[] = [];
@@ -1223,7 +1283,8 @@ export class TicketsService {
           }
         }
         if (!update) {
-          results.push({ id, outcome: 'unchanged', ticket: toTicket(t) });
+          results.push({ id, outcome: tookOver ? 'updated' : 'unchanged', ticket: toTicket(t) });
+          if (tookOver) updatedIds.push(id);
           continue;
         }
         const updated = await repo.updateTicket(t._id, update, tx.session);
@@ -1938,18 +1999,15 @@ export class TicketsService {
         // AI still holds always leaves it explicitly (answer or handover), never silently.
         if (!aiOpen) ai = { mode: 'none' };
         else if (ai.mode === 'none') {
-          ai = {
-            mode: 'handover',
-            visitorVerified: fresh.aiChat?.visitorVerified === true,
-            handover: {
-              reason: 'ai_off',
-              gate: 'rules',
-              matched: null,
-              text: "Our assistant can't answer this right now, so we're connecting you with our support team.",
-              triage: 'defer',
-              by: 'system',
-            },
-          };
+          // The widget decides the AI mode for chats the AI holds (answer or handover, with the
+          // tenant's handover copy). Getting none here means it decided on a stale view: refuse,
+          // and the visitor's retry is decided again.
+          throw AppError.withReason(
+            409,
+            'CONFLICT',
+            'AI_CHAT_STATE',
+            'The conversation changed; send the message again',
+          );
         }
         const patch = statusPatch(fresh, 'open', now);
         const changes = ['lastMessageAt', ...(fresh.status !== 'open' ? ['status'] : [])];
@@ -2117,6 +2175,16 @@ export class TicketsService {
     return (await this.targets(workspaceId, priority))?.firstResponseMins ?? null;
   }
 
+  /** The current assistant name, or null when it cannot be read (the line is still written). */
+  private async currentAssistantName(ws: string): Promise<string | null> {
+    try {
+      return (await this.deps.aiAssistantName?.(ws))?.slice(0, 40) ?? null;
+    } catch (err) {
+      this.deps.logger.warn({ err }, 'AI assistant name unavailable');
+      return null;
+    }
+  }
+
   /** Inserts a fixed system line (ADR-0019): out, authorType `system`, no author, delivered. */
   private async insertSystemLine(
     tx: OutboxTx,
@@ -2125,7 +2193,9 @@ export class TicketsService {
     kind: Exclude<AiChatMessageKind, 'answer'>,
     text: string,
     now: Date,
+    assistantName?: string,
   ): Promise<MessageDoc> {
+    const name = assistantName ?? (await this.currentAssistantName(ws));
     const line = await this.repo(ws).insertMessage(
       {
         ticketId,
@@ -2138,7 +2208,7 @@ export class TicketsService {
         attachments: [],
         attachmentsOmitted: 0,
         delivery: { status: 'sent', attempts: 0, lastError: null, sentAt: now },
-        ai: { turnId: null, kind, citations: [] },
+        ai: { turnId: null, kind, citations: [], assistantName: name },
         createdAt: now,
       },
       tx.session,
@@ -2295,6 +2365,8 @@ export class TicketsService {
       text: string;
       citations: { documentId: string; docVersion: number; title: string; anchor: string | null }[];
       intro: string;
+      /** The name used in the intro line (stored on the intro and the answer). */
+      assistantName?: string;
       summary: TicketAiChatDoc['summary'];
       audit: Record<string, unknown>;
     },
@@ -2315,7 +2387,7 @@ export class TicketsService {
       }
       // The disclosure line goes first, once per conversation (ids order lines of one instant).
       if (t.aiChat.turns === 0 && t.aiChat.reopenCount === 0) {
-        await this.insertSystemLine(tx, ws, t._id, 'intro', input.intro, now);
+        await this.insertSystemLine(tx, ws, t._id, 'intro', input.intro, now, input.assistantName);
       }
       const answerId = new mongoose.Types.ObjectId();
       const updated = await r.updateTicketIf(
@@ -2354,6 +2426,7 @@ export class TicketsService {
             turnId: this.parseId(input.turnId),
             kind: 'answer',
             citations: input.citations.slice(0, 3),
+            assistantName: input.assistantName?.slice(0, 40) ?? null,
           },
           createdAt: now,
         },
@@ -2525,11 +2598,11 @@ export class TicketsService {
     const ws = ctx.workspaceId;
     const id = this.parseId(ticketId);
     const pre = this.requireOpenForChange(await this.repo(ws).findTicket(id));
-    if (pre.aiChat?.state !== 'ai_active') throw aiChatNotActive();
+    if (!aiHeld(pre)) throw aiChatNotActive();
     const targets = await this.targets(ws, pre.priority);
     return this.tx(async (tx) => {
       const t = this.requireOpenForChange(await this.repo(ws).findTicket(id, tx.session));
-      if (t.aiChat?.state !== 'ai_active') throw aiChatNotActive();
+      if (!aiHeld(t)) throw aiChatNotActive();
       const updated = await this.applyHandover(
         tx,
         ws,

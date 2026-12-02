@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { checkGrounding } from '../../src/modules/ai/grounding.js';
 import { draftOutputSchema } from '../../src/modules/ai/prompts/draft.js';
 import { triageOutputSchema } from '../../src/modules/ai/prompts/triage.js';
 import type { LlmRequest } from '../../src/modules/ai/providers/types.js';
@@ -11,12 +12,18 @@ import {
 } from '../../src/modules/demo/config.js';
 import { DEMO_ARTICLES } from '../../src/modules/demo/fixtures/kb.js';
 import { DEMO_TICKETS } from '../../src/modules/demo/fixtures/tickets.js';
-import { CONTRACTS, type ApiContract, type ContractName } from '@resolve/shared';
+import {
+  AI_HANDOVER_TAG,
+  AI_RESOLVED_TAG,
+  CONTRACTS,
+  type ApiContract,
+  type ContractName,
+} from '@resolve/shared';
 import { DEMO_ALLOWED } from '../../src/modules/demo/gate.js';
 import { seededObjectId } from '../../src/modules/demo/ids.js';
 import { renderFixtureMarkdown } from '../../src/modules/demo/markdown.js';
 import { RECORDED_LABEL, recordedResponse } from '../../src/modules/demo/recorded.js';
-import { buildSeed, fixtureChunks, type SeedInput } from '../../src/modules/demo/seed.js';
+import { buildSeed, DEMO_SLA, fixtureChunks, type SeedInput } from '../../src/modules/demo/seed.js';
 import { clientBuckets } from '../../src/modules/demo/service.js';
 
 const SESSION = '01JDZ8Q6V3C2M4X7Y9B0N1P2R3';
@@ -55,9 +62,9 @@ describe('demo seed (pure builder)', () => {
     expect(b.tickets.some((t) => ids.has(String(t._id)))).toBe(false);
   });
 
-  it('has the promised shape: 25 tickets, 10 public articles, AI work, SLA variety, 30 days', () => {
+  it('has the promised shape: 28 tickets, 10 public articles, AI work, SLA variety, 30 days', () => {
     const d = buildSeed(input());
-    expect(d.tickets).toHaveLength(25);
+    expect(d.tickets).toHaveLength(28);
     expect(d.kbDocuments).toHaveLength(10);
     expect(d.kbDocuments.every((k) => k.status === 'published' && k.visibility === 'public')).toBe(
       true,
@@ -69,7 +76,7 @@ describe('demo seed (pure builder)', () => {
     expect(d.tickets.filter((t) => t.slaBreached).length).toBeGreaterThan(0);
     expect(d.slaJobs.length).toBeGreaterThan(0);
     expect(d.analyticsDays).toHaveLength(30);
-    expect(new Set(d.tickets.map((t) => t.number)).size).toBe(25);
+    expect(new Set(d.tickets.map((t) => t.number)).size).toBe(28);
     // Ticket numbers follow arrival order.
     const byNumber = [...d.tickets].sort((x, y) => x.number - y.number);
     for (let i = 1; i < byNumber.length; i++) {
@@ -85,6 +92,87 @@ describe('demo seed (pure builder)', () => {
       expect(draft.grounding.removedSentences).toBe(0);
       for (const i of draft.issues ?? []) expect(i.reasons).toEqual(['unverified_policy_claim']);
     }
+  });
+
+  it('seeds the three AI-first widget chats with their turn logs (ADR-0019)', () => {
+    const d = buildSeed(input());
+    const now = input().now.getTime();
+    const chats = d.tickets.filter((t) => t.aiChat);
+    expect(chats.map((t) => t.aiChat?.state).sort()).toEqual([
+      'ai_resolved',
+      'handed_over',
+      'handed_over',
+    ]);
+    expect(d.chatTurns).toHaveLength(3);
+    const thread = (id: unknown) => d.messages.filter((m) => String(m.ticketId) === String(id));
+    const turnsOf = (id: unknown) => d.chatTurns.filter((x) => String(x.ticketId) === String(id));
+
+    // Resolved by the AI: the visitor confirmed; the SLA clock never started.
+    const resolved = chats.find((t) => t.aiChat?.state === 'ai_resolved');
+    if (!resolved?.aiChat) throw new Error('no resolved chat');
+    expect(resolved.status).toBe('resolved');
+    expect(resolved.slaStartedAt).toBeNull();
+    expect(resolved.sla.firstResponseDueAt).toBeNull();
+    expect(resolved.firstResponseAt).toBeNull();
+    expect(resolved.tags).toContain(AI_RESOLVED_TAG);
+    expect(resolved.counts.ai).toBe(1);
+    expect(resolved.aiChat.resolution?.by).toBe('visitor_confirmed');
+    const lines = thread(resolved._id);
+    expect(lines.map((m) => m.ai?.kind ?? m.authorType)).toEqual([
+      'customer',
+      'intro',
+      'answer',
+      'resolved',
+    ]);
+    const answer = lines.find((m) => m.ai?.kind === 'answer');
+    expect(answer?.authorType).toBe('ai');
+    expect(answer?.ai?.citations).toHaveLength(2);
+    expect(String(resolved.aiChat.lastAnswerId)).toBe(String(answer?._id));
+    const [turn] = turnsOf(resolved._id);
+    expect(turn).toMatchObject({ decision: 'answered', gate: 'checks', feedback: 'helpful' });
+    expect(String(turn?._id)).toBe(String(answer?.ai?.turnId));
+    expect(turn?.sources.every((x) => x.similarity >= 0.7 && x.verified)).toBe(true);
+    // The fixture answer passes the real ground check against the passages it cites.
+    const passages = (turn?.sources ?? []).map((x, i) => ({
+      n: i + 1,
+      text: d.kbChunks.find((c) => String(c._id) === x.chunkId)?.text ?? '',
+    }));
+    const sentences = (answer?.text ?? '')
+      .split(/(?<=\.)\s+/)
+      .map((text) => ({ text, sources: passages.map((x) => x.n) }));
+    const ground = checkGrounding(sentences, passages, lines[0]?.text ?? '', {
+      linkDomains: [],
+      verifiedSources: new Set(passages.map((x) => x.n)),
+    });
+    expect(ground.removedSentences).toBe(0);
+    expect(ground.issues).toEqual([]);
+
+    // Handed over: the SLA starts at the handover, AI lines never count as a first response.
+    const handed = chats.filter((t) => t.aiChat?.state === 'handed_over');
+    for (const t of handed) {
+      const at = t.aiChat?.handover?.at;
+      if (!at) throw new Error('no handover time');
+      expect(t.slaStartedAt?.getTime()).toBe(at.getTime());
+      expect(t.sla.firstResponseDueAt?.getTime()).toBe(
+        at.getTime() + DEMO_SLA[t.priority].firstResponseMins * 60_000,
+      );
+      expect(at.getTime()).toBeLessThan(now);
+      expect(t.tags).toContain(AI_HANDOVER_TAG);
+      expect(t.counts.ai).toBe(0);
+      expect(thread(t._id).some((m) => m.ai?.kind === 'intro')).toBe(false);
+      const [handover] = turnsOf(t._id);
+      expect(handover).toMatchObject({ decision: 'handover', judge: 'skipped', provider: null });
+      if (t.firstResponseAt) expect(t.firstResponseAt.getTime()).toBeGreaterThan(at.getTime());
+    }
+    const asked = handed.find((t) => t.aiChat?.handover?.reason === 'customer_requested');
+    // The Hinglish request matches the real free rule (no model call).
+    expect(asked?.aiChat?.handover).toMatchObject({
+      gate: 'rules',
+      matched: 'agent se baat karni hai',
+    });
+    const unknown = handed.find((t) => t.aiChat?.handover?.reason === 'no_kb_match');
+    expect(unknown?.aiChat?.handover?.gate).toBe('retrieval');
+    expect(unknown?.firstResponseAt).not.toBeNull();
   });
 
   it('fixtures contain reserved example addresses only, and no links', () => {

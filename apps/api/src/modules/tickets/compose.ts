@@ -95,6 +95,8 @@ export interface TicketingComposeOptions {
   onAiChatMessage?: TicketsServiceDeps['onAiChatMessage'];
   /** AI-first widget chat: assumed-resolution check per AI answer. */
   onAiAnswer?: TicketsServiceDeps['onAiAnswer'];
+  /** AI-first widget chat: the current assistant name (stored on AI-authored lines). */
+  aiAssistantName?: TicketsServiceDeps['aiAssistantName'];
 }
 
 export interface TicketingModule {
@@ -219,6 +221,7 @@ export function composeTicketing(deps: {
     ...(opts.onCustomerMessage ? { onCustomerMessage: opts.onCustomerMessage } : {}),
     ...(opts.onAiChatMessage ? { onAiChatMessage: opts.onAiChatMessage } : {}),
     ...(opts.onAiAnswer ? { onAiAnswer: opts.onAiAnswer } : {}),
+    ...(opts.aiAssistantName ? { aiAssistantName: opts.aiAssistantName } : {}),
   });
   const quarantine = inboundQuarantine(deps.mongo, {
     logger,

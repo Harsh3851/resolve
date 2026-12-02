@@ -131,10 +131,10 @@ export function verifyIdentitySignature(
   secret: string,
   email: string,
   signature: string,
-  expires?: number,
+  expires: number,
 ): boolean {
   if (!/^[a-f0-9]{64}$/i.test(signature)) return false;
-  const message = expires === undefined ? email : `${email}|${String(expires)}`;
+  const message = `${email}|${String(expires)}`;
   const expected = createHmac('sha256', secret).update(message, 'utf8').digest();
   const presented = Buffer.from(signature.toLowerCase(), 'hex');
   return presented.length === expected.length && timingSafeEqual(expected, presented);

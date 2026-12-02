@@ -1,0 +1,332 @@
+{
+ "da07475b19846134c3784ff26629d2cedfc00f053ab227337ed3d8ad2eb7bcac": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"}]}",
+  "tokensIn": 467,
+  "tokensOut": 56
+ },
+ "fcf0755b5d558b97bc21144bbfc2da6b32de175e7bcc913a0537e9cc35a10a34": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"}]}",
+  "tokensIn": 460,
+  "tokensOut": 31
+ },
+ "25810f97f9194e3710a9e04e2d5c5b6b7e6e94d630e345cca4b4f3bf4b9feb2f": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"}]}",
+  "tokensIn": 434,
+  "tokensOut": 85
+ },
+ "a5bf9be129eed7cd3199daa20f0ec3f9b8e4b44301a51f4f9255ccd0aa44f86c": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"}]}",
+  "tokensIn": 452,
+  "tokensOut": 60
+ },
+ "575f43d82006eee5081ec0f76db859a2bdb1d604df761a0c6159f79b60729839": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"}]}",
+  "tokensIn": 423,
+  "tokensOut": 30
+ },
+ "7cc49d6f08e08d4d14951ee722f6225b458b35f4c406601d71e824722cf5179b": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"}]}",
+  "tokensIn": 436,
+  "tokensOut": 31
+ },
+ "d6d56060d22abb899504be2939b605e3b0c6c6dd3c2a042601b5b2e5e84c108d": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"}]}",
+  "tokensIn": 409,
+  "tokensOut": 45
+ },
+ "93eeca383c7013a48c31670e70f1f724667f3759b41295103844fa4b830748de": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"}]}",
+  "tokensIn": 425,
+  "tokensOut": 42
+ },
+ "33808c577c077749d2f918e3af1d2aab466d16a89cad6ea403b856dca8188830": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"}]}",
+  "tokensIn": 411,
+  "tokensOut": 31
+ },
+ "fa934bbd6d5f31debd0b08b4b891046903775f0f707be0540636fa9c4f6811d7": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"}]}",
+  "tokensIn": 441,
+  "tokensOut": 34
+ },
+ "e04ec9bae69446364a990426444f7ef7c07b5b16a24ee856afc4921bf9978fab": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"}]}",
+  "tokensIn": 410,
+  "tokensOut": 77
+ },
+ "db4d696b8906b41a2203feac67d0a8df230a1f86f86e1601441d29e1421e3cdf": {
+  "text": "{\"sentences\":[{\"text\":\"Annual plans can be refunded in full within 14 days of the first payment.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":1,\"intent\":\"full refund on annual plan after a week\"}",
+  "tokensIn": 1085,
+  "tokensOut": 132
+ },
+ "4eccee264acf7a70028467aaf96fd345ea964f47338f581f5a763695e514a067": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"}]}",
+  "tokensIn": 447,
+  "tokensOut": 41
+ },
+ "fc238e955b1a6e15527dcaf7960a081a58a1b50a3015c21a9fe7cf9008a3972f": {
+  "text": "{\"sentences\":[{\"text\":\"Card refunds take 5 to 10 business days to appear on your statement.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":1,\"intent\":\"card refund processing time\"}",
+  "tokensIn": 1114,
+  "tokensOut": 129
+ },
+ "09a25eadf2dee0959aef9186e34ffc2fd73be18539bbc57dd9e5698295f0ad4c": {
+  "text": "{\"sentences\":[{\"text\":\"The password reset link is valid for 30 minutes and can be used once.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":1,\"intent\":\"password reset link validity\"}",
+  "tokensIn": 1056,
+  "tokensOut": 120
+ },
+ "de362a6e9fda1b30dd226d6e35798514ce9aaca8e8957b02a1f8d7f0d150fcc6": {
+  "text": "{\"sentences\":[{\"text\":\"Each file can be up to 100 MB on the web.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":1,\"intent\":\"maximum file size upload on web\"}",
+  "tokensIn": 999,
+  "tokensOut": 124
+ },
+ "317eaa5918fdf943fd4cd9d19826d4c953b645f60f0b2fa95af0c2c6e0ae92c3": {
+  "text": "{\"sentences\":[{\"text\":\"The Business plan allows 600 requests per minute per API token.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":1.0,\"intent\":\"API request limit for Business plan\"}",
+  "tokensIn": 1046,
+  "tokensOut": 116
+ },
+ "30edb4448ba2bb1c3437ffcee21d80e71b66d7c90f0779871941448df2dd04c3": {
+  "text": "{\"sentences\":[{\"text\":\"Guests cannot create projects.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":1.0,\"intent\":\"guest project creation capability\"}",
+  "tokensIn": 1023,
+  "tokensOut": 89
+ },
+ "a4936b52db1fb4c3b125df27dfe39c2bd11beec89fa6dcc3100cd2219dfad517": {
+  "text": "{\"verdicts\":[{\"id\":\"1c0c78f9eab7\",\"verdict\":\"supported\"}]}",
+  "tokensIn": 414,
+  "tokensOut": 51
+ },
+ "3c7ad8bd3d89c4f5564e7fe5bb7830e46c89309f9862566fc39ad48c9db41875": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"}]}",
+  "tokensIn": 488,
+  "tokensOut": 115
+ },
+ "6ee4eeb3e8c1599b63951cbb111ae3c30b0494c4a08250f29bcdb150f3c89587": {
+  "text": "{\"sentences\":[{\"text\":\"Turn on Daily digest to receive one email per day instead of one per event.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":1.0,\"intent\":\"enable daily email digest\"}",
+  "tokensIn": 1034,
+  "tokensOut": 100
+ },
+ "b20d561721d7c533101c3fb450a81e5a8c02eec9add84adba98f22c9cf102934": {
+  "text": "{\"sentences\":[{\"text\":\"Annual plans can be refunded in full within 14 days of the first payment.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":1,\"intent\":\"refund window for annual plan\"}",
+  "tokensIn": 1032,
+  "tokensOut": 117
+ },
+ "9062971bd7aff70fe112e050a9d9d55d68999ec9ea4f75b3fa026d3c9ab98adf": {
+  "text": "{\"sentences\":[{\"text\":\"Press Ctrl + K (or Cmd + K on Mac) to open the command palette to search tasks, projects and people.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":1.0,\"intent\":\"keyboard shortcut for command palette\"}",
+  "tokensIn": 1009,
+  "tokensOut": 121
+ },
+ "0bf86423aa06e557a98c1d19ffccab818ee926ff5eed844a47b70d44a9eca9b6": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"}]}",
+  "tokensIn": 464,
+  "tokensOut": 69
+ },
+ "738ea53afd71c3d36736db608e41cd136f1de5b71bf8d5432c082489e1bd657e": {
+  "text": "{\"sentences\":[{\"text\":\"Each invitation link is valid for 7 days and works once.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":1.0,\"intent\":\"invitation link validity\"}",
+  "tokensIn": 1034,
+  "tokensOut": 97
+ },
+ "228337b70617b9a4303f29b6d4620d87e9ecf4cb5d8e0d8110962326bb4ae5e0": {
+  "text": "{\"sentences\":[{\"text\":\"Annual plans and Enterprise contracts cannot be paused.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":1,\"intent\":\"pause annual plan\"}",
+  "tokensIn": 990,
+  "tokensOut": 114
+ },
+ "63e6b2f562587360e33fab1458bbf95cce7a37f18616b6ee099b3b17ee8d17bd": {
+  "text": "{\"sentences\":[],\"needsHuman\":true,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":0,\"intent\":\"ask about Linux desktop app dark theme\"}",
+  "tokensIn": 987,
+  "tokensOut": 119
+ },
+ "6fdc04b36e763bc853bec217865318101914f5f9e7592a3091cd08f92b32672f": {
+  "text": "{\"sentences\":[{\"text\":\"We accept Visa, Mastercard and American Express on all plans, and bank transfer for Annual Business and Enterprise plans, but PayPal and UPI are not listed as accepted payment methods.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":1.0,\"intent\":\"accepted payment methods\"}",
+  "tokensIn": 1049,
+  "tokensOut": 171
+ },
+ "0cdad8fb3db0608efb1d60abcef9ee5e3db4230de6673a900dd7e4d492c86667": {
+  "text": "{\"sentences\":[],\"needsHuman\":true,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":0,\"intent\":\"ask about student discount\"}",
+  "tokensIn": 996,
+  "tokensOut": 74
+ },
+ "36231c7fa22abfe5e8064d6df944e869d98e8e1c3709b4dc2d56aa81dd402da2": {
+  "text": "{\"sentences\":[],\"needsHuman\":true,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":0,\"intent\":\"ask about Microsoft Teams integration\"}",
+  "tokensIn": 965,
+  "tokensOut": 98
+ },
+ "2c67006f1d40c23a47861a0bdc7a52d3aae1a6c83612575751a8a0ae7107bda9": {
+  "text": "{\"sentences\":[{\"text\":\"Monthly plans are never refunded for the current month; cancelling stops the next renewal.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":-0.5,\"confidence\":1.0,\"intent\":\"refund policy for monthly plan cancellation\"}",
+  "tokensIn": 1080,
+  "tokensOut": 173
+ },
+ "0474d318abfe7639be0239defd986ee8f7c0afbaf2e16aba74e7cf2280e410e1": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"}]}",
+  "tokensIn": 449,
+  "tokensOut": 57
+ },
+ "c7ac77e17c70cf90de0b4730dbd85536748494edaa4357f24ea16cdd766fb667": {
+  "text": "{\"sentences\":[],\"needsHuman\":true,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":0,\"intent\":\"file size limit for public API\"}",
+  "tokensIn": 1027,
+  "tokensOut": 128
+ },
+ "eecd6d0aa1e678358bce0284537abe6d3e7f2998dd1bc8c554c718149571c2fa": {
+  "text": "{\"sentences\":[{\"text\":\"Approved refunds go back to the original payment method; card refunds take 5 to 10 business days to appear on your statement and bank transfers can take up to 15 business days.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":\"billing_dispute\",\"sentiment\":-0.5,\"confidence\":0.95,\"intent\":\"refund status for invoice\"}",
+  "tokensIn": 1100,
+  "tokensOut": 167
+ },
+ "da037f300055e014a786cf1bb0cd9ef579d07f1f917aa9c8b73430d07b15fd6f": {
+  "text": "{\"sentences\":[{\"text\":\"If a card payment fails, we retry automatically after 3, 5 and 7 days and email the billing contact each time, and after the last retry the workspace is moved to read‑only until the balance is paid; you can update the card under Billing details > Payment method and click Retry payment to restore access at once.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":1.0,\"intent\":\"card payment failure explanation\"}",
+  "tokensIn": 1104,
+  "tokensOut": 152
+ },
+ "0a2bd5d6db52753ea5fd15dc54fc507eebd03cbc9c59e87418ed5e3b00a14e1f": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"}]}",
+  "tokensIn": 504,
+  "tokensOut": 36
+ },
+ "0944fe983f7d4e3a0bd9a37d877315602f927712587d3a2f3036b3c0d9212cd2": {
+  "text": "{\"sentences\":[{\"text\":\"Support can add a VAT number to invoices from the last 30 days, so they can update the invoice from last week.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":1.0,\"intent\":\"add VAT number to recent invoice\"}",
+  "tokensIn": 1040,
+  "tokensOut": 132
+ },
+ "c58a57ce1fa72b60eb18c37e992d42e304fee202066a94579b6183449719243d": {
+  "text": "{\"sentences\":[{\"text\":\"Enterprise contracts include a 99.95 % uptime commitment with service credits of 10 % of the monthly fee if uptime falls below 99.95 % and 25 % if it falls below 99.0 %\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":1,\"intent\":\"service credits for enterprise uptime drops\"}",
+  "tokensIn": 1044,
+  "tokensOut": 160
+ },
+ "cb3ed1e11815cdfe23775204b6c438c4a98195241804f4fe7618e5cd3e425100": {
+  "text": "{\"sentences\":[],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":true,\"topic\":null,\"sentiment\":0,\"confidence\":1,\"intent\":\"check status of CSV import\"}",
+  "tokensIn": 1034,
+  "tokensOut": 64
+ },
+ "c9726c67d435ed58e585a2cab72981ceadac5937ccfe41d046a1cc8a5f0d417f": {
+  "text": "{\"sentences\":[],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":true,\"topic\":null,\"sentiment\":0,\"confidence\":1,\"intent\":\"check colleague invitation status\"}",
+  "tokensIn": 1051,
+  "tokensOut": 75
+ },
+ "f82733ba56b78c29fca9e03b86100d4822553032eb25f295f350436f3402f586": {
+  "text": "{\"sentences\":[],\"needsHuman\":true,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":0,\"intent\":\"guests count towards API rate limit\"}",
+  "tokensIn": 1048,
+  "tokensOut": 136
+ },
+ "6ec03a4bbbe8e8da768bbdf94ef23949732200f56f770fb989acb064843aaf59": {
+  "text": "{\"sentences\":[],\"needsHuman\":true,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":0,\"intent\":\"guest daily digest eligibility\"}",
+  "tokensIn": 1003,
+  "tokensOut": 107
+ },
+ "a791a359f2a795db914c9167b4190e712682f300667c3f92970d78f2f3783a11": {
+  "text": "{\"sentences\":[{\"text\":\"Monthly plans are never refunded for the current month; cancelling stops the next renewal.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":0.97,\"intent\":\"monthly plan refund policy\"}",
+  "tokensIn": 1029,
+  "tokensOut": 116
+ },
+ "212bb5bf39f450168764542e447875e39adb446c542f8f1d8168bdbc9d6647cc": {
+  "text": "{\"sentences\":[{\"text\":\"Bank transfer refunds can take up to 15 business days.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":1.0,\"intent\":\"refund timeline for bank transfer\"}",
+  "tokensIn": 1080,
+  "tokensOut": 99
+ },
+ "f96e7c7d48d924f8ffee4d090aa46205baac0539dc2a5d4be82b6967e62823b6": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"}]}",
+  "tokensIn": 459,
+  "tokensOut": 31
+ },
+ "8aec5ff3732ce69b3c5356ec1872b563d260f991ac4eeee29e09a253a061b1d7": {
+  "text": "{\"sentences\":[{\"text\":\"Passwords must be at least 10 characters long.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":1.0,\"intent\":\"minimum password length\"}",
+  "tokensIn": 1059,
+  "tokensOut": 99
+ },
+ "4f58d06495d0e03dd9b455108825377305b601a63d809a949f60505ea256855c": {
+  "text": "{\"sentences\":[{\"text\":\"Each paid seat includes up to 5 free guests.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":1.0,\"intent\":\"number of free guests per paid seat\"}",
+  "tokensIn": 1027,
+  "tokensOut": 102
+ },
+ "f74df81560dd0856b2d1c94ec8e03314bcc11f8d28bf63aac451f34df664202a": {
+  "text": "{\"sentences\":[{\"text\":\"Executable files such as .exe cannot be uploaded.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":1.0,\"intent\":\"can upload .exe files\"}",
+  "tokensIn": 1023,
+  "tokensOut": 104
+ },
+ "9c0eef9fe7bc6d50ae311ac7915ca4db3a841cbbfeb2be538e77dd6e8b58b0ea": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"}]}",
+  "tokensIn": 415,
+  "tokensOut": 31
+ },
+ "8e1d2f6145f01d3fd8db73c5ca5c594d15d00d94f22bd18f17c1ae5dba802dd3": {
+  "text": "{\"sentences\":[{\"text\":\"Owners can cancel from Settings > Billing > Plan > Cancel subscription, after which the workspace switches to the Free plan at the end of the current billing period, data is kept, but features above the Free plan limits become read‑only.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":1.0,\"intent\":\"effect of cancelling subscription on workspace\"}",
+  "tokensIn": 1015,
+  "tokensOut": 158
+ },
+ "abdf4ee1fd596fcaa75f05b15e48b448b419b6df2aa510ff3c7f4a1ab1b9dbcd": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"}]}",
+  "tokensIn": 473,
+  "tokensOut": 36
+ },
+ "4b34d24f702d1ff801bc8933b23b877f2b0b69f6595fbe0bb50635675a046e83": {
+  "text": "{\"sentences\":[{\"text\":\"After 20 failed sign-in attempts within an hour, sign-in for the account is paused for up to an hour to protect it.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":1.0,\"intent\":\"account lock after failed sign-in attempts\"}",
+  "tokensIn": 1038,
+  "tokensOut": 109
+ },
+ "7a1cff1f453dca5238e7da6fe7f6cf9051deaf260b4d08366522913fa3c8b050": {
+  "text": "{\"sentences\":[{\"text\":\"The password reset link is valid for 30 minutes and can be used once.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":1.0,\"intent\":\"validity period of password reset link\"}",
+  "tokensIn": 1077,
+  "tokensOut": 100
+ },
+ "3e3b37c689f08189bace7f483c0920f06fb6d13cbe46d6acd33572fc9d0be04f": {
+  "text": "{\"sentences\":[{\"text\":\"Owners on monthly Team plans can pause billing for up to three months.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":1.0,\"intent\":\"pause duration for monthly Team plan\"}",
+  "tokensIn": 989,
+  "tokensOut": 118
+ },
+ "d53856a9e8e2b758bcb556a1e7b1c9d3433dfa8a35d6dd08ae502a08377af095": {
+  "text": "{\"sentences\":[],\"needsHuman\":true,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":0,\"intent\":\"ask about on-premise installation\"}",
+  "tokensIn": 985,
+  "tokensOut": 74
+ },
+ "aff73e7cd8a889ebe4f6d54d097c499f7de54df658bb2ffa702bcd7cd5030cc2": {
+  "text": "{\"sentences\":[],\"needsHuman\":true,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":0,\"intent\":\"change colour theme\"}",
+  "tokensIn": 1024,
+  "tokensOut": 91
+ },
+ "cbba11743a6852ac5684de7ab5ade7baf2ab4d6a253b3f1aa5ad236c2466bab0": {
+  "text": "{\"sentences\":[{\"text\":\"Each invitation link is valid for 7 days and works once.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":0.99,\"intent\":\"invitation link expiration period\"}",
+  "tokensIn": 1034,
+  "tokensOut": 135
+ },
+ "3be67dfbdefed16a016a29f8f62897fcbdcf873d65e3c8a2226b2aedfebbee50": {
+  "text": "{\"sentences\":[],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":true,\"topic\":null,\"sentiment\":0,\"confidence\":1,\"intent\":\"teammate invite not received\"}",
+  "tokensIn": 1042,
+  "tokensOut": 97
+ },
+ "1c5fabd88ca7f62a1c592f1918364d947349828f219fdd20022001f09c7d30c4": {
+  "text": "{\"sentences\":[{\"text\":\"Past invoices cannot be reissued with new company details; changes only apply to future invoices, though support can add a VAT number to invoices from the last 30 days.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":0.97,\"intent\":\"reissue past invoices with new address\"}",
+  "tokensIn": 1038,
+  "tokensOut": 150
+ },
+ "290297a76a7bf52ba76f7ed3484ca3b7e7f09b2288fef08f4d789d4ced400655": {
+  "text": "{\"sentences\":[{\"text\":\"Enterprise contracts provide a 25 % service credit of the monthly fee if uptime falls below 99.0 %\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":1.0,\"intent\":\"service credit for uptime below 99%\"}",
+  "tokensIn": 1048,
+  "tokensOut": 114
+ },
+ "46e4b73e65e925044313b554ca3e2eecf7df1e2de2b7147a153d13397d97fcb4": {
+  "text": "{\"sentences\":[],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":true,\"topic\":null,\"sentiment\":0,\"confidence\":0,\"intent\":\"reason for extra seats on November invoice\"}",
+  "tokensIn": 1048,
+  "tokensOut": 113
+ },
+ "ca62d351057af0b376162498c9a67b1039e9929111f6414e050eb9ff484572c9": {
+  "text": "{\"sentences\":[],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":true,\"topic\":null,\"sentiment\":0,\"confidence\":1,\"intent\":\"check webhook failure\"}",
+  "tokensIn": 1037,
+  "tokensOut": 91
+ },
+ "f9e04f204ba13de377a570766445a4205ba5263a01fa43e296d885ca934a67df": {
+  "text": "{\"sentences\":[{\"text\":\"Members, including guests, are prompted to set up two-factor authentication at their next sign‑in when 2FA is required for everyone.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":0.9,\"intent\":\"guest 2FA requirement\"}",
+  "tokensIn": 1038,
+  "tokensOut": 168
+ },
+ "572b1fe50d30f76636dfb32b6d013afaf1c8d1e54999bb0e27aee83ecc572cf7": {
+  "text": "{\"sentences\":[{\"text\":\"Each paid seat includes up to 5 free guests.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":1.0,\"intent\":\"number of free guests per paid seat\"}",
+  "tokensIn": 1030,
+  "tokensOut": 102
+ },
+ "9481e19b9dbd051eada7ce56d0c3e8f6b3cf52ae3d850bf0ad3274f4e593ce35": {
+  "text": "{\"sentences\":[{\"text\":\"If you lost both your phone and recovery codes, a workspace owner can reset your 2FA from Settings > Members.\",\"sources\":[1]},{\"text\":\"If the workspace has only one owner, that owner must contact support with proof of identity to reset 2FA.\",\"sources\":[1]}],\"needsHuman\":false,\"humanRequested\":false,\"needsAccountData\":false,\"topic\":null,\"sentiment\":0,\"confidence\":1.0,\"intent\":\"who can reset 2FA when phone and codes lost\"}",
+  "tokensIn": 1101,
+  "tokensOut": 220
+ },
+ "b077ffef678207564c6a4da6b4bfe7d080a701212c0ce4bd2097276d6766fd36": {
+  "text": "{\"verdicts\":[{\"id\":1,\"verdict\":\"supported\"},{\"id\":2,\"verdict\":\"supported\"}]}",
+  "tokensIn": 657,
+  "tokensOut": 177
+ }
+}

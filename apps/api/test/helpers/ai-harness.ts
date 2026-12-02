@@ -93,7 +93,7 @@ export const isChat = (req: LlmRequest) =>
   req.system.includes("company's support chat using ONLY its help articles");
 
 /**
- * An AI-first chat answer (chat-v1): one sentence per entry, each citing the prompt's source that
+ * An AI-first chat answer (chat-v2): one sentence per entry, each citing the prompt's source that
  * contains its `needle` (or the explicit source numbers).
  */
 export function chatJson(
@@ -250,6 +250,8 @@ export function startAiInstance(
       encryptionKeys: [TEST_KEY],
       http: testHttpClient(),
       chain: { sleep: () => Promise.resolve(), maxRetryWaitMs: 2_000 },
+      // The scripted primary stands in for the vetted production models (a fallback is not vetted).
+      chatVettedModels: { chat: ['groq:groq-test-model'], verify: ['groq:groq-test-model'] },
       ...opts.ai,
     },
   });
@@ -260,6 +262,7 @@ const AI_JOB_TYPES = [
   'ai.chat.answer',
   'ai.chat.watchdog',
   'ai.chat.idle',
+  'ai.chat.sweep',
   'ai.triage',
   'ai.draft',
   'ai.action.execute',

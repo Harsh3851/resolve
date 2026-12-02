@@ -234,6 +234,8 @@ const envSchema = z
     STORAGE_QUOTA_VERIFIED_MB: positiveInt.max(100_000).default(25),
     STORAGE_QUOTA_UNVERIFIED_MB: positiveInt.max(100_000).default(2),
     STORAGE_QUOTA_DEMO_MB: positiveInt.max(100_000).default(2),
+    /** Aggregate cap of one owner account across all the workspaces it owns (P1-3). */
+    STORAGE_QUOTA_OWNER_MB: positiveInt.max(100_000).default(50),
     STORAGE_PLATFORM_LIMIT_MB: positiveInt.max(10_000_000).default(512),
     STORAGE_ADMISSION_PERCENT: positiveInt.max(100).default(80),
     STORAGE_READ_ONLY_PERCENT: positiveInt.max(100).default(95),
@@ -520,6 +522,8 @@ export interface Config {
   /** Storage governance (release security RS-H2), bytes. */
   storage: {
     tiers: { verified: number; unverified: number; demo: number };
+    /** Aggregate allowance of one owner account across its workspaces. */
+    ownerBytes: number;
     platformBytes: number;
     admissionRatio: number;
     readOnlyRatio: number;
@@ -737,6 +741,7 @@ export function loadConfig(rawSource: NodeJS.ProcessEnv): Config {
         unverified: e.STORAGE_QUOTA_UNVERIFIED_MB * MIB,
         demo: e.STORAGE_QUOTA_DEMO_MB * MIB,
       },
+      ownerBytes: e.STORAGE_QUOTA_OWNER_MB * MIB,
       platformBytes: e.STORAGE_PLATFORM_LIMIT_MB * MIB,
       admissionRatio: e.STORAGE_ADMISSION_PERCENT / 100,
       readOnlyRatio: e.STORAGE_READ_ONLY_PERCENT / 100,

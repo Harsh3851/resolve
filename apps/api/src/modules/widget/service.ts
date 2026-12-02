@@ -18,6 +18,7 @@ import type {
 import {
   AI_ANSWERS_CONFIRMATION_VERSION,
   AI_ANSWERS_DEFAULT_ASSISTANT_NAME,
+  AI_ANSWERS_DEFAULT_TIMEZONE,
   AI_ANSWERS_MAX_TURNS_DEFAULT,
   DEFAULT_SENSITIVE_TOPICS,
   hasPermission,
@@ -57,6 +58,9 @@ import {
   type WidgetVisitorDoc,
 } from './repository.js';
 import { verifyIdentitySignature, type VisitorClaims, type VisitorTokens } from './tokens.js';
+
+/** Longest validity of a visitor identity signature (`expires` at most this far ahead). */
+export const IDENTITY_MAX_TTL_S = 86_400;
 
 /*
  * The chat widget's use cases (Phase 7): dashboard settings and the public visitor API.
@@ -218,7 +222,7 @@ export const DEFAULT_AI_ANSWERS: WidgetAiAnswersDoc = {
   handoverMessage: null,
   offlineMessage: null,
   sensitiveTopics: DEFAULT_SENSITIVE_TOPICS.map((t) => ({ ...t, keywords: [...t.keywords] })),
-  hours: { mode: 'always', timezone: 'Asia/Kolkata', windows: [] },
+  hours: { mode: 'always', timezone: AI_ANSWERS_DEFAULT_TIMEZONE, windows: [] },
   enabledBy: null,
   enabledAt: null,
   confirmationVersion: null,
@@ -307,7 +311,8 @@ function toConversation(c: WidgetConversationState, maxEmailChanges: number): Wi
     // A merged conversation is read-only for the visitor.
     status: c.merged ? ('closed' as const) : c.status,
     createdAt: c.createdAt.toISOString(),
-    mode: c.ai?.state === 'ai_active' ? 'ai' : 'human',
+    // A chat the AI resolved goes back to the AI on the next visitor message: still `ai`.
+    mode: c.ai?.state === 'ai_active' || c.ai?.state === 'ai_resolved' ? 'ai' : 'human',
     handoverReason: c.ai?.state === 'handed_over' ? c.ai.handoverReason : null,
     followUpEmail: c.ai?.followUpEmail ?? null,
     followUpEmailChangesLeft:
@@ -714,6 +719,12 @@ export class WidgetService {
     return { aiAnswers: aiAnswersOf(config), workspaceName: contacts?.name ?? config.title };
   }
 
+  /** The current AI assistant name (null: no active widget), stored on AI-authored lines. */
+  async assistantName(workspaceId: WorkspaceId): Promise<string | null> {
+    const config = await this.activeConfig(workspaceId);
+    return config ? aiAnswersOf(config).assistantName : null;
+  }
+
   /** AI triage for a verified visitor at handover, inside the widget's daily cap (review H1). */
   async reserveVerifiedTriage(workspaceId: WorkspaceId): Promise<boolean> {
     return this.deps.quotas.reserve(
@@ -721,6 +732,11 @@ export class WidgetService {
       DAY,
       this.limits.verifiedTriagePerWorkspaceDay,
     );
+  }
+
+  /** Gives back a unit taken by `reserveVerifiedTriage` (the handover did not commit). */
+  async refundVerifiedTriage(workspaceId: WorkspaceId): Promise<void> {
+    await this.deps.quotas.refund(`wai:ws:${workspaceId}`, DAY);
   }
 
   /** Every unit is reserved or none: a refusal gives back the units already taken. */
@@ -774,10 +790,17 @@ export class WidgetService {
       const secret = config.identitySecretEnc
         ? this.deps.secrets.decrypt(config.identitySecretEnc, this.aad(workspaceId))
         : null;
+      // Every signature expires (security P2, review L1): a signature copied from a page stops
+      // working within IDENTITY_MAX_TTL_S. Without `expires` the request is refused with its own
+      // reason, so an integration that still signs the bare email learns what to change.
+      if (id.expires === undefined) {
+        throw AppError.unauthenticated(
+          'The identity signature must carry `expires` (Unix seconds, at most 24 hours ahead) and sign `email|expires`',
+          'IDENTITY_EXPIRY_REQUIRED',
+        );
+      }
       const nowSec = Math.floor(this.now().getTime() / 1000);
-      // Optional expiring form (review L1): at most 24 h ahead, never in the past.
-      const expiryOk =
-        id.expires === undefined || (id.expires > nowSec && id.expires <= nowSec + 86_400);
+      const expiryOk = id.expires > nowSec && id.expires <= nowSec + IDENTITY_MAX_TTL_S;
       if (
         !secret ||
         !expiryOk ||
@@ -1135,28 +1158,30 @@ export class WidgetService {
     const inAudience = cfg.enabled && (cfg.audience === 'everyone' || verified);
     if (opening && (!inAudience || !this.deps.ai)) return none;
     const available = (await this.aiAvailability(ws, v.config)).available;
-    const handover = async (reason: AiHandoverReason, gate: 'rules' | 'budget') => ({
-      mode: {
-        mode: 'handover' as const,
-        visitorVerified: verified,
-        handover: {
-          reason,
-          gate,
-          matched: null,
-          text: handoverText(cfg, {
+    const handover = async (reason: AiHandoverReason, gate: 'rules' | 'budget') => {
+      const triage =
+        verified && (await this.reserveVerifiedTriage(ws)) ? ('now' as const) : ('defer' as const);
+      return {
+        mode: {
+          mode: 'handover' as const,
+          visitorVerified: verified,
+          handover: {
             reason,
-            now: this.now(),
-            firstResponseMins: await this.deps.tickets.firstResponseTargetMins(ws, 'normal'),
-          }),
-          triage:
-            verified && (await this.reserveVerifiedTriage(ws))
-              ? ('now' as const)
-              : ('defer' as const),
-          by: 'system' as const,
+            gate,
+            matched: null,
+            text: handoverText(cfg, {
+              reason,
+              now: this.now(),
+              firstResponseMins: await this.deps.tickets.firstResponseTargetMins(ws, 'normal'),
+            }),
+            triage,
+            by: 'system' as const,
+          },
         },
-      },
-      refund: () => Promise.resolve(),
-    });
+        // The message transaction failed: give back the triage unit reserved for the handover.
+        refund: () => (triage === 'now' ? this.refundVerifiedTriage(ws) : Promise.resolve()),
+      };
+    };
     if (!available || !inAudience) return opening ? none : handover('ai_off', 'rules');
     if ((state?.ai?.turns ?? 0) >= cfg.maxTurns) return handover('max_turns', 'rules');
     const L = this.limits;

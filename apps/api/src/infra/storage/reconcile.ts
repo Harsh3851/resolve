@@ -9,7 +9,8 @@ import { CHARGED_COLLECTIONS, type StorageQuota } from './storage-quota.js';
  * worst (the safe direction) until the next run. Raw driver access stays in infra (ADR-0007).
  *
  * A write that lands between the aggregation and the `$set` can be lost from the ledger until the
- * next run; that window is seconds a day and only ever errs by one document.
+ * next run; that window is seconds a day and only ever errs by one document. The owner aggregates
+ * (`storage_owner_usage`) are rewritten from the same per-workspace totals.
  */
 export async function reconcileStorage(
   connection: Connection,
@@ -42,10 +43,21 @@ export async function reconcileStorage(
   const at = new Date();
   for (const id of await quota.ledgerIds()) if (!totals.has(id)) totals.set(id, 0);
   let bytes = 0;
+  // Owner aggregates are recounted from the same totals, each workspace charged to its current
+  // accountable owner (fresh lookup), so an ownership change or a purge is corrected here too.
+  const owners = new Map<string, number>();
   for (const [workspaceId, b] of totals) {
     bytes += b;
     await quota.setUsage(workspaceId, b, at);
+    quota.forgetTier(workspaceId);
+    const owner = await quota.ownerOf(workspaceId);
+    if (owner) owners.set(owner, (owners.get(owner) ?? 0) + b);
   }
-  logger?.info({ workspaces: totals.size, bytes }, 'storage ledger reconciled');
+  for (const id of await quota.ownerLedgerIds()) if (!owners.has(id)) owners.set(id, 0);
+  for (const [owner, b] of owners) await quota.setOwnerUsage(owner, b, at);
+  logger?.info(
+    { workspaces: totals.size, owners: owners.size, bytes },
+    'storage ledger reconciled',
+  );
   return { workspaces: totals.size, bytes };
 }

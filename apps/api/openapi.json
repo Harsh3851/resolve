@@ -11538,6 +11538,10 @@
                                       "required": ["documentId", "title", "anchor"],
                                       "additionalProperties": false
                                     }
+                                  },
+                                  "assistantName": {
+                                    "type": "string",
+                                    "maxLength": 40
                                   }
                                 },
                                 "required": ["kind", "citations"],
@@ -12401,6 +12405,10 @@
                                     "required": ["documentId", "title", "anchor"],
                                     "additionalProperties": false
                                   }
+                                },
+                                "assistantName": {
+                                  "type": "string",
+                                  "maxLength": 40
                                 }
                               },
                               "required": ["kind", "citations"],
@@ -13157,6 +13165,10 @@
                                     "required": ["documentId", "title", "anchor"],
                                     "additionalProperties": false
                                   }
+                                },
+                                "assistantName": {
+                                  "type": "string",
+                                  "maxLength": 40
                                 }
                               },
                               "required": ["kind", "citations"],
@@ -15591,6 +15603,10 @@
                                       "required": ["documentId", "title", "anchor"],
                                       "additionalProperties": false
                                     }
+                                  },
+                                  "assistantName": {
+                                    "type": "string",
+                                    "maxLength": 40
                                   }
                                 },
                                 "required": ["kind", "citations"],
@@ -15930,6 +15946,10 @@
                                     "required": ["documentId", "title", "anchor"],
                                     "additionalProperties": false
                                   }
+                                },
+                                "assistantName": {
+                                  "type": "string",
+                                  "maxLength": 40
                                 }
                               },
                               "required": ["kind", "citations"],
@@ -17048,6 +17068,10 @@
                                     "required": ["documentId", "title", "anchor"],
                                     "additionalProperties": false
                                   }
+                                },
+                                "assistantName": {
+                                  "type": "string",
+                                  "maxLength": 40
                                 }
                               },
                               "required": ["kind", "citations"],
@@ -21969,7 +21993,7 @@
     "/api/v1/workspaces/{workspaceId}/tickets/{ticketId}/ai/chat/take-over": {
       "post": {
         "operationId": "takeOverAiChat",
-        "summary": "Take an AI-first widget chat from the AI assistant: it stops answering, the SLA starts now and the visitor sees that a teammate joined (409 AI_CHAT_NOT_ACTIVE when the AI does not have it).",
+        "summary": "Take an AI-first widget chat from the AI assistant: it stops answering, the SLA starts now and the visitor sees that a teammate joined (409 AI_CHAT_NOT_ACTIVE when the AI does not hold it: neither answering nor resolved by it).",
         "tags": ["ai"],
         "security": [
           {
@@ -23553,6 +23577,10 @@
                                         "required": ["documentId", "title", "anchor"],
                                         "additionalProperties": false
                                       }
+                                    },
+                                    "assistantName": {
+                                      "type": "string",
+                                      "maxLength": 40
                                     }
                                   },
                                   "required": ["kind", "citations"],
@@ -33191,7 +33219,8 @@
                   "AI_CHAT_NOT_ACTIVE",
                   "AI_ANSWERS_UNAVAILABLE",
                   "AI_ANSWERS_CONFIRMATION_REQUIRED",
-                  "DEMO_RESTRICTED"
+                  "DEMO_RESTRICTED",
+                  "IDENTITY_EXPIRY_REQUIRED"
                 ]
               },
               "requestId": {

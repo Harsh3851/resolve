@@ -62,6 +62,26 @@ export class GroqProvider implements LlmProvider {
   }
 }
 
+/**
+ * Thinking setting for a Gemini model (generationConfig.thinkingConfig). Every purpose here
+ * (triage, drafts, the entailment judge) is a short structured task under a tight time budget
+ * (triage 8 s), and a model that thinks by default can spend most of it before answering (the
+ * functional audit measured 5.5 s against 1.9 s with minimal thinking on gemini-3.1-flash-lite).
+ * Gemini 3 models take `thinkingLevel` (`minimal` on Flash/Flash-Lite; Pro models accept only
+ * `low` and up); Gemini 2.5 Flash/Flash-Lite take `thinkingBudget: 0` (off). Unknown models get
+ * no setting: `thinkingLevel` is an error on pre-3 models and thinking settings are an error on
+ * models without thinking.
+ */
+export function geminiThinkingConfig(
+  model: string,
+): { thinkingLevel: 'minimal' | 'low' } | { thinkingBudget: 0 } | undefined {
+  const m = model.toLowerCase().replace(/^models\//, '');
+  if (/^gemini-3(\.\d+)?-/.test(m))
+    return { thinkingLevel: m.includes('-pro') ? 'low' : 'minimal' };
+  if (/^gemini-2\.5-flash(-lite)?(-|$)/.test(m)) return { thinkingBudget: 0 };
+  return undefined;
+}
+
 /** Gemini (Generative Language API, `x-goog-api-key` header). Opt-in per workspace only. */
 export class GeminiProvider implements LlmProvider {
   readonly id = 'gemini' as const;
@@ -74,10 +94,12 @@ export class GeminiProvider implements LlmProvider {
   ) {}
 
   async complete(req: LlmRequest, signal: AbortSignal): Promise<LlmResult> {
+    const model = req.model ?? this.model;
+    const thinkingConfig = geminiThinkingConfig(model);
     const body = await postJson(
       this.id,
       this.fetchImpl,
-      `${this.baseUrl}/models/${encodeURIComponent(req.model ?? this.model)}:generateContent`,
+      `${this.baseUrl}/models/${encodeURIComponent(model)}:generateContent`,
       { 'x-goog-api-key': this.apiKey },
       {
         systemInstruction: { parts: [{ text: req.system }] },
@@ -89,6 +111,7 @@ export class GeminiProvider implements LlmProvider {
           temperature: req.temperature,
           maxOutputTokens: req.maxTokens,
           ...(req.json ? { responseMimeType: 'application/json' } : {}),
+          ...(thinkingConfig ? { thinkingConfig } : {}),
         },
       },
       signal,
@@ -113,9 +136,7 @@ export class GeminiProvider implements LlmProvider {
     return {
       text,
       model:
-        isRecord(body) && typeof body['modelVersion'] === 'string'
-          ? body['modelVersion']
-          : (req.model ?? this.model),
+        isRecord(body) && typeof body['modelVersion'] === 'string' ? body['modelVersion'] : model,
       tokensIn: num(usage['promptTokenCount']),
       tokensOut: num(usage['candidatesTokenCount']),
     };

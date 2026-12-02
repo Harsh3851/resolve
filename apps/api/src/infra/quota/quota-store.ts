@@ -14,6 +14,8 @@ export interface QuotaStore {
   refund(key: string, windowMs: number, now?: number): Promise<void>;
   /** Increments `key` in the current window and returns the new count. */
   hit(key: string, windowMs: number, now?: number): Promise<number>;
+  /** Adds `n` (> 0) to `key` in the current window and returns the new count (token totals). */
+  add(key: string, windowMs: number, n: number, now?: number): Promise<number>;
   /** Count of `key` in the current window, without incrementing. */
   peek(key: string, windowMs: number, now?: number): Promise<number>;
   /** Sets a marker that expires after `ttlMs` (refreshing its expiry if it exists). */
@@ -44,6 +46,14 @@ export class MemoryQuotaStore implements QuotaStore {
     const k = windowKey(key, windowMs, now);
     const e = this.live(k, now) ?? { count: 0, expires: windowEnd(windowMs, now).getTime() };
     e.count++;
+    this.counts.set(k, e);
+    return Promise.resolve(e.count);
+  }
+
+  add(key: string, windowMs: number, n: number, now = Date.now()): Promise<number> {
+    const k = windowKey(key, windowMs, now);
+    const e = this.live(k, now) ?? { count: 0, expires: windowEnd(windowMs, now).getTime() };
+    e.count += Math.max(0, n);
     this.counts.set(k, e);
     return Promise.resolve(e.count);
   }

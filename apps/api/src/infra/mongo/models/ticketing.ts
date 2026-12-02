@@ -268,6 +268,11 @@ ticketSchema.index(
 );
 // AI-first widget chats (ADR-0019): the inbox `ai` filter and the analytics rollup.
 ticketSchema.index({ workspaceId: 1, 'aiChat.state': 1, lastMessageAt: -1 });
+// Cross-tenant sweep of AI-active chats with no activity (ADR-0019 backstop, ai/sweep.ts).
+ticketSchema.index(
+  { lastMessageAt: 1 },
+  { name: 'ai_active_sweep', partialFilterExpression: { 'aiChat.state': 'ai_active' } },
+);
 ticketSchema.index(
   { workspaceId: 1, 'aiChat.handover.at': 1 },
   { partialFilterExpression: { 'aiChat.handover.at': { $type: 'date' } } },
@@ -320,6 +325,11 @@ export interface MessageDoc {
   } | null;
   attachments: AttachmentDoc[];
   attachmentsOmitted: number;
+  /**
+   * Payment card data masked before storage (infra/privacy/card-mask.ts): how many card numbers
+   * and security codes were replaced. Absent when nothing was masked (and on older messages).
+   */
+  redactions?: { cards: number; cvv: number } | null;
   delivery: {
     status: DeliveryStatus;
     attempts: number;
@@ -334,6 +344,8 @@ export interface MessageDoc {
     turnId: ObjectId | null;
     kind: AiChatMessageKind;
     citations: { documentId: string; docVersion: number; title: string; anchor: string | null }[];
+    /** The AI assistant's name when the line was written (absent on older messages). */
+    assistantName?: string | null;
   } | null;
   createdAt: Date;
 }
@@ -378,6 +390,10 @@ const messageSchema = new Schema<MessageDoc>(
       default: [],
     },
     attachmentsOmitted: { type: Number, default: 0 },
+    redactions: {
+      type: new Schema({ cards: Number, cvv: Number }, { _id: false }),
+      default: undefined,
+    },
     delivery: {
       type: new Schema(
         {
@@ -413,6 +429,7 @@ const messageSchema = new Schema<MessageDoc>(
             ],
             default: [],
           },
+          assistantName: { type: String, default: null },
         },
         { _id: false },
       ),

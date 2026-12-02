@@ -239,7 +239,9 @@ export const ticketListQuerySchema = z.object({
   breached: z.enum(['true', 'false']).optional(),
   /**
    * AI-first widget chats (csv of `active`, `handed_over`, `resolved`, `none`). Absent: every
-   * ticket except those the AI is still answering (`active`), which are not actionable.
+   * ticket except those the AI is still answering (`active`), which are not actionable; chats the
+   * AI resolved are filtered by status like any other ticket. `handed_over` means "needs a
+   * person": chats a teammate took over (`agent_takeover`) are left out.
    */
   ai: csvOf(TICKET_AI_FILTERS).optional(),
   /** `slaDueAt` lists only tickets with a running SLA timer. */
@@ -298,7 +300,10 @@ export const ticketCountsResponseSchema = z.object({
   mine: z.number().int().nonnegative(),
   /** Open + pending tickets without an assignee. */
   unassigned: z.number().int().nonnegative(),
-  /** AI-first widget chats: `active` (the AI is answering) and open + pending AI handovers. */
+  /**
+   * AI-first widget chats: `active` (the AI is answering) and open + pending AI handovers that
+   * still need a person (taken-over chats, `agent_takeover`, are not counted).
+   */
   ai: z.object({
     active: z.number().int().nonnegative(),
     handedOver: z.number().int().nonnegative(),

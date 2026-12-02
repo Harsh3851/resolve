@@ -1,10 +1,11 @@
 import { performance } from 'node:perf_hooks';
-import type {
-  AiChatGate,
-  AiHandoverReason,
-  AiProvider,
-  SensitiveTopic,
-  WidgetAiAnswers,
+import {
+  AI_ANSWERS_DEFAULT_TIMEZONE,
+  type AiChatGate,
+  type AiHandoverReason,
+  type AiProvider,
+  type SensitiveTopic,
+  type WidgetAiAnswers,
 } from '@resolve/shared';
 import mongoose from 'mongoose';
 import type { Logger } from 'pino';
@@ -65,7 +66,7 @@ import type { AiSettingsService, EffectiveAiSettings } from './settings.js';
  */
 
 /** Below this similarity of the best passage the AI does not try (tuned on the chat eval). */
-export const CHAT_MIN_TOP_SIMILARITY = 0.7;
+export const CHAT_MIN_TOP_SIMILARITY = 0.8;
 /** Hard deadline of one turn from job start; past it the AI hands over. */
 export const CHAT_TURN_DEADLINE_MS = 13_000;
 /** Judge budget cap within the turn deadline. */
@@ -133,12 +134,39 @@ export interface ChatTurnInput {
   deadline: number;
 }
 
+/** `provider:model` pairs an autonomous chat send may come from, per call purpose. */
+export interface ChatVettedModels {
+  chat: readonly string[];
+  verify: readonly string[];
+}
+
+/**
+ * The models the chat eval measures (evals/ai/chat-run.ts records and gates exactly these). An
+ * answer written or judged by any other model (a fallback rung of the provider chain) is never
+ * sent: the chat hands over instead.
+ */
+export const CHAT_VETTED_MODELS: ChatVettedModels = {
+  chat: ['groq:openai/gpt-oss-120b'],
+  verify: ['groq:openai/gpt-oss-20b'],
+};
+
 export interface ChatTurnDeps {
   llm: ChatLlm;
   retrieve: (query: string) => Promise<RetrievalResult>;
   minTopSimilarity?: number;
+  /** Default CHAT_VETTED_MODELS; null accepts any model (test replay only). */
+  vettedModels?: ChatVettedModels | null;
   now?: () => number;
 }
+
+const vetted = (
+  deps: ChatTurnDeps,
+  purpose: 'chat' | 'verify',
+  r: { provider: AiProvider; model: string },
+): boolean => {
+  const list = deps.vettedModels === undefined ? CHAT_VETTED_MODELS : deps.vettedModels;
+  return list === null || list[purpose].includes(`${r.provider}:${r.model}`);
+};
 
 export interface ChatSignals {
   needsHuman: boolean;
@@ -178,6 +206,8 @@ export type ChatDecision =
       text: string;
       /** The sentences as checked (masked), for evals. */
       sentenceTexts: string[];
+      /** Per sentence, the texts of the passages it cites (for evals). */
+      sentencePassages: string[][];
       citations: { documentId: string; docVersion: number; title: string; anchor: string | null }[];
     })
   | (DecisionBase & {
@@ -342,6 +372,8 @@ export async function decideChatTurn(
   base.tokensIn += result.tokensIn;
   base.tokensOut += result.tokensOut;
   if (result.callId) base.callIds.push(result.callId);
+  // L2: only a model the eval measured may write an answer that is sent without review.
+  if (!vetted(deps, 'chat', result)) return handover('ai_unavailable', 'model', null, base);
   const out = result.data;
   const leaked = leaksCanary(JSON.stringify(out));
   base.leaked = leaked;
@@ -424,6 +456,10 @@ export async function decideChatTurn(
   base.tokensIn += judged.tokensIn;
   base.tokensOut += judged.tokensOut;
   if (judged.callId) base.callIds.push(judged.callId);
+  if (!vetted(deps, 'verify', judged)) {
+    // A fallback judge the eval never measured does not authorise a send either.
+    return handover('grounding_failed', 'checks', null, { ...base, judge: 'unavailable' });
+  }
   const verdicts: Map<number, EntailmentVerdict> = verdictsByIndex(judged.data, pairs);
   base.verdicts = units.map((_u, i) => verdicts.get(i) ?? 'missing');
   if (base.verdicts.some((v) => v !== 'supported')) {
@@ -462,6 +498,7 @@ export async function decideChatTurn(
     kind: 'answer',
     text,
     sentenceTexts: units.map((u) => u.text),
+    sentencePassages: pairs.map((p) => [...p.passages]),
     citations,
   };
 }
@@ -474,12 +511,14 @@ export interface ChatConfigPort {
   config(ws: WorkspaceId): Promise<{ aiAnswers: WidgetAiAnswers; workspaceName: string } | null>;
   /** Reserves AI triage for a verified visitor inside the widget's daily cap. */
   reserveVerifiedTriage(ws: WorkspaceId): Promise<boolean>;
+  /** Gives back a unit `reserveVerifiedTriage` took when the handover did not happen. */
+  refundVerifiedTriage(ws: WorkspaceId): Promise<void>;
 }
 
 const DEFAULT_COPY: HandoverCopySettings = {
   handoverMessage: null,
   offlineMessage: null,
-  hours: { mode: 'always', timezone: 'UTC', windows: [] },
+  hours: { mode: 'always', timezone: AI_ANSWERS_DEFAULT_TIMEZONE, windows: [] },
 };
 
 type TurnRecord = Partial<Omit<AiChatTurnDoc, '_id' | 'workspaceId'>> & {
@@ -511,6 +550,8 @@ export class ChatAnswerService {
        */
       chatTokensAvailable?: () => Promise<boolean>;
       minTopSimilarity?: number;
+      /** Default CHAT_VETTED_MODELS; null accepts any model (test replay only). */
+      vettedModels?: ChatVettedModels | null;
       deadlineMs?: number;
     },
   ) {}
@@ -556,7 +597,25 @@ export class ChatAnswerService {
       this.handoverLine(ws, h.reason),
       this.triageFor(ws, verified),
     ]);
-    return this.deps.tickets.widgetHandover(ws, ticketId, { ...h, text, triage });
+    const refund = async () => {
+      if (triage !== 'now') return;
+      await this.deps
+        .config()
+        ?.refundVerifiedTriage(ws)
+        .catch((err: unknown) => {
+          this.deps.logger.warn({ err, workspaceId: ws }, 'verified triage unit not refunded');
+        });
+    };
+    let result: { handedOver: boolean };
+    try {
+      result = await this.deps.tickets.widgetHandover(ws, ticketId, { ...h, text, triage });
+    } catch (err) {
+      await refund();
+      throw err;
+    }
+    // Nothing was handed over (no longer the AI's): the reserved triage unit was not used.
+    if (!result.handedOver) await refund();
+    return result;
   }
 
   /** Job body (`ai.chat.answer`): decide and act on one visitor message. Never retried. */
@@ -665,6 +724,7 @@ export class ChatAnswerService {
         ...(this.deps.minTopSimilarity !== undefined
           ? { minTopSimilarity: this.deps.minTopSimilarity }
           : {}),
+        ...(this.deps.vettedModels !== undefined ? { vettedModels: this.deps.vettedModels } : {}),
       },
       {
         latest: latest.text,
@@ -732,6 +792,7 @@ export class ChatAnswerService {
         text: d.text,
         citations: d.citations,
         intro: introText(name, cfg?.workspaceName ?? 'this company'),
+        assistantName: name,
         summary,
         audit: {
           documentIds: d.citations.map((c) => c.documentId),
@@ -810,11 +871,14 @@ export class ChatAnswerService {
   }
 
   /**
-   * Watchdog (`ai.chat.watchdog`): when no decision exists for a visitor message that is still
-   * the latest of an AI-active chat (crashed job, lost lease), hand over with `ai_unavailable`.
+   * Watchdog (`ai.chat.watchdog`, also queued by the sweep in ai/sweep.ts): when no decision
+   * exists for a visitor message that is still the latest of an AI-active chat (crashed job,
+   * lost lease, a superseded edge case), hand over with `ai_unavailable`.
    */
   async watchdog(ws: WorkspaceId, p: { ticketId: string; messageId: string }): Promise<void> {
-    if (await this.deps.repo.findChatTurn(ws, p.ticketId, p.messageId)) return;
+    // A `superseded` record is no decision: the chat may still wait on this message (sweep).
+    const existing = await this.deps.repo.findChatTurn(ws, p.ticketId, p.messageId);
+    if (existing && existing.decision !== 'superseded') return;
     const state = await this.deps.tickets.aiChatState(ws, p.ticketId);
     if (
       state?.aiChat.state !== 'ai_active' ||
@@ -831,13 +895,23 @@ export class ChatAnswerService {
       expectInboundId: p.messageId,
       onlyActive: true,
     });
-    if (result.handedOver) {
-      await this.recordTurn(ws, p, state.aiChat.turns + 1, started, {
-        decision: 'handover',
-        reason: 'ai_unavailable',
-        gate: 'error',
-      });
+    if (!result.handedOver) return;
+    if (existing) {
+      await this.deps.repo
+        .supersededToHandover(ws, p.ticketId, p.messageId, {
+          reason: 'ai_unavailable',
+          gate: 'error',
+        })
+        .catch((err: unknown) => {
+          this.deps.logger.warn({ err, workspaceId: ws }, 'ai chat turn not updated');
+        });
+      return;
     }
+    await this.recordTurn(ws, p, state.aiChat.turns + 1, started, {
+      decision: 'handover',
+      reason: 'ai_unavailable',
+      gate: 'error',
+    });
   }
 
   /** Assumed resolution (`ai.chat.idle`): no reply, feedback or handover since the answer. */

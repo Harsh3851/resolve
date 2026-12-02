@@ -1,3 +1,4 @@
+import { toWorkspaceId } from './infra/tenancy/context.js';
 import { buildOpenApiDocument, type ApiContract } from '@resolve/shared';
 import { Router } from 'express';
 import type { Connection } from 'mongoose';
@@ -52,6 +53,10 @@ import {
   type InviteLimits,
 } from './modules/workspaces/invites.service.js';
 import { registerWorkspaceRoutes } from './modules/workspaces/router.js';
+import {
+  registerStorageUsageRoutes,
+  StorageUsageService,
+} from './modules/workspaces/storage-usage.js';
 import { WorkspacesService } from './modules/workspaces/service.js';
 import {
   composeAi,
@@ -359,11 +364,21 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
   const bind = createBinder(router, binderDeps, bound);
   registerAuthRoutes(bind, auth, limiters);
   registerWorkspaceRoutes(bind, workspaces, invites, auth, limiters);
+  registerStorageUsageRoutes(
+    bind,
+    new StorageUsageService({
+      storage,
+      ownedWorkspaceCount: async (userId) =>
+        (await workspaces.listForUser(userId)).filter((w) => w.role === 'owner').length,
+    }),
+  );
   registerApiKeyRoutes(bind, apiKeys);
   registerAuditRoutes(bind, audit);
   // The operator gate runs before validation and limiters: no token, always 404 (review L2).
   router.use('/ops', operatorGate(config.operatorTokens ?? []));
   registerOpsRoutes(bind, { pauses: mailPauses, audit });
+  // The widget is composed last; earlier modules read it lazily.
+  const widgetRef: { current: WidgetModule | null } = { current: null };
   const ticketing = composeTicketing({
     mongo: opts.mongo,
     db,
@@ -383,6 +398,9 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
       onCustomerMessage: enqueueTriageOnMessage,
       onAiChatMessage: enqueueChatOnMessage,
       onAiAnswer: enqueueIdleOnAnswer,
+      // The assistant name stored on AI-authored lines (widget settings, read lazily).
+      aiAssistantName: async (ws) =>
+        (await widgetRef.current?.service.assistantName(toWorkspaceId(ws))) ?? null,
       ...opts.ticketing,
     },
   });
@@ -396,6 +414,8 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     logger,
     audit,
     systemEvents: events,
+    // The account charged for a workspace (its embedding slice), read in the job's own scope.
+    ownerOf: async (ws) => (await workspaces.storageProfile(ws))?.ownerUserId ?? null,
     options: {
       ...opts.kb,
       queue: opts.kb?.queue ?? ticketing.queue,
@@ -406,7 +426,6 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
   kb.register(bind);
 
   // The widget is composed after the AI module; the AI layer reads its origins lazily.
-  const widgetRef: { current: WidgetModule | null } = { current: null };
   const ai = composeAi({
     mongo: opts.mongo,
     db,
@@ -416,6 +435,8 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     tickets: ticketing.tickets,
     queue: ticketing.queue,
     runner: ticketing.runner,
+    runJobs: opts.ticketing?.runJobs !== false,
+    jobsClock: ticketing.clock,
     kb: kbPortFromModule(kb),
     quotas: demoGate.gate.wrapAiQuotas(quotas),
     isDemoWorkspace: async (ws) => (await demoGate.gate.sessionOfWorkspace(ws)) !== null,
@@ -426,9 +447,11 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
         ? {
             config: (ws) => w.chatConfig(ws),
             reserveVerifiedTriage: (ws) => w.reserveVerifiedTriage(ws),
+            refundVerifiedTriage: (ws) => w.refundVerifiedTriage(ws),
           }
         : null;
     },
+    alert: opsAlert,
     // Default link allowlist for drafts: the hosts of the widget's allowed origins.
     workspaceDomains: async (ws) =>
       ((await widgetRef.current?.service.activeConfig(ws))?.allowedOrigins ?? []).flatMap((o) => {
@@ -566,6 +589,11 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     edgeUsage,
     retention,
     init: async () => {
+      // The timing dummy for unknown-account logins, before the first request (RH1). A failure
+      // is not fatal: the first unknown-account login creates it instead.
+      await passwords.warmUp().catch((err: unknown) => {
+        logger.warn({ err }, 'password hasher warm-up failed; the dummy hash is created on demand');
+      });
       await ticketing.ready();
       await kb.ready();
       await ai.repo.ensureIndexes();
@@ -594,6 +622,8 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
       await events.stop();
       await kb.stop();
       await background.drain();
+      // Native argon2 work must finish before the environment goes away (Napi::Error abort).
+      await passwords.drain();
     },
   };
 }

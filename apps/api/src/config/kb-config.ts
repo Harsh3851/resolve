@@ -38,8 +38,18 @@ const kbEnvSchema = z
     /** Vector cache (LRU) byte cap in MB (ADR-0011: 64 in production). */
     KB_VECTOR_CACHE_MB: positiveInt.max(1_024).default(64),
     KB_MAX_CHUNKS_PER_WORKSPACE: positiveInt.max(1_000_000).default(20_000),
-    /** Chunks one workspace may embed per UTC day (shared provider budget, review M7). */
-    KB_EMBED_DAILY_CHUNKS: positiveInt.max(10_000_000).default(20_000),
+    /**
+     * Chunks one workspace may embed per UTC day (shared provider budget, review M7). The three
+     * daily caps sit below the Workers AI free allocation (10 000 neurons/day, about 15 500
+     * bge-small chunks): workspace 3 000 < owner account 4 000 < platform 12 000, and the
+     * remaining headroom (about 3 500 chunk-equivalents) stays for interactive query embeddings,
+     * which are short and never counted against these caps.
+     */
+    KB_EMBED_DAILY_CHUNKS: positiveInt.max(10_000_000).default(3_000),
+    /** Chunks all the workspaces of one owner account may embed per UTC day (release fixes). */
+    KB_EMBED_OWNER_DAILY_CHUNKS: positiveInt.max(10_000_000).default(4_000),
+    /** Chunks the whole platform may embed per UTC day (release sweep RS-H2). */
+    KB_EMBED_PLATFORM_DAILY_CHUNKS: positiveInt.max(100_000_000).default(12_000),
     /** Concurrent jobs per process (512 MB instance: 2). */
     JOBS_CONCURRENCY: positiveInt.max(32).default(2),
   })
@@ -86,6 +96,10 @@ export interface KbConfig {
   vectorCacheBytes: number;
   maxChunksPerWorkspace: number;
   dailyEmbeddingQuota: number;
+  /** Daily chunks per owner account across its workspaces (default 4 000). */
+  ownerDailyEmbeddings?: number;
+  /** Daily chunks for the whole platform (default 12 000). */
+  platformDailyEmbeddings?: number;
   jobsConcurrency: number;
 }
 
@@ -123,6 +137,8 @@ export function parseKbConfig(
       vectorCacheBytes: e.KB_VECTOR_CACHE_MB * 1024 * 1024,
       maxChunksPerWorkspace: e.KB_MAX_CHUNKS_PER_WORKSPACE,
       dailyEmbeddingQuota: e.KB_EMBED_DAILY_CHUNKS,
+      ownerDailyEmbeddings: e.KB_EMBED_OWNER_DAILY_CHUNKS,
+      platformDailyEmbeddings: e.KB_EMBED_PLATFORM_DAILY_CHUNKS,
       jobsConcurrency: e.JOBS_CONCURRENCY,
     },
   };
@@ -142,6 +158,8 @@ export const DEFAULT_KB_CONFIG: KbConfig = {
   },
   vectorCacheBytes: 64 * 1024 * 1024,
   maxChunksPerWorkspace: 20_000,
-  dailyEmbeddingQuota: 20_000,
+  dailyEmbeddingQuota: 3_000,
+  ownerDailyEmbeddings: 4_000,
+  platformDailyEmbeddings: 12_000,
   jobsConcurrency: 2,
 };

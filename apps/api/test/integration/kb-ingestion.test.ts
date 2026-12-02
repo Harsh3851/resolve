@@ -474,6 +474,108 @@ describe('a run that loses the flip never deletes live chunks (review M1) and th
     expect(after).toBe(before);
   });
 
+  it('caps all the workspaces of one owner account together, and a refusal gives units back (owner slice)', async () => {
+    const t = await createUser(inst);
+    const tws = toWorkspaceId(t.workspaceId);
+    const owner = `owner-slice-${t.workspaceId}`;
+    const body = Array.from(
+      { length: 3 },
+      (_, i) => `## Part ${String(i)}\n\nOwner slice text ${String(i)} ${t.workspaceId}.`,
+    ).join('\n\n');
+    const id = await create(t, 'Owner slice', `# Owner slice\n\n${body}`);
+    await waitState(t, id, ['ready', 'failed']);
+    const version = await runInTenant({ workspaceId: tws }, () =>
+      inst.api.kb.repo.transaction(async (session) => {
+        const d = await inst.api.kb.repo.updateDocumentIfVersion(
+          tws,
+          id,
+          1,
+          { body: `# Owner slice\n\n${body} with other words`, title: 'Owner slice 2' },
+          true,
+          session,
+        );
+        return d?.version ?? 0;
+      }),
+    );
+    // The account's other workspaces already used all but one unit of its slice today.
+    expect(
+      await kbPlatformSystemRepository.reserveOwnerEmbeddings(
+        stores.mongo.connection,
+        owner,
+        9,
+        10,
+      ),
+    ).toBe(true);
+    const before = await runInTenant({ workspaceId: tws }, () =>
+      inst.api.kb.repo.embeddingUsage(tws),
+    );
+    const platformBefore = await kbPlatformSystemRepository.usage(stores.mongo.connection);
+    const handler = (extra: Partial<Parameters<typeof createIngestHandler>[0]>) =>
+      createIngestHandler({
+        connection: stores.mongo.connection,
+        repo: inst.api.kb.repo,
+        embeddings: emb,
+        events: { publish: () => Promise.resolve() },
+        logger: silentLogger,
+        maxChunksPerWorkspace: 100,
+        ownerOf: (ws) => Promise.resolve(ws === tws ? owner : null),
+        ownerDailyEmbeddings: 10,
+        ...extra,
+      });
+    const run = (h: ReturnType<typeof createIngestHandler>) =>
+      runInTenant({ workspaceId: tws }, () =>
+        h({ ...jobContext({ documentId: id, version }), workspaceId: tws, finalAttempt: true }),
+      ).catch((e: unknown) => e);
+    const err = await run(handler({}));
+    expect(err).toBeInstanceOf(PermanentJobError);
+    expect((err as Error).message).toMatch(/owner reached \(10 chunks per account per day/);
+    // Nothing was spent: the workspace's units came back and the platform was never charged.
+    expect(
+      await runInTenant({ workspaceId: tws }, () => inst.api.kb.repo.embeddingUsage(tws)),
+    ).toBe(before);
+    expect(await kbPlatformSystemRepository.usage(stores.mongo.connection)).toBe(platformBefore);
+    expect(await kbPlatformSystemRepository.ownerUsage(stores.mongo.connection, owner)).toBe(9);
+
+    // With room in the owner slice but a full platform, the owner's units come back too.
+    const err2 = await run(
+      handler({ ownerDailyEmbeddings: 1_000, platformDailyEmbeddings: platformBefore }),
+    );
+    expect((err2 as Error).message).toMatch(/platform reached its daily embedding allowance/);
+    expect(await kbPlatformSystemRepository.ownerUsage(stores.mongo.connection, owner)).toBe(9);
+    expect(
+      await runInTenant({ workspaceId: tws }, () => inst.api.kb.repo.embeddingUsage(tws)),
+    ).toBe(before);
+  });
+
+  it('the owner slice counter is atomic under concurrent reservations', async () => {
+    const day = new Date(Date.UTC(2099, 0, 2));
+    const results = await Promise.all(
+      Array.from({ length: 20 }, () =>
+        kbPlatformSystemRepository.reserveOwnerEmbeddings(
+          stores.mongo.connection,
+          'acct',
+          3,
+          30,
+          day,
+        ),
+      ),
+    );
+    expect(results.filter(Boolean)).toHaveLength(10);
+    expect(await kbPlatformSystemRepository.ownerUsage(stores.mongo.connection, 'acct', day)).toBe(
+      30,
+    );
+    // Another account has its own slice.
+    expect(
+      await kbPlatformSystemRepository.reserveOwnerEmbeddings(
+        stores.mongo.connection,
+        'other',
+        3,
+        30,
+        day,
+      ),
+    ).toBe(true);
+  });
+
   it('the platform counter is atomic under concurrent reservations', async () => {
     const day = new Date(Date.UTC(2099, 0, 1));
     const results = await Promise.all(

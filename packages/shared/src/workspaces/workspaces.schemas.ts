@@ -157,7 +157,7 @@ export const workspaceStorageSchema = z.object({
     .object({
       usedBytes: z.number().int().nonnegative(),
       quotaBytes: z.number().int().nonnegative(),
-      /** Workspaces charged to this account. */
+      /** Workspaces this account owns (all share `quotaBytes`). */
       workspaces: z.number().int().nonnegative(),
     })
     .nullable(),

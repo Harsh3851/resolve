@@ -48,6 +48,8 @@ let stores: Stores;
 let inst: AiInstance;
 let tokensOk = true;
 let dropAnswerJob = false;
+/** A crash before any chat job was queued: only the sweep can notice the chat. */
+let dropAllChatJobs = false;
 let ipCounter = 0;
 /** Spread over many /24 networks so the anonymous per-network AI caps never interfere. */
 const nextIp = () => {
@@ -233,6 +235,7 @@ beforeAll(async () => {
       ticketing: {
         // A lost answer job (crash, lease lost): only the watchdog exists.
         onAiChatMessage: (tx, e) => {
+          if (dropAllChatJobs) return;
           if (!dropAnswerJob) {
             enqueueChatOnMessage(tx, e);
             return;
@@ -257,6 +260,7 @@ beforeEach(() => {
   inst.groq.reset();
   tokensOk = true;
   dropAnswerJob = false;
+  dropAllChatJobs = false;
 });
 
 describe('settings', () => {
@@ -389,6 +393,29 @@ describe('answering', () => {
     expect(await auditActions(ctx.owner)).toContain('ticket.ai_replied');
   });
 
+  it('AI-authored lines carry the assistant name of their time (a rename keeps history)', async () => {
+    const own = await aiWorkspace({ assistantName: 'Asha' });
+    answerWith();
+    const token = await visitor(own.key);
+    await say(token, q());
+    const id = (await thread(token)).conversation.id as string;
+    const renamed = await patchWidget(own.owner, { aiAnswers: { assistantName: 'Ravi' } });
+    expect(renamed.status, renamed.text).toBe(200);
+    await visitorPost(token, '/handover').expect(200);
+    const res = await request(inst.app)
+      .get(`${ws(own.owner)}/tickets/${id}/messages`)
+      .set(bearer(own.owner.accessToken));
+    expect(res.status, res.text).toBe(200);
+    const chat = (res.body.messages as any[])
+      .filter((m) => m.chat)
+      .map((m) => [m.chat.kind, m.chat.assistantName ?? null]);
+    expect(chat).toEqual([
+      ['intro', 'Asha'],
+      ['answer', 'Asha'],
+      ['handover', 'Ravi'],
+    ]);
+  });
+
   it('feedback "yes" resolves (confirmed); repeating it is a no-op, contradicting it is 409', async () => {
     answerWith();
     const token = await visitor(ctx.key);
@@ -396,7 +423,8 @@ describe('answering', () => {
     const answer = (await thread(token)).messages.find((m: any) => m.author === 'ai');
     const yes = await visitorPost(token, '/feedback', { messageId: answer.id, helpful: true });
     expect(yes.status, yes.text).toBe(200);
-    expect(yes.body.conversation).toMatchObject({ status: 'resolved', mode: 'human' });
+    // Resolved by the AI, the chat stays AI-held until a person or the visitor's next message acts.
+    expect(yes.body.conversation).toMatchObject({ status: 'resolved', mode: 'ai' });
     const again = await visitorPost(token, '/feedback', { messageId: answer.id, helpful: true });
     expect(again.status).toBe(200);
     const no = await visitorPost(token, '/feedback', { messageId: answer.id, helpful: false });
@@ -778,6 +806,148 @@ describe('handover, SLA and the team', () => {
     expect(t.conversation.mode).toBe('human');
   });
 
+  /** A chat the AI answered and the visitor confirmed: ai_resolved. */
+  async function resolvedByAi(): Promise<{ token: string; id: string }> {
+    answerWith();
+    const token = await visitor(ctx.key);
+    await say(token, q());
+    const answer = (await thread(token)).messages.find((m: any) => m.author === 'ai');
+    await visitorPost(token, '/feedback', { messageId: answer.id, helpful: true }).expect(200);
+    const id = (await thread(token)).conversation.id as string;
+    expect((await ticket(ctx.owner, id)).ticket.aiChat.state).toBe('ai_resolved');
+    return { token, id };
+  }
+
+  it('an AI-resolved chat assigned to an agent is taken over: the AI never answers again', async () => {
+    const { token, id } = await resolvedByAi();
+    const assign = await request(inst.app)
+      .post(`${ws(ctx.owner)}/tickets/${id}/assign`)
+      .set(bearer(ctx.owner.accessToken))
+      .send({ assigneeId: ctx.owner.userId });
+    expect(assign.status, assign.text).toBe(200);
+    expect(assign.body).toMatchObject({
+      assigneeId: ctx.owner.userId,
+      status: 'open',
+      aiChat: { state: 'handed_over', handoverReason: 'agent_takeover' },
+    });
+    expect(assign.body.slaStartedAt).not.toBeNull();
+    const calls = chatCalls();
+    await say(token, 'How long do card refunds take to appear?');
+    const body = await thread(token);
+    expect(body.conversation.mode).toBe('human');
+    expect(body.messages.filter((m: any) => m.author === 'ai')).toHaveLength(1);
+    expect(body.messages.at(-1)).toMatchObject({ author: 'visitor' });
+    expect(chatCalls()).toBe(calls);
+  });
+
+  it('take-over route on an AI-resolved chat: 200, no 409', async () => {
+    const { token, id } = await resolvedByAi();
+    const res = await request(inst.app)
+      .post(`${ws(ctx.owner)}/tickets/${id}/ai/chat/take-over`)
+      .set(bearer(ctx.owner.accessToken));
+    expect(res.status, res.text).toBe(200);
+    expect(res.body).toMatchObject({
+      status: 'open',
+      aiChat: { state: 'handed_over', handoverReason: 'agent_takeover' },
+    });
+    expect((await thread(token)).conversation.mode).toBe('human');
+  });
+
+  it('bulk assign and bulk status take AI-held chats over before changing them', async () => {
+    answerWith();
+    const chats: { token: string; id: string }[] = [];
+    for (let i = 0; i < 2; i++) {
+      const token = await visitor(ctx.key);
+      await say(token, q());
+      chats.push({ token, id: (await thread(token)).conversation.id as string });
+    }
+    const [a, b] = chats as [{ token: string; id: string }, { token: string; id: string }];
+    const bulk = (ids: string[], action: object) =>
+      request(inst.app)
+        .post(`${ws(ctx.owner)}/tickets/bulk`)
+        .set(bearer(ctx.owner.accessToken))
+        .send({ ticketIds: ids, action });
+    const assigned = await bulk([a.id], { type: 'assign', assigneeId: ctx.owner.userId });
+    expect(assigned.status, assigned.text).toBe(200);
+    expect(assigned.body.results[0].outcome).toBe('updated');
+    const ta = (await ticket(ctx.owner, a.id)).ticket;
+    expect(ta).toMatchObject({
+      assigneeId: ctx.owner.userId,
+      aiChat: { state: 'handed_over', handoverReason: 'agent_takeover' },
+    });
+    const pending = await bulk([b.id], { type: 'status', status: 'pending' });
+    expect(pending.status, pending.text).toBe(200);
+    expect((await ticket(ctx.owner, b.id)).ticket).toMatchObject({
+      status: 'pending',
+      aiChat: { state: 'handed_over', handoverReason: 'agent_takeover' },
+    });
+    const calls = chatCalls();
+    await say(a.token, 'How long do card refunds take to appear?');
+    expect((await thread(a.token)).messages.filter((m: any) => m.author === 'ai')).toHaveLength(1);
+    expect(chatCalls()).toBe(calls);
+    const takeoverLines = (await thread(b.token)).messages.filter(
+      (m: any) => m.kind === 'takeover',
+    );
+    expect(takeoverLines).toHaveLength(1);
+  });
+
+  it('"AI handovers" (list and count) lists chats that need a person, not taken-over ones', async () => {
+    answerWith();
+    const waiting = await visitor(ctx.key);
+    await say(waiting, q());
+    await visitorPost(waiting, '/handover').expect(200);
+    const waitingId = (await thread(waiting)).conversation.id as string;
+    const taken = await visitor(ctx.key);
+    await say(taken, q());
+    const takenId = (await thread(taken)).conversation.id as string;
+    const countOf = async () =>
+      (
+        await request(inst.app)
+          .get(`${ws(ctx.owner)}/ticket-counts`)
+          .set(bearer(ctx.owner.accessToken))
+          .expect(200)
+      ).body.ai.handedOver as number;
+    const before = await countOf();
+    await request(inst.app)
+      .post(`${ws(ctx.owner)}/tickets/${takenId}/ai/chat/take-over`)
+      .set(bearer(ctx.owner.accessToken))
+      .expect(200);
+    const handovers = await listIds(ctx.owner, '?ai=handed_over&limit=100');
+    expect(handovers).toContain(waitingId);
+    expect(handovers).not.toContain(takenId);
+    // The taken-over chat is an ordinary ticket in the default inbox; the count does not grow.
+    expect(await listIds(ctx.owner, '?limit=100')).toContain(takenId);
+    expect(await countOf()).toBe(before);
+    // ai=resolved,handed_over still lists AI-resolved chats.
+    const { id: resolvedId } = await resolvedByAi();
+    const mixed = await listIds(
+      ctx.owner,
+      '?ai=resolved,handed_over&status=open,pending,resolved&limit=100',
+    );
+    expect(mixed).toEqual(expect.arrayContaining([resolvedId, waitingId]));
+    expect(mixed).not.toContain(takenId);
+    // The default list hides only chats the AI is answering: an AI-resolved one is filtered by status.
+    expect(await listIds(ctx.owner, '?status=resolved&limit=100')).toContain(resolvedId);
+  });
+
+  it('a status change on an AI-active chat takes it over first', async () => {
+    answerWith();
+    const token = await visitor(ctx.key);
+    await say(token, q());
+    const id = (await thread(token)).conversation.id;
+    const res = await request(inst.app)
+      .patch(`${ws(ctx.owner)}/tickets/${id}`)
+      .set(bearer(ctx.owner.accessToken))
+      .send({ status: 'pending' });
+    expect(res.status, res.text).toBe(200);
+    expect(res.body).toMatchObject({
+      status: 'pending',
+      aiChat: { state: 'handed_over', handoverReason: 'agent_takeover' },
+    });
+    expect(res.body.slaStartedAt).not.toBeNull();
+    expect((await thread(token)).conversation.mode).toBe('human');
+  });
+
   it('follow-up email: anonymous visitors after handover only, at most 3 changes, never mailed', async () => {
     answerWith();
     const token = await visitor(ctx.key);
@@ -857,6 +1027,26 @@ describe('assumed resolution, reopen, watchdog, concurrency', () => {
     const body = await thread(token);
     expect(body.conversation.handoverReason).toBe('ai_unavailable');
     expect(body.messages.some((m: any) => m.author === 'ai')).toBe(false);
+  });
+
+  it('sweep: an AI-active chat whose jobs were all lost is handed over (ai_unavailable)', async () => {
+    dropAllChatJobs = true;
+    const token = await visitor(ctx.key);
+    await say(token, q());
+    expect((await thread(token)).conversation.mode).toBe('ai');
+    inst.clock.advance(61_000);
+    await settleAi(inst);
+    // Not stale yet: the AI may still be working on it.
+    expect((await thread(token)).conversation.mode).toBe('ai');
+    inst.clock.advance(4 * 60_000);
+    await settleAi(inst);
+    const body = await thread(token);
+    expect(body.conversation).toMatchObject({ mode: 'human', handoverReason: 'ai_unavailable' });
+    expect(body.messages.some((m: any) => m.author === 'ai')).toBe(false);
+    const card = await ticketAi(ctx.owner, body.conversation.id);
+    expect(card.chat.turnLog.map((t: any) => [t.decision, t.reason])).toEqual([
+      ['handover', 'ai_unavailable'],
+    ]);
   });
 
   it('two quick messages: exactly one AI answer (the older turn is superseded)', async () => {

@@ -47,8 +47,9 @@ docs/reviews/phase-5.md M8):
   text of visitors (anonymous or signed in) is sent to the generation provider (Groq) in real time,
   PII-redacted, together with public KB passages; the AI answer is sent to the visitor without a
   person reviewing it, but only when every sentence is cited and judged supported. Turning PII
-  redaction off stops the feature. `ai_chat_turns` stores decisions, ids and verdicts only (no
-  prompt or sentence text). As for all tenant AI, no real tenant enables this before this register
+  redaction off stops the feature. `ai_chat_turns` stores decisions, ids, verdicts and fixed
+  rule tokens only (no prompt, sentence or visitor text) and expires after 90 days (TTL), like
+  `ai_calls`. As for all tenant AI, no real tenant enables this before this register
   has passed legal review (operator switch off in production).
 - AI is off per workspace until an owner or admin enables it with the current consent version;
   actor, time and version are stored and audited (`ai.consent_recorded`). A new consent version
@@ -71,6 +72,10 @@ docs/reviews/phase-5.md M8):
   formats, and the customer's known name and e-mail anywhere in the text. It does NOT detect
   free-text personal data (other people's names, health or order details described in words),
   unusual formats, or data inside attachments. Quoted reply history and signatures are stripped.
+- **Payment card data is not stored.** Before any message, ticket subject or quarantined mail is
+  written, full card numbers are masked to their last four digits and card security codes are
+  removed (`infra/privacy/card-mask.ts`), so they never reach a provider, a webhook, an export or a
+  backup. Attachments and unparseable raw mail are not scanned.
 - **What is not redacted.** Knowledge-base passages are sent as written (tenant-authored); they are
   scanned for prompt injection at ingest and at retrieval, and flagged passages are never sent.
   With redaction turned off, ticket text is sent unmasked.

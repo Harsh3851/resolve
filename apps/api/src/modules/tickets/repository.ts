@@ -11,6 +11,7 @@ import {
 } from '../../infra/mongo/models/ticketing.js';
 import { allocateSequence } from '../../infra/mongo/outbox.js';
 import { op } from '../../infra/mongo/trusted.js';
+import { maskOptional, maskPaymentCards } from '../../infra/privacy/card-mask.js';
 
 /*
  * Tenant-bound access to tickets, messages, customers and inbound receipts (ADR-0007). A
@@ -68,6 +69,9 @@ export const aiStates = (values: readonly TicketAiFilter[]): (AiChatState | null
   ...new Set(values.map((v) => AI_FILTER_STATE[v])),
 ];
 
+/** Handed-over chats waiting for a person (not taken over by a teammate). */
+const NOT_TAKEN_OVER = () => ({ 'aiChat.handover.reason': op({ $ne: 'agent_takeover' }) });
+
 /** Default inbox scope: everything except conversations the AI is still answering. */
 const NOT_AI_ACTIVE = () => ({ 'aiChat.state': op({ $ne: 'ai_active' }) });
 
@@ -97,6 +101,9 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
     // AI-first widget chats (ADR-0019): without an `ai` filter, conversations the AI is still
     // answering are hidden (not actionable). `none` matches tickets without AI chat state.
     filter['aiChat.state'] = f.ai ? op({ $in: aiStates(f.ai) }) : op({ $ne: 'ai_active' });
+    // "AI handovers" means "needs a person": a chat a teammate took over is already theirs. Only
+    // handed-over chats carry a handover reason, so this leaves the other `ai` values untouched.
+    if (f.ai?.includes('handed_over')) Object.assign(filter, NOT_TAKEN_OVER());
     if (f.q) {
       const number = /^#?(\d{1,9})$/.exec(f.q)?.[1];
       if (number) filter['number'] = Number(number);
@@ -116,7 +123,9 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
       doc: Omit<TicketDoc, '_id' | 'workspaceId'> & { _id?: ObjectId },
       session?: ClientSession,
     ): Promise<TicketDoc> {
-      const [created] = await m.tickets.create([{ ...doc, ...ws }], opts(session));
+      // Card numbers never reach storage, the subject included (card-mask.ts).
+      const subject = maskPaymentCards(doc.subject).text;
+      const [created] = await m.tickets.create([{ ...doc, subject, ...ws }], opts(session));
       if (!created) throw new Error('ticket insert returned nothing');
       return created.toObject();
     },
@@ -214,7 +223,10 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
         .exec();
     },
 
-    /** AI-first chats the AI is answering, and open + pending AI handovers (inbox chips). */
+    /**
+     * AI-first chats the AI is answering, and open + pending AI handovers no teammate has taken
+     * over yet (inbox chips).
+     */
     async countAi(): Promise<{ active: number; handedOver: number }> {
       const [active, handedOver] = await Promise.all([
         m.tickets.countDocuments({ ...ws, 'aiChat.state': 'ai_active' }).exec(),
@@ -222,6 +234,7 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
           .countDocuments({
             ...ws,
             'aiChat.state': 'handed_over',
+            ...NOT_TAKEN_OVER(),
             status: op({ $in: ['open', 'pending'] }),
           })
           .exec(),
@@ -251,7 +264,21 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
       doc: Omit<MessageDoc, '_id' | 'workspaceId'> & { _id?: ObjectId },
       session?: ClientSession,
     ): Promise<MessageDoc> {
-      const [created] = await m.messages.create([{ ...doc, ...ws }], opts(session));
+      // Every channel (API, mail, widget, replies, notes) stores messages through here: full card
+      // numbers and security codes are masked before the write, and the message is flagged.
+      const text = maskPaymentCards(doc.text);
+      const html = maskOptional(doc.htmlSanitized);
+      const subject = maskOptional(doc.email?.subject);
+      const cards = text.cards + html.cards + subject.cards;
+      const cvv = text.cvv + html.cvv + subject.cvv;
+      const masked = {
+        ...doc,
+        text: text.text,
+        htmlSanitized: html.value,
+        ...(doc.email ? { email: { ...doc.email, subject: subject.value ?? null } } : {}),
+        ...(cards + cvv > 0 ? { redactions: { cards, cvv } } : {}),
+      };
+      const [created] = await m.messages.create([{ ...masked, ...ws }], opts(session));
       if (!created) throw new Error('message insert returned nothing');
       return created.toObject();
     },

@@ -72,6 +72,12 @@ const EXTRA: readonly [RedactionType, RegExp, (m: string) => boolean][] = [
     /\b(?:password|passcode|pwd|otp|one[- ]time code|pin)\s*(?:is|:|=)\s*\S{3,64}/gi,
     () => true,
   ],
+  // Card security codes after their label (CVV, CVC, CID, CSC, "security code"): never sent.
+  [
+    'SECRET',
+    /\b(?:cvv2?|cvc2?|cid|csc|cvn|card verification (?:code|value|number)|security code)\s*(?:no\.?|number|code)?\s*(?:is|was|:|=|#|-)?\s*\d{3,4}(?!\d)/gi,
+    () => true,
+  ],
   [
     'SECRET',
     /\b(?:sk|pk|rk)[-_](?:live|test)[-_][A-Za-z0-9]{8,64}\b|\bgh[pousr]_[A-Za-z0-9]{20,64}\b|\bAKIA[A-Z0-9]{16}\b/g,

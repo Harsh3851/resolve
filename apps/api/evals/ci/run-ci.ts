@@ -17,7 +17,7 @@ import { lintDatasets } from './pii-lint.js';
 
 /*
  * CI eval gate (Phase 8, ADR-0014):
- *   npm run eval:ci -w @resolve/api [-- --out-dir <dir>] [--only retrieval|ai]
+ *   npm run eval:ci -w @resolve/api [-- --out-dir <dir>] [--only retrieval|ai|chat]
  *
  * 1. The threshold file is required (evals/thresholds.json).
  * 2. The datasets must pass the PII lint.
@@ -25,7 +25,8 @@ import { lintDatasets } from './pii-lint.js';
  *    held-out split metrics.
  * 4. AI: cassette integrity (prompt fingerprint), then the Phase 5 eval in replay mode with
  *    network blocked (no AI provider can be reached), metrics from its JSON report.
- * 5. Every metric is compared with the committed baseline under the thresholds; the markdown
+ * 5. Chat (ADR-0019): the AI-first chat answer-vs-handover eval in replay mode, network blocked.
+ * 6. Every metric is compared with the committed baseline under the thresholds; the markdown
  *    report (per-metric deltas) goes to <out-dir>/eval-report.md and the GitHub job summary.
  * Exit code 1 when any suite failed or regressed.
  */
@@ -123,6 +124,33 @@ async function ai(thresholds: Thresholds): Promise<SuiteOutcome> {
   return outcome(thresholds, 'ai', JSON.parse(r.stdout), null);
 }
 
+async function chat(thresholds: Thresholds): Promise<SuiteOutcome> {
+  const stale = checkCassettes();
+  if (stale) {
+    return outcome(thresholds, 'chat', null, `stale cassettes: ${stale}\n${RERECORD_HINT}`);
+  }
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([k]) => !/_API_KEY$|^CLOUDFLARE_/.test(k)),
+  );
+  const r = await run(
+    ['--import', './evals/ci/no-network.mjs', '--import', 'tsx', 'evals/ai/chat-run.ts'],
+    env,
+  );
+  if (r.code !== 0) {
+    const miss = /cassette miss/i.test(r.stderr + r.stdout);
+    return outcome(
+      thresholds,
+      'chat',
+      null,
+      miss
+        ? `cassette miss: a chat prompt is not in the recorded cassettes.\n${RERECORD_HINT}`
+        : `eval crashed: ${tail(r.stderr)}`,
+    );
+  }
+  writeFileSync(join(outDir, 'chat.json'), r.stdout);
+  return outcome(thresholds, 'chat', JSON.parse(r.stdout), null);
+}
+
 function commit(): string {
   if (process.env['GITHUB_SHA']) return process.env['GITHUB_SHA'].slice(0, 12);
   const r = spawnSync('git', ['rev-parse', '--short=12', 'HEAD'], { cwd: API, encoding: 'utf8' });
@@ -144,6 +172,7 @@ async function main(): Promise<void> {
   const outcomes: SuiteOutcome[] = [];
   if (!only || only === 'retrieval') outcomes.push(await retrieval(thresholds));
   if (!only || only === 'ai') outcomes.push(await ai(thresholds));
+  if (!only || only === 'chat') outcomes.push(await chat(thresholds));
   const report = renderReport(outcomes, {
     commit: commit(),
     generatedAt: new Date().toISOString(),

@@ -39,13 +39,13 @@ export function createMongoQuotaStore(connection: Connection): QuotaStore {
   const valid = (doc: QuotaDoc | null, now: number) =>
     doc !== null && doc.expiresAt.getTime() > now ? doc : null;
 
-  const upsertInc = async (id: string, expiresAt: Date): Promise<number> => {
+  const upsertInc = async (id: string, expiresAt: Date, n = 1): Promise<number> => {
     for (let attempt = 0; ; attempt++) {
       try {
         const doc = await model
           .findOneAndUpdate(
             { _id: id },
-            { $inc: { count: 1 }, $setOnInsert: { expiresAt } },
+            { $inc: { count: n }, $setOnInsert: { expiresAt } },
             { upsert: true, new: true },
           )
           .lean();
@@ -92,6 +92,13 @@ export function createMongoQuotaStore(connection: Connection): QuotaStore {
     },
     hit(key, windowMs, now = Date.now()) {
       return upsertInc(windowKey(key, windowMs, now), windowEnd(windowMs, now));
+    },
+    add(key, windowMs, n, now = Date.now()) {
+      return upsertInc(
+        windowKey(key, windowMs, now),
+        windowEnd(windowMs, now),
+        Math.max(0, Math.round(n)),
+      );
     },
     async peek(key, windowMs, now = Date.now()) {
       const doc = await model.findOne({ _id: windowKey(key, windowMs, now) }).lean();
