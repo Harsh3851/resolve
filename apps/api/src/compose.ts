@@ -468,6 +468,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
   ai.register(bind);
 
   const integrations = composeIntegrations({
+    mailThreading: ticketing.mailThreading,
     db,
     mongo: opts.mongo,
     logger,

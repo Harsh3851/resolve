@@ -27,8 +27,11 @@ an in-process ONNX embedding model does not fit in 512 MB.
    - Body limit `MAX_BODY_BYTES` (default 12 MiB): Content-Length is checked up front and
      chunked bodies are counted as they stream; over the limit the proxy returns a 413
      envelope.
-   - Time-to-headers timeout `UPSTREAM_TIMEOUT_MS` (default 45 s, which covers a Render cold
-     start). Once headers arrive, the streamed body is never cut.
+   - Time-to-headers timeout `UPSTREAM_TIMEOUT_MS` (default 75 s; a Render free cold start takes
+     about a minute, 01-12-2026). Once headers arrive, the streamed body is never cut.
+   - The upstream request asks for gzip (the API compresses JSON, never SSE), which is the leg
+     billed against Render's bandwidth; fetch() decodes it, so the proxy drops the upstream
+     Content-Encoding/Content-Length and the edge re-encodes for the browser.
    - Redirects are never followed. Upstream failure returns 502 with a `SERVICE_UNAVAILABLE`
      envelope; a timeout returns 504.
    - `API_ORIGIN` must be https.
@@ -60,8 +63,10 @@ an in-process ONNX embedding model does not fit in 512 MB.
    `SELECT ... FOR UPDATE`, `ON DUPLICATE KEY UPDATE`, Kysely migrator. Emails use normalised
    `utf8mb4_bin` because TiDB lacks `utf8mb4_0900_as_ci` (ADR-0005).
 6. **Email.** A dedicated Gmail inbox with plus-addressing (`inbox+<routeKey>@gmail.com`),
-   polled over IMAPS every 60 s with an app password; outbound via Gmail SMTP (Brevo
-   fallback). Provider webhooks stay for paid providers (ARCHITECTURE 7.1).
+   polled over IMAPS every 60 s with an app password. Outbound goes through the **Gmail API over
+   HTTPS** (ADR-0020), because Render free blocks the SMTP ports; SMTP stays for local and
+   self-hosted setups, and an optional SMTP relay (Brevo on port 2525) can back it up. Provider
+   webhooks stay for paid providers (ARCHITECTURE 7.1).
 7. **Protocols.** Cloudflare terminates TLS with HTTP/2/3 at the edge, so per-origin
    connection limits do not starve SSE across tabs.
 8. **Self-host option kept.** nginx + docker compose: nginx serves the SPA with the same
@@ -74,7 +79,7 @@ an in-process ONNX embedding model does not fit in 512 MB.
 first-party; direct hits on `*.onrender.com` are rejected (403) except for the probes; client
 IPs cannot be spoofed by request headers. Costs: one extra edge hop per API call; Pages
 Function free-tier request limits apply to API traffic; Render cold starts can delay the first
-request after idle (keep-warm ping, 45 s proxy timeout). The CI `compose-smoke` job verifies
+request after idle by about a minute (keep-warm ping, 75 s proxy timeout). The CI `compose-smoke` job verifies
 the self-host topology. The Pages topology is verified at the first staging deploy, which
 needs Harsh's approval: header/CSP E2E with `E2E_EXTERNAL=1 E2E_WEB_URL=<Pages preview URL>`,
 a first-party refresh cookie, and SSE through the proxy. Revisit if the API outgrows 512 MB or

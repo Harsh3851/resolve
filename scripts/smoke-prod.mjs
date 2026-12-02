@@ -26,7 +26,7 @@ if (!/^https?:\/\//.test(base)) {
   process.stderr.write('usage: node scripts/smoke-prod.mjs --base <https://web host> [options]\n');
   process.exit(2);
 }
-const TIMEOUT = Number(opt('timeout-ms') ?? 60_000); // a cold Render start takes ~30-45 s
+const TIMEOUT = Number(opt('timeout-ms') ?? 90_000); // a cold Render start takes about a minute; the proxy waits 75 s
 
 let failed = 0;
 async function check(name, fn) {

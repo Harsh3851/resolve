@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { withoutEmptyValues } from './env-file.js';
 
 /**
  * Live demo switches (Phase 9, `modules/demo`). The demo is an unauthenticated generator of
@@ -24,7 +25,7 @@ export type DemoEnv = z.infer<typeof demoEnvSchema>;
 export const DEMO_ENV_KEYS: readonly string[] = Object.keys(demoEnvSchema.shape);
 
 export function parseDemoEnv(source: NodeJS.ProcessEnv): DemoEnv {
-  const parsed = demoEnvSchema.safeParse(source);
+  const parsed = demoEnvSchema.safeParse(withoutEmptyValues(source));
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`);
     throw new Error(`Invalid demo configuration: ${issues.join('; ')}`);

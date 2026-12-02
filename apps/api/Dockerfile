@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Build context: repository root.  docker build -f apps/api/Dockerfile .
-# Debian slim (glibc), not Alpine: onnxruntime-node (transformers.js embeddings) needs glibc.
+# Debian slim (glibc), not Alpine: onnxruntime-node (transformers.js) needs glibc. It is a
+# dependency for dev/test local embeddings only; production never loads it (see npm ci below).
 ARG NODE_IMAGE=node:22-bookworm-slim
 
 FROM ${NODE_IMAGE} AS build
@@ -18,8 +19,10 @@ WORKDIR /repo
 COPY package.json package-lock.json ./
 COPY packages/shared/package.json packages/shared/
 COPY apps/api/package.json apps/api/
-# --ignore-scripts: no install-time code from dependencies. Phase 4 (onnxruntime-node) must
-# allowlist its postinstall explicitly. Workspace symlinks are replaced by real copies below.
+# --ignore-scripts: no install-time code from dependencies. Nothing here needs an install script:
+# onnxruntime-node's postinstall is skipped on purpose, as production never loads local embeddings
+# (EMBEDDINGS_PROVIDER must be workers-ai, rejected at boot otherwise; ADR-0016), so the
+# in-process model never runs in this image. Workspace symlinks are replaced by real copies below.
 RUN npm ci -w @resolve/shared -w @resolve/api --omit=dev --ignore-scripts \
   && rm -rf node_modules/@resolve
 

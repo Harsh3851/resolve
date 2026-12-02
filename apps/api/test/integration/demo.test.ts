@@ -22,6 +22,7 @@ import {
 import {
   createDemo,
   leftovers,
+  purgeAllDemos,
   settle,
   startDemoInstance,
   type DemoInstance,
@@ -631,6 +632,113 @@ describe('expiry', () => {
     expect(Object.keys(after.mysql).filter((t) => t !== 'audit_logs')).toEqual([]);
     // Stuck provisioning: purged (slot free), its tombstone waits for the final pass.
     expect(await inst.api.demo.sys.find(stuckId)).toMatchObject({ status: 'purged', slot: null });
+  });
+});
+
+/**
+ * The expiry job and the sweeper both act on a stale view of the session (the job's `find`, the
+ * sweeper's `due` snapshot). Whichever runs second must not turn its stale "expired" view into
+ * an immediate removal: the tombstone has to survive until the final pass, which is what catches
+ * writes that raced the first pass (CI flake on 19388e8: the registry entry vanished at expiry).
+ */
+describe('expiry job and sweeper racing on the same session', () => {
+  const sys = () => inst.api.demo.sys;
+  const service = () => inst.api.demo.service;
+
+  /** A demo already past its TTL whose own expiry job is not due yet (the runner stays out). */
+  async function expiredDemo() {
+    await purgeAllDemos(inst);
+    await settle(inst);
+    const demo = await createDemo(inst);
+    const session = await sys().byWorkspace(demo.workspaceId);
+    if (!session) throw new Error('no session');
+    await sys().update(session._id, { expiresAt: new Date(inst.clock.now().getTime() - 1_000) });
+    return { demo, id: session._id, userIds: session.userIds };
+  }
+
+  /** A write that raced the first pass, then the final pass after the delay removes everything. */
+  async function finalPassCleansUp(demo: DemoVisitor, id: string, userIds: readonly string[]) {
+    await mongoDb().collection('demo_mail').insertOne({
+      workspaceId: demo.workspaceId,
+      to: 'late@example.test',
+      subject: 'raced the first pass',
+      kind: 'other',
+      createdAt: inst.clock.now(),
+    });
+    inst.clock.advance(inst.api.demo.gate.limits.finalPassDelayMs + 1_000);
+    await settle(inst);
+    expect(await sys().find(id)).toBeNull();
+    const after = await leftovers(stores, { workspaceId: demo.workspaceId, userIds });
+    expect(Object.keys(after.mongo).filter((c) => c !== 'system_events')).toEqual([]);
+    expect(Object.keys(after.mysql).filter((t) => t !== 'audit_logs')).toEqual([]);
+  }
+
+  it('the sweeper acting on a snapshot taken before the expiry job ran keeps the tombstone', async () => {
+    const { demo, id, userIds } = await expiredDemo();
+    const due = sys().due.bind(sys());
+    // The snapshot is taken, then the expiry job completes its first pass before the sweeper
+    // gets to the session.
+    sys().due = async (...args: Parameters<typeof due>) => {
+      const snapshot = await due(...args);
+      expect(snapshot.expired.map((s) => s._id)).toContain(id);
+      await service().expire(id);
+      return snapshot;
+    };
+    try {
+      expect((await service().sweep()).purged).toBe(0);
+    } finally {
+      sys().due = due;
+    }
+    expect(await sys().find(id)).toMatchObject({ status: 'purged', slot: null });
+    await finalPassCleansUp(demo, id, userIds);
+  });
+
+  it('the expiry job acting on a read taken before the sweeper ran keeps the tombstone', async () => {
+    const { demo, id, userIds } = await expiredDemo();
+    const find = sys().find.bind(sys());
+    let raced = false;
+    // The job reads the session (still active, expired), then the sweeper purges it first.
+    sys().find = async (sessionId: string) => {
+      const doc = await find(sessionId);
+      if (!raced && sessionId === id) {
+        raced = true;
+        sys().find = find;
+        expect((await service().sweep()).purged).toBe(1);
+      }
+      return doc;
+    };
+    try {
+      await service().expire(id);
+    } finally {
+      sys().find = find;
+    }
+    expect(raced).toBe(true);
+    expect(await sys().find(id)).toMatchObject({ status: 'purged', slot: null });
+    await finalPassCleansUp(demo, id, userIds);
+  });
+
+  it('a second first-pass purge before the final pass is due claims nothing', async () => {
+    const { demo, id, userIds } = await expiredDemo();
+    expect(await service().purge(id, 'expired')).toBe(true);
+    const tombstone = await sys().find(id);
+    expect(await service().purge(id, 'expired')).toBe(false);
+    // Not claimed at all: no lease, no attempt counted, still a tombstone.
+    expect(await sys().find(id)).toEqual(tombstone);
+    await finalPassCleansUp(demo, id, userIds);
+  });
+
+  it('only one of two concurrent purges of the same session does the first pass', async () => {
+    const { demo, id, userIds } = await expiredDemo();
+    const results = await Promise.all([
+      service().purge(id, 'expired'),
+      service().purge(id, 'expired'),
+      service()
+        .sweep()
+        .then((r) => r.purged === 1),
+    ]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(await sys().find(id)).toMatchObject({ status: 'purged', slot: null });
+    await finalPassCleansUp(demo, id, userIds);
   });
 });
 

@@ -129,6 +129,10 @@ x-api-env: &api-env
   PAGES_FUNCTIONS_DAILY_LIMIT:
   MIGRATION_MYSQL_USER:
   MIGRATION_MYSQL_PASSWORD:
+  # Gmail API transport (only with MAIL_TRANSPORT=gmail_api; the stack itself sends over SMTP).
+  GMAIL_CLIENT_ID:
+  GMAIL_CLIENT_SECRET:
+  GMAIL_REFRESH_TOKEN:
 
 services:
   mysql:

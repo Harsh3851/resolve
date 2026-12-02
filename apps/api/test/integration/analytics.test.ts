@@ -542,6 +542,119 @@ describe('CSAT link', () => {
     expect(d?.csat).toMatchObject({ responses: 1, average: 4, distribution: [0, 0, 0, 1, 0] });
   });
 
+  it('threads the survey into the conversation with the ticket’s plus-addressed Reply-To', async () => {
+    const owner = await createUser(inst);
+    const ticketId = await emailTicket(owner, 'csat-thread');
+    const replied = await request(inst.app)
+      .post(`${ws(owner)}/tickets/${ticketId}/replies`)
+      .set(bearer(owner.accessToken))
+      .send({ text: 'Fixed, sorry about that.' });
+    expect(replied.status).toBe(201);
+    await settle(['mail.send'], true);
+    const agentMail = readOutbox(inst.outbox)
+      .filter((m) => m.tag === 'ticket_reply' && m.to === 'ann@customer.example')
+      .at(-1);
+    expect(agentMail?.threading?.replyTo).toMatch(/^resolve\.support\.demo\+.+@gmail\.com$/);
+    expect(await resolveAndSurvey(owner, ticketId)).not.toBeNull();
+    const survey = readOutbox(inst.outbox)
+      .filter((m) => m.tag === 'csat_request' && m.to === 'ann@customer.example')
+      .at(-1);
+    const threading = survey?.threading;
+    // Same routing token as the agent's replies: an answer to the survey reaches this ticket.
+    expect(threading?.replyTo).toBe(agentMail?.threading?.replyTo);
+    expect(threading?.messageId).toMatch(/@resolve\.test$/);
+    expect(threading?.messageId).not.toBe(agentMail?.threading?.messageId);
+    // In-Reply-To: the latest message (the agent's reply); References: the whole conversation.
+    expect(threading?.inReplyTo).toBe(agentMail?.threading?.messageId);
+    expect(threading?.references).toEqual([
+      expect.stringMatching(/^csat-thread\.\d+@customer\.example$/),
+      agentMail?.threading?.messageId,
+    ]);
+  });
+
+  it('stores a reply that quotes the survey without its rating links’ token', async () => {
+    // Its own customer: surveys are capped per recipient (2 an hour), and other tests mail Ann.
+    const customer = 'quoting.customer@customer.example';
+    const owner = await createUser(inst);
+    const c = await createChannel(inst, owner, { webhookProvider: 'postmark' });
+    const basic = `Basic ${Buffer.from(`${c.basicAuth?.username ?? ''}:${c.basicAuth?.password ?? ''}`).toString('base64')}`;
+    const inbound = (body: Record<string, unknown>) =>
+      request(inst.app)
+        .post(`${API}/inbound/email/postmark/${c.routeKey ?? ''}`)
+        .set('Authorization', basic)
+        .send(body);
+    const first = await inbound({
+      MessageID: 'pm-csat-quote-1',
+      FromFull: { Email: customer, Name: 'Quinn' },
+      ToFull: [{ Email: 'support@inbound.example.com', Name: '' }],
+      Subject: 'csat-quote',
+      TextBody: 'Help please',
+      Headers: [
+        { Name: 'Message-ID', Value: '<csat-quote.1@customer.example>' },
+        { Name: 'Received-SPF', Value: SPF_PASS },
+      ],
+    });
+    expect(first.body.status).toBe('accepted');
+    const list = await request(inst.app)
+      .get(`${ws(owner)}/tickets?limit=100`)
+      .set(bearer(owner.accessToken));
+    const ticketId = (list.body.tickets as { id: string; subject: string }[]).find(
+      (x) => x.subject === 'csat-quote',
+    )?.id;
+    if (!ticketId) throw new Error('fixture');
+    const resolved = await request(inst.app)
+      .patch(`${ws(owner)}/tickets/${ticketId}`)
+      .set(bearer(owner.accessToken))
+      .send({ status: 'resolved' });
+    expect(resolved.status).toBe(200);
+    await settle(['csat.request'], true);
+    await inst.api.background.drain();
+    const survey = readOutbox(inst.outbox)
+      .filter((m) => m.tag === 'csat_request' && m.to === customer)
+      .at(-1);
+    const token = /#token=(v1\.[A-Za-z0-9_.-]+)&rating=5/.exec(survey?.text ?? '')?.[1];
+    if (!token) throw new Error('no survey mail');
+    // The customer answers the survey; their client quotes it, links and all.
+    const quotedText = (survey?.text ?? '')
+      .split('\n')
+      .map((l) => `> ${l}`)
+      .join('\n');
+    const reply = await inbound({
+      MessageID: 'pm-csat-quote-2',
+      FromFull: { Email: customer, Name: 'Quinn' },
+      ToFull: [{ Email: survey?.threading?.replyTo ?? '', Name: '' }],
+      Subject: `Re: ${survey?.subject ?? ''}`,
+      TextBody: `Still broken, actually.\n\nOn Tue, Support wrote:\n${quotedText}`,
+      HtmlBody: `<p>Still broken, actually.</p><blockquote>${survey?.html ?? ''}</blockquote>`,
+      Headers: [
+        { Name: 'Message-ID', Value: '<csat-quote.2@customer.example>' },
+        { Name: 'In-Reply-To', Value: `<${survey?.threading?.messageId ?? ''}>` },
+        {
+          Name: 'References',
+          Value: [...(survey?.threading?.references ?? []), survey?.threading?.messageId ?? '']
+            .map((id) => `<${id}>`)
+            .join(' '),
+        },
+        { Name: 'Received-SPF', Value: SPF_PASS },
+      ],
+    });
+    expect(reply.body.status).toBe('accepted');
+    const detail = await request(inst.app)
+      .get(`${ws(owner)}/tickets/${ticketId}`)
+      .set(bearer(owner.accessToken));
+    const messages = detail.body.messages as { direction: string; text: string }[];
+    const answer = messages.filter((m) => m.direction === 'in').at(-1);
+    // Threading still works: the answer joined this ticket.
+    expect(answer?.text).toContain('Still broken, actually.');
+    expect(answer?.text).toContain('csat#token=[redacted]&rating=5');
+    // Nothing an agent can see carries the token, or its signature.
+    const visible = JSON.stringify(detail.body);
+    expect(visible).not.toContain(token);
+    expect(visible).not.toContain(token.slice(-43));
+    // Only the customer's own copy still works (nothing was rotated).
+    expect((await request(inst.app).get(`${API}/csat/${token}`)).status).toBe(200);
+  });
+
   it('links expire; disabled surveys, API tickets and unverified customers get none', async () => {
     const owner = await createUser(inst);
     const ticketId = await emailTicket(owner, 'csat-expiry');

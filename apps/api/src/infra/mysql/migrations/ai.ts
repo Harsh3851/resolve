@@ -1,4 +1,5 @@
-import { sql, type Kysely, type Migration } from 'kysely';
+import { sql } from 'kysely';
+import { addColumn, createTable } from './ddl.js';
 
 /*
  * Phase 5 relational tables (AI settings and consent, tool configuration, usage counters). Same
@@ -12,17 +13,6 @@ const TEXT = (n: number) =>
   sql.raw(`VARCHAR(${n}) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci`);
 const ASCII = (n: number) => sql.raw(`VARCHAR(${n}) CHARACTER SET ascii COLLATE ascii_bin`);
 const TABLE_OPTS = sql.raw('ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci');
-
-function createTable(name: string, ddl: ReturnType<typeof sql>): Migration {
-  return {
-    async up(db: Kysely<unknown>) {
-      await ddl.execute(db);
-    },
-    async down(db: Kysely<unknown>) {
-      await sql`DROP TABLE ${sql.table(name)}`.execute(db);
-    },
-  };
-}
 
 /*
  * One row per workspace once AI settings were first saved (no row = defaults: AI off, Groq only,
@@ -80,34 +70,21 @@ export const createToolConfigs = createTable(
 );
 
 /** Workspace-specific priority guidance for triage (admin-written, shown to the model). */
-export const addAiSettingsPriorityRubric: Migration = {
-  async up(db: Kysely<unknown>) {
-    await sql`ALTER TABLE ai_settings ADD COLUMN priority_rubric ${TEXT(1000)} NULL`.execute(db);
-  },
-  async down(db: Kysely<unknown>) {
-    await sql`ALTER TABLE ai_settings DROP COLUMN priority_rubric`.execute(db);
-  },
-};
+export const addAiSettingsPriorityRubric = addColumn(
+  'ai_settings',
+  'priority_rubric',
+  sql`${TEXT(1000)} NULL`,
+);
 
 /** Who opted the workspace into each extra provider, when, and under which consent text. */
-export const addAiSettingsProviderConsents: Migration = {
-  async up(db: Kysely<unknown>) {
-    await sql`ALTER TABLE ai_settings ADD COLUMN provider_consents JSON NULL`.execute(db);
-  },
-  async down(db: Kysely<unknown>) {
-    await sql`ALTER TABLE ai_settings DROP COLUMN provider_consents`.execute(db);
-  },
-};
+export const addAiSettingsProviderConsents = addColumn(
+  'ai_settings',
+  'provider_consents',
+  sql`JSON NULL`,
+);
 
 /** Domains drafts may link to (final check R1). */
-export const addAiSettingsLinkDomains: Migration = {
-  async up(db: Kysely<unknown>) {
-    await sql`ALTER TABLE ai_settings ADD COLUMN link_domains JSON NULL`.execute(db);
-  },
-  async down(db: Kysely<unknown>) {
-    await sql`ALTER TABLE ai_settings DROP COLUMN link_domains`.execute(db);
-  },
-};
+export const addAiSettingsLinkDomains = addColumn('ai_settings', 'link_domains', sql`JSON NULL`);
 
 /** Per-workspace daily counters (AI operations and tokens); reservations are conditional updates. */
 export const createUsageCounters = createTable(

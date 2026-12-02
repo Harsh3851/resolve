@@ -19,3 +19,27 @@ export function loadEnvFile(path: string, target: NodeJS.ProcessEnv = process.en
   }
   return true;
 }
+
+/**
+ * Empty means unset. Hosting dashboards (Render's Blueprint form, `.env` templates) leave
+ * optional variables present but empty; zod would then validate `''` against the variable's
+ * format (an email, a 32-character secret, a number) and refuse to boot. Every parser in
+ * src/config reads the environment through this, so `''` (or whitespace only) behaves exactly
+ * like an absent variable: optional ones take their default, required ones still fail.
+ */
+export function withoutEmptyValues(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (value !== undefined && value.trim() !== '') out[key] = value;
+  }
+  return out;
+}
+
+/** Names of the variables that are present but empty (for clearer error messages). */
+export function emptyKeys(source: NodeJS.ProcessEnv): ReadonlySet<string> {
+  return new Set(
+    Object.entries(source)
+      .filter(([, value]) => value?.trim() === '')
+      .map(([key]) => key),
+  );
+}

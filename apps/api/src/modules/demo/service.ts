@@ -580,11 +580,23 @@ export class DemoService {
   /**
    * Deletes a demo. The first pass removes everything and frees the slot (a tombstone remains);
    * the final pass (`final`, or the expiry job/sweeper after `finalPassDelayMs`) repeats the
-   * deletion for writes that raced the first pass and removes the registry entry.
+   * deletion for writes that raced the first pass and removes the registry entry. False when
+   * nothing was claimed: another purge holds the lease, or the first pass is done and the final
+   * pass is not due yet.
    */
   async purge(sessionId: string, reason: string, opts: { final?: boolean } = {}): Promise<boolean> {
     const now = this.now();
-    const session = await this.deps.sys.claimPurge(sessionId, now, PURGE_LEASE_MS);
+    // Once the first pass ran, only a due final pass (or a forced one) may claim the session:
+    // callers decide on a possibly stale view, and an early removal would skip the window.
+    const finalPassDueBefore = opts.final
+      ? null
+      : new Date(now.getTime() - this.deps.limits.finalPassDelayMs);
+    const session = await this.deps.sys.claimPurge(
+      sessionId,
+      now,
+      PURGE_LEASE_MS,
+      finalPassDueBefore,
+    );
     if (!session) return false;
     const wasPurged = session.purgedAt !== null;
     try {

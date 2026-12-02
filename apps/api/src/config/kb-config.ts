@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { withoutEmptyValues } from './env-file.js';
 
 /**
  * Knowledge base / embeddings configuration (Phase 4, ADR-0011, ADR-0016). Parsed separately
@@ -106,7 +107,7 @@ export interface KbConfig {
 export function parseKbConfig(
   source: NodeJS.ProcessEnv,
 ): { ok: true; config: KbConfig } | { ok: false; issues: string[] } {
-  const result = kbEnvSchema.safeParse(source);
+  const result = kbEnvSchema.safeParse(withoutEmptyValues(source));
   if (!result.success) {
     return {
       ok: false,
