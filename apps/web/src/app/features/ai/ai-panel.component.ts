@@ -64,6 +64,11 @@ function languageName(code: string): string {
  * cited draft and the proposed tool actions. It is optional by design: a failure here shows
  * a note and never blocks reading, replying or changing the ticket.
  */
+/** The ticket's AI chat state moved on from the one the summary card shows. */
+export function chatCardStale(ticketState: string | null, cardState: string | null): boolean {
+  return ticketState !== null && cardState !== null && ticketState !== cardState;
+}
+
 @Component({
   selector: 'rs-ai-panel',
   imports: [
@@ -193,6 +198,16 @@ export class AiPanelComponent {
         this.why.set(false);
         void this.load(ws, id);
         void this.loadSettings(ws);
+      });
+    });
+
+    // Any member edit (reply, status, priority, tags, assignment, merge) takes an AI-held chat
+    // over on the server. Its live event reloads the card; if the stream missed it, the ticket
+    // from the edit's response still does, so the card never keeps "AI is answering".
+    effect(() => {
+      const state = this.ticket().aiChat?.state ?? null;
+      untracked(() => {
+        if (chatCardStale(state, this.data()?.chat?.state ?? null)) this.scheduleRefetch();
       });
     });
 

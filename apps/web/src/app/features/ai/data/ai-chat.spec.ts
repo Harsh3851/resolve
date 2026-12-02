@@ -9,6 +9,7 @@ import {
   turnDecisionLabel,
   turnRows,
 } from './ai-chat';
+import { chatCardStale } from '../ai-panel.component';
 
 export function makeChat(overrides: Partial<AiChatDetail> = {}): AiChatDetail {
   return {
@@ -135,5 +136,13 @@ describe('AI chat card rules', () => {
       'AI reply 2 (message 2 of 2)',
     ]);
     expect(rows[1]?.articles.map((a) => a.title)).toEqual(['Refund policy']);
+  });
+
+  it('reloads the summary card when an edit took the chat over (state moved on)', () => {
+    expect(chatCardStale('handed_over', 'ai_active')).toBeTrue();
+    expect(chatCardStale('handed_over', 'ai_resolved')).toBeTrue();
+    expect(chatCardStale('ai_active', 'ai_active')).toBeFalse();
+    expect(chatCardStale(null, 'ai_active')).toBeFalse();
+    expect(chatCardStale('handed_over', null)).toBeFalse();
   });
 });
