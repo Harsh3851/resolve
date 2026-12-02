@@ -223,42 +223,11 @@ h1 {
 }
 
 .deleted {
-  display: flex;
-  gap: var(--rs-space-3);
-  align-items: flex-start;
   margin-top: var(--rs-space-6);
-  padding: var(--rs-space-3) var(--rs-space-4);
-  border: 1px solid var(--rs-success-border);
-  border-radius: var(--rs-radius-lg);
-  background: var(--rs-success-bg);
-  color: var(--rs-text);
-  font: var(--rs-text-body-sm);
-
-  > rs-icon {
-    flex-shrink: 0;
-    margin-top: 0.1rem;
-    color: var(--rs-success-fg);
-  }
-
-  p {
-    flex: 1;
-    margin: 0;
-  }
 }
 
 .dismiss {
-  display: grid;
-  flex-shrink: 0;
-  place-items: center;
-  width: 1.75rem;
-  height: 1.75rem;
-  border: 0;
-  border-radius: var(--rs-radius-md);
-  background: none;
-  color: var(--rs-text-muted);
-  cursor: pointer;
-
-  &:hover {
-    background: var(--rs-surface-hover);
-  }
+  display: flex;
+  width: fit-content;
+  margin-top: var(--rs-space-2);
 }

@@ -2,20 +2,21 @@
 
 <main>
   @if (accountDeleted()) {
-    <div class="wrap deleted" role="status" data-testid="account-deleted">
-      <rs-icon name="circle-check" [size]="18" />
-      <p>
-        <strong>Your account was deleted.</strong> You are signed out everywhere. Workspaces where
-        you were the only member are purged after 30 days.
-      </p>
-      <button
-        type="button"
-        class="dismiss"
-        aria-label="Dismiss"
-        (click)="accountDeleted.set(false)"
-      >
-        <rs-icon name="x" [size]="16" />
-      </button>
+    <div class="wrap deleted" data-testid="account-deleted">
+      <rs-callout tone="success" heading="Your account was deleted." [live]="true">
+        You are signed out everywhere. Workspaces where you were the only member are purged after 30
+        days.
+        <button
+          type="button"
+          rsButton
+          size="sm"
+          variant="secondary"
+          class="dismiss"
+          (click)="accountDeleted.set(false)"
+        >
+          Dismiss
+        </button>
+      </rs-callout>
     </div>
   }
   <section class="hero" aria-labelledby="top">

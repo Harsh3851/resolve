@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { BrandMarkComponent } from '../../ui/brand/brand-mark.component';
+import { CalloutComponent } from '../../ui/callout/callout.component';
 import { ButtonDirective } from '../../ui/button/button.directive';
 import { IconComponent } from '../../ui/icon/icon.component';
 import { demoEnabled } from '../demo/demo-flag';
@@ -97,6 +98,7 @@ const STACK: readonly string[] = [
     RouterLink,
     BrandMarkComponent,
     ButtonDirective,
+    CalloutComponent,
     IconComponent,
     LandingArchitectureComponent,
     LandingNavComponent,
