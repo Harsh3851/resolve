@@ -48,10 +48,29 @@ export function indexExists(db: Db, table: string, index: string): Promise<boole
   );
 }
 
-/** `CREATE TABLE <name> (...)`, skipped when the table exists; down drops it if present. */
+/**
+ * The existence check looks up `name` but runs `ddl`: refuses a statement that does not create
+ * exactly that table, so a mismatch cannot make the step skip a table it never created.
+ */
+function assertCreates(db: Db, name: string, ddl: RawBuilder<unknown>): void {
+  const statement = ddl.compile(db).sql;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (
+    !new RegExp(`^\\s*CREATE\\s+TABLE\\s+(\`${escaped}\`|${escaped})[\\s(]`, 'i').test(statement)
+  ) {
+    throw new Error(`createTable('${name}'): the DDL does not start with CREATE TABLE ${name}`);
+  }
+}
+
+/**
+ * `CREATE TABLE <name> (...)`, skipped when the table exists; down drops it if present. (The
+ * column and index helpers below build their statements from the names they check, so only this
+ * one needs the guard.)
+ */
 export function createTable(name: string, ddl: RawBuilder<unknown>): Migration {
   return {
     async up(db: Db) {
+      assertCreates(db, name, ddl);
       if (await tableExists(db, name)) return;
       await ddl.execute(db);
     },

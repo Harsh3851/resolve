@@ -28,8 +28,8 @@ import { createChannels, createSlaPolicies } from './ticketing.js';
  * lexically in execution order. Each migration implements both `up` and `down`, runs exactly
  * one DDL statement and is re-runnable: it is built with the helpers of ddl.ts, which skip a
  * statement whose effect is already there (a run killed after the DDL but before Kysely recorded
- * it). An explicit registry (instead of a folder scan) keeps
- * migrations type-checked and works identically from src (tsx) and dist (node).
+ * it). An explicit registry (instead of a folder scan) keeps migrations type-checked and works
+ * identically from src (tsx) and dist (node).
  */
 export const migrations: Readonly<Record<string, Migration>> = {
   '202611281000_create_workspaces': createWorkspaces,
