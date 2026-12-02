@@ -88,7 +88,8 @@ export async function postJson(
     if (status === 429) {
       throw new ProviderError('rate_limited', provider, 'provider rate limit', status, retryAfter);
     }
-    if (status === 401 || status === 403) {
+    // Gemini answers a bad or revoked key with 400 and reason API_KEY_INVALID, not 401.
+    if (status === 401 || status === 403 || (status === 400 && /\bAPI_KEY_INVALID\b/.test(text))) {
       throw new ProviderError('auth_error', provider, 'provider rejected the credentials', status);
     }
     if (status === 408 || status >= 500) {

@@ -176,6 +176,26 @@ describe('adapters (recorded responses)', () => {
       .complete(REQ, signal())
       .catch((e: unknown) => e);
     expect((err as ProviderError).retryAfterMs).toBe(17_000);
+    // Gemini rejects a bad key with 400 API_KEY_INVALID: an auth error (alerted, no retry).
+    const bad = recorder(400, {
+      error: {
+        code: 400,
+        status: 'INVALID_ARGUMENT',
+        details: [
+          { '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'API_KEY_INVALID' },
+        ],
+      },
+    });
+    const badKey = await new GeminiProvider('AQ.key-0123456789abcdef', 'm', bad.fetchImpl)
+      .complete(REQ, signal())
+      .catch((e: unknown) => e);
+    expect((badKey as ProviderError).kind).toBe('auth_error');
+    // Any other 400 stays a refused request.
+    const other = recorder(400, { error: { code: 400, status: 'INVALID_ARGUMENT' } });
+    const refused = await new GeminiProvider('AQ.key-0123456789abcdef', 'm', other.fetchImpl)
+      .complete(REQ, signal())
+      .catch((e: unknown) => e);
+    expect((refused as ProviderError).kind).toBe('bad_request');
   });
 
   it('maps an aborted call to a timeout', async () => {

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { maskPaymentCards, plausibleCardNumber } from '../../src/infra/privacy/card-mask.js';
+import {
+  maskHtml,
+  maskPaymentCards,
+  plausibleCardNumber,
+} from '../../src/infra/privacy/card-mask.js';
 import { Redactor } from '../../src/modules/ai/privacy/redact.js';
 import { serialiseInbound } from '../../src/modules/inbound/email.js';
 
@@ -45,6 +49,86 @@ describe('card numbers', () => {
   });
 });
 
+describe('card numbers next to other digits (review H1)', () => {
+  it.each([
+    ['card 4111111111111111 12/27', 'card •••• •••• •••• 1111 12/27'],
+    ['4111 1111 1111 1111 123', '•••• •••• •••• 1111 123'],
+    ['4111111111111111 123', '•••• •••• •••• 1111 123'],
+    ['5555 5555 5555 4444 0828 737', '•••• •••• •••• 4444 0828 737'],
+    ['4111-1111-1111-1111 09/28', '•••• •••• •••• 1111 09/28'],
+    ['Paid on 12 4111 1111 1111 1111', 'Paid on 12 •••• •••• •••• 1111'],
+    ['qty 2 4111111111111111', 'qty 2 •••• •••• •••• 1111'],
+    ['card 4111 1111 1111 1111 12/27 cvv 123', 'card •••• •••• •••• 1111 12/27 cvv •••'],
+    ['card number 4111 1111 1111 1111, exp 12/27', 'card number •••• •••• •••• 1111, exp 12/27'],
+    ['4111 1111 1111 1111 2222 3333', '•••• •••• •••• 1111 2222 3333'],
+  ])('%s', (raw, masked) => {
+    const r = maskPaymentCards(raw);
+    expect(r.text).toBe(masked);
+    expect(r.text).not.toMatch(/4111 ?1111|5555 ?5555/);
+  });
+});
+
+describe('separators and digit forms (review M4)', () => {
+  it.each([
+    ['double spaces', '4111  1111  1111  1111'],
+    ['tabs', '4111\t1111\t1111\t1111'],
+    ['no-break spaces', '4111\u00A01111\u00A01111\u00A01111'],
+    ['narrow no-break spaces', '4111\u202F1111\u202F1111\u202F1111'],
+    ['a line break inside', 'my card is 4111 1111\n1111 1111'],
+    [
+      'full-width digits',
+      '\uFF14\uFF11\uFF11\uFF11\uFF11\uFF11\uFF11\uFF11\uFF11\uFF11\uFF11\uFF11\uFF11\uFF11\uFF11\uFF11',
+    ],
+    ['an order label nearby', 'order 12345 paid with 4111111111111111'],
+    ['an order number label', 'Order #4111111111111111 is late'],
+    ['a phone label without card words', 'Phone: call me, number 4111111111111111'],
+    ['a ref label', 'ref for my payment is 4111 1111 1111 1111'],
+    ['an account label', 'account no 4111111111111111'],
+  ])('masks a card with %s', (_label, raw) => {
+    const r = maskPaymentCards(raw);
+    expect(r.cards).toBe(1);
+    expect(r.text).toContain('•••• •••• •••• 1111');
+    expect(r.text.replace(/\D/g, '')).not.toMatch(/4111\d*1111\d*1111/);
+  });
+});
+
+describe('HTML (review M4)', () => {
+  it.each([
+    [
+      'entities',
+      '<p>4111&nbsp;1111&nbsp;1111&nbsp;1111</p>',
+      '<p>••••&nbsp;••••&nbsp;••••&nbsp;1111</p>',
+    ],
+    [
+      'span splits',
+      '<p><span>4111</span> <span>1111</span> <span>1111</span> <span>1111</span></p>',
+      '<p><span>••••</span> <span>••••</span> <span>••••</span> <span>1111</span></p>',
+    ],
+    [
+      'inline tags and a CVV',
+      '<p>card <b>4111</b>-1111-1111-1111</p><p>CVV: <i>123</i></p>',
+      '<p>card <b>••••</b>-••••-••••-1111</p><p>CVV: <i>•••</i></p>',
+    ],
+    [
+      'a digit written as an entity',
+      '<p>&#52;111 1111 1111 1111</p>',
+      '<p>•••• •••• •••• 1111</p>',
+    ],
+    [
+      'an attribute value',
+      '<a title="card 4111 1111 1111 1111" href="https://x.example/?cid=1234">x</a>',
+      '<a title="card •••• •••• •••• 1111" href="https://x.example/?cid=1234">x</a>',
+    ],
+  ])('masks %s, keeping the markup', (_label, html, masked) => {
+    expect(maskHtml(html).text).toBe(masked);
+  });
+
+  it('leaves ordinary HTML alone', () => {
+    const html = '<p>Total 1234 &amp; 5678 on <b>01-12-2026</b></p>';
+    expect(maskHtml(html)).toEqual({ text: html, cards: 0, cvv: 0 });
+  });
+});
+
 describe('false-positive guards', () => {
   it.each([
     ['order number (Luhn-invalid)', 'Order 4111111111111112 has not arrived'],
@@ -52,13 +136,16 @@ describe('false-positive guards', () => {
       'tracking number, no card scheme prefix',
       'Tracking 1Z999AA10123456784 and 9400111202555555555',
     ],
-    ['order id that happens to pass Luhn', 'Order #4111111111111111 is late'],
-    ['invoice with a valid-looking number', 'Invoice no. 5555555555554444 attached'],
     ['international phone number', 'Call me on +4111111111111111 or +91 98765 43210'],
     ['Indian mobile number', 'My number is 9876543210, call after 5'],
     ['epoch milliseconds', 'event at 1764590400000 failed'],
     ['part of a longer digit run', 'ref 41111111111111110000123'],
-    ['grouped run longer than a card', '4111 1111 1111 1111 2222 3333'],
+    ['a single run longer than any card', 'OD432123456789012345 shipped'],
+    ['digit pairs', 'codes 41 11 11 11 11 11 11 11'],
+    ['a tracking number right after its label', 'Tracking no: 5105105105105100'],
+    ['an IMEI after its label', 'IMEI 4111111111111111'],
+    ['an Amazon-style order id', 'Order 402-1234567-1234567'],
+    ['a slash-separated date list', 'Paid 4111/1111/1111/1111 times'],
     ['date and amounts', 'Paid 1,499.00 on 01-12-2026 for 3 items'],
     ['short numbers near cvv-like words', 'Your ticket 123 about the CVV field'],
   ])('leaves %s alone', (_label, input) => {
@@ -97,6 +184,26 @@ describe('security codes', () => {
     expect(r).toMatchObject({ cards: 1, cvv: 1 });
   });
 
+  it.each([
+    ['the CVV on the back is 123', 'the CVV on the back is •••'],
+    ['my cvv is 4321', 'my cvv is ••••'],
+    ['123 is my CVV', '••• is my CVV'],
+    ['the 3 digit code on the back: 123', 'the 3 digit code on the back: •••'],
+    ['CID: 4321', 'CID: ••••'],
+    ['csc is 987', 'csc is •••'],
+  ])('masks the phrasing %s (review L5)', (raw, masked) => {
+    expect(maskPaymentCards(raw).text).toBe(masked);
+  });
+
+  it.each([
+    'https://shop.example/track?cid=1234&x=1',
+    '<img src="cid:1234@mail">',
+    'Visit CSC 1234 Main Road',
+    'the cid 1234 campaign',
+  ])('leaves %s alone (review L5)', (raw) => {
+    expect(maskPaymentCards(raw)).toEqual({ text: raw, cards: 0, cvv: 0 });
+  });
+
   it('leaves 3-digit numbers without a security-code label alone', () => {
     expect(maskPaymentCards('Room 123, order 456').text).toBe('Room 123, order 456');
   });
@@ -120,6 +227,23 @@ describe('model prompts', () => {
     expect(out).toContain('[CARD_2]');
     expect(r.restore('Old card [CARD_1].')).toBe('Old card [card ending 4242].');
     expect(r.restore('Amex [CARD_2].')).toBe('Amex [card ending 0005].');
+  });
+
+  it('do not treat a short masked tail as a card (Account •••• 1234)', () => {
+    const r = new Redactor(true);
+    expect(r.redact('Account •••• 1234 shown in my bank app', 10_000)).toBe(
+      'Account •••• 1234 shown in my bank app',
+    );
+  });
+
+  it('turn raw card numbers next to an expiry or a CVV into placeholders', () => {
+    const r = new Redactor(true);
+    const out = r.redact(
+      'card 4111111111111111 12/27 and 5555\u00A05555\u00A05555\u00A04444',
+      10_000,
+    );
+    expect(out).toBe('card [CARD_1] 12/27 and [CARD_2]');
+    expect(r.restore('[CARD_2]')).toBe('[card ending 4444]');
   });
 
   it('leave bullets and ordinary four-digit numbers alone', () => {

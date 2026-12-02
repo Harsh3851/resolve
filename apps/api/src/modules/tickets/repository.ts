@@ -11,7 +11,7 @@ import {
 } from '../../infra/mongo/models/ticketing.js';
 import { allocateSequence } from '../../infra/mongo/outbox.js';
 import { op } from '../../infra/mongo/trusted.js';
-import { maskOptional, maskPaymentCards } from '../../infra/privacy/card-mask.js';
+import { maskOptional, maskOptionalHtml, maskPaymentCards } from '../../infra/privacy/card-mask.js';
 
 /*
  * Tenant-bound access to tickets, messages, customers and inbound receipts (ADR-0007). A
@@ -203,7 +203,7 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
       // Every channel (API, mail, widget, replies, notes) stores messages through here: full card
       // numbers and security codes are masked before the write, and the message is flagged.
       const text = maskPaymentCards(doc.text);
-      const html = maskOptional(doc.htmlSanitized);
+      const html = maskOptionalHtml(doc.htmlSanitized);
       const subject = maskOptional(doc.email?.subject);
       const cards = text.cards + html.cards + subject.cards;
       const cvv = text.cvv + html.cvv + subject.cvv;

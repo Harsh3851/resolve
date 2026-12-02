@@ -1,3 +1,8 @@
+import {
+  replaceCardNumbers,
+  SECURITY_CODE_BEFORE_PATTERN,
+  SECURITY_CODE_PATTERN,
+} from '../../../infra/privacy/card-mask.js';
 import { minimisePii, type PiiEntity } from '../../../infra/privacy/pii.js';
 
 /*
@@ -67,17 +72,18 @@ function ibanValid(raw: string): boolean {
  * IBANs, and Indian PIN codes after a place name. Patterns are bounded (linear).
  */
 const EXTRA: readonly [RedactionType, RegExp, (m: string) => boolean][] = [
+  // A card already masked at rest (infra/privacy/card-mask.ts) keeps its last four digits: it
+  // still goes out as a placeholder, so the provider never sees even the tail.
+  ['CARD', /(?<![•\d])(?:•{4} ){3,4}\d{4}(?!\d)/g, () => true],
   [
     'SECRET',
     /\b(?:password|passcode|pwd|otp|one[- ]time code|pin)\s*(?:is|:|=)\s*\S{3,64}/gi,
     () => true,
   ],
-  // Card security codes after their label (CVV, CVC, CID, CSC, "security code"): never sent.
-  [
-    'SECRET',
-    /\b(?:cvv2?|cvc2?|cid|csc|cvn|card verification (?:code|value|number)|security code)\s*(?:no\.?|number|code)?\s*(?:is|was|:|=|#|-)?\s*\d{3,4}(?!\d)/gi,
-    () => true,
-  ],
+  // Card security codes after their label, or before "is my CVV" (shared with the at-rest
+  // masking, infra/privacy/card-mask.ts): never sent.
+  ['SECRET', SECURITY_CODE_PATTERN, () => true],
+  ['SECRET', SECURITY_CODE_BEFORE_PATTERN, () => true],
   [
     'SECRET',
     /\b(?:sk|pk|rk)[-_](?:live|test)[-_][A-Za-z0-9]{8,64}\b|\bgh[pousr]_[A-Za-z0-9]{20,64}\b|\bAKIA[A-Z0-9]{16}\b/g,
@@ -89,9 +95,6 @@ const EXTRA: readonly [RedactionType, RegExp, (m: string) => boolean][] = [
     () => true,
   ],
   ['ID', /\b[A-PR-WYa-pr-wy][1-9]\d{6}\b/g, () => true],
-  // A card already masked at rest (infra/privacy/card-mask.ts) keeps its last four digits: it
-  // still goes out as a placeholder, so the provider never sees even the tail.
-  ['CARD', /(?<![•\d])(?:•{4} ){1,4}\d{4}(?!\d)/g, () => true],
   [
     'CARD',
     /\b\d{4}(?:[ .-]\d{4}){3}\b|\b\d{4}[ .-]\d{6}[ .-]\d{5}\b/g,
@@ -158,6 +161,9 @@ export class Redactor {
     let cleaned = input
       .slice(0, maxChars)
       .replace(PLACEHOLDER, (_m, t: string, n: string) => `(${t} ${n})`);
+    // Card numbers in any layout the at-rest masking knows (next to an expiry or a CVV, no-break
+    // spaces, full-width digits): texts stored before that masking still never reach a provider.
+    cleaned = replaceCardNumbers(cleaned, (digits) => this.placeholder('CARD', digits));
     for (const [type, re, accept] of EXTRA) {
       cleaned = cleaned.replace(re, (m) => (accept(m) ? this.placeholder(type, m) : m));
     }
