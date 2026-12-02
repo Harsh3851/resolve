@@ -89,6 +89,9 @@ const EXTRA: readonly [RedactionType, RegExp, (m: string) => boolean][] = [
     () => true,
   ],
   ['ID', /\b[A-PR-WYa-pr-wy][1-9]\d{6}\b/g, () => true],
+  // A card already masked at rest (infra/privacy/card-mask.ts) keeps its last four digits: it
+  // still goes out as a placeholder, so the provider never sees even the tail.
+  ['CARD', /(?<![•\d])(?:•{4} ){1,4}\d{4}(?!\d)/g, () => true],
   [
     'CARD',
     /\b\d{4}(?:[ .-]\d{4}){3}\b|\b\d{4}[ .-]\d{6}[ .-]\d{5}\b/g,

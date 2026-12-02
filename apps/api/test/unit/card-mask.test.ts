@@ -109,6 +109,24 @@ describe('model prompts', () => {
     expect(out).not.toContain('123');
     expect(out).toContain('[SECRET_1]');
   });
+
+  it('send a card masked at rest as a placeholder and restore only its last four', () => {
+    const stored = maskPaymentCards('Stop charging 4242 4242 4242 4242 and 378282246310005').text;
+    const r = new Redactor(true);
+    const out = r.redact(stored, 10_000);
+    expect(out).not.toContain('•');
+    expect(out).not.toMatch(/4242|0005/);
+    expect(out).toContain('[CARD_1]');
+    expect(out).toContain('[CARD_2]');
+    expect(r.restore('Old card [CARD_1].')).toBe('Old card [card ending 4242].');
+    expect(r.restore('Amex [CARD_2].')).toBe('Amex [card ending 0005].');
+  });
+
+  it('leave bullets and ordinary four-digit numbers alone', () => {
+    const r = new Redactor(true);
+    const text = '• Step 1 of 2024\n•••• then order 1234';
+    expect(r.redact(text, 10_000)).toBe(text);
+  });
 });
 
 describe('quarantined mail (admin release payload)', () => {
