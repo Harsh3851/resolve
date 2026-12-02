@@ -237,9 +237,14 @@ export class SmtpMailer implements Mailer {
 }
 
 /**
- * Primary transport with an optional fallback (Gmail SMTP, then Brevo SMTP relay): a message is
- * handed to the fallback only when the primary rejects it. Both failing rejects with the
- * primary's error wrapped, so the caller's retry policy applies.
+ * Primary transport with an optional fallback (Gmail API or SMTP, then Brevo SMTP relay). A
+ * message is handed to the fallback only when the primary certainly did not send it and the
+ * failure is not the message's or the quota's: connect-phase network errors, 503/408, refused
+ * credentials, or any SMTP error. It is NOT handed over when the primary refused the message
+ * (`permanent`: dead letter), hit its sending limit (`quota`: the reply is deferred to the
+ * reset) or may already have sent it (`outcomeUnknown`: a fallback copy would be a duplicate);
+ * then the primary's error is rethrown unchanged. Both failing rejects with the primary's error,
+ * so the caller's dead-letter and deferral policy applies to the primary's failure class.
  */
 export class FailoverMailer implements Mailer {
   constructor(
@@ -252,11 +257,25 @@ export class FailoverMailer implements Mailer {
     try {
       await this.primary.send(message);
     } catch (err) {
+      if (
+        err instanceof MailTransportError &&
+        (err.kind === 'permanent' || err.kind === 'quota' || err.outcomeUnknown)
+      ) {
+        throw err;
+      }
       this.logger.warn(
         { err, mailTag: message.tag },
         'primary mail transport failed; trying fallback',
       );
-      await this.fallback.send(message);
+      try {
+        await this.fallback.send(message);
+      } catch (fallbackErr) {
+        this.logger.warn(
+          { err: fallbackErr, mailTag: message.tag },
+          'fallback mail transport failed too',
+        );
+        throw err;
+      }
     }
   }
 }

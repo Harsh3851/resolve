@@ -57,7 +57,9 @@ it is.
 - **Config.** `gmail_api` requires the three variables in every environment; production accepts
   `gmail_api` or `smtp` (self-hosting; on Render a boot warning names the port block). The
   optional `SMTP_FALLBACK_*` relay still applies behind the Gmail API (Brevo's port 2525 is not
-  blocked). `render.yaml` sets `gmail_api`; local development, tests and the compose stack keep
+  blocked), but only for failures where Gmail certainly did not send the message and that are
+  not `permanent` or `quota` (connect errors, 503, `auth`); otherwise the Gmail error is
+  rethrown, so the dead letter, the quota deferral and the no-duplicate rule still hold. `render.yaml` sets `gmail_api`; local development, tests and the compose stack keep
   `outbox`/`smtp`.
 
 **Consequences.** Mail works on Render free with the existing mailbox and From address; Gmail's

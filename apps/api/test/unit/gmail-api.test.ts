@@ -579,6 +579,48 @@ describe('Gmail API transport (ADR-0020)', () => {
     ).toBeInstanceOf(FailoverMailer);
   });
 
+  it('falls back only when the primary certainly did not send, and rethrows the primary error', async () => {
+    const recordingMailer = (fail?: Error) => {
+      const sent: string[] = [];
+      return {
+        sent,
+        send: (m: MailMessage) => {
+          sent.push(m.tag);
+          return fail ? Promise.reject(fail) : Promise.resolve();
+        },
+      };
+    };
+    const cases: [Error, boolean][] = [
+      [new MailTransportError('permanent', 'refused', { status: 400 }), false],
+      [new MailTransportError('quota', 'limit', { status: 429, retryAfterMs: 60_000 }), false],
+      [new MailTransportError('transient', 'timed out', { outcomeUnknown: true }), false],
+      [new MailTransportError('transient', '500', { status: 500, outcomeUnknown: true }), false],
+      [new MailTransportError('transient', 'could not connect'), true],
+      [new MailTransportError('auth', 'invalid_grant', { status: 400 }), true],
+      [new Error('smtp: connection refused'), true],
+    ];
+    for (const [primaryError, handedOver] of cases) {
+      const primary = recordingMailer(primaryError);
+      const fallback = recordingMailer();
+      const failover = new FailoverMailer(primary, fallback, silentLogger);
+      if (handedOver) {
+        await failover.send(reply);
+      } else {
+        await expect(failover.send(reply)).rejects.toBe(primaryError);
+      }
+      expect(primary.sent).toHaveLength(1);
+      expect(fallback.sent).toHaveLength(handedOver ? 1 : 0);
+    }
+    // Both failing: the primary's error (and failure class) reaches the caller.
+    const primaryError = new MailTransportError('auth', 'invalid_grant', { status: 400 });
+    const both = new FailoverMailer(
+      recordingMailer(primaryError),
+      recordingMailer(new Error('relay down')),
+      silentLogger,
+    );
+    await expect(both.send(reply)).rejects.toBe(primaryError);
+  });
+
   it('parses Retry-After as seconds or an HTTP date', () => {
     const now = Date.parse('2026-12-01T10:00:00Z');
     expect(parseRetryAfter('7', now)).toBe(7_000);
