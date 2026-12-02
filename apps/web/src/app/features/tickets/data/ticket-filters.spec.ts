@@ -1,4 +1,5 @@
 import { makeTicket } from './fixtures.spec';
+import { upsertTicket } from './live-list';
 import {
   AI_FILTER_LABELS,
   aiFilterValue,
@@ -12,6 +13,7 @@ import {
   filterToParams,
   filterToQuery,
   matchesFilter,
+  personHasIt,
   sameFilter,
   ticketComparator,
 } from './ticket-filters';
@@ -208,6 +210,40 @@ describe('ticket filters', () => {
       expect(matchesFilter(takenOver, handovers, ME)).toBeFalse();
       expect(matchesFilter(takenOver, DEFAULT_FILTER, ME)).toBeTrue();
       expect(matchesFilter(base, handovers, ME)).toBeTrue();
+    });
+
+    it('drops handed-over chats a person answered or was assigned from "AI handovers" only', () => {
+      const handovers = BUILT_IN_VIEWS.find((v) => v.id === 'ai-handovers')?.filter ?? BASE_FILTER;
+      const base = chat('handed_over');
+      const answered = { ...base, firstResponseAt: '2026-12-01T10:05:00.000Z' };
+      const assigned = { ...base, assigneeId: ME };
+      for (const t of [answered, assigned]) {
+        expect(personHasIt(t)).toBeTrue();
+        expect(matchesFilter(t, handovers, ME)).toBeFalse();
+        expect(matchesFilter(t, DEFAULT_FILTER, ME)).toBeTrue();
+        // Other AI filters are not narrowed by it.
+        expect(
+          matchesFilter(t, { ...BASE_FILTER, ai: ['handed_over', 'resolved'] }, ME),
+        ).toBeFalse();
+      }
+      expect(personHasIt(base)).toBeFalse();
+      const resolved = { ...chat('ai_resolved'), assigneeId: ME };
+      expect(matchesFilter(resolved, { ...BASE_FILTER, ai: ['resolved'] }, ME)).toBeTrue();
+    });
+
+    it('a live assignment or first reply removes the row from the loaded "AI handovers" list', () => {
+      const handovers = BUILT_IN_VIEWS.find((v) => v.id === 'ai-handovers')?.filter ?? BASE_FILTER;
+      const base = chat('handed_over');
+      const page = { tickets: [base], nextCursor: null };
+      const later = '2026-12-01T11:00:00.000Z';
+      for (const next of [
+        { ...base, assigneeId: ME, updatedAt: later },
+        { ...base, firstResponseAt: later, updatedAt: later },
+      ]) {
+        const { page: after, outcome } = upsertTicket(page, next, handovers, ME);
+        expect(outcome).toBe('removed');
+        expect(after.tickets).toEqual([]);
+      }
     });
 
     it('round-trips the ai filter through the URL, the list query and saved views', () => {

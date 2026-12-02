@@ -94,7 +94,7 @@ export const BUILT_IN_VIEWS: readonly TicketView[] = [
     id: 'ai-handovers',
     name: 'AI handovers',
     // Open + pending chats the AI handed to the team that still need a person (the server leaves
-    // out chats a teammate took over). Not sorted by SLA due: that sort lists only running
+    // out chats a person already has: see `personHasIt`). Not sorted by SLA due: that sort lists only running
     // timers, and a workspace without an SLA policy would see an empty view.
     filter: { ...DEFAULT_FILTER, ai: ['handed_over'] },
     builtIn: true,
@@ -295,6 +295,20 @@ export function aiFilterValue(ticket: Pick<Ticket, 'aiChat'>): TicketAiFilter {
  * the loaded list. Search is approximated (number, or a substring of subject or customer):
  * the server's full-text match is authoritative on the next fetch.
  */
+/**
+ * A handed-over AI chat a person already has: taken over by a teammate, answered by a person
+ * (first response) or assigned. Mirrors the server's `ai=handed_over` and
+ * `ticketCounts.ai.handedOver`, so a live assignment or first reply drops the row from
+ * "AI handovers".
+ */
+export function personHasIt(ticket: Ticket): boolean {
+  return (
+    ticket.aiChat?.handoverReason === 'agent_takeover' ||
+    ticket.firstResponseAt !== null ||
+    ticket.assigneeId !== null
+  );
+}
+
 export function matchesFilter(ticket: Ticket, filter: TicketFilter, meId: string | null): boolean {
   if (filter.statuses.length && !filter.statuses.includes(ticket.status)) return false;
   if (filter.priorities.length && !filter.priorities.includes(ticket.priority)) return false;
@@ -313,11 +327,11 @@ export function matchesFilter(ticket: Ticket, filter: TicketFilter, meId: string
   if (filter.sla === 'ok' && ticket.sla.breached) return false;
   if (filter.sort === 'slaDueAt' && ticket.sla.nextDueAt === null) return false;
   // Like the server: no `ai` filter hides chats the AI is still answering (ADR-0019), and
-  // `handed_over` means "needs a person", so chats a teammate took over are left out of it.
+  // `handed_over` means "needs a person", so chats a person already has are left out of it.
   const ai = aiFilterValue(ticket);
   if (filter.ai.length) {
     if (!filter.ai.includes(ai)) return false;
-    if (ai === 'handed_over' && ticket.aiChat?.handoverReason === 'agent_takeover') return false;
+    if (ai === 'handed_over' && personHasIt(ticket)) return false;
   } else if (ai === 'active') return false;
   if (filter.q) {
     const q = filter.q.toLowerCase();
