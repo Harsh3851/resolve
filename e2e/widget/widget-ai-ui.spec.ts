@@ -55,7 +55,8 @@ async function panelOverflow(page: Page): Promise<string[]> {
     const vw = document.documentElement.clientWidth;
     const out: string[] = [];
     for (const el of Array.from(root.querySelectorAll<HTMLElement>('*'))) {
-      if (el.closest('[hidden]')) continue;
+      // Hidden parts and visually hidden screen-reader text (1 px, clipped by design).
+      if (el.closest('[hidden]') || el.closest('.sr')) continue;
       const r = el.getBoundingClientRect();
       if (r.width === 0) continue;
       if (r.right > vw + 0.5 || r.left < -0.5)
@@ -248,6 +249,7 @@ test('race: a handover pushed before a slow POST response keeps the chat with th
   await ask(o, 'How do I reset my password?');
   await expect(widget.getByRole('article', { name: 'Answer from AI assistant' })).toBeVisible();
 
+  let staleDelivered = false;
   await page.route(`${MOCK_API}/**/widget/messages`, async (route: Route) => {
     if (route.request().method() !== 'POST' || !state.conversation) return route.fallback();
     const text = (route.request().postDataJSON() as { text: string }).text;
@@ -261,7 +263,7 @@ test('race: a handover pushed before a slow POST response keeps the chat with th
     const stale = { ...state.conversation, mode: 'ai' as const };
     handOver(state, 'customer_requested');
     await new Promise((r) => setTimeout(r, 2_500));
-    return route.fulfill({
+    await route.fulfill({
       status: 201,
       headers: {
         'Access-Control-Allow-Origin': route.request().headers()['origin'] ?? '*',
@@ -269,6 +271,7 @@ test('race: a handover pushed before a slow POST response keeps the chat with th
       },
       body: JSON.stringify({ conversation: stale, message }),
     });
+    staleDelivered = true;
   });
   await widget.locator('textarea').last().fill('agent se baat karni hai');
   await widget.getByRole('button', { name: 'Send' }).click();
@@ -276,8 +279,8 @@ test('race: a handover pushed before a slow POST response keeps the chat with th
   await expect(widget.getByTestId('subtitle')).toHaveText('Support team');
   // The stale POST response lands.
   await expect(log).toContainText('agent se baat karni hai', { timeout: 10_000 });
-  await expect.poll(() => state.calls.filter((c) => c.path === '/widget/messages').length).toBe(2);
-  await page.waitForTimeout(3_000);
+  await expect.poll(() => staleDelivered, { timeout: 10_000 }).toBe(true);
+  await page.waitForTimeout(1_000);
   await expect(widget.getByTestId('subtitle')).toHaveText('Support team');
   await expect(widget.getByRole('button', { name: 'Talk to a person', exact: true })).toBeHidden();
   await expect(widget.getByTestId('follow-up')).toBeVisible();
