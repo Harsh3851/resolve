@@ -8,8 +8,11 @@ import {
   endsAiWait,
   feedbackTarget,
   followUpState,
+  humanForGood,
   isValidEmail,
+  keepHuman,
   modeAfter,
+  slowOfferDue,
   subtitleFor,
   withAiDefaults,
 } from '../src/ai.js';
@@ -69,6 +72,9 @@ describe('AI chat rules (ADR-0019)', () => {
       'Support team',
     );
     expect(subtitleFor(on, conv({ mode: 'human' }), t)).toBe('');
+    // A chat the AI resolved stays `ai` but offers no person: no "ask any time" promise.
+    expect(subtitleFor(on, conv({ status: 'resolved' }), t)).toBe('Asha (AI)');
+    expect(canAskForPerson(conv({ status: 'resolved' }))).toBe(false);
   });
 
   it('offers "Talk to a person" only while the AI has an open conversation', () => {
@@ -102,20 +108,55 @@ describe('AI chat rules (ADR-0019)', () => {
     expect(feedbackTarget([], 'ai')).toBeNull();
   });
 
-  it('offers the follow-up email only to anonymous visitors after an AI handover', () => {
+  it('offers the follow-up email after an AI handover while the server allows it', () => {
     const handed = conv({ mode: 'human', handoverReason: 'sensitive_topic' });
-    expect(followUpState(handed, true)).toEqual({ show: true, saved: null, canChange: true });
-    expect(followUpState(handed, false)).toEqual({ show: false });
-    expect(followUpState(conv(), true)).toEqual({ show: false });
-    expect(followUpState(conv({ mode: 'human' }), true)).toEqual({ show: false });
-    expect(followUpState({ ...handed, status: 'closed' }, true)).toEqual({ show: false });
-    expect(followUpState(null, true)).toEqual({ show: false });
+    expect(followUpState(handed)).toEqual({ show: true, saved: null, canChange: true });
+    expect(followUpState(conv())).toEqual({ show: false });
+    expect(followUpState(conv({ mode: 'human' }))).toEqual({ show: false });
+    expect(followUpState({ ...handed, status: 'closed' })).toEqual({ show: false });
+    expect(followUpState(null)).toEqual({ show: false });
     expect(
-      followUpState({ ...handed, followUpEmail: 'a@b.in', followUpEmailChangesLeft: 0 }, true),
+      followUpState({ ...handed, followUpEmail: 'a@b.in', followUpEmailChangesLeft: 0 }),
     ).toEqual({ show: true, saved: 'a@b.in', canChange: false });
-    expect(followUpState({ ...handed, followUpEmailChangesLeft: 0 }, true)).toEqual({
-      show: false,
+    // Signed-in visitors: the server reports no changes left and no email, so no form.
+    expect(followUpState({ ...handed, followUpEmailChangesLeft: 0 })).toEqual({ show: false });
+  });
+
+  it('keeps a chat that is with the team in human mode, whatever a late response says', () => {
+    const handed = conv({ mode: 'human', handoverReason: 'customer_requested' });
+    expect(humanForGood(handed)).toBe(true);
+    expect(humanForGood(conv({ mode: 'human' }))).toBe(false);
+    expect(humanForGood(conv())).toBe(false);
+    const stale = conv({ followUpEmailChangesLeft: 2 });
+    // Sticky: mode and the known reason survive, other fields come from the response.
+    expect(keepHuman(stale, handed, handed.id)).toEqual({
+      ...stale,
+      mode: 'human',
+      handoverReason: 'customer_requested',
     });
+    // Not sticky for this conversation (or none yet): the response wins.
+    expect(keepHuman(stale, handed, null)).toBe(stale);
+    expect(keepHuman(conv({ id: '1'.repeat(24) }), handed, handed.id).mode).toBe('ai');
+    // A human update always passes through.
+    const takeover = conv({ mode: 'human', handoverReason: 'agent_takeover' });
+    expect(keepHuman(takeover, handed, handed.id)).toBe(takeover);
+  });
+
+  it('offers a person after a slow answer only while the visitor still waits on the AI', () => {
+    const visitor = msg({});
+    const intro = msg({ author: 'system', kind: 'intro' });
+    expect(slowOfferDue(conv(), [visitor])).toBe(true);
+    expect(slowOfferDue(conv(), [visitor, intro])).toBe(true);
+    expect(slowOfferDue(conv(), [visitor, msg({ author: 'ai' })])).toBe(false);
+    expect(slowOfferDue(conv(), [visitor, msg({ author: 'system', kind: 'handover' })])).toBe(
+      false,
+    );
+    expect(
+      slowOfferDue(conv({ mode: 'human', handoverReason: 'customer_requested' }), [visitor]),
+    ).toBe(false);
+    expect(slowOfferDue(conv({ status: 'resolved' }), [visitor])).toBe(false);
+    expect(slowOfferDue(conv(), [])).toBe(false);
+    expect(slowOfferDue(null, [visitor])).toBe(false);
   });
 
   it('validates emails like the API shape check', () => {

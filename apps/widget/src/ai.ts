@@ -38,8 +38,48 @@ export function conversationWithDefaults(c: WidgetConversation): WidgetConversat
   };
 }
 
+/**
+ * Whether the conversation is with the team for good: the server reports `human` after an AI
+ * handover or a teammate taking over (a handover reason is set). From then on the widget never
+ * goes back to AI mode, whatever a late response says.
+ */
+export function humanForGood(c: WidgetConversation): boolean {
+  return c.mode === 'human' && c.handoverReason !== null;
+}
+
+/**
+ * Sticky human mode: once a conversation is with the team (`humanFor` is its id), a response
+ * that still says `ai` (a POST answered before the handover, a stale resync) keeps `human` and
+ * the handover reason already known. Other conversations and `human` updates pass unchanged.
+ */
+export function keepHuman(
+  next: WidgetConversation,
+  current: WidgetConversation | null,
+  humanFor: string | null,
+): WidgetConversation {
+  if (next.mode === 'human' || humanFor !== next.id) return next;
+  const reason = next.handoverReason ?? (current?.id === next.id ? current.handoverReason : null);
+  return { ...next, mode: 'human', handoverReason: reason };
+}
+
 /** Wait this long after a visitor message in AI mode before offering a person (spec 2.2). */
 export const SLOW_ANSWER_MS = 20_000;
+
+/**
+ * The slow-answer offer is due only while the AI still has the open conversation and the newest
+ * message (an intro line aside) is still the visitor's: anything else means it was answered.
+ */
+export function slowOfferDue(
+  conversation: WidgetConversation | null,
+  messages: readonly Pick<WidgetMessage, 'author' | 'kind'>[],
+): boolean {
+  if (!canAskForPerson(conversation)) return false;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m && !(m.author === 'system' && m.kind === 'intro')) return m.author === 'visitor';
+  }
+  return false;
+}
 
 /** Same shape check as the API (`emailSchema`): one @, a dot in the domain, no spaces. */
 export function isValidEmail(raw: string): boolean {
@@ -53,8 +93,9 @@ export function assistantName(config: WidgetPublicConfig, t: Strings): string {
 }
 
 /**
- * Header subtitle: pre-chat with AI answers on, AI active, handed over; classic chats (AI off,
- * no AI involvement) keep the plain header.
+ * Header subtitle: pre-chat with AI answers on, AI active (the "ask for a person" promise only
+ * while the button is offered; a chat the AI resolved keeps the AI label alone), handed over;
+ * classic chats (AI off, no AI involvement) keep the plain header.
  */
 export function subtitleFor(
   config: WidgetPublicConfig,
@@ -63,7 +104,8 @@ export function subtitleFor(
 ): string {
   const name = assistantName(config, t);
   if (!conversation) return config.ai.enabled ? fill(t.preChatAiSubtitle, { name }) : '';
-  if (conversation.mode === 'ai') return fill(t.aiSubtitle, { name });
+  if (conversation.mode === 'ai')
+    return fill(canAskForPerson(conversation) ? t.aiSubtitle : t.aiResolvedSubtitle, { name });
   return conversation.handoverReason !== null ? t.humanSubtitle : '';
 }
 
@@ -93,15 +135,12 @@ export type FollowUpState =
   | { readonly show: true; readonly saved: string | null; readonly canChange: boolean };
 
 /**
- * The optional follow-up email: only for anonymous visitors, after an AI handover (human mode,
- * with a reason), and while the server allows changes.
+ * The optional follow-up email: after an AI handover (human mode, with a reason), while the
+ * server allows changes. The server decides who may leave one (it reports no changes left for
+ * signed-in visitors), so the widget does not second-guess it.
  */
-export function followUpState(
-  conversation: WidgetConversation | null,
-  anonymous: boolean,
-): FollowUpState {
+export function followUpState(conversation: WidgetConversation | null): FollowUpState {
   if (
-    !anonymous ||
     conversation?.mode !== 'human' ||
     conversation.handoverReason === null ||
     conversation.status === 'closed'

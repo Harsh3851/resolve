@@ -11,9 +11,12 @@ import {
   endsAiWait,
   feedbackTarget,
   followUpState,
+  humanForGood,
   isValidEmail,
+  keepHuman,
   modeAfter,
   SLOW_ANSWER_MS,
+  slowOfferDue,
   subtitleFor,
 } from './ai.js';
 import { ApiError, type Identity, type WidgetApi } from './api.js';
@@ -99,6 +102,8 @@ export class ChatWidget {
   private isOpen = false;
   private loaded = false;
   private conversation: WidgetConversation | null = null;
+  /** Id of the conversation that is with the team for good (sticky human mode), if any. */
+  private humanFor: string | null = null;
   private readonly seen = new Set<string>();
   private lastId: string | null = null;
   private sending = false;
@@ -121,6 +126,8 @@ export class ChatWidget {
   private followUpKey = '';
   private followUpEditing = false;
   private followUpPending = false;
+  /** A follow-up message that must survive re-renders (e.g. "can no longer be changed"). */
+  private followUpNotice = '';
   private readyFrames = 0;
   private articleReturn: { view: 'home' | 'chat'; opener: HTMLElement | null } = {
     view: 'home',
@@ -493,7 +500,7 @@ export class ChatWidget {
       const res = await this.opts.api.conversation();
       this.setStatus('');
       if (res.conversation) {
-        this.conversation = res.conversation;
+        this.setConversation(res.conversation);
         this.appendMessages(res.messages, false);
         this.refreshAi();
         this.show('chat');
@@ -508,12 +515,14 @@ export class ChatWidget {
   private resetConversation(): void {
     this.stopLive();
     this.conversation = null;
+    this.humanFor = null;
     this.seen.clear();
     this.lastId = null;
     this.messages.length = 0;
     this.messageEls.clear();
     this.feedbackRow = null;
     this.followUpEditing = false;
+    this.followUpNotice = '';
     this.clearSlow();
     this.log.replaceChildren();
     this.refreshAi();
@@ -533,8 +542,11 @@ export class ChatWidget {
       this.log.appendChild(el);
       if (this.conversation) {
         const mode = modeAfter(this.conversation.mode, m);
+        // A handover or takeover line, or a teammate's reply: with the team for good.
+        if (modeAfter('ai', m) === 'human') this.humanFor = this.conversation.id;
         if (mode !== this.conversation.mode) {
           this.conversation = { ...this.conversation, mode };
+          this.hideTyping();
           // The handover reason and follow-up email come with the conversation.
           void this.resync();
         }
@@ -716,20 +728,25 @@ export class ChatWidget {
     const buttons = [...row.querySelectorAll('button')];
     for (const b of buttons) b.disabled = true;
     status.textContent = '';
+    const before = this.latestSystemLine();
     try {
       const res = await this.opts.api.feedback(target.id, helpful);
       this.applyConversation(res.conversation);
       this.retireFeedback();
-      await this.afterAction();
+      await this.afterAction(before);
     } catch (err) {
+      if (this.conversationGone(err)) {
+        this.endConversation();
+        return;
+      }
       if (
         err instanceof ApiError &&
         (err.reason === 'FEEDBACK_NOT_ALLOWED' || err.reason === 'AI_CHAT_STATE')
       ) {
-        // The conversation moved on (answered, handed over or closed): show what it is now.
+        // The conversation moved on (answered, handed over or resolved): show what it is now.
         this.retireFeedback();
         await this.resync();
-        this.focusLatestSystem();
+        this.focusNewSystemLine(before);
         return;
       }
       status.textContent =
@@ -758,18 +775,18 @@ export class ChatWidget {
       b.textContent = this.t.connecting;
     }
     this.actionStatus.textContent = '';
+    const before = this.latestSystemLine();
     try {
       const res = await this.opts.api.requestHuman();
       this.applyConversation(res.conversation);
-      await this.afterAction();
+      await this.afterAction(before);
     } catch (err) {
-      if (err instanceof ApiError && err.reason === 'CONVERSATION_CLOSED') {
-        this.opts.api.dropSession();
-        this.resetConversation();
-        this.setStatus(this.t.conversationEnded);
+      if (this.conversationGone(err)) {
+        this.endConversation();
       } else if (err instanceof ApiError && err.reason === 'AI_CHAT_STATE') {
         // Already with the team (or resolved): show the current state.
         await this.resync();
+        this.focusNewSystemLine(before);
       } else {
         this.actionStatus.textContent =
           err instanceof ApiError && err.status === 429 ? this.t.rateLimited : this.t.actionFailed;
@@ -784,30 +801,59 @@ export class ChatWidget {
   }
 
   /** After a visitor action: fetch the system line it produced and move focus to it. */
-  private async afterAction(): Promise<void> {
+  private async afterAction(before: HTMLElement | null): Promise<void> {
     try {
       await this.fetchNew();
     } catch {
       // The stream or the next poll delivers it.
     }
-    this.focusLatestSystem();
+    this.focusNewSystemLine(before);
   }
 
-  private focusLatestSystem(): void {
+  private latestSystemLine(): HTMLElement | null {
     const lines = this.log.querySelectorAll<HTMLElement>('.sys');
-    const last = lines[lines.length - 1];
-    if (last && this.isOpen) {
+    return lines[lines.length - 1] ?? null;
+  }
+
+  /**
+   * Focus moves to a system line only if the action produced one (newer than `before`); an old
+   * line is never re-focused (it would be read out again). Otherwise focus stays in the composer.
+   */
+  private focusNewSystemLine(before: HTMLElement | null): void {
+    if (!this.isOpen) return;
+    const last = this.latestSystemLine();
+    if (last && last !== before) {
       last.focus({ preventScroll: true });
       this.log.scrollTop = this.log.scrollHeight;
-    } else if (this.isOpen && !this.chatView.hidden) {
+    } else if (!this.chatView.hidden) {
       this.composer.focus();
     }
   }
 
+  /** The conversation was closed or no longer exists: retries would fail forever. */
+  private conversationGone(err: unknown): boolean {
+    return err instanceof ApiError && (err.reason === 'CONVERSATION_CLOSED' || err.status === 404);
+  }
+
+  /** Drops the ended conversation; the visitor's next message starts a new one. */
+  private endConversation(): void {
+    this.opts.api.dropSession();
+    this.resetConversation();
+    this.setStatus(this.t.conversationEnded);
+  }
+
+  /** Every conversation update goes through here: sticky human mode is applied once, centrally. */
+  private setConversation(next: WidgetConversation): WidgetConversation {
+    const merged = keepHuman(next, this.conversation, this.humanFor);
+    if (humanForGood(merged)) this.humanFor = merged.id;
+    this.conversation = merged;
+    return merged;
+  }
+
   private applyConversation(c: WidgetConversation): void {
     const wasAi = this.conversation?.mode === 'ai';
-    this.conversation = c;
-    if (wasAi && c.mode === 'human') this.hideTyping();
+    const next = this.setConversation(c);
+    if (wasAi && next.mode === 'human') this.hideTyping();
     this.refreshAi();
   }
 
@@ -825,9 +871,10 @@ export class ChatWidget {
 
   private startSlow(): void {
     this.clearSlow();
-    if (!canAskForPerson(this.conversation)) return;
+    if (!slowOfferDue(this.conversation, this.messages)) return;
     this.slowTimer = setTimeout(() => {
-      if (canAskForPerson(this.conversation)) this.slowEl.hidden = false;
+      // Re-checked when it fires: handed over or answered meanwhile means no offer.
+      if (slowOfferDue(this.conversation, this.messages)) this.slowEl.hidden = false;
     }, SLOW_ANSWER_MS);
   }
 
@@ -838,19 +885,23 @@ export class ChatWidget {
   }
 
   private renderFollowUp(): void {
-    const state = followUpState(this.conversation, !this.opts.api.identified);
+    const state = followUpState(this.conversation);
+    const notice = this.followUpNotice;
     const key = state.show
-      ? `${state.saved ?? ''}|${String(state.canChange)}|${String(this.followUpEditing)}`
-      : '';
+      ? `${state.saved ?? ''}|${String(state.canChange)}|${String(this.followUpEditing)}|${notice}`
+      : notice && `notice|${notice}`;
     if (key === this.followUpKey) return;
     this.followUpKey = key;
-    this.followUpEl.hidden = !state.show;
-    if (!state.show) {
-      this.followUpEl.replaceChildren();
-      return;
-    }
     const t = this.t;
     const doc = this.doc;
+    const noticeEl = notice
+      ? h(doc, 'p', { className: 'err', attrs: { role: 'alert' } }, notice)
+      : null;
+    this.followUpEl.hidden = !state.show && !noticeEl;
+    if (!state.show) {
+      this.followUpEl.replaceChildren(...(noticeEl ? [noticeEl] : []));
+      return;
+    }
     if (state.saved !== null && !this.followUpEditing) {
       const saved = h(
         doc,
@@ -868,6 +919,7 @@ export class ChatWidget {
               on: {
                 click: () => {
                   this.followUpEditing = true;
+                  this.followUpNotice = '';
                   this.renderFollowUp();
                   this.followUpEl.querySelector('input')?.focus();
                 },
@@ -876,7 +928,10 @@ export class ChatWidget {
             t.followUpChange,
           )
         : null;
-      this.followUpEl.replaceChildren(...(change ? [saved, change] : [saved]));
+      const parts: HTMLElement[] = [saved];
+      if (change) parts.push(change);
+      if (noticeEl) parts.push(noticeEl);
+      this.followUpEl.replaceChildren(...parts);
       return;
     }
     const inputId = uid('fu-email');
@@ -900,6 +955,26 @@ export class ChatWidget {
       { className: 'secondary', attrs: { type: 'submit' } },
       t.followUpSave,
     );
+    // Changing a saved email can be abandoned: back to the saved line, focus on it.
+    const cancel =
+      state.saved !== null
+        ? h(
+            doc,
+            'button',
+            {
+              className: 'link-btn',
+              attrs: { type: 'button' },
+              on: {
+                click: () => {
+                  this.followUpEditing = false;
+                  this.renderFollowUp();
+                  this.followUpEl.querySelector<HTMLElement>('.saved')?.focus();
+                },
+              },
+            },
+            t.followUpCancel,
+          )
+        : null;
     const form = h(
       doc,
       'form',
@@ -916,9 +991,10 @@ export class ChatWidget {
       h(doc, 'label', { attrs: { for: inputId } }, t.followUpEmail),
       h(doc, 'div', { className: 'fu-row' }, input, save),
       h(doc, 'p', { className: 'hint', attrs: { id: hintId } }, t.followUpHint),
+      cancel,
       error,
     );
-    this.followUpEl.replaceChildren(form);
+    this.followUpEl.replaceChildren(...(noticeEl ? [form, noticeEl] : [form]));
   }
 
   private async saveFollowUp(
@@ -948,14 +1024,19 @@ export class ChatWidget {
     try {
       const res = await this.opts.api.followUpEmail(email);
       this.followUpEditing = false;
+      this.followUpNotice = '';
       this.applyConversation(res.conversation);
       this.followUpEl.querySelector<HTMLElement>('.saved')?.focus({ preventScroll: true });
     } catch (err) {
-      if (err instanceof ApiError && (err.status === 400 || err.status === 422)) {
+      if (this.conversationGone(err)) {
+        this.endConversation();
+      } else if (err instanceof ApiError && (err.status === 400 || err.status === 422)) {
         invalid(this.t.followUpInvalid);
       } else if (err instanceof ApiError && err.reason === 'AI_CHAT_STATE') {
-        error.textContent = this.t.followUpLimit;
+        // Kept as a notice: the re-render after the resync would wipe a message in the form.
+        this.followUpNotice = this.t.followUpLimit;
         this.followUpEditing = false;
+        this.renderFollowUp();
         await this.resync();
       } else {
         error.textContent =
@@ -1029,11 +1110,13 @@ export class ChatWidget {
       const res = await this.opts.api.send(text);
       this.setStatus('');
       const first = !this.conversation;
-      this.conversation = res.conversation;
+      // A response that left the server before a handover still says `ai`: setConversation keeps
+      // a chat that is already with the team in human mode.
+      this.setConversation(res.conversation);
       this.appendMessages([res.message], false);
       this.refreshAi();
       if (first) this.startLive();
-      if (res.conversation.mode === 'ai') this.startSlow();
+      this.startSlow();
       return true;
     } catch (err) {
       if (err instanceof ApiError && err.reason === 'CONVERSATION_CLOSED') {

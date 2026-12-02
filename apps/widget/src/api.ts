@@ -291,11 +291,6 @@ export class WidgetApi {
     return this.action('/widget/follow-up-email', { email });
   }
 
-  /** True when the host page passed a signed-in identity (the server verifies it). */
-  get identified(): boolean {
-    return freshIdentity(this.identity) !== undefined;
-  }
-
   async typing(): Promise<void> {
     await this.visitor('POST', '/widget/typing');
   }

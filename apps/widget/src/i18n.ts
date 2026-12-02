@@ -33,6 +33,7 @@ const en = {
   aiAnswerLabel: 'Answer from AI assistant',
   preChatAiSubtitle: '{name} · answers from our help centre',
   aiSubtitle: '{name} (AI) · You can ask for a person any time',
+  aiResolvedSubtitle: '{name} (AI)',
   humanSubtitle: 'Support team',
   aiNotice:
     '{name}, an AI assistant, answers first from our help articles and can make mistakes. You can ask for a person any time.',
@@ -51,6 +52,7 @@ const en = {
   followUpHint: "We'll only use it for this conversation.",
   followUpSaved: 'Saved. A teammate can follow up at {email}.',
   followUpChange: 'Change email',
+  followUpCancel: 'Cancel',
   followUpInvalid: 'Enter a valid email address, such as name@example.com.',
   followUpLimit: 'This email can no longer be changed in this chat.',
   announceAi: 'AI assistant replied',

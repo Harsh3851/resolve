@@ -85,7 +85,7 @@ button { cursor: pointer; }
 }
 .header {
   display: flex; align-items: center; gap: 8px;
-  padding: 12px 12px 12px 16px;
+  padding: 8px 8px 8px 16px;
   background: var(--rs-accent); color: var(--rs-on-accent);
 }
 .head-text { flex: 1; min-width: 0; }
@@ -100,7 +100,7 @@ button { cursor: pointer; }
 .talk:focus-visible { outline-color: var(--rs-on-accent); }
 .talk:disabled { cursor: default; }
 .icon-btn {
-  width: 36px; height: 36px; border-radius: 8px; border: 0;
+  width: 44px; height: 44px; flex: none; border-radius: 8px; border: 0;
   background: transparent; color: inherit; display: grid; place-items: center;
 }
 .icon-btn:hover { background: rgba(127,127,127,.2); }

@@ -199,17 +199,4 @@ describe('widget transport', () => {
       reason: 'FEEDBACK_NOT_ALLOWED',
     });
   });
-
-  it('knows whether the host passed a (fresh) identity', () => {
-    const api = new WidgetApi('https://api.example', KEY, null);
-    expect(api.identified).toBe(false);
-    api.setIdentity({ email: 'a@shop.example', signature: 'a'.repeat(64) });
-    expect(api.identified).toBe(true);
-    api.setIdentity({
-      email: 'a@shop.example',
-      signature: 'a'.repeat(64),
-      expires: Math.floor(Date.now() / 1000) - 5,
-    });
-    expect(api.identified).toBe(false);
-  });
 });
