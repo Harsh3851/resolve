@@ -216,6 +216,16 @@ for (const width of [375, 768, 1280]) {
       await page
         .getByTestId('widget-ai')
         .screenshot({ path: test.info().outputPath(`settings-ai-answers-${String(width)}.png`) });
+
+    await page.goto('/settings/ai');
+    await expect(page.getByTestId('ai-answers-status')).toContainText('AI answers in chat: On', {
+      timeout: 20_000,
+    });
+    expect(await audit(page)).toEqual({ hscroll: 0, axe: [] });
+    if (width !== 1280)
+      await page
+        .getByTestId('ai-status')
+        .screenshot({ path: test.info().outputPath(`settings-ai-status-${String(width)}.png`) });
     await page.context().close();
   });
 }
@@ -313,4 +323,32 @@ test('Settings > Chat widget shows AI answers on, with availability and the prev
     await expect(page.getByTestId('widget-title')).toHaveValue('Unsaved title');
     await expect(name).toHaveValue('Zed helper');
   });
+});
+
+test('Settings > AI shows AI answers on and warns before AI or masking is turned off', async ({
+  browser,
+}) => {
+  const page = await dashboard(browser, '/settings/ai', 375);
+  const line = page.getByTestId('ai-answers-status');
+  await expect(line).toHaveText(/AI answers in chat:\s+On\s+\(configure in Chat widget\)/, {
+    timeout: 20_000,
+  });
+
+  await page.getByRole('button', { name: 'Turn AI off' }).click();
+  const dialog = page.getByRole('alertdialog', { name: 'Turn AI off?' });
+  await expect(dialog).toContainText('AI answers in the chat widget stop too');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toHaveCount(0);
+
+  await page.getByTestId('ai-redaction').uncheck();
+  const masking = page.getByRole('alertdialog', { name: 'Send personal data to AI providers?' });
+  await expect(masking).toContainText('the next visitor message in a chat the AI is answering');
+  await masking.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByTestId('ai-redaction')).toBeChecked();
+  await expect(line).toContainText('On');
+
+  await line.getByRole('link', { name: 'configure in Chat widget' }).click();
+  await expect(page).toHaveURL(/\/settings\/widget#w-ai$/);
+  await expect(page.getByTestId('widget-ai').getByTestId('ai-answers-state')).toHaveText('On');
+  await page.context().close();
 });
