@@ -167,6 +167,23 @@ async function restoreMongo(dir, manifest, passphrase, secrets, expected) {
   return compare('mongo', expected, await mongoCounts(uri));
 }
 
+/**
+ * A file named by the manifest: a plain name inside the backup directory (no path separator,
+ * no `..`, not absolute), so a tampered manifest cannot make restore read files elsewhere.
+ */
+function backupFile(name) {
+  if (
+    typeof name !== 'string' ||
+    !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name) ||
+    name.includes('..')
+  ) {
+    throw new Error(
+      `the manifest names an invalid file: ${JSON.stringify(String(name)).slice(0, 80)}`,
+    );
+  }
+  return name;
+}
+
 async function main() {
   const dirArg = process.argv.slice(2).find((a) => !a.startsWith('--'));
   if (!dirArg)
@@ -176,7 +193,14 @@ async function main() {
   const manifest = JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8'));
   if (manifest.format !== 1)
     throw new Error(`unsupported backup format ${String(manifest.format)}`);
-  // Hashes first: a damaged or swapped file fails before anything is restored.
+  // Names first: every file restore touches is a plain name listed (and hashed) in `files`.
+  const listed = new Set(Object.keys(manifest.files ?? {}).map(backupFile));
+  for (const part of [manifest.mysql, manifest.mongo].filter(Boolean)) {
+    if (!listed.has(backupFile(part.file))) {
+      throw new Error(`${String(part.file)} is not listed in the manifest's files`);
+    }
+  }
+  // Hashes next: a damaged or swapped file fails before anything is restored.
   for (const [name, { sha256 }] of Object.entries(manifest.files ?? {})) {
     const hash = createHash('sha256');
     await pipeline(createReadStream(join(dir, name)), hash);

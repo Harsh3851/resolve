@@ -1,5 +1,8 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Readable, Writable } from 'node:stream';
@@ -72,6 +75,122 @@ describe('backup encryption (AES-256-GCM, scrypt)', () => {
     expect(() => passphraseFrom({})).toThrow(/BACKUP_PASSPHRASE/);
     expect(() => passphraseFrom({ BACKUP_PASSPHRASE: 'x'.repeat(19) })).toThrow(/20/);
     expect(passphraseFrom({ BACKUP_PASSPHRASE: PASS })).toBe(PASS);
+  });
+});
+
+// ------------------------------------------------------------------ backup/restore inputs
+
+/** Runs an ES module snippet with the repository root as cwd; returns stdout/stderr/status. */
+function runModule(code: string, env: Record<string, string> = {}) {
+  return spawnSync(process.execPath, ['--input-type=module', '-e', code], {
+    cwd: ROOT,
+    env: { PATH: process.env['PATH'] ?? '', ...env },
+    encoding: 'utf8',
+  });
+}
+
+const hasMyPrintDefaults = (() => {
+  try {
+    execFileSync('my_print_defaults', ['--help'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+describe('MySQL defaults file (scripts/lib/backup-common.mjs)', () => {
+  const PW = "a\"b\\c\nhost=evil\r#x 'q' end ";
+  const writeDefaults = (settings: Record<string, unknown>) =>
+    runModule(
+      `import { mysqlDefaultsFile } from './scripts/lib/backup-common.mjs';
+       const file = await mysqlDefaultsFile(process.env.OUT, ${JSON.stringify(settings)});
+       process.stdout.write(file);`,
+      { OUT: tmpdir() },
+    );
+
+  it('escapes the password so line breaks cannot start another option line', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'resolve-cnf-'));
+    try {
+      const r = runModule(
+        `import { mysqlDefaultsFile } from './scripts/lib/backup-common.mjs';
+         import { readFileSync } from 'node:fs';
+         const file = await mysqlDefaultsFile(process.env.OUT, {
+           host: 'db.example', port: 4000, user: 'resolve', password: process.env.PW,
+           sslMode: 'disabled',
+         });
+         process.stdout.write(readFileSync(file, 'utf8'));`,
+        { OUT: dir, PW },
+      );
+      expect(r.status).toBe(0);
+      const lines = r.stdout.trimEnd().split('\n');
+      expect(lines).toEqual([
+        '[client]',
+        'host=db.example',
+        'port=4000',
+        'user=resolve',
+        'password="a\\"b\\\\c\\nhost=evil\\r#x \'q\' end "',
+        'ssl-mode=DISABLED',
+      ]);
+      if (hasMyPrintDefaults) {
+        // The MySQL client's own parser reads back exactly the original password.
+        const parsed = execFileSync('my_print_defaults', [
+          '-s',
+          `--defaults-file=${join(dir, 'mysql.cnf')}`,
+          'client',
+        ]).toString();
+        expect(parsed).toBe(
+          `--host=db.example\n--port=4000\n--user=resolve\n--password=${PW}\n--ssl-mode=DISABLED\n`,
+        );
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses control characters in the unquoted host and user, and NUL in the password', () => {
+    const base = { host: 'db', port: 3306, user: 'u', password: 'p', sslMode: 'disabled' };
+    const host = writeDefaults({ ...base, host: 'db\nssl-mode=DISABLED' });
+    expect(host.status).not.toBe(0);
+    expect(host.stderr).toContain('MYSQL_HOST contains a control character');
+    const user = writeDefaults({ ...base, user: 'u\r' });
+    expect(user.stderr).toContain('MYSQL_USER contains a control character');
+    const nul = writeDefaults({ ...base, password: 'p\u0000q' });
+    expect(nul.stderr).toContain('NUL are not supported');
+  });
+});
+
+describe('scripts/restore.mjs manifest names', () => {
+  it('refuses paths outside the backup directory before reading any file', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'resolve-restore-'));
+    try {
+      const sha = createHash('sha256').update('').digest('hex');
+      const cases: [Record<string, unknown>, string][] = [
+        [{ files: { '../secrets.env': { sha256: sha } } }, 'invalid file'],
+        [{ files: { '/etc/passwd': { sha256: sha } } }, 'invalid file'],
+        [{ files: { 'a/b.enc': { sha256: sha } } }, 'invalid file'],
+        [{ files: { 'x..y': { sha256: sha } } }, 'invalid file'],
+        [
+          { files: { 'ok.enc': { sha256: sha } }, mysql: { file: '../../db.sql.gz.enc' } },
+          'invalid file',
+        ],
+        [
+          { files: { 'ok.enc': { sha256: sha } }, mongo: { file: 'unlisted.enc' } },
+          'not listed in the manifest',
+        ],
+      ];
+      for (const [manifest, message] of cases) {
+        await writeFile(join(dir, 'manifest.json'), JSON.stringify({ format: 1, ...manifest }));
+        const r = spawnSync(process.execPath, ['scripts/restore.mjs', dir], {
+          cwd: ROOT,
+          env: { PATH: process.env['PATH'] ?? '', BACKUP_PASSPHRASE: PASS },
+          encoding: 'utf8',
+        });
+        expect(r.status).toBe(1);
+        expect(r.stderr).toContain(message);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 

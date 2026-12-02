@@ -87,15 +87,36 @@ function caPath(settings) {
   return found;
 }
 
+/**
+ * A password as a double-quoted option-file value: MySQL option files unescape \\, \", \n and
+ * \r inside values, so a password with quotes, backslashes or line breaks round-trips and
+ * cannot start a new option line. NUL cannot be represented and is refused.
+ */
+export function optionFileValue(value) {
+  if (value.includes('\0')) throw new Error('MySQL passwords containing NUL are not supported');
+  const escaped = value
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, '\\n')
+    .replace(/\r/g, '\\r');
+  return `"${escaped}"`;
+}
+
 /** A [client] defaults file for mysqldump/mysql (first argument: --defaults-extra-file=...). */
 export async function mysqlDefaultsFile(dir, settings) {
   const verify = settings.sslMode === 'verify-identity' || settings.sslMode === 'verify-full';
+  for (const k of ['host', 'user']) {
+    // Unquoted values: a control character could end the line and inject another option.
+    if ([...settings[k]].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f)) {
+      throw new Error(`MYSQL_${k.toUpperCase()} contains a control character`);
+    }
+  }
   const lines = [
     '[client]',
     `host=${settings.host}`,
     `port=${String(settings.port)}`,
     `user=${settings.user}`,
-    `password="${settings.password.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`,
+    `password=${optionFileValue(settings.password)}`,
     `ssl-mode=${verify ? 'VERIFY_IDENTITY' : settings.sslMode === 'required' ? 'REQUIRED' : 'DISABLED'}`,
     ...(verify ? [`ssl-ca=${caPath(settings)}`] : []),
   ];
