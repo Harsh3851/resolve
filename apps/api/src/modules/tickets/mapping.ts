@@ -102,6 +102,7 @@ export function toMessage(m: MessageDoc): Message {
             title: c.title,
             anchor: c.anchor,
           })),
+          ...(m.ai.assistantName ? { assistantName: m.ai.assistantName.slice(0, 40) } : {}),
         }
       : null,
     createdAt: m.createdAt.toISOString(),

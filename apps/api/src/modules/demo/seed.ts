@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   AI_ANSWERS_DEFAULT_ASSISTANT_NAME,
+  AI_ANSWERS_DEFAULT_TIMEZONE,
   AI_HANDOVER_TAG,
   AI_RESOLVED_TAG,
   type TicketPriority,
@@ -339,7 +340,7 @@ interface ChatLog {
 }
 
 /** The widget's default AI hours ("always"): handover copy never uses the offline line. */
-const ALWAYS = { mode: 'always' as const, timezone: 'Asia/Kolkata', windows: [] };
+const ALWAYS = { mode: 'always' as const, timezone: AI_ANSWERS_DEFAULT_TIMEZONE, windows: [] };
 
 /** Passages an AI answer cites: the best chunk of each cited article per sentence, deduplicated. */
 function answerSources(

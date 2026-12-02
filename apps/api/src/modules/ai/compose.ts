@@ -18,7 +18,12 @@ import type { KbModule } from '../kb/compose.js';
 import type { TicketsService } from '../tickets/service.js';
 import type { WorkspacesService } from '../workspaces/service.js';
 import { ActionService } from './actions.js';
-import { ChatAnswerService, type ChatConfigPort } from './chat.js';
+import {
+  CHAT_VETTED_MODELS,
+  ChatAnswerService,
+  type ChatConfigPort,
+  type ChatVettedModels,
+} from './chat.js';
 import { DraftService, type KbPort } from './drafts.js';
 import { AiGateway } from './gateway.js';
 import {
@@ -43,6 +48,8 @@ import {
   type ProviderBudget,
 } from './providers/chain.js';
 import { ReplayProvider } from './providers/replay.js';
+import { AI_CHAT_SWEEP_INTERVAL_MS, AI_CHAT_SWEEP_JOB, staleChatJob } from './sweep.js';
+import { findStaleChats } from './system-repository.js';
 import type { FetchLike, LlmProvider } from './providers/types.js';
 import { AiRepository } from './repository.js';
 import { registerAiRoutes } from './router.js';
@@ -75,6 +82,12 @@ export interface AiComposeOptions {
   chatTokensAvailable?: () => Promise<boolean>;
   /** Retrieval floor for AI chat answers (tests); default CHAT_MIN_TOP_SIMILARITY. */
   chatMinTopSimilarity?: number;
+  /**
+   * Models an autonomous chat send may come from (default CHAT_VETTED_MODELS, the ones the chat
+   * eval measures; tests with scripted providers pass their own). null accepts any model and is
+   * the default only with AI_REPLAY_CASSETTES (test-only replay).
+   */
+  chatVettedModels?: ChatVettedModels | null;
 }
 
 export interface AiModule {
@@ -247,6 +260,10 @@ export function composeAi(deps: {
   tickets: TicketsService;
   queue: JobQueue;
   runner: JobRunner;
+  /** False for ROLE=http: no recurring sweep is scheduled from this process. */
+  runJobs?: boolean;
+  /** The job queue's clock: the recurring sweep schedules and ages chats on the queue's time. */
+  jobsClock?: Clock;
   kb: KbPort;
   quotas: QuotaStore;
   /** The workspace's own domains from its settings (default link allowlist for drafts). */
@@ -375,6 +392,12 @@ export function composeAi(deps: {
     ...(opts.chatMinTopSimilarity !== undefined
       ? { minTopSimilarity: opts.chatMinTopSimilarity }
       : {}),
+    vettedModels:
+      opts.chatVettedModels !== undefined
+        ? opts.chatVettedModels
+        : config.replayDir
+          ? null
+          : CHAT_VETTED_MODELS,
   });
   const service = new AiService({
     settings,
@@ -424,6 +447,28 @@ export function composeAi(deps: {
     await ready();
     await chat.idle(scopeWorkspace(), p.data);
   });
+  // Backstop sweep (ai/sweep.ts): a recurring system job, one per slot cluster-wide; the next
+  // slot is queued before sweeping, so a failing sweep never stops the schedule.
+  const sweepSlot = (at: number) => Math.floor(at / AI_CHAT_SWEEP_INTERVAL_MS);
+  const sweepJob = (at: number) => ({
+    type: AI_CHAT_SWEEP_JOB,
+    workspaceId: null,
+    payload: { slot: sweepSlot(at) },
+    runAt: new Date(sweepSlot(at) * AI_CHAT_SWEEP_INTERVAL_MS),
+    priorityClass: 'bulk' as const,
+    maxAttempts: 3,
+    idempotencyKey: `${AI_CHAT_SWEEP_JOB}:${String(sweepSlot(at))}`,
+  });
+  const jobsClock = deps.jobsClock ?? clock;
+  deps.runner.register(AI_CHAT_SWEEP_JOB, async () => {
+    const now = jobsClock.now();
+    await deps.queue.enqueueSystem(
+      sweepJob((sweepSlot(now.getTime()) + 1) * AI_CHAT_SWEEP_INTERVAL_MS),
+    );
+    const stale = await findStaleChats(deps.mongo, now);
+    for (const s of stale) await deps.queue.enqueue(staleChatJob(s, sweepSlot(now.getTime())));
+    if (stale.length > 0) logger.info({ stale: stale.length }, 'ai chat sweep');
+  });
   deps.runner.register(AI_ACTION_JOB, async (job) => {
     const p = actionPayloadSchema.safeParse(job.payload);
     if (!p.success) throw new PermanentJobError('invalid ai.action.execute payload');
@@ -447,6 +492,10 @@ export function composeAi(deps: {
     start: () => {
       ready().catch((err: unknown) => {
         logger.error({ err }, 'ai collections/indexes could not be ensured');
+      });
+      if (deps.runJobs === false) return;
+      deps.queue.enqueueSystem(sweepJob(jobsClock.now().getTime())).catch((err: unknown) => {
+        logger.warn({ err }, 'could not schedule the AI chat sweep');
       });
     },
   };

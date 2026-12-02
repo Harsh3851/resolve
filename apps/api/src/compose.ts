@@ -1,3 +1,4 @@
+import { toWorkspaceId } from './infra/tenancy/context.js';
 import { buildOpenApiDocument, type ApiContract } from '@resolve/shared';
 import { Router } from 'express';
 import type { Connection } from 'mongoose';
@@ -376,6 +377,8 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
   // The operator gate runs before validation and limiters: no token, always 404 (review L2).
   router.use('/ops', operatorGate(config.operatorTokens ?? []));
   registerOpsRoutes(bind, { pauses: mailPauses, audit });
+  // The widget is composed last; earlier modules read it lazily.
+  const widgetRef: { current: WidgetModule | null } = { current: null };
   const ticketing = composeTicketing({
     mongo: opts.mongo,
     db,
@@ -395,6 +398,9 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
       onCustomerMessage: enqueueTriageOnMessage,
       onAiChatMessage: enqueueChatOnMessage,
       onAiAnswer: enqueueIdleOnAnswer,
+      // The assistant name stored on AI-authored lines (widget settings, read lazily).
+      aiAssistantName: async (ws) =>
+        (await widgetRef.current?.service.assistantName(toWorkspaceId(ws))) ?? null,
       ...opts.ticketing,
     },
   });
@@ -420,7 +426,6 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
   kb.register(bind);
 
   // The widget is composed after the AI module; the AI layer reads its origins lazily.
-  const widgetRef: { current: WidgetModule | null } = { current: null };
   const ai = composeAi({
     mongo: opts.mongo,
     db,
@@ -430,6 +435,8 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     tickets: ticketing.tickets,
     queue: ticketing.queue,
     runner: ticketing.runner,
+    runJobs: opts.ticketing?.runJobs !== false,
+    jobsClock: ticketing.clock,
     kb: kbPortFromModule(kb),
     quotas: demoGate.gate.wrapAiQuotas(quotas),
     isDemoWorkspace: async (ws) => (await demoGate.gate.sessionOfWorkspace(ws)) !== null,
@@ -440,6 +447,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
         ? {
             config: (ws) => w.chatConfig(ws),
             reserveVerifiedTriage: (ws) => w.reserveVerifiedTriage(ws),
+            refundVerifiedTriage: (ws) => w.refundVerifiedTriage(ws),
           }
         : null;
     },

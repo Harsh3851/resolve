@@ -177,8 +177,8 @@ export function toChatDetail(c: TicketAiChatDoc, turns: readonly AiChatTurnDoc[]
       visitorVerified: c.visitorVerified,
       followUpEmail: c.followUpEmail,
     },
-    turnLog: turns.map((turn, i) => ({
-      turn: i + 1,
+    turnLog: turns.map((turn) => ({
+      turn: turn.turn,
       at: turn.createdAt.toISOString(),
       decision: turn.decision,
       reason: turn.reason,

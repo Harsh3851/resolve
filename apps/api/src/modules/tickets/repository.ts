@@ -69,6 +69,9 @@ export const aiStates = (values: readonly TicketAiFilter[]): (AiChatState | null
   ...new Set(values.map((v) => AI_FILTER_STATE[v])),
 ];
 
+/** Handed-over chats waiting for a person (not taken over by a teammate). */
+const NOT_TAKEN_OVER = () => ({ 'aiChat.handover.reason': op({ $ne: 'agent_takeover' }) });
+
 /** Default inbox scope: everything except conversations the AI is still answering. */
 const NOT_AI_ACTIVE = () => ({ 'aiChat.state': op({ $ne: 'ai_active' }) });
 
@@ -98,6 +101,9 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
     // AI-first widget chats (ADR-0019): without an `ai` filter, conversations the AI is still
     // answering are hidden (not actionable). `none` matches tickets without AI chat state.
     filter['aiChat.state'] = f.ai ? op({ $in: aiStates(f.ai) }) : op({ $ne: 'ai_active' });
+    // "AI handovers" means "needs a person": a chat a teammate took over is already theirs. Only
+    // handed-over chats carry a handover reason, so this leaves the other `ai` values untouched.
+    if (f.ai?.includes('handed_over')) Object.assign(filter, NOT_TAKEN_OVER());
     if (f.q) {
       const number = /^#?(\d{1,9})$/.exec(f.q)?.[1];
       if (number) filter['number'] = Number(number);
@@ -217,7 +223,10 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
         .exec();
     },
 
-    /** AI-first chats the AI is answering, and open + pending AI handovers (inbox chips). */
+    /**
+     * AI-first chats the AI is answering, and open + pending AI handovers no teammate has taken
+     * over yet (inbox chips).
+     */
     async countAi(): Promise<{ active: number; handedOver: number }> {
       const [active, handedOver] = await Promise.all([
         m.tickets.countDocuments({ ...ws, 'aiChat.state': 'ai_active' }).exec(),
@@ -225,6 +234,7 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
           .countDocuments({
             ...ws,
             'aiChat.state': 'handed_over',
+            ...NOT_TAKEN_OVER(),
             status: op({ $in: ['open', 'pending'] }),
           })
           .exec(),

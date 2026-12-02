@@ -120,6 +120,12 @@ describe('frustration', () => {
       'repeat',
     );
     expect(matchFrustration('And for the monthly plan?', first)).toBeNull();
+    // The visitor's own words (an address, a phone number) never reach the turn log.
+    const repeat = matchFrustration(
+      'how do I get a refund for my annual plan, me at asha@example.com 9876543210',
+      'How do I get a refund for my annual plan? me at asha@example.com 9876543210',
+    );
+    expect(repeat).toEqual({ kind: 'repeat', matched: 'repeat' });
     expect(jaccard('a b c d', 'a b c d')).toBe(1);
     expect(jaccard('a b', 'c d')).toBe(0);
   });

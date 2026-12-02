@@ -232,7 +232,8 @@ export class WidgetStreams {
       case 'ticket.updated': {
         const d = e.data as SseEventData<'ticket.updated'>;
         if (!d.changes.includes('status') && !d.changes.includes('aiChat')) return;
-        const mode = d.ticket.aiChat?.state === 'ai_active' ? 'ai' : 'human';
+        const held = d.ticket.aiChat?.state;
+        const mode = held === 'ai_active' || held === 'ai_resolved' ? 'ai' : 'human';
         for (const s of set) {
           if (s.ticketId === d.ticket.id) {
             s.send('conversation', { status: d.ticket.status, mode });

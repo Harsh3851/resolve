@@ -61,7 +61,12 @@ type TicketRow = Pick<
   | 'sla'
   | 'counts'
   | 'csat'
+  | 'slaStartedAt'
+  | 'aiChat'
 >;
+
+/** When the team's clock started: the AI handover for AI-first chats, else creation. */
+const teamStart = (t: TicketRow) => t.slaStartedAt ?? t.createdAt;
 
 /** Computes one local day of a workspace (tenant scope). Returns null when it has no data. */
 export async function computeDay(
@@ -86,6 +91,8 @@ export async function computeDay(
     sla: 1,
     counts: 1,
     csat: 1,
+    slaStartedAt: 1,
+    'aiChat.resolution': 1,
   };
   const find = (filter: Record<string, unknown>) =>
     tickets
@@ -94,7 +101,7 @@ export async function computeDay(
       .lean<TicketRow[]>()
       .exec();
 
-  const [created, firstAnswered, resolved, frBreached, resBreached, rated] = await Promise.all([
+  const [created, firstAnswered, resolvedAll, frBreached, resBreached, rated] = await Promise.all([
     find({ createdAt: range }),
     find({ firstResponseAt: range }),
     find({ resolvedAt: range }),
@@ -116,14 +123,17 @@ export async function computeDay(
     byHour[i] = (byHour[i] ?? 0) + 1;
   }
 
-  // First response and resolution: durations and SLA met (late ones count on their breach day).
+  // Resolved by the team: chats the AI resolved (ADR-0019) are reported under aiChat instead.
+  const resolved = resolvedAll.filter((t) => !t.aiChat?.resolution);
+  // First response and resolution: durations from when the team's clock started (the handover
+  // for AI-first chats) and SLA met (late ones count on their breach day).
   const firstResponse = durationAgg(
     firstAnswered.flatMap((t) =>
-      t.firstResponseAt ? [secondsBetween(t.createdAt, t.firstResponseAt)] : [],
+      t.firstResponseAt ? [secondsBetween(teamStart(t), t.firstResponseAt)] : [],
     ),
   );
   const resolution = durationAgg(
-    resolved.flatMap((t) => (t.resolvedAt ? [secondsBetween(t.createdAt, t.resolvedAt)] : [])),
+    resolved.flatMap((t) => (t.resolvedAt ? [secondsBetween(teamStart(t), t.resolvedAt)] : [])),
   );
   const frMet = firstAnswered.filter(
     (t) =>
@@ -218,7 +228,7 @@ export async function computeDay(
     aiChatEvents +
       created.length +
       firstAnswered.length +
-      resolved.length +
+      resolvedAll.length +
       frBreached.length +
       resBreached.length +
       csat.responses +

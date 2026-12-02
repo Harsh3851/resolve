@@ -18,6 +18,7 @@ import type {
 import {
   AI_ANSWERS_CONFIRMATION_VERSION,
   AI_ANSWERS_DEFAULT_ASSISTANT_NAME,
+  AI_ANSWERS_DEFAULT_TIMEZONE,
   AI_ANSWERS_MAX_TURNS_DEFAULT,
   DEFAULT_SENSITIVE_TOPICS,
   hasPermission,
@@ -221,7 +222,7 @@ export const DEFAULT_AI_ANSWERS: WidgetAiAnswersDoc = {
   handoverMessage: null,
   offlineMessage: null,
   sensitiveTopics: DEFAULT_SENSITIVE_TOPICS.map((t) => ({ ...t, keywords: [...t.keywords] })),
-  hours: { mode: 'always', timezone: 'Asia/Kolkata', windows: [] },
+  hours: { mode: 'always', timezone: AI_ANSWERS_DEFAULT_TIMEZONE, windows: [] },
   enabledBy: null,
   enabledAt: null,
   confirmationVersion: null,
@@ -310,7 +311,8 @@ function toConversation(c: WidgetConversationState, maxEmailChanges: number): Wi
     // A merged conversation is read-only for the visitor.
     status: c.merged ? ('closed' as const) : c.status,
     createdAt: c.createdAt.toISOString(),
-    mode: c.ai?.state === 'ai_active' ? 'ai' : 'human',
+    // A chat the AI resolved goes back to the AI on the next visitor message: still `ai`.
+    mode: c.ai?.state === 'ai_active' || c.ai?.state === 'ai_resolved' ? 'ai' : 'human',
     handoverReason: c.ai?.state === 'handed_over' ? c.ai.handoverReason : null,
     followUpEmail: c.ai?.followUpEmail ?? null,
     followUpEmailChangesLeft:
@@ -717,6 +719,12 @@ export class WidgetService {
     return { aiAnswers: aiAnswersOf(config), workspaceName: contacts?.name ?? config.title };
   }
 
+  /** The current AI assistant name (null: no active widget), stored on AI-authored lines. */
+  async assistantName(workspaceId: WorkspaceId): Promise<string | null> {
+    const config = await this.activeConfig(workspaceId);
+    return config ? aiAnswersOf(config).assistantName : null;
+  }
+
   /** AI triage for a verified visitor at handover, inside the widget's daily cap (review H1). */
   async reserveVerifiedTriage(workspaceId: WorkspaceId): Promise<boolean> {
     return this.deps.quotas.reserve(
@@ -724,6 +732,11 @@ export class WidgetService {
       DAY,
       this.limits.verifiedTriagePerWorkspaceDay,
     );
+  }
+
+  /** Gives back a unit taken by `reserveVerifiedTriage` (the handover did not commit). */
+  async refundVerifiedTriage(workspaceId: WorkspaceId): Promise<void> {
+    await this.deps.quotas.refund(`wai:ws:${workspaceId}`, DAY);
   }
 
   /** Every unit is reserved or none: a refusal gives back the units already taken. */
@@ -1145,28 +1158,30 @@ export class WidgetService {
     const inAudience = cfg.enabled && (cfg.audience === 'everyone' || verified);
     if (opening && (!inAudience || !this.deps.ai)) return none;
     const available = (await this.aiAvailability(ws, v.config)).available;
-    const handover = async (reason: AiHandoverReason, gate: 'rules' | 'budget') => ({
-      mode: {
-        mode: 'handover' as const,
-        visitorVerified: verified,
-        handover: {
-          reason,
-          gate,
-          matched: null,
-          text: handoverText(cfg, {
+    const handover = async (reason: AiHandoverReason, gate: 'rules' | 'budget') => {
+      const triage =
+        verified && (await this.reserveVerifiedTriage(ws)) ? ('now' as const) : ('defer' as const);
+      return {
+        mode: {
+          mode: 'handover' as const,
+          visitorVerified: verified,
+          handover: {
             reason,
-            now: this.now(),
-            firstResponseMins: await this.deps.tickets.firstResponseTargetMins(ws, 'normal'),
-          }),
-          triage:
-            verified && (await this.reserveVerifiedTriage(ws))
-              ? ('now' as const)
-              : ('defer' as const),
-          by: 'system' as const,
+            gate,
+            matched: null,
+            text: handoverText(cfg, {
+              reason,
+              now: this.now(),
+              firstResponseMins: await this.deps.tickets.firstResponseTargetMins(ws, 'normal'),
+            }),
+            triage,
+            by: 'system' as const,
+          },
         },
-      },
-      refund: () => Promise.resolve(),
-    });
+        // The message transaction failed: give back the triage unit reserved for the handover.
+        refund: () => (triage === 'now' ? this.refundVerifiedTriage(ws) : Promise.resolve()),
+      };
+    };
     if (!available || !inAudience) return opening ? none : handover('ai_off', 'rules');
     if ((state?.ai?.turns ?? 0) >= cfg.maxTurns) return handover('max_turns', 'rules');
     const L = this.limits;

@@ -1,11 +1,13 @@
 import { DEFAULT_SENSITIVE_TOPICS, type KbCitation } from '@resolve/shared';
 import { describe, expect, it } from 'vitest';
 import {
+  CHAT_VETTED_MODELS,
   decideChatTurn,
   reasonFromSignals,
   structuralIssues,
   type ChatLlm,
   type ChatTurnInput,
+  type ChatVettedModels,
 } from '../../src/modules/ai/chat.js';
 import type { RetrievalResult } from '../../src/modules/ai/pipeline.js';
 import {
@@ -139,9 +141,10 @@ async function decide(
   o: Partial<ChatTurnInput> = {},
   model = stub(),
   found: RetrievalResult = retrieval(),
+  vettedModels: ChatVettedModels | null = null,
 ) {
   const d = await decideChatTurn(
-    { llm: model.llm, retrieve: () => Promise.resolve(found) },
+    { llm: model.llm, retrieve: () => Promise.resolve(found), vettedModels },
     input(o),
   );
   return { d, calls: model.calls };
@@ -337,6 +340,28 @@ describe('model signals and checks', () => {
     const tools = await decide({}, stub(withTools));
     expect(tools.d.kind).toBe('answer');
     expect(chatOutputSchema.parse(withTools)).not.toHaveProperty('toolCalls');
+  });
+
+  it('only vetted models may write or judge a sent answer (a fallback hands over)', async () => {
+    // The stub answers as groq:stub, which production does not vet.
+    const unvetted = await decide({}, stub(), retrieval(), CHAT_VETTED_MODELS);
+    expect(unvetted.d).toMatchObject({ kind: 'handover', reason: 'ai_unavailable', gate: 'model' });
+    expect(unvetted.calls).toEqual(['chat']);
+    const judgeFallback = await decide({}, stub(), retrieval(), {
+      chat: ['groq:stub'],
+      verify: ['groq:openai/gpt-oss-20b'],
+    });
+    expect(judgeFallback.d).toMatchObject({
+      kind: 'handover',
+      reason: 'grounding_failed',
+      gate: 'checks',
+      judge: 'unavailable',
+    });
+    const vetted = await decide({}, stub(), retrieval(), {
+      chat: ['groq:stub'],
+      verify: ['groq:stub'],
+    });
+    expect(vetted.d.kind).toBe('answer');
   });
 
   it('provider failure and deadline hand over as ai_unavailable', async () => {

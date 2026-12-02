@@ -131,7 +131,7 @@ export function matchFrustration(
     return { kind: shouting ? 'shouting' : 'lexicon', matched: hit };
   }
   if (previousAnswered !== null && jaccard(latest, previousAnswered) >= 0.8) {
-    return { kind: 'repeat', matched: norm.slice(0, 60) };
+    return { kind: 'repeat', matched: 'repeat' };
   }
   return null;
 }

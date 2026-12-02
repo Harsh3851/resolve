@@ -429,7 +429,7 @@ export interface AiChatTurnDoc {
   workspaceId: string;
   ticketId: ObjectId;
   sourceMessageId: ObjectId;
-  /** 1-based index of the visitor message in the AI conversation. */
+  /** AI answers already sent in the conversation + 1 when this decision was made. */
   turn: number;
   decision: 'answered' | 'handover' | 'superseded';
   reason: AiHandoverReason | null;
@@ -536,6 +536,9 @@ const chatTurnSchema = new Schema<AiChatTurnDoc>(
 );
 chatTurnSchema.index({ workspaceId: 1, ticketId: 1, sourceMessageId: 1 }, { unique: true });
 chatTurnSchema.index({ workspaceId: 1, createdAt: 1 });
+/** The turn log expires like the AI call log (ADR-0010: metadata only, at most 90 days). */
+export const AI_CHAT_TURN_TTL_DAYS = 90;
+chatTurnSchema.index({ createdAt: 1 }, { expireAfterSeconds: AI_CHAT_TURN_TTL_DAYS * 86_400 });
 chatTurnSchema.index(
   { workspaceId: 1, answerMessageId: 1 },
   { partialFilterExpression: { answerMessageId: { $type: 'objectId' } } },
@@ -681,6 +684,27 @@ export class AiRepository {
       })
       .lean<AiChatTurnDoc>()
       .exec();
+  }
+
+  /**
+   * Turns a `superseded` record of this visitor message into the handover that followed (the
+   * watchdog or sweep handed over a chat whose job only saw it as superseded).
+   */
+  async supersededToHandover(
+    ws: WorkspaceId,
+    ticketId: string,
+    sourceMessageId: string,
+    h: { reason: AiChatTurnDoc['reason']; gate: AiChatTurnDoc['gate'] },
+  ): Promise<void> {
+    await this.m.chatTurns.updateOne(
+      {
+        workspaceId: ws,
+        ticketId: toObjectId(ticketId),
+        sourceMessageId: toObjectId(sourceMessageId),
+        decision: 'superseded',
+      },
+      { $set: { decision: 'handover', reason: h.reason, gate: h.gate } },
+    );
   }
 
   /** Oldest first, at most `limit` (the summary card's turn log). */
