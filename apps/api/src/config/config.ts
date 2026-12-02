@@ -203,8 +203,14 @@ const envSchema = z
       .optional(),
     /** Shared support inbox whose plus-addresses route mail to channels (defaults to IMAP_USER). */
     INBOUND_ADDRESS: z.email().optional(),
-    /** Receiving MTA ids whose Authentication-Results we trust for sender verification (M1). */
-    INBOUND_TRUSTED_AUTHSERV_IDS: csv.default(['mx.google.com']),
+    /**
+     * Receiving MTA ids whose Authentication-Results we trust for sender verification (M1).
+     * Unset or empty means the default `mx.google.com` (empty variables count as unset); `none`
+     * trusts no header, so every IMAP sender is unverified.
+     */
+    INBOUND_TRUSTED_AUTHSERV_IDS: csv
+      .default(['mx.google.com'])
+      .transform((ids) => (ids.length === 1 && ids[0]?.toLowerCase() === 'none' ? [] : ids)),
     /** Poll the shared inbox over IMAP (production adapter on the free plan, ADR-0016). */
     IMAP_ENABLED: bool.default(false),
     IMAP_HOST: z.string().min(1).default('imap.gmail.com'),

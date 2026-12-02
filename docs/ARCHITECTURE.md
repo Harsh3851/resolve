@@ -598,7 +598,8 @@ These refine 7.1, 7.4 and 8 as built in Phase 3; code paths are in docs/LEARNING
   `replay_limit`), runs at most 8 replays per instance, and stream opens are limited to 30 per
   user per minute.
 - **Sender authentication (M1).** The verdict of our receiving MTA is used (Gmail's topmost
-  `Authentication-Results`, authserv-id from `INBOUND_TRUSTED_AUTHSERV_IDS`; provider verdicts for
+  `Authentication-Results`, authserv-id from `INBOUND_TRUSTED_AUTHSERV_IDS`: unset or empty means
+  `mx.google.com`, `none` trusts no header; provider verdicts for
   webhooks). A mail continues a conversation only if its sender is that ticket's customer AND
   passed DMARC or aligned DKIM/SPF; otherwise it opens a new ticket with `unverifiedSender: true`.
 - **Inbound flood caps (M2).** Per customer (30 / 10 min), per sender domain (60/h) and per

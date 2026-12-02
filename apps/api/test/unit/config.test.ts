@@ -433,6 +433,20 @@ describe('loadConfig', () => {
     );
   });
 
+  it('trusts mx.google.com when INBOUND_TRUSTED_AUTHSERV_IDS is unset or empty, nobody for none', () => {
+    const ids = (v?: string) =>
+      loadConfig({ ...base, ...(v === undefined ? {} : { INBOUND_TRUSTED_AUTHSERV_IDS: v }) })
+        .ticketing.trustedAuthservIds;
+    expect(ids()).toEqual(['mx.google.com']);
+    expect(ids('')).toEqual(['mx.google.com']);
+    expect(ids('  ')).toEqual(['mx.google.com']);
+    expect(ids('none')).toEqual([]);
+    expect(ids(' NONE ')).toEqual([]);
+    expect(ids('mx.google.com, mx.example.net')).toEqual(['mx.google.com', 'mx.example.net']);
+    // `none` only means "nobody" on its own, never as one id among others.
+    expect(ids('none,mx.example.net')).toEqual(['none', 'mx.example.net']);
+  });
+
   it('still refuses required variables that are set but empty, and says so', () => {
     expect(issuesOf({ ...prod, MYSQL_HOST: '', MONGO_URI: ' ' })).toEqual([
       'MYSQL_HOST: is required (the variable is set but empty)',
