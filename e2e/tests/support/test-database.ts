@@ -1,3 +1,4 @@
+import { test } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { type Db, MongoClient } from 'mongodb';
 import { createConnection } from 'mysql2/promise';
@@ -54,10 +55,14 @@ export async function markVerifiedInTestDatabase(email: string): Promise<boolean
  * Clears the platform's new-account verification-mail counters in the private e2e Mongo,
  * for the tests that exercise the real emailed link. The 30-per-hour cap is shared by every
  * new account, so earlier runs within the hour would otherwise make those tests fail. The cap
- * itself is covered by the API tests. No-op on external stacks.
+ * itself is covered by the API tests. External stacks skip the calling test: the emailed link
+ * can only be read from the dev mail outbox.
  */
 export async function resetVerificationMailBudget(): Promise<void> {
-  if (EXTERNAL) return;
+  test.skip(
+    EXTERNAL,
+    'reads the emailed link from the dev mail outbox; runs in the dev-servers e2e job',
+  );
   await withTestMongo(async (db) => {
     await db.collection<{ _id: string }>('quota_counters').deleteMany({ _id: /^mail:newacct:/ });
   });
