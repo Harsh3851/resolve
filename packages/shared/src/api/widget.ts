@@ -172,9 +172,10 @@ export const widgetIdentitySchema = z.object({
   name: labelSchema(80).optional(),
   signature: z.string().regex(/^[a-f0-9]{64}$/i, 'must be a hex HMAC-SHA256'),
   /**
-   * Expiry (Unix seconds, in the future and at most 24 h ahead), covered by the signature, so a
-   * leaked page stops working. Required: a signature without it is refused with 401
-   * `IDENTITY_EXPIRY_REQUIRED` (kept optional in the schema so that error can name the problem).
+   * Expiry (Unix seconds, in the future and at most 24 h ahead, 5 minutes of clock skew
+   * tolerated), covered by the signature, so a leaked page stops working. A signature without
+   * it identifies no one: an anonymous session in `optional` mode, 401
+   * `IDENTITY_EXPIRY_REQUIRED` in `required` mode (kept optional in the schema for that).
    */
   expires: z.number().int().positive().optional(),
 });

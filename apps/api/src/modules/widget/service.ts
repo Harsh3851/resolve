@@ -43,6 +43,8 @@ import { verifyIdentitySignature, type VisitorClaims, type VisitorTokens } from 
 
 /** Longest validity of a visitor identity signature (`expires` at most this far ahead). */
 export const IDENTITY_MAX_TTL_S = 86_400;
+/** Clock difference tolerated between the site's server and ours, on both bounds of `expires`. */
+export const IDENTITY_CLOCK_SKEW_S = 300;
 
 /*
  * The chat widget's use cases (Phase 7): dashboard settings and the public visitor API.
@@ -533,22 +535,27 @@ export class WidgetService {
   ): Promise<WidgetSessionResponse> {
     let email: string | null = null;
     let name = input.name ?? null;
-    if (config.identityMode !== 'off' && input.identity) {
-      const id = input.identity;
+    const id = config.identityMode !== 'off' ? input.identity : undefined;
+    // Every signature expires (security P2, review L1): a signature copied from a page stops
+    // working within IDENTITY_MAX_TTL_S. An old-style signature without `expires` identifies
+    // no one: in `optional` mode the visitor chats anonymously (the embed keeps working while
+    // the site migrates, review L3); in `required` mode it is refused with its own reason, so
+    // the integration learns what to change.
+    if (id?.expires === undefined && id && config.identityMode === 'required') {
+      throw AppError.unauthenticated(
+        'The identity signature must carry `expires` (Unix seconds, at most 24 hours ahead) and sign `email|expires`',
+        'IDENTITY_EXPIRY_REQUIRED',
+      );
+    }
+    if (id?.expires !== undefined) {
       const secret = config.identitySecretEnc
         ? this.deps.secrets.decrypt(config.identitySecretEnc, this.aad(workspaceId))
         : null;
-      // Every signature expires (security P2, review L1): a signature copied from a page stops
-      // working within IDENTITY_MAX_TTL_S. Without `expires` the request is refused with its own
-      // reason, so an integration that still signs the bare email learns what to change.
-      if (id.expires === undefined) {
-        throw AppError.unauthenticated(
-          'The identity signature must carry `expires` (Unix seconds, at most 24 hours ahead) and sign `email|expires`',
-          'IDENTITY_EXPIRY_REQUIRED',
-        );
-      }
+      // A few minutes of clock difference with the site's server are tolerated on both bounds.
       const nowSec = Math.floor(this.now().getTime() / 1000);
-      const expiryOk = id.expires > nowSec && id.expires <= nowSec + IDENTITY_MAX_TTL_S;
+      const expiryOk =
+        id.expires > nowSec - IDENTITY_CLOCK_SKEW_S &&
+        id.expires <= nowSec + IDENTITY_MAX_TTL_S + IDENTITY_CLOCK_SKEW_S;
       if (
         !secret ||
         !expiryOk ||
