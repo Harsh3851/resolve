@@ -30,7 +30,10 @@ const en = {
   fileTooLarge: 'That file is too large. Files can be up to 2 MB.',
   fileType: 'Only PNG, JPEG and WebP images and PDF files can be sent.',
   fileNotAccepted:
-    'That file could not be sent. Please try a smaller one or describe it in a message.',
+    'This site is not accepting files right now. You can still describe it in a message.',
+  fileFailed: 'The file could not be uploaded. Please check your connection and try again.',
+  captionTooLong: 'Your message is too long to send with a file. Please shorten it.',
+  uploadsBusy: 'Too many files are being sent right now. Please try again in a moment.',
 };
 
 export type Strings = typeof en;

@@ -41,10 +41,12 @@ export async function reconcileStorage(
       totals.set(r._id, (totals.get(r._id) ?? 0) + r.bytes);
     }
   }
-  // Attachment content (GridFS, ADR-0022) is charged by file length, not BSON size.
-  for (const [ws, b] of await new AttachmentStore(connection).bytesPerWorkspace()) {
-    totals.set(ws, (totals.get(ws) ?? 0) + b);
-  }
+  // Attachment content (GridFS, ADR-0022) is charged by file length, not BSON size; the same
+  // totals rewrite the attachment budget ledger.
+  const store = new AttachmentStore(connection);
+  const fileBytes = await store.bytesPerWorkspace();
+  for (const [ws, b] of fileBytes) totals.set(ws, (totals.get(ws) ?? 0) + b);
+  await store.reconcileBudgets(fileBytes);
   const at = new Date();
   for (const id of await quota.ledgerIds()) if (!totals.has(id)) totals.set(id, 0);
   let bytes = 0;

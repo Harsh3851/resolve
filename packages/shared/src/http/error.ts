@@ -139,6 +139,8 @@ export const ERROR_REASONS = [
   'ATTACHMENT_STORAGE_FULL',
   /** Tickets: another permanent delete of this ticket is in progress. */
   'PURGE_IN_PROGRESS',
+  /** Uploads: the body stalled or did not arrive in time (408). */
+  'UPLOAD_TIMEOUT',
 ] as const;
 
 export const errorReasonSchema = z.enum(ERROR_REASONS);

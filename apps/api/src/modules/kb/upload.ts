@@ -6,18 +6,56 @@ import { AppError } from '../../http/errors.js';
 import type { UploadedFile } from './ingest/extract.js';
 
 /**
- * Streaming multipart parser for KB uploads. Mounted after authentication and authorisation
- * (route-specific middleware), so unauthenticated callers never get a body parsed. Enforces:
- * one file part (`field`), at most `maxBytes` (413 as soon as the limit is crossed), a few
- * small text fields, no compressed request bodies (no decompression bombs), and a clean
- * base file name. The parsed file is left in `res.locals.kbUpload`; text fields go to
- * `req.body` for the contract's zod validation.
+ * Streaming multipart parser for uploads (KB documents, widget attachments). Mounted after
+ * authentication and authorisation (route-specific middleware), so unauthenticated callers never
+ * get a body parsed. Enforces: one file part (`field`), at most `maxBytes` (413 as soon as the
+ * limit is crossed; exactly `maxBytes` is accepted), a few small text fields, no compressed request
+ * bodies (no decompression bombs), a body that keeps arriving (idle timeout) and finishes in time
+ * (deadline), and a clean base file name (UTF-8, no control or bidi characters). The parsed file
+ * is left in `res.locals.kbUpload`; text fields go to `req.body` for the contract's zod
+ * validation.
  */
 /** Uploads buffered and processed at once per process (2 MiB each, review M8). */
 export const MAX_UPLOADS_IN_FLIGHT = 4;
 let inFlight = 0;
 
-export function kbUpload(field: string, maxBytes: number): RequestHandler {
+export interface UploadOptions {
+  /**
+   * Take a slot of the process-wide pool (default). Widget uploads pass false: they have their own
+   * per-workspace and per-client slots (widget/upload-gate.ts), so visitors cannot hold the
+   * slots every tenant's KB uploads need.
+   */
+  sharedSlots?: boolean;
+  /** Most bytes of one text field (UTF-8; default 2 000). */
+  fieldBytes?: number;
+  /** The body must make progress at least this often (default 15 s). */
+  idleMs?: number;
+  /** The whole body must arrive within this (default 120 s). */
+  deadlineMs?: number;
+}
+
+/**
+ * A file name as stored and shown: the base name only, without control characters (`\p{Cc}`) or
+ * invisible format characters (`\p{Cf}`: bidi overrides such as U+202E that make
+ * `invoice\u202Efdp.exe` display as `invoiceexe.pdf`, zero-width characters), at most 255
+ * characters.
+ */
+export function cleanFileName(raw: string, fallback = 'upload'): string {
+  const base = basename(raw.replace(/\\/g, '/'))
+    .normalize('NFC')
+    .replace(/[\p{Cc}\p{Cf}]/gu, '')
+    .trim();
+  return base.slice(0, 255) || fallback;
+}
+
+export function kbUpload(
+  field: string,
+  maxBytes: number,
+  opts: UploadOptions = {},
+): RequestHandler {
+  const sharedSlots = opts.sharedSlots ?? true;
+  const idleMs = opts.idleMs ?? 15_000;
+  const deadlineMs = opts.deadlineMs ?? 120_000;
   return (req: Request, res: Response, next: NextFunction) => {
     const encoding = (req.headers['content-encoding'] ?? 'identity').toLowerCase();
     if (encoding !== 'identity') {
@@ -41,11 +79,14 @@ export function kbUpload(field: string, maxBytes: number): RequestHandler {
     try {
       bb = busboy({
         headers: req.headers,
+        // RFC 7578 names are UTF-8 (busboy's default is latin1: `résumé.pdf` came out garbled).
+        defParamCharset: 'utf8',
         limits: {
           files: 1,
-          fileSize: maxBytes,
+          // One byte over the limit, so a file of exactly `maxBytes` is accepted (checked below).
+          fileSize: maxBytes + 1,
           fields: 10,
-          fieldSize: 2_000,
+          fieldSize: opts.fieldBytes ?? 2_000,
           parts: 12,
           headerPairs: 50,
         },
@@ -55,15 +96,19 @@ export function kbUpload(field: string, maxBytes: number): RequestHandler {
       return;
     }
 
-    if (inFlight >= MAX_UPLOADS_IN_FLIGHT) {
-      res.set('Retry-After', '5');
-      next(new AppError(503, 'SERVICE_UNAVAILABLE', 'Too many uploads in progress; retry shortly'));
-      return;
+    if (sharedSlots) {
+      if (inFlight >= MAX_UPLOADS_IN_FLIGHT) {
+        res.set('Retry-After', '5');
+        next(
+          new AppError(503, 'SERVICE_UNAVAILABLE', 'Too many uploads in progress; retry shortly'),
+        );
+        return;
+      }
+      inFlight++;
+      res.once('close', () => {
+        inFlight--;
+      });
     }
-    inFlight++;
-    res.once('close', () => {
-      inFlight--;
-    });
     const fields: Record<string, string> = {};
     let file: UploadedFile | undefined;
     let tooLarge = false;
@@ -74,9 +119,18 @@ export function kbUpload(field: string, maxBytes: number): RequestHandler {
     // the continuation to it so the route keeps its tenant scope (a file larger than one socket
     // chunk otherwise reached the service with no scope and failed with a 500).
     const proceed = AsyncResource.bind(next);
+    // A slow or stalled body would hold its slot and memory (Node's own request timeout is 5
+    // minutes): it gets 408 and the connection is closed once the answer is out.
+    const timers: { idle?: NodeJS.Timeout; deadline?: NodeJS.Timeout } = {};
+    const stopTimers = () => {
+      clearTimeout(timers.deadline);
+      clearTimeout(timers.idle);
+    };
     const finish = (err?: AppError) => {
       if (done) return;
       done = true;
+      stopTimers();
+      req.off('data', touch);
       req.unpipe(bb);
       if (err) {
         res.set('Connection', 'close');
@@ -97,6 +151,18 @@ export function kbUpload(field: string, maxBytes: number): RequestHandler {
       proceed();
     };
 
+    const timeout = () => {
+      res.once('finish', () => req.socket.destroy());
+      finish(AppError.withReason(408, 'BAD_REQUEST', 'UPLOAD_TIMEOUT', 'The upload took too long'));
+    };
+    function touch() {
+      clearTimeout(timers.idle);
+      timers.idle = setTimeout(timeout, idleMs);
+    }
+    timers.deadline = setTimeout(timeout, deadlineMs);
+    touch();
+    req.on('data', touch);
+
     bb.on('file', (name, stream, info) => {
       if (name !== field || file) {
         stream.resume();
@@ -106,6 +172,10 @@ export function kbUpload(field: string, maxBytes: number): RequestHandler {
       let size = 0;
       stream.on('data', (c: Buffer) => {
         size += c.length;
+        if (size > maxBytes) {
+          tooLarge = true;
+          return;
+        }
         chunks.push(c);
       });
       stream.on('limit', () => {
@@ -114,14 +184,8 @@ export function kbUpload(field: string, maxBytes: number): RequestHandler {
       });
       stream.on('close', () => {
         if (tooLarge) return;
-        const given = info.filename ?? '';
-        const raw = given === '' ? 'upload' : given;
-        const clean = basename(raw.replace(/\\/g, '/'))
-          // eslint-disable-next-line no-control-regex -- strip control characters from the name
-          .replace(/[\u0000-\u001F\u007F]/g, '')
-          .trim();
         file = {
-          filename: clean.slice(0, 255) || 'upload',
+          filename: cleanFileName(info.filename ?? ''),
           mimeType: info.mimeType || 'application/octet-stream',
           bytes: Buffer.concat(chunks, size),
         };

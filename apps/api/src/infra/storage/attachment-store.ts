@@ -16,6 +16,24 @@ import mongoose from 'mongoose';
 /** GridFS bucket: `attachments.files` and `attachments.chunks`. */
 export const ATTACHMENT_BUCKET = 'attachments';
 
+/**
+ * Per-workspace ledger of stored file bytes (`_id` = workspace id): the attachment budget, a
+ * share of the workspace's storage kept apart from messages and tickets (H1). Taken with an atomic
+ * conditional increment before a file is written; given back by every delete in this file and
+ * recounted by the storage reconciliation.
+ */
+export const ATTACHMENT_USAGE = 'attachment_usage';
+
+interface UsageDoc {
+  _id: string;
+  workspaceId: string;
+  bytes: number;
+  updatedAt: Date;
+}
+
+const isDuplicate = (err: unknown) =>
+  typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 11000;
+
 export const ATTACHMENT_TYPES = ATTACHMENT_LIMITS.types;
 export type AttachmentType = AttachmentContentType;
 
@@ -110,6 +128,65 @@ export class AttachmentStore {
     return this.db().collection<FileDoc>(`${ATTACHMENT_BUCKET}.files`);
   }
 
+  private usage() {
+    return this.db().collection<UsageDoc>(ATTACHMENT_USAGE);
+  }
+
+  /**
+   * Takes `bytes` of the workspace's attachment budget (`limit`), or answers false when they do
+   * not fit. Atomic: `bytes <= limit - n` is part of the filter, so concurrent uploads can never
+   * pass the budget together (a full ledger makes the upsert collide on `_id`; two first writers
+   * colliding the same way retry once as a plain conditional update).
+   */
+  async takeBudget(workspaceId: string, bytes: number, limit: number): Promise<boolean> {
+    if (!(bytes > 0)) return true;
+    if (bytes > limit) return false;
+    const filter = { _id: workspaceId, bytes: { $lte: limit - bytes } };
+    const update = { $inc: { bytes }, $set: { workspaceId, updatedAt: new Date() } };
+    try {
+      await this.usage().updateOne(filter, update, { upsert: true });
+      return true;
+    } catch (err) {
+      if (!isDuplicate(err)) throw err;
+      const r = await this.usage().updateOne(filter, update);
+      return r.modifiedCount === 1;
+    }
+  }
+
+  /** Gives budget back (a file was deleted or never written). Never below zero. */
+  async releaseBudget(workspaceId: string, bytes: number): Promise<void> {
+    if (!(bytes > 0)) return;
+    await this.usage().updateOne({ _id: workspaceId }, [
+      {
+        $set: {
+          bytes: { $max: [0, { $subtract: [{ $ifNull: ['$bytes', 0] }, bytes] }] },
+          updatedAt: '$$NOW',
+        },
+      },
+    ]);
+  }
+
+  /** Bytes of the workspace's attachment budget in use. */
+  async budgetUsed(workspaceId: string): Promise<number> {
+    return (await this.usage().findOne({ _id: workspaceId }))?.bytes ?? 0;
+  }
+
+  /** Rewrites every ledger entry from recounted totals (storage reconciliation). */
+  async reconcileBudgets(totals: ReadonlyMap<string, number>): Promise<void> {
+    const at = new Date();
+    for (const [workspaceId, bytes] of totals) {
+      await this.usage().updateOne(
+        { _id: workspaceId },
+        { $set: { workspaceId, bytes, updatedAt: at } },
+        { upsert: true },
+      );
+    }
+    await this.usage().updateMany(
+      { _id: { $nin: [...totals.keys()] } },
+      { $set: { bytes: 0, updatedAt: at } },
+    );
+  }
+
   /** Lookup index (workspace first, like every tenant index). GridFS creates its own on first write. */
   async ensureIndexes(): Promise<void> {
     await this.files().createIndex({ 'metadata.workspaceId': 1, 'metadata.messageId': 1 });
@@ -141,7 +218,7 @@ export class AttachmentStore {
     return this.bucket().openDownloadStream(file.id);
   }
 
-  /** Deletes files of `workspaceId` by id; returns the bytes removed. */
+  /** Deletes files of `workspaceId` by id; returns the bytes removed (budget given back). */
   async delete(workspaceId: string, fileIds: readonly mongoose.Types.ObjectId[]): Promise<number> {
     if (fileIds.length === 0) return 0;
     const docs = await this.files()
@@ -150,6 +227,7 @@ export class AttachmentStore {
       .toArray();
     let bytes = 0;
     for (const d of docs) if (await this.deleteOne(d._id)) bytes += d.length;
+    await this.releaseBudget(workspaceId, bytes);
     return bytes;
   }
 
@@ -160,6 +238,7 @@ export class AttachmentStore {
       .project<{ _id: mongoose.Types.ObjectId }>({ _id: 1 })
       .toArray();
     for (const d of docs) await this.deleteOne(d._id);
+    await this.usage().deleteOne({ _id: workspaceId });
     return docs.length;
   }
 
@@ -249,6 +328,7 @@ export class AttachmentStore {
       bytes += d.length;
       files++;
     }
+    await this.releaseBudget(workspaceId, bytes);
     return { files, bytes };
   }
 

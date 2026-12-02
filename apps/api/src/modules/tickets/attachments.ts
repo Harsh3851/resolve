@@ -21,10 +21,11 @@ import type { WorkspaceId } from '../../infra/tenancy/context.js';
 /*
  * Attachment content (ADR-0022). Files arrive with a customer message (inbound mail, the chat
  * widget); the small ones of an allowlisted type, verified by their bytes, are written to GridFS
- * BEFORE the message transaction and charged to the workspace and owner storage quotas. The
- * message then records each file with its id, or with the reason it was not kept. When the
- * transaction does not commit, the caller discards what was written (and the daily sweep catches
- * a crash in between).
+ * BEFORE the message transaction and charged to the workspace's attachment budget (a share of its
+ * storage) and to the workspace and owner storage quotas, never into the reserve kept for text
+ * writes, so anonymous senders cannot fill a workspace with files (H1). The message then records
+ * each file with its id, or with the reason it was not kept. When the transaction does not commit,
+ * the caller discards what was written (and the daily sweep catches a crash in between).
  */
 
 type ObjectId = mongoose.Types.ObjectId;
@@ -55,7 +56,18 @@ export interface AttachmentServiceDeps {
 }
 
 const QUOTA_ERRORS = [StorageQuotaError, OwnerStorageQuotaError, PlatformStorageFullError];
-const isQuotaError = (err: unknown): err is AppError => QUOTA_ERRORS.some((E) => err instanceof E);
+/** A storage refusal (workspace, owner or platform): the write was not made. */
+export const isQuotaError = (err: unknown): err is AppError =>
+  QUOTA_ERRORS.some((E) => err instanceof E);
+
+/** The workspace takes no more files for now (budget used up, core reserve reached, pressure). */
+export const attachmentStorageFull = () =>
+  AppError.withReason(
+    413,
+    'QUOTA_EXCEEDED',
+    'ATTACHMENT_STORAGE_FULL',
+    'This workspace is not accepting more files right now; send your message as text',
+  );
 
 const metadataOnly = (f: OfferedFile, note: AttachmentNote | null): AttachmentDoc => ({
   name: f.name,
@@ -174,14 +186,8 @@ export class AttachmentService {
     const type = sniffAttachmentType(content);
     if (!type) return refuse('unsupported_type', unsupportedType);
     const length = content.byteLength;
-    if (ctx.quota) {
-      try {
-        await ctx.quota.reserve(workspaceId, length, 'attachment');
-      } catch (err) {
-        if (!isQuotaError(err)) throw err;
-        if (strict) throw err;
-        return metadataOnly(f, 'quota_exceeded');
-      }
+    if (ctx.quota && !(await this.reserveContent(workspaceId, length, ctx.quota))) {
+      return refuse('quota_exceeded', attachmentStorageFull);
     }
     const sha256 = sha256Of(content);
     let id: ObjectId;
@@ -198,13 +204,41 @@ export class AttachmentService {
         Buffer.from(content.buffer, content.byteOffset, content.byteLength),
       );
     } catch (err) {
-      await ctx.quota?.release(workspaceId, length, 'attachment');
+      if (ctx.quota) {
+        await ctx.quota.release(workspaceId, length, 'attachment');
+        await this.deps.store.releaseBudget(workspaceId, length);
+      }
       if (strict) throw err;
       this.deps.logger.warn({ err, workspaceId }, 'attachment content not stored');
       return metadataOnly(f, 'not_stored');
     }
     ctx.written.push({ id, length });
     return { name: f.name, size: length, contentType: type, sha256, fileId: id, note: null };
+  }
+
+  /**
+   * Charges a file: first the workspace's attachment budget (a share of its storage), then the
+   * storage quotas as attachment bytes (never into the core reserve, nothing under platform
+   * pressure). False when any of them refuses; nothing stays charged then.
+   */
+  private async reserveContent(
+    workspaceId: WorkspaceId,
+    length: number,
+    quota: StorageQuota,
+  ): Promise<boolean> {
+    const { budget } = await quota.attachmentLimits(workspaceId);
+    if (!(await this.deps.store.takeBudget(workspaceId, length, budget))) {
+      this.deps.logger.info({ workspaceId, length, budget }, 'attachment budget reached');
+      return false;
+    }
+    try {
+      await quota.reserve(workspaceId, length, 'attachment', { attachment: true });
+      return true;
+    } catch (err) {
+      await this.deps.store.releaseBudget(workspaceId, length);
+      if (isQuotaError(err)) return false;
+      throw err;
+    }
   }
 
   /** Deletes files written for a message that did not commit, and gives their bytes back. */

@@ -6,6 +6,7 @@ import type {
 } from '@resolve/shared';
 import { ApiError, type Identity, type WidgetApi } from './api.js';
 import { h, renderMarkdown, renderText, textOn } from './dom.js';
+import { captionTooLong, fileErrorMessage } from './file-errors.js';
 import { strings, type Strings } from './i18n.js';
 import type { SseFrame } from './sse.js';
 import { WIDGET_CSS } from './styles.js';
@@ -25,6 +26,7 @@ const ATTACH_ICON =
   'M16.5 6v11.5c0 2.21-1.79 4-4 4s-4-1.79-4-4V5c0-1.38 1.12-2.5 2.5-2.5s2.5 1.12 2.5 2.5v10.5c0 .55-.45 1-1 1s-1-.45-1-1V6H10v9.5c0 1.38 1.12 2.5 2.5 2.5s2.5-1.12 2.5-2.5V5c0-2.21-1.79-4-4-4S7 2.79 7 5v12.5c0 3.04 2.46 5.5 5.5 5.5s5.5-2.46 5.5-5.5V6h-1.5z';
 /** What the API stores (ADR-0022); the server verifies the bytes, this only saves a round trip. */
 const FILE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'];
+/** Inclusive, as on the server: a file of exactly 2 MiB is accepted. */
 const FILE_MAX_BYTES = 2 * 1024 * 1024;
 const BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 30_000] as const;
 const POLL_MS = 5_000;
@@ -597,11 +599,16 @@ export class ChatWidget {
       this.setStatus(this.t.fileType);
       return;
     }
+    const caption = this.composer.value.trim();
+    if (captionTooLong(caption)) {
+      this.setStatus(this.t.captionTooLong);
+      return;
+    }
     this.sending = true;
     this.attachButton.disabled = true;
     this.composerSend.disabled = true;
     try {
-      const res = await this.opts.api.sendFile(file, file.name, this.composer.value.trim());
+      const res = await this.opts.api.sendFile(file, file.name, caption);
       this.setStatus('');
       this.composer.value = '';
       const first = !this.conversation;
@@ -609,13 +616,7 @@ export class ChatWidget {
       this.appendMessages([res.message], false);
       if (first) this.startLive();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 415) this.setStatus(this.t.fileType);
-      else if (err instanceof ApiError && err.status === 413) {
-        // Storage allowance (STORAGE_*) or the file itself.
-        this.setStatus(
-          err.reason?.startsWith('STORAGE_') ? this.t.fileNotAccepted : this.t.fileTooLarge,
-        );
-      } else this.showError(err);
+      this.setStatus(fileErrorMessage(err, this.t));
     } finally {
       this.sending = false;
       this.attachButton.disabled = false;

@@ -34,6 +34,14 @@ export interface StorageLimits {
    * Demo workspaces are throwaway and capped by their own tier only.
    */
   owner: number;
+  /**
+   * Attachment content (ADR-0022) comes from anonymous senders (widget visitors, inbound mail),
+   * so it gets its own slice and can never crowd out messages and tickets:
+   * - `share`: the most file bytes a workspace may hold, as a fraction of its tier;
+   * - `coreReserve`: a fraction of the tier (and of the owner's aggregate) that files may never
+   *   use, so text writes still succeed when files have taken all they may.
+   */
+  attachments: { share: number; coreReserve: number };
 }
 
 const MIB = 1024 * 1024;
@@ -41,7 +49,17 @@ const MIB = 1024 * 1024;
 export const DEFAULT_STORAGE_LIMITS: StorageLimits = {
   tiers: { demo: 2 * MIB, unverified: 2 * MIB, verified: 25 * MIB },
   owner: 50 * MIB,
+  attachments: { share: 0.2, coreReserve: 0.1 },
 };
+
+/** How a write is charged: content (messages, tickets) or attachment bytes (stricter). */
+export interface ReserveOptions {
+  /**
+   * Attachment bytes: refused unless the platform guard is in its normal state, and only up to
+   * the tier (and owner aggregate) minus the core reserve.
+   */
+  attachment?: boolean;
+}
 
 /**
  * Collections whose inserts are charged to the document's `workspaceId`: everything tenant
@@ -182,7 +200,9 @@ export interface StorageQuotaDeps {
   connection: Connection;
   /** Workspace plan and owner verification (cached here). */
   profile: (workspaceId: string) => Promise<StorageProfile | undefined>;
-  limits?: Partial<StorageLimits>;
+  limits?: Partial<Omit<StorageLimits, 'attachments'>> & {
+    attachments?: Partial<StorageLimits['attachments']>;
+  };
   platform?: PlatformStorageGuard;
   logger?: Logger;
   /**
@@ -205,6 +225,7 @@ export class StorageQuota {
     this.limits = {
       tiers: { ...DEFAULT_STORAGE_LIMITS.tiers, ...deps.limits?.tiers },
       owner: deps.limits?.owner ?? DEFAULT_STORAGE_LIMITS.owner,
+      attachments: { ...DEFAULT_STORAGE_LIMITS.attachments, ...deps.limits?.attachments },
     };
     this.charges = new TtlCache<Charge>(deps.tierCacheMs ?? 60_000, 10_000);
   }
@@ -253,20 +274,42 @@ export class StorageQuota {
   }
 
   /**
+   * Attachment allowance of a workspace (bytes): `budget` is the most its files may hold in all;
+   * file writes are also charged to the tier only up to `ceiling` (the core reserve stays free).
+   */
+  async attachmentLimits(workspaceId: string): Promise<{ budget: number; ceiling: number }> {
+    const tier = await this.limitOf(workspaceId);
+    const { share, coreReserve } = this.limits.attachments;
+    return {
+      budget: Math.floor(tier * share),
+      ceiling: Math.max(0, tier - Math.ceil(tier * coreReserve)),
+    };
+  }
+
+  /**
    * Reserves `bytes` for `workspaceId` or throws StorageQuotaError (tier limit) or
    * PlatformStorageFullError (platform guard). `kind` labels the write in logs only.
    */
-  async reserve(workspaceId: string, bytes: number, kind: string): Promise<void> {
+  async reserve(
+    workspaceId: string,
+    bytes: number,
+    kind: string,
+    opts: ReserveOptions = {},
+  ): Promise<void> {
     if (!(bytes > 0)) return;
     const tier = await this.tier(workspaceId);
-    if (this.deps.platform && !this.deps.platform.admits(tier)) {
+    const platform = this.deps.platform;
+    // Files stop at the first sign of pressure (admission state), before any text write does.
+    if (platform && (!platform.admits(tier) || (opts.attachment && platform.state !== 'ok'))) {
       this.deps.logger?.warn(
-        { workspaceId, kind, bytes, platform: this.deps.platform.state },
+        { workspaceId, kind, bytes, platform: platform.state },
         'write refused by the platform storage guard',
       );
       throw new PlatformStorageFullError();
     }
-    const limit = this.limits.tiers[tier];
+    const reserveOf = (n: number) => Math.ceil(n * this.limits.attachments.coreReserve);
+    const tierLimit = this.limits.tiers[tier];
+    const limit = opts.attachment ? tierLimit - reserveOf(tierLimit) : tierLimit;
     if (!(await this.take(this.model, workspaceId, bytes, limit))) {
       this.deps.logger?.warn({ workspaceId, kind, bytes, tier, limit }, 'storage quota reached');
       throw new StorageQuotaError(limit);
@@ -275,7 +318,10 @@ export class StorageQuota {
     // gives the workspace's bytes back, so neither ledger can pass its limit under concurrency
     // (a racing writer may at worst be refused while the compensation is in flight).
     const owner = await this.ownerOf(workspaceId);
-    if (owner && !(await this.take(this.ownerModel, owner, bytes, this.limits.owner))) {
+    const ownerLimit = opts.attachment
+      ? this.limits.owner - reserveOf(this.limits.owner)
+      : this.limits.owner;
+    if (owner && !(await this.take(this.ownerModel, owner, bytes, ownerLimit))) {
       await this.decrement(this.model, workspaceId, bytes);
       this.deps.logger?.warn(
         { workspaceId, ownerUserId: owner, kind, bytes, limit: this.limits.owner },

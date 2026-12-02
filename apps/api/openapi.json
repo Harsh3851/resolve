@@ -31270,7 +31270,8 @@
                   "ATTACHMENT_TOO_MANY",
                   "ATTACHMENTS_DISABLED",
                   "ATTACHMENT_STORAGE_FULL",
-                  "PURGE_IN_PROGRESS"
+                  "PURGE_IN_PROGRESS",
+                  "UPLOAD_TIMEOUT"
                 ]
               },
               "requestId": {

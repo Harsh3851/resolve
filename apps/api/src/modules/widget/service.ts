@@ -72,6 +72,13 @@ export interface WidgetLimits {
   /** Files a visitor may send per 10 minutes, and a workspace per day (ADR-0022). */
   attachmentsPerVisitorTenMinutes: number;
   attachmentsPerWorkspaceDay: number;
+  /**
+   * Files one client prefix (IPv4 address, IPv6 /64) may send per 10 minutes and per day, and
+   * how many KiB per day, across every site (H1): new visitor tokens do not reset them.
+   */
+  attachmentsPerIpTenMinutes: number;
+  attachmentsPerIpDay: number;
+  attachmentKibPerIpDay: number;
   messagesPerWorkspaceDay: number;
   conversationsPerIpHour: number;
   conversationsPerNetworkHour: number;
@@ -114,6 +121,9 @@ export const DEFAULT_WIDGET_LIMITS: WidgetLimits = {
   messagesPerPrefixDay: 500,
   attachmentsPerVisitorTenMinutes: 5,
   attachmentsPerWorkspaceDay: 200,
+  attachmentsPerIpTenMinutes: 5,
+  attachmentsPerIpDay: 20,
+  attachmentKibPerIpDay: 8 * 1024,
   messagesPerWorkspaceDay: 5_000,
   conversationsPerIpHour: 10,
   conversationsPerNetworkHour: 40,
@@ -156,6 +166,15 @@ const DEFAULTS = {
   identitySecretEnc: null,
   identitySecretRotatedAt: null,
 };
+
+/**
+ * File allowances taken for one widget upload before its body is read (review M1). `refund`
+ * gives the file counts back when the upload is refused for a reason that is not the sender's
+ * (no free slot, a refusal further on); the bytes charged against the client stay counted.
+ */
+export interface UploadAdmission {
+  refund: () => Promise<void>;
+}
 
 /** The authenticated widget caller of a visitor route. */
 export interface VisitorContext {
@@ -758,11 +777,48 @@ export class WidgetService {
     return thread.map(toMessage);
   }
 
+  /**
+   * Takes the file allowances of an upload BEFORE its body is parsed (review M1): per visitor,
+   * per workspace and per client prefix (counts), and the client's daily bytes, charged with the
+   * declared length (`maxBytes` when none is declared). Throws 429 when any is used up.
+   */
+  async admitUpload(
+    v: VisitorContext,
+    declaredBytes: number,
+    maxBytes: number,
+  ): Promise<UploadAdmission> {
+    const ws = v.workspaceId;
+    const vid = v.visitor._id;
+    const client = ipBuckets(v.ip).prefix;
+    const L = this.limits;
+    const bytes = Number.isFinite(declaredBytes) && declaredBytes > 0 ? declaredBytes : maxBytes;
+    const kib = Math.ceil(Math.min(bytes, maxBytes) / 1024);
+    const bytesKey = `wfile:ipb:${client}`;
+    if ((await this.deps.quotas.peek(bytesKey, DAY)) + kib > L.attachmentKibPerIpDay) {
+      throw rateLimited();
+    }
+    const refund = await this.reserveAll([
+      {
+        key: `wfile:v:${ws}:${vid}`,
+        windowMs: 10 * MINUTE,
+        limit: L.attachmentsPerVisitorTenMinutes,
+      },
+      { key: `wfile:ws:${ws}`, windowMs: DAY, limit: L.attachmentsPerWorkspaceDay },
+      { key: `wfile:ip:${client}`, windowMs: 10 * MINUTE, limit: L.attachmentsPerIpTenMinutes },
+      { key: `wfile:ipd:${client}`, windowMs: DAY, limit: L.attachmentsPerIpDay },
+    ]);
+    await this.deps.quotas.add(bytesKey, DAY, kib);
+    return { refund };
+  }
+
   async send(
     v: VisitorContext,
     text: string,
-    /** One file the visitor attached (sendWidgetAttachment); stored strictly (ADR-0022). */
-    file?: OfferedFile,
+    /**
+     * One file the visitor attached (sendWidgetAttachment), stored strictly (ADR-0022), with the
+     * allowances admitUpload took for it.
+     */
+    upload?: { file: OfferedFile; admission: UploadAdmission },
   ): Promise<{
     conversation: ReturnType<typeof toConversation>;
     message: WidgetMessage;
@@ -828,18 +884,15 @@ export class WidgetService {
         );
       }
     }
-    if (file) {
-      // Files cost storage: a tighter allowance on top of the message limits.
-      entries.push(
-        {
-          key: `wfile:v:${ws}:${vid}`,
-          windowMs: 10 * MINUTE,
-          limit: L.attachmentsPerVisitorTenMinutes,
-        },
-        { key: `wfile:ws:${ws}`, windowMs: DAY, limit: L.attachmentsPerWorkspaceDay },
-      );
+    // File allowances were taken before the body was read (admitUpload); refused message limits
+    // give them back.
+    let refundQuotas: () => Promise<void>;
+    try {
+      refundQuotas = await this.reserveAll(entries);
+    } catch (err) {
+      await upload?.admission.refund();
+      throw err;
     }
-    const refundQuotas = await this.reserveAll(entries);
     // AI triage once per conversation (review H1): verified visitors on their first message,
     // inside a small daily widget slice; anonymous conversations wait until an agent opens them.
     let triage: 'now' | 'defer' | 'none' = 'none';
@@ -852,6 +905,7 @@ export class WidgetService {
     }
     const refund = async () => {
       await refundQuotas();
+      await upload?.admission.refund();
       if (triage === 'now') await this.deps.quotas.refund(aiKey, DAY);
     };
     const customer = {
@@ -879,7 +933,7 @@ export class WidgetService {
         text,
         visitorId: vid,
         triage,
-        ...(file ? { files: [file] } : {}),
+        ...(upload ? { files: [upload.file] } : {}),
       });
       return {
         conversation: toConversation(result.conversation),

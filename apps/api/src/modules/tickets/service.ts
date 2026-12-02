@@ -44,7 +44,12 @@ import type { InboundEmail } from '../inbound/email.js';
 import { sseActorOf, SYSTEM_ACTOR } from '../realtime/publisher.js';
 import type { SlaService } from '../sla/service.js';
 import type { WorkspacesService } from '../workspaces/service.js';
-import type { AttachmentService, OfferedFile, StoredBatch } from './attachments.js';
+import {
+  isQuotaError,
+  type AttachmentService,
+  type OfferedFile,
+  type StoredBatch,
+} from './attachments.js';
 import { toMessage, toMessageSummary, toTicket } from './mapping.js';
 import {
   decodeCursor,
@@ -1601,10 +1606,10 @@ export class TicketsService {
     // itself is never refused for its attachments.
     const messageId = new mongoose.Types.ObjectId();
     const ticketId = reply?._id ?? new mongoose.Types.ObjectId();
-    const files = await this.storeAttachments(workspaceId, ticketId, messageId, email.attachments);
+    let files = await this.storeAttachments(workspaceId, ticketId, messageId, email.attachments);
 
-    try {
-      return await this.tx(async (tx) => {
+    const write = () =>
+      this.tx(async (tx) => {
         const r = this.repo(workspaceId);
         const now = this.now();
         // Only authenticated mail marks the customer as having written in: a spoofed From must
@@ -1744,6 +1749,22 @@ export class TicketsService {
         });
         return { status: 'accepted' as const, ticketId: String(ticket._id), created };
       });
+    try {
+      try {
+        return await write();
+      } catch (err) {
+        // The files took bytes the message itself needed (review M3): the mail is kept, its files
+        // become metadata noted `quota_exceeded`, and the write is tried once more.
+        if (!isQuotaError(err) || files.written.length === 0) throw err;
+        await this.deps.attachments?.discard(workspaceId, files.written);
+        files = {
+          attachments: files.attachments.map((a) =>
+            a.fileId ? { ...a, fileId: null, note: 'quota_exceeded' as const } : a,
+          ),
+          written: [],
+        };
+        return await write();
+      }
     } catch (err) {
       await this.deps.attachments?.discard(workspaceId, files.written);
       if (err instanceof DuplicateInbound) return { status: 'duplicate' };

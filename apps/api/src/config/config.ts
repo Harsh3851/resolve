@@ -241,6 +241,12 @@ const envSchema = z
     STORAGE_READ_ONLY_PERCENT: positiveInt.max(100).default(95),
     STORAGE_CHECK_INTERVAL_MS: positiveInt.min(10_000).default(300_000),
     /**
+     * Attachment content (ADR-0022, H1): the share of a workspace's quota its files may hold, and
+     * the share files may never use (kept for messages and tickets), in percent.
+     */
+    STORAGE_ATTACHMENT_PERCENT: positiveInt.max(100).default(20),
+    STORAGE_CORE_RESERVE_PERCENT: nonNegativeInt.max(50).default(10),
+    /**
      * Daily request quota of the Pages Functions proxy (free plan: 100 000, RS-M5). The API counts
      * proxied requests and alerts ALERT_EMAIL at 70 % and 90 % of it.
      */
@@ -401,6 +407,9 @@ const envSchema = z
         'must not be a root user in production; use the least-privilege <prefix>.resolve_app user (docs/DEPLOY-SETUP.md section 2)',
       );
     }
+    if (env.STORAGE_ATTACHMENT_PERCENT + env.STORAGE_CORE_RESERVE_PERCENT > 100) {
+      issue('STORAGE_ATTACHMENT_PERCENT', 'plus STORAGE_CORE_RESERVE_PERCENT must be at most 100');
+    }
     if (env.STORAGE_ADMISSION_PERCENT >= env.STORAGE_READ_ONLY_PERCENT) {
       issue('STORAGE_ADMISSION_PERCENT', 'must be below STORAGE_READ_ONLY_PERCENT');
     }
@@ -528,6 +537,8 @@ export interface Config {
     admissionRatio: number;
     readOnlyRatio: number;
     checkIntervalMs: number;
+    /** Attachment content: share of the tier files may hold, share they may never use. */
+    attachments: { share: number; coreReserve: number };
   };
   /** Daily request quota of the edge proxy (Pages Functions), for the usage alert. */
   pagesFunctionsDailyLimit: number;
@@ -746,6 +757,10 @@ export function loadConfig(rawSource: NodeJS.ProcessEnv): Config {
       admissionRatio: e.STORAGE_ADMISSION_PERCENT / 100,
       readOnlyRatio: e.STORAGE_READ_ONLY_PERCENT / 100,
       checkIntervalMs: e.STORAGE_CHECK_INTERVAL_MS,
+      attachments: {
+        share: e.STORAGE_ATTACHMENT_PERCENT / 100,
+        coreReserve: e.STORAGE_CORE_RESERVE_PERCENT / 100,
+      },
     },
     pagesFunctionsDailyLimit: e.PAGES_FUNCTIONS_DAILY_LIMIT,
     migrationMysql: e.MIGRATION_MYSQL_USER

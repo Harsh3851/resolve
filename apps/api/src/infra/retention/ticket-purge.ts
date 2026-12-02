@@ -75,6 +75,7 @@ const NO_TICKET_REFS = new Set([
   'ai_cache',
   'ai_verified_documents',
   'quota_counters',
+  'attachment_usage',
   'counters',
   'system_events',
   'storage_usage',

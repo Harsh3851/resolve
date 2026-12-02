@@ -227,6 +227,12 @@ services:
         value: '95'
       - key: STORAGE_CHECK_INTERVAL_MS
         value: '300000'
+      # Attachment files may hold 20 % of a workspace's quota and never its last 10 % (kept for
+      # messages and tickets), so anonymous uploads cannot block text writes (ADR-0022).
+      - key: STORAGE_ATTACHMENT_PERCENT
+        value: '20'
+      - key: STORAGE_CORE_RESERVE_PERCENT
+        value: '10'
       # Pages Functions free quota (RS-M5): alert at 70 % and 90 % of it.
       - key: PAGES_FUNCTIONS_DAILY_LIMIT
         value: '100000'

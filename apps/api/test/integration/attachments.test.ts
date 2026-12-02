@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-unsafe-member-access -- supertest response bodies are untyped JSON; each value is asserted with expect() */
 import { ATTACHMENT_LIMITS, ticketDetailResponseSchema, type Attachment } from '@resolve/shared';
+import { request as httpRequest } from 'node:http';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -19,6 +20,7 @@ import {
 } from '../helpers/api-harness.js';
 import {
   createChannel,
+  listen,
   startTicketingInstance,
   type CreatedChannel,
   type TicketingInstance,
@@ -164,7 +166,12 @@ beforeAll(async () => {
   inst = startTicketingInstance(stores, {
     trustProxy: true,
     storage: {
-      limits: { tiers: { demo: 6 * MIB, unverified: 6 * MIB, verified: 6 * MIB }, owner: 64 * MIB },
+      // Files may hold half of a workspace's 6 MiB (3 MiB) and never its last 10 %.
+      limits: {
+        tiers: { demo: 6 * MIB, unverified: 6 * MIB, verified: 6 * MIB },
+        owner: 64 * MIB,
+        attachments: { share: 0.5, coreReserve: 0.1 },
+      },
       measure: () => Promise.resolve(0),
     },
   });
@@ -529,12 +536,19 @@ describe('chat widget attachments', () => {
     return res.body.token as string;
   }
 
-  const upload = (token: string, name: string, data: Buffer, type: string, text?: string) => {
+  const upload = (
+    token: string,
+    name: string,
+    data: Buffer,
+    type: string,
+    text?: string,
+    ip = nextIp(),
+  ) => {
     const req = request(inst.app)
       .post(w('/attachments'))
       .set('Authorization', `Bearer ${token}`)
       .set('Origin', SHOP)
-      .set('X-Forwarded-For', nextIp());
+      .set('X-Forwarded-For', ip);
     if (text !== undefined) void req.field('text', text);
     return req.attach('file', data, { filename: name, contentType: type });
   };
@@ -607,26 +621,193 @@ describe('chat widget attachments', () => {
     expect(sixth.status).toBe(429);
   });
 
-  it('a full workspace refuses a visitor file with 413 and the quota reason', async () => {
-    const u = await createUser(inst);
+  async function siteOf(u: TestUser): Promise<string> {
     const enabled = await request(inst.app)
       .patch(`${wsPath(u)}/widget`)
       .set(bearer(u.accessToken))
       .send({ enabled: true, allowedOrigins: [SHOP] });
-    const k = enabled.body.publicKey as string;
+    expect(enabled.status).toBe(200);
+    return enabled.body.publicKey as string;
+  }
+
+  async function sessionFor(k: string, ip = nextIp()): Promise<string> {
     const s = await request(inst.app)
       .post(w('/sessions'))
       .set('Origin', SHOP)
-      .set('X-Forwarded-For', nextIp())
+      .set('X-Forwarded-For', ip)
       .send({ key: k });
-    const token = s.body.token as string;
-    const near = () => file('pdf', Math.floor(1.9 * MIB));
+    expect(s.status).toBe(201);
+    return s.body.token as string;
+  }
+
+  const text = (token: string, body: string) =>
+    request(inst.app)
+      .post(w('/messages'))
+      .set('Authorization', `Bearer ${token}`)
+      .set('Origin', SHOP)
+      .set('X-Forwarded-For', nextIp())
+      .send({ text: body });
+
+  it('files stop at the attachment share (413 ATTACHMENT_STORAGE_FULL); text and agents carry on', async () => {
+    const u = await createUser(inst);
+    const token = await sessionFor(await siteOf(u));
+    const near = () => file('pdf', Math.floor(0.9 * MIB));
+    // 3 MiB of files: three 0.9 MiB files fit, a fourth does not.
     for (const n of ['1', '2', '3']) {
       expect((await upload(token, `${n}.pdf`, near(), 'application/pdf')).status).toBe(201);
     }
     const fourth = await upload(token, '4.pdf', near(), 'application/pdf');
     expect(fourth.status).toBe(413);
-    expect(fourth.body.error.reason).toBe('STORAGE_QUOTA_EXCEEDED');
+    expect(fourth.body.error.reason).toBe('ATTACHMENT_STORAGE_FULL');
     expect((await filesOf(u.workspaceId)).length).toBe(3);
+    // The visitor can still write, and the agents can still reply and open tickets.
+    expect((await text(token, 'Never mind the file, the order number is 1234')).status).toBe(201);
+    const { ticket } = await latest(u);
+    expect(
+      (
+        await request(inst.app)
+          .post(`${wsPath(u)}/tickets/${ticket.id}/replies`)
+          .set(bearer(u.accessToken))
+          .send({ text: 'Thanks, looking into it.' })
+      ).status,
+    ).toBe(201);
+    expect(
+      (
+        await request(inst.app)
+          .post(`${wsPath(u)}/tickets`)
+          .set(bearer(u.accessToken))
+          .send({ subject: 'Follow-up', customer: { email: 'f@example.com' }, text: 'x' })
+      ).status,
+    ).toBe(201);
+    // Deleting files gives the share back.
+    expect(await usageBytes(u.workspaceId)).toBeLessThan(6 * MIB * 0.9);
+  });
+
+  it('one client cannot fill a site with fresh visitor tokens: per-client file limits apply first', async () => {
+    const u = await createUser(inst);
+    const k = await siteOf(u);
+    const ip = nextIp();
+    const tokens = [await sessionFor(k, ip), await sessionFor(k, ip), await sessionFor(k, ip)];
+    const statuses: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      const res = await upload(
+        tokens[i % 3] ?? '',
+        `f${String(i)}.png`,
+        file('png', 200),
+        'image/png',
+        undefined,
+        ip,
+      );
+      statuses.push(res.status);
+    }
+    expect(statuses).toEqual([201, 201, 201, 201, 201, 429]);
+    // Another client of the same site is not affected.
+    expect((await upload(tokens[0] ?? '', 'other.png', file('png', 200), 'image/png')).status).toBe(
+      201,
+    );
+  });
+
+  it('a stalled visitor upload holds only its own slot: KB uploads and other clients go on', async () => {
+    const u = await createUser(inst);
+    const k = await siteOf(u);
+    const ip = nextIp();
+    const token = await sessionFor(k, ip);
+    const { server, base } = await listen(inst);
+    const url = new URL(`${base}${w('/attachments')}`);
+    const boundary = 'stall0';
+    const stalled = httpRequest({
+      host: url.hostname,
+      port: url.port,
+      method: 'POST',
+      path: url.pathname,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Origin: SHOP,
+        'X-Forwarded-For': ip,
+        'Content-Type': `multipart/form-data; boundary=${boundary}`,
+      },
+    });
+    stalled.on('error', () => undefined);
+
+    try {
+      stalled.write(
+        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.png"\r\nContent-Type: image/png\r\n\r\n`,
+      );
+      // Wait until the stalled upload holds its slot. The probe is refused by its bytes (415)
+      // while the slot is free, which gives its file allowance back, so probing costs nothing.
+      await expect
+        .poll(
+          async () => {
+            const r = await upload(token, 'b.png', file('html', 100), 'image/png', undefined, ip);
+            return r.status;
+          },
+          { timeout: 20_000, interval: 250 },
+        )
+        .toBe(503);
+      const kb = await request(inst.app)
+        .post(`${wsPath(owner)}/kb/documents/upload`)
+        .set(bearer(owner.accessToken))
+        .attach('file', Buffer.from('# Returns\n\nWithin 14 days.'), {
+          filename: 'returns.md',
+          contentType: 'text/markdown',
+        });
+      expect(kb.status).not.toBe(503);
+      expect(kb.status).toBeLessThan(300);
+      expect((await upload(token, 'c.png', file('png', 100), 'image/png')).status).toBe(201);
+    } finally {
+      stalled.destroy();
+      server.close();
+    }
+  });
+
+  it('accepts a file of exactly 2 MiB, a 1 000-character Hindi caption and a UTF-8 file name', async () => {
+    const u = await createUser(inst);
+    const token = await sessionFor(await siteOf(u));
+    const exact = await upload(
+      token,
+      'résumé.pdf',
+      file('pdf', ATTACHMENT_LIMITS.maxBytes),
+      'application/pdf',
+      'क'.repeat(1_000),
+    );
+    expect(exact.status).toBe(201);
+    expect(exact.body.message.attachments).toEqual([
+      { name: 'résumé.pdf', size: ATTACHMENT_LIMITS.maxBytes },
+    ]);
+    expect(exact.body.message.text).toBe('क'.repeat(1_000));
+    const long = await upload(token, 'a.png', file('png', 100), 'image/png', 'क'.repeat(1_001));
+    expect(long.status).toBe(400);
+  });
+});
+
+describe('inbound mail near the quota (M3)', () => {
+  it('keeps the mail when its files would take the bytes the message needs; the files are noted', async () => {
+    const original = inst.api.storage?.quota ?? null;
+    // No core reserve and no separate share: the files alone can reach the workspace limit.
+    const tight = new StorageQuota({
+      connection: stores.mongo.connection,
+      profile: () => Promise.resolve({ plan: 'free', verifiedOwner: true, ownerUserId: null }),
+      limits: {
+        tiers: { demo: 6 * MIB, unverified: 6 * MIB, verified: 6 * MIB },
+        attachments: { share: 1, coreReserve: 0 },
+      },
+    });
+    registerStorageQuota(stores.mongo.connection, tight);
+    try {
+      const u = await createUser(inst);
+      const c = await createChannel(inst, u, { webhookProvider: 'postmark' });
+      const img = file('png', 50_000);
+      // Room for the file and a few hundred bytes more: not for the message, ticket and customer.
+      await tight.setUsage(u.workspaceId, 6 * MIB - img.length - 300);
+      const res = await mail([pm('photo.png', 'image/png', img)], c);
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe('accepted');
+      const { message } = await latest(u);
+      expect(message.text).toBe('See attached.');
+      expect(message.attachments[0]).toMatchObject({ id: null, note: 'quota_exceeded' });
+      expect(await filesOf(u.workspaceId)).toHaveLength(0);
+    } finally {
+      registerStorageQuota(stores.mongo.connection, original);
+    }
   });
 });
