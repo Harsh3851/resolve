@@ -248,12 +248,15 @@ node scripts/smoke-prod.mjs --base http://127.0.0.1:8788 --api http://127.0.0.1:
   | Webhook delivery log / inbound receipts      | 30 days                                   | TTL                                    |
   | Outbox events                                | 24 hours                                  | TTL                                    |
   | Demo workspaces                              | their lifetime (60 minutes by default)    | demo sweeper                           |
-  | Audit log                                    | 400 days                                  | monthly, as the migration user (below) |
+  | Audit log                                    | 400 days (up to ~430: monthly, by hand)   | monthly, as the migration user (below) |
 
   The audit log is append-only for the API user, so its retention runs from a laptop with the
   migration user once a month: `ENV_FILE=$PWD/.env.production npm run db:migrate -- retention`
-  (`AUDIT_RETENTION_DAYS`, default 400). The audit trail keeps user ids, never emails, after an
-  account is deleted. Tickets themselves follow the workspace (there is no per-ticket delete yet).
+  (`AUDIT_RETENTION_DAYS`, default 400), so an entry can live up to about 430 days. Entries are
+  never changed on account or workspace deletion, so they keep what they recorded: the actor's
+  user id, IP address and user agent on every entry, and the invitee email in `meta` for
+  `invite.created` / `invite.revoked`. The privacy notice states this. Tickets themselves follow
+  the workspace (there is no per-ticket delete yet).
 
 - **Secret rotation**:
   - Access-token secret: put the old value in `ACCESS_TOKEN_PREVIOUS_SECRET`, set a new

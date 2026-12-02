@@ -193,8 +193,9 @@
           </li>
           <li>
             We do not use workspace data to train models. Each provider's own handling of requests
-            is set by its terms (listed below); Google's free Gemini tier may use prompts to improve
-            Google's products, which is why Gemini needs an explicit opt-in.
+            is set by its terms (listed below). Gemini runs only on a paid Google project, whose
+            terms do not allow prompts to be used to improve Google's products; the service refuses
+            to start Gemini on the free tier. A workspace still has to opt in to it.
           </li>
         </ul>
       </section>
@@ -326,8 +327,11 @@
               <tr>
                 <th scope="row">Audit log</th>
                 <td>
-                  400 days; after an account is deleted it keeps the user id only, never the email
-                  address
+                  400 days, then removed by a clean-up we run by hand once a month, so an entry can
+                  stay for up to about 430 days. Each entry records who acted (a user id), what was
+                  done, the IP address and browser (user agent) of the request, and some details:
+                  for an invitation, the invited email address. Entries are not changed when an
+                  account or workspace is deleted, so they keep those details for the same period.
                 </td>
               </tr>
             </tbody>
@@ -361,7 +365,8 @@
           keys immediately. Workspaces where you are the only member are deleted with it and purged
           after 30 days. If you are the only owner of a workspace that has other members, transfer
           ownership or delete that workspace first. Messages you sent to customers stay in their
-          workspace's history.
+          workspace's history, and audit log entries about your actions stay until their retention
+          period ends (see How long we keep data).
         </p>
         <p>
           If you are a customer of a team that uses Resolve, that team controls your conversation
