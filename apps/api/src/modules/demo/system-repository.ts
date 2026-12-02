@@ -296,15 +296,24 @@ export class DemoSystemRepository {
 
   /**
    * Claims a purge (expiry job and sweeper may race): the session moves to `deleting` with a
-   * lease. Returns the session, or null when another purge holds the lease.
+   * lease. Returns the session, or null when another purge holds the lease or, with
+   * `finalPassDueBefore`, when the first pass is done (`purgedAt` set) but the final pass is not
+   * due yet (purged after that instant). The check is part of the atomic update: a purge acting
+   * on a stale read (the sweeper's snapshot, the expiry job's `find`) cannot claim a fresh
+   * tombstone and remove it before the window for writes racing the first pass has passed.
+   * `null` claims regardless (a forced final pass).
    */
-  async claimPurge(id: string, now: Date, leaseMs: number): Promise<DemoSessionDoc | null> {
+  async claimPurge(
+    id: string,
+    now: Date,
+    leaseMs: number,
+    finalPassDueBefore: Date | null,
+  ): Promise<DemoSessionDoc | null> {
+    const lease = { $or: [{ purgeLockedUntil: null }, { purgeLockedUntil: op({ $lt: now }) }] };
+    const due = { $or: [{ purgedAt: null }, { purgedAt: op({ $lte: finalPassDueBefore }) }] };
     return this.sessions
       .findOneAndUpdate(
-        {
-          _id: id,
-          $or: [{ purgeLockedUntil: null }, { purgeLockedUntil: op({ $lt: now }) }],
-        },
+        { _id: id, $and: finalPassDueBefore ? [lease, due] : [lease] },
         {
           $set: {
             status: 'deleting',

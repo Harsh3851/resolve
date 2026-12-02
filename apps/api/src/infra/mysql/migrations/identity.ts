@@ -1,8 +1,10 @@
-import { sql, type Kysely, type Migration } from 'kysely';
+import { sql } from 'kysely';
+import { addIndex, createTable } from './ddl.js';
 
 /*
  * Phase 2 identity/tenancy tables. Rules (ARCHITECTURE 3.1, ADR-0003):
- * - one DDL statement per migration (MySQL/TiDB DDL is not transactional);
+ * - one DDL statement per migration (MySQL/TiDB DDL is not transactional), written with the
+ *   re-runnable helpers of ddl.ts so an interrupted run can simply be repeated;
  * - ids CHAR(26) ascii_bin, token hashes BINARY(32), emails utf8mb4_bin holding the canonical
  *   (trimmed, NFC, lower-cased) address: case-insensitive and accent-sensitive by construction,
  *   portable to TiDB, which has no utf8mb4_0900_as_ci collation;
@@ -17,17 +19,6 @@ const TEXT = (n: number) =>
   sql.raw(`VARCHAR(${n}) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci`);
 const ASCII = (n: number) => sql.raw(`VARCHAR(${n}) CHARACTER SET ascii COLLATE ascii_bin`);
 const TABLE_OPTS = sql.raw('ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci');
-
-function createTable(name: string, ddl: ReturnType<typeof sql>): Migration {
-  return {
-    async up(db: Kysely<unknown>) {
-      await ddl.execute(db);
-    },
-    async down(db: Kysely<unknown>) {
-      await sql`DROP TABLE ${sql.table(name)}`.execute(db);
-    },
-  };
-}
 
 export const createWorkspaces = createTable(
   'workspaces',
@@ -210,31 +201,19 @@ export const createAuditLogs = createTable(
  * Phase 2 review L9: `familyLiveToken` (every session-cache miss) and the live-session cap read
  * a family's unrevoked, unexpired rows; this index serves them without scanning the family.
  */
-export const addRefreshFamilyLiveIndex: Migration = {
-  async up(db: Kysely<unknown>) {
-    await sql`CREATE INDEX idx_refresh_tokens_family_live
-      ON refresh_tokens (family_id, revoked_at, expires_at)`.execute(db);
-  },
-  async down(db: Kysely<unknown>) {
-    await sql`DROP INDEX idx_refresh_tokens_family_live ON refresh_tokens`.execute(db);
-  },
-};
+export const addRefreshFamilyLiveIndex = addIndex(
+  'refresh_tokens',
+  'idx_refresh_tokens_family_live',
+  ['family_id', 'revoked_at', 'expires_at'],
+);
 
 /* Re-review RL2: keyset pages (`WHERE workspace_id = ? AND id < ? ORDER BY id DESC`). */
-export const addInvitesWorkspaceIdIndex: Migration = {
-  async up(db: Kysely<unknown>) {
-    await sql`CREATE INDEX idx_invites_workspace_id ON invites (workspace_id, id)`.execute(db);
-  },
-  async down(db: Kysely<unknown>) {
-    await sql`DROP INDEX idx_invites_workspace_id ON invites`.execute(db);
-  },
-};
+export const addInvitesWorkspaceIdIndex = addIndex('invites', 'idx_invites_workspace_id', [
+  'workspace_id',
+  'id',
+]);
 
-export const addApiKeysWorkspaceIdIndex: Migration = {
-  async up(db: Kysely<unknown>) {
-    await sql`CREATE INDEX idx_api_keys_workspace_id ON api_keys (workspace_id, id)`.execute(db);
-  },
-  async down(db: Kysely<unknown>) {
-    await sql`DROP INDEX idx_api_keys_workspace_id ON api_keys`.execute(db);
-  },
-};
+export const addApiKeysWorkspaceIdIndex = addIndex('api_keys', 'idx_api_keys_workspace_id', [
+  'workspace_id',
+  'id',
+]);

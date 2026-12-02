@@ -88,6 +88,16 @@ ENV_FILE=$PWD/.env.production npm run db:migrate -- latest
 
 The log line `connecting for migrations` says `"user":"migration"` when the DDL user is used.
 
+**Interrupted run** (laptop asleep, connection lost, Ctrl-C): just run `latest` again. MySQL and
+TiDB commit each DDL statement on its own, so a step can be applied without being recorded in
+`kysely_migration`; every step runs one statement and first checks `information_schema`, skipping
+a table, column or index that already exists (`apps/api/src/infra/mysql/migrations/ddl.ts`), and
+the re-run records it. The migration lock is a session lock (`GET_LOCK`) and is released when the
+killed connection closes, so nothing needs unlocking. A new migration must be written with those
+helpers; the integration suite re-runs every registered step on a migrated schema and fails if
+one is not re-runnable. If a step still fails on re-run, compare the object it names with its
+migration: a name check does not repair an object created by hand with a different definition.
+
 Mongo collections and indexes need no step: the API creates them at startup (`api.init()`)
 before it listens.
 
