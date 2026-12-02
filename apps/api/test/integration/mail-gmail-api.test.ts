@@ -207,4 +207,49 @@ describe('ticket replies over the Gmail API transport', () => {
     expect(waitMs).toBeGreaterThan(7_100_000);
     expect(waitMs).toBeLessThan(7_200_000 + 5 * 60_000 + 60_000);
   });
+
+  const deferredJob = (messageId: string) =>
+    runAsSystem('test: deferred job', () =>
+      inst.api.ticketing.queue.model
+        .findOne({ type: 'mail.send', 'payload.messageId': messageId, status: 'queued' })
+        .lean(),
+    );
+
+  it('defers a plain 429 (no reset time) by an hour instead of spending attempts', async () => {
+    const owner = await createUser(accounts);
+    const t = await createTicket(inst, owner);
+    const limited: Reply = (res) => {
+      json(res, 429, { error: { code: 429, errors: [{ reason: 'rateLimitExceeded' }] } });
+    };
+    sendScript = [limited, limited, limited];
+    const message = await reply(owner, t.id);
+    await settleJobs(inst, { followRetries: false });
+    const d = await delivery(owner, t.id);
+    expect(d).toMatchObject({ status: 'queued', attempts: 0 });
+    expect(d?.lastError).toMatch(/^waiting for mail budget \(provider\) until /);
+    const waitMs = ((await deferredJob(message.id))?.runAt.getTime() ?? 0) - Date.now();
+    expect(waitMs).toBeGreaterThan(3_500_000);
+    expect(waitMs).toBeLessThan(3_600_000 + 5 * 60_000 + 60_000);
+  });
+
+  it('defers replies while Gmail refuses the credentials, never dead-lettering them', async () => {
+    const owner = await createUser(accounts);
+    const t = await createTicket(inst, owner);
+    sendScript = [
+      (res) => {
+        json(res, 403, { error: { code: 403, errors: [{ reason: 'insufficientPermissions' }] } });
+      },
+    ];
+    const message = await reply(owner, t.id);
+    await settleJobs(inst, { followRetries: false });
+    const d = await delivery(owner, t.id);
+    expect(d).toMatchObject({ status: 'queued', attempts: 0 });
+    expect(d?.lastError).toMatch(/^mail transport credentials refused; retrying at /);
+    expect(raws).toHaveLength(1);
+    const waitMs = ((await deferredJob(message.id))?.runAt.getTime() ?? 0) - Date.now();
+    expect(waitMs).toBeGreaterThan(14 * 60_000);
+    expect(waitMs).toBeLessThan(20 * 60_000 + 60_000);
+    // The original job finished without counting as a failure.
+    expect(await job(owner, message.id)).toMatchObject({ status: 'done' });
+  });
 });

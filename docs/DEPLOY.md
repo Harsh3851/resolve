@@ -304,10 +304,35 @@ Without an alert mail (readiness monitor, Render notification or a user report):
 1. Check `/health` and `/ready` on the Render URL (a cold start takes about a minute).
 2. Render log: `fatal` and `error` lines; Atlas and TiDB status pages.
 3. Mail problems: `gmail api send failed` (`failure: auth` means the refresh token or scope is
-   wrong: DEPLOY-SETUP.md 5b step 5 to get a new one; `quota` means Gmail's own daily limit).
+   wrong: "Mail transport credentials refused" below; `quota` means Gmail's own daily limit).
    Pause outbound mail if it misbehaves (kill switch above).
 4. Roll back if a deploy caused it (section 5).
 5. Note the timeline in PROGRESS.md.
+
+#### Mail transport credentials refused
+
+Symptom: Render log lines `reply deferred: the mail transport refused its credentials` and
+`gmail api send failed` with `failure: auth` (level error), repeating about every 15 minutes
+per waiting reply; in the app, replies stay "Sending…" with `mail transport credentials
+refused; retrying at ...`. Causes: the refresh token was revoked or expired (a password change,
+"Remove access" in the Google account, a consent screen left in "Testing"), the token lacks
+`gmail.send`, or the Gmail API is not enabled for the account (400 `failedPrecondition`).
+
+1. Fix the credentials: DEPLOY-SETUP.md 5b step 5 (new refresh token), then update
+   `GMAIL_REFRESH_TOKEN` (and the client id/secret if those changed) on Render; the service
+   restarts.
+2. Nothing else is needed for waiting replies: they spend no delivery attempt while deferred
+   and go out at their next 15-minute check (verify a `mail sent` line follows).
+3. Replies that reached the dead letter anyway (before this deferral existed, or after
+   `MAIL_SEND_MAX_ATTEMPTS` network/5xx failures) show "Not delivered" on the ticket. Find them with
+   a read-only query in the Atlas Data Explorer, collection `messages`:
+   `{ "delivery.status": "failed" }` (project `workspaceId`, `ticketId`, `delivery.lastError`).
+   Requeue each through the app, never by editing documents: a member of that workspace clicks
+   **Retry sending** on the message, or calls
+   `POST /api/v1/workspaces/<workspaceId>/tickets/<ticketId>/messages/<messageId>/retry` with
+   their session. The retry reuses the reply's Message-ID, so threading is kept.
+4. Survey mail (`csat.request` jobs, 5 attempts) is not deferred: a survey lost in the window is
+   not resent; the ticket simply has no rating.
 
 ### Support address and inbound mail
 

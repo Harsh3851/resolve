@@ -43,12 +43,15 @@ it is.
   Message-ID. Gmail recipients see a single message; other providers do not reliably collapse
   equal Message-IDs, so a rare duplicate is accepted there (at-least-once, as with SMTP).
 - **Failure classes** (`MailTransportError.kind`): `permanent` (400 `invalidArgument` or
-  `badRequest`, 413: this message can never be sent) dead-letters the reply at once; `quota` (429, 403 rate-limit reasons) with
-  a reset time defers the reply to that time without spending an attempt, like our own budget
-  (ADR-0018); `auth` (revoked refresh token, missing scope, 401 after a refresh, 403, 400
-  `failedPrecondition` and other account-level 4xx) is not the
-  message's fault, so it is retried and logged at error with a configuration hint; `transient`
-  (network, timeout, 5xx) is retried.
+  `badRequest`, 413: this message can never be sent) dead-letters the reply at once; `quota`
+  (429, 403 rate-limit reasons) defers the reply without spending an attempt, like our own
+  budget (ADR-0018): to the advised reset time, floored at 60 s and capped at 24 h, or 1 h when
+  Gmail gives none; `auth` (revoked refresh token, missing scope, 401 after a refresh, 403, 400
+  `failedPrecondition` and other account-level 4xx) is not the message's fault, so the reply is
+  deferred without spending an attempt and re-checked every 15 minutes until the
+  configuration is fixed, with an error log each time (DEPLOY.md "Incidents and alerts");
+  `transient` (network, timeout, 5xx) is retried by the queue and dead-lettered after
+  `MAIL_SEND_MAX_ATTEMPTS`.
 - **No secrets in logs or errors.** Only Gmail's status and machine-readable reason are logged
   and stored in delivery errors; Gmail's free text (which may echo addresses) is dropped.
 - **Config.** `gmail_api` requires the three variables in every environment; production accepts

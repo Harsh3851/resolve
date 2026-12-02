@@ -53,10 +53,17 @@ export function replyToAddress(
   return channel?.providerAddress ?? undefined;
 }
 
+const MINUTE = 60_000;
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
 /** Longest provider-advised wait honoured as a deferral (Gmail's daily limit resets in < 24 h). */
 const MAX_PROVIDER_DEFERRAL_MS = DAY;
+/** Shortest provider deferral: a Retry-After of 0 (or a reset in the past) must not spin. */
+const MIN_PROVIDER_DEFERRAL_MS = MINUTE;
+/** Provider quota without a reset time (a plain 429): wait this long, spending no attempt. */
+const DEFAULT_PROVIDER_DEFERRAL_MS = HOUR;
+/** Operator pause and refused transport credentials are re-checked this often. */
+const RECHECK_MS = 15 * MINUTE;
 /** Workspaces younger than this get the lower reply allowance (review H2). */
 const YOUNG_WORKSPACE_MS = 7 * DAY;
 
@@ -72,11 +79,46 @@ export interface TicketJobDeps {
   logger: Logger;
 }
 
+/** Why a reply waits instead of spending a delivery attempt (nothing was sent). */
+interface MailDeferral {
+  /** Shown in the delivery's lastError: `budget`, `recipient`, `paused`, `provider`, `auth`. */
+  reason: string;
+  /** Run the job again at (before jitter), epoch ms. */
+  at: number;
+}
+
+/**
+ * A failure that is not the message's fault and spends no attempt (review M3, ADR-0018/0020):
+ * our own budget or an operator pause, the provider's sending limit (deferred to its reset
+ * time, 60 s..24 h, or an hour when it gives none), or refused transport credentials, which
+ * would otherwise dead-letter every reply within the hour while an operator fixes them.
+ */
+export function mailDeferral(err: unknown, now: number): MailDeferral | undefined {
+  if (err instanceof MailQuotaError) {
+    const at =
+      err.quota === 'paused'
+        ? now + RECHECK_MS
+        : windowEnd(err.quota === 'recipient' ? HOUR : DAY, now).getTime();
+    return { reason: err.quota, at };
+  }
+  if (!(err instanceof MailTransportError)) return undefined;
+  if (err.kind === 'auth') return { reason: 'auth', at: now + RECHECK_MS };
+  if (err.kind === 'quota') {
+    const wait =
+      err.retryAfterMs === undefined
+        ? DEFAULT_PROVIDER_DEFERRAL_MS
+        : Math.min(MAX_PROVIDER_DEFERRAL_MS, Math.max(MIN_PROVIDER_DEFERRAL_MS, err.retryAfterMs));
+    return { reason: 'provider', at: now + wait };
+  }
+  return undefined;
+}
+
 /**
  * `mail.send`: delivers one outbound reply with RFC 5322 threading (Message-ID, In-Reply-To,
  * References) and a Reply-To plus-address carrying the ticket's reply token, so the customer's
  * answer threads back even if their client drops the headers. Failures are retried with
  * backoff; the final failure marks the message `failed` (dead letter, retryable from the API).
+ * Budget, provider-quota and credential failures wait instead (mailDeferral), spending no attempt.
  * At-least-once: a crash after the hand-off, or a send whose outcome is unknown (timeout,
  * connection lost mid-request), resends with the same Message-ID; Gmail recipients see one
  * message, other mailboxes may show a duplicate.
@@ -121,32 +163,19 @@ export function mailSendHandler(deps: TicketJobDeps): JobHandler {
         },
       });
     } catch (err) {
-      // The provider's own sending limit with a known reset time (Gmail API 429 "Retry after"):
-      // like our budget below, nothing was sent, so wait for it instead of burning attempts.
-      const providerQuota =
-        err instanceof MailTransportError &&
-        err.kind === 'quota' &&
-        err.retryAfterMs !== undefined &&
-        err.retryAfterMs <= MAX_PROVIDER_DEFERRAL_MS
-          ? err.retryAfterMs
-          : undefined;
-      if (err instanceof MailQuotaError || providerQuota !== undefined) {
-        // A quota refusal is not a delivery failure (review M3): nothing was sent, so defer to
-        // the quota window's end without consuming attempts; only real failures reach the DLQ.
-        // An operator pause (FC-M1) is re-checked every 15 minutes; quotas at their window end.
-        const quota = err instanceof MailQuotaError ? err.quota : 'provider';
-        const runAt = new Date(
-          (quota === 'paused'
-            ? Date.now() + 15 * 60_000
-            : quota === 'provider'
-              ? Date.now() + (providerQuota ?? 0)
-              : windowEnd(quota === 'recipient' ? HOUR : DAY, Date.now()).getTime()) +
-            Math.floor(Math.random() * 5 * 60_000),
-        );
+      const deferral = mailDeferral(err, Date.now());
+      if (deferral) {
+        // Not a delivery failure (review M3): nothing was sent, so the job is re-enqueued for
+        // later without consuming attempts; only real failures reach the DLQ. Jittered so
+        // deferred replies do not all wake at once.
+        const runAt = new Date(deferral.at + Math.floor(Math.random() * 5 * MINUTE));
+        const auth = deferral.reason === 'auth';
         await deps.tickets.recordDelivery(ws, messageId, {
           status: 'queued',
           attempts: message.delivery?.attempts ?? 0,
-          error: `waiting for mail budget (${quota}) until ${runAt.toISOString()}`,
+          error: auth
+            ? `mail transport credentials refused; retrying at ${runAt.toISOString()}`
+            : `waiting for mail budget (${deferral.reason}) until ${runAt.toISOString()}`,
         });
         await deps.queue.enqueue({
           type: MAIL_SEND_JOB,
@@ -156,10 +185,25 @@ export function mailSendHandler(deps: TicketJobDeps): JobHandler {
           idempotencyKey: `mail:${messageId}:deferred:${String(runAt.getTime())}`,
           maxAttempts: job.maxAttempts,
         });
-        deps.logger.info(
-          { workspaceId: ws, messageId, quota, runAt },
-          'reply deferred until the mail budget resets',
-        );
+        if (auth) {
+          // Logged at error every window until the operator fixes the configuration.
+          deps.logger.error(
+            {
+              workspaceId: ws,
+              messageId,
+              failure: 'auth',
+              status: err instanceof MailTransportError ? err.status : undefined,
+              reason: err instanceof Error ? err.message.slice(0, 300) : undefined,
+              runAt,
+            },
+            'reply deferred: the mail transport refused its credentials (DEPLOY.md "Incidents and alerts")',
+          );
+        } else {
+          deps.logger.info(
+            { workspaceId: ws, messageId, quota: deferral.reason, runAt },
+            'reply deferred until the mail budget resets',
+          );
+        }
         return;
       }
       const error = (err instanceof Error ? err.message : String(err)).slice(0, 300);

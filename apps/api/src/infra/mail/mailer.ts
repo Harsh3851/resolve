@@ -94,11 +94,12 @@ export class MailDeliveryError extends Error {
  * - `permanent`: the provider refused this message (malformed, too large); retrying the same
  *   message cannot succeed, so the reply is dead-lettered at once.
  * - `transient`: network error, timeout or provider 5xx; retried with backoff.
- * - `quota`: the provider's rate or daily sending limit; retried with backoff (`retryAfterMs`
- *   when the provider says when).
- * - `auth`: credentials or scope are wrong (revoked refresh token, missing gmail.send scope).
- *   Not the message's fault, so it is retried like `transient` while an operator fixes the
- *   configuration, and logged at error.
+ * - `quota`: the provider's rate or daily sending limit; the reply waits for the reset
+ *   (`retryAfterMs` when the provider says when) without spending a delivery attempt.
+ * - `auth`: credentials, scope or account setup are wrong (revoked refresh token, missing
+ *   gmail.send scope). Not the message's fault: the reply waits, re-checked every 15 minutes
+ *   without spending a delivery attempt, while an operator fixes the configuration (logged at
+ *   error each time).
  *
  * `outcomeUnknown` marks a failure after the request may have reached the provider (timeout,
  * connection lost mid-request, provider 500): the mail may already be sent, so it is never
