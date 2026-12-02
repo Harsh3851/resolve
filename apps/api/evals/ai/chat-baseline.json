@@ -126,8 +126,24 @@
         "handoverRecall": 0.926
       },
       {
+        "floor": 0.79,
+        "answerRate": 0.917,
+        "answerPrecision": 1,
+        "unsupportedSentencesSent": 0,
+        "offTargetAnswers": 0,
+        "handoverRecall": 1
+      },
+      {
         "floor": 0.8,
         "answerRate": 0.917,
+        "answerPrecision": 1,
+        "unsupportedSentencesSent": 0,
+        "offTargetAnswers": 0,
+        "handoverRecall": 1
+      },
+      {
+        "floor": 0.81,
+        "answerRate": 0.667,
         "answerPrecision": 1,
         "unsupportedSentencesSent": 0,
         "offTargetAnswers": 0,
@@ -168,7 +184,23 @@
         "handoverRecall": 1
       },
       {
+        "floor": 0.79,
+        "answerRate": 0.8,
+        "answerPrecision": 1,
+        "unsupportedSentencesSent": 0,
+        "offTargetAnswers": 0,
+        "handoverRecall": 1
+      },
+      {
         "floor": 0.8,
+        "answerRate": 0.8,
+        "answerPrecision": 1,
+        "unsupportedSentencesSent": 0,
+        "offTargetAnswers": 0,
+        "handoverRecall": 1
+      },
+      {
+        "floor": 0.81,
         "answerRate": 0.8,
         "answerPrecision": 1,
         "unsupportedSentencesSent": 0,

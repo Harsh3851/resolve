@@ -751,28 +751,31 @@ cross-origin by nature. Code: `apps/widget` (embed) and `apps/api/src/modules/wi
   `ai.chat.watchdog` (+20 s) in the same outbox transaction. The job emits `conversation.typing`
   (author `ai`), runs `decideChatTurn` (rules -> budgets -> retrieval floor -> `chat-v2` model call
   -> structural checks -> output policy -> entailment judge, all-or-nothing) and either stores the
-  answer (conditional on `aiChat.state = ai_active` and the latest visitor message) or hands over.
-  A sent answer enqueues `ai.chat.idle` (+30 min, assumed resolution). The system job
-  `ai.chat.sweep` (every 2 min) queues the watchdog for AI-active chats unanswered for 2 min and
-  the idle check for answers idle 35 min, so no chat stays AI-held because a job died. Only vetted
-  models (`CHAT_VETTED_MODELS`) may write or judge a sent answer; a fallback model hands over.
-  `ai_chat_turns` keeps decisions, sources and verdicts (fixed rule tokens, no text) for 90 days.
+  answer (conditional on `aiChat.state = ai_active` and the latest visitor message) or hands over. A
+  sent answer enqueues `ai.chat.idle` (+30 min, assumed resolution). The system job `ai.chat.sweep`
+  (every 2 min) queues the watchdog for AI-active chats (not merged or closed) unanswered for 2 min
+  and the idle check for answers idle 35 min, so no chat stays AI-held because a job died. Only
+  vetted models (`CHAT_VETTED_MODELS`) may write or judge a sent answer; a fallback model hands
+  over. `ai_chat_turns` keeps decisions, sources and verdicts (fixed rule tokens, no text) for 90
+  days.
 - **State.** `tickets.aiChat` (`ai_active` / `ai_resolved` / `handed_over`, turns, handover reason
   and gate, masked summary, resolution, follow-up email) and `slaStartedAt` (null while the AI
   answers: no SLA timers). Handover is sticky. A chat is AI-held while `ai_active` or `ai_resolved`;
-  replying, assigning (single or bulk), a status change (`PATCH` or bulk) or `POST
-.../ai/chat/take-over` takes an AI-held chat over first (`agent_takeover`; an AI-resolved chat
-  reopens, then the requested change applies). The widget shows mode `ai` for both states. AI and
-  system messages carry `messages.ai` (`kind`, citations, `assistantName` as of the write: the name
-  the visitor saw), use authorType `ai` / `system` and never count as outbound or first response.
+  replying, assigning (single or bulk), any change (`PATCH` or bulk: status, priority, tags), a
+  merge on either side or `POST .../ai/chat/take-over` takes an AI-held chat over first
+  (`agent_takeover`; an AI-resolved chat reopens, then the requested change applies). The widget
+  shows mode `ai` for both states. AI and system messages carry `messages.ai` (`kind`, citations,
+  `assistantName` as of the write: the name the visitor saw), use authorType `ai` / `system` and
+  never count as outbound or first response.
 - **Visitor routes.** `POST /widget/feedback` (yes resolves, no hands over), `POST
 /widget/handover`, `POST /widget/follow-up-email` (anonymous, after handover, 3 changes, never
   mailed); the conversation comes from the visitor token only. 5 actions per visitor per minute.
 - **Inbox.** Without an `ai` filter, lists, counts and saved-view badges exclude only AI-active
   chats (an AI-resolved chat is filtered by status like any ticket);
-  `ai=active|handed_over|resolved|none` selects them. `handed_over` (list and the
-  `ai.handedOver` count) means "needs a person": chats a teammate took over (`agent_takeover`)
-  are left out. Tags `ai-handover` / `ai-resolved`; SSE `ai.chat.handover`.
+  `ai=active|handed_over|resolved|none` selects them. `handed_over` (list and the `ai.handedOver`
+  count) means "needs a person": handed-over chats a person already has (taken over, a human first
+  response, or an assignee) are left out. Tags `ai-handover` / `ai-resolved`; SSE
+  `ai.chat.handover`.
 - **Caps.** Workspace widget AI slice and token share checked in the job; per conversation
   (`maxTurns + 1` / 7 days), per prefix (10/day), per network (30/day), anonymous share (60 %) and
   per workspace (`max(5, widget slice / 2)` per day) reserved at send time.

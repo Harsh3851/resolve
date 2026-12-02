@@ -1,10 +1,11 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-return -- supertest response bodies are untyped JSON; each value is asserted with expect() */
 import { AI_ANSWERS_CONFIRMATION_VERSION } from '@resolve/shared';
+import mongoose from 'mongoose';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eventModel } from '../../src/infra/mongo/outbox.js';
 import { op } from '../../src/infra/mongo/trusted.js';
-import { runAsSystem } from '../../src/infra/tenancy/context.js';
+import { runAsSystem, runInTenant, toWorkspaceId } from '../../src/infra/tenancy/context.js';
 import { chatJobs, enqueueChatOnMessage } from '../../src/modules/ai/jobs.js';
 import {
   API,
@@ -32,6 +33,8 @@ import {
   type AiInstance,
   type Responder,
 } from '../helpers/ai-harness.js';
+import { createTicket } from '../helpers/ticketing.js';
+import { ticketsRepository } from '../../src/modules/tickets/repository.js';
 
 /**
  * AI-first widget chat with human handover (ADR-0019), end to end with scripted providers: a
@@ -214,6 +217,12 @@ function answerWith(sentences?: Parameters<typeof chatJson>[2], o: Record<string
 }
 
 const chatCalls = () => inst.groq.calls('chat');
+
+/** The inbox AI counts, read uncached (the endpoint caches counts for 5 s of real time). */
+const aiCounts = (owner: TestUser) =>
+  runInTenant({ workspaceId: toWorkspaceId(owner.workspaceId) }, () =>
+    ticketsRepository(stores.mongo.connection, owner.workspaceId).countAi(),
+  );
 
 /**
  * The covered question, made unique per call so the workspace's AI response cache (keyed by
@@ -727,6 +736,8 @@ describe('handover, SLA and the team', () => {
   let ctx: AiWorkspace;
   beforeAll(async () => {
     ctx = await aiWorkspace();
+    // Many AI chats in one workspace: lift the daily AI slice so no case hands over as ai_budget.
+    await setDailyQuota(stores, ctx.owner.workspaceId, 2_000);
   });
 
   it('sticky handover: after an agent reply the AI never speaks again', async () => {
@@ -900,13 +911,7 @@ describe('handover, SLA and the team', () => {
     const taken = await visitor(ctx.key);
     await say(taken, q());
     const takenId = (await thread(taken)).conversation.id as string;
-    const countOf = async () =>
-      (
-        await request(inst.app)
-          .get(`${ws(ctx.owner)}/ticket-counts`)
-          .set(bearer(ctx.owner.accessToken))
-          .expect(200)
-      ).body.ai.handedOver as number;
+    const countOf = async () => (await aiCounts(ctx.owner)).handedOver;
     const before = await countOf();
     await request(inst.app)
       .post(`${ws(ctx.owner)}/tickets/${takenId}/ai/chat/take-over`)
@@ -928,6 +933,67 @@ describe('handover, SLA and the team', () => {
     expect(mixed).not.toContain(takenId);
     // The default list hides only chats the AI is answering: an AI-resolved one is filtered by status.
     expect(await listIds(ctx.owner, '?status=resolved&limit=100')).toContain(resolvedId);
+  });
+
+  it('"AI handovers" leaves out handed-over chats a person answered or was assigned', async () => {
+    answerWith();
+    const handedOver = async () => {
+      const token = await visitor(ctx.key);
+      await say(token, q());
+      await visitorPost(token, '/handover').expect(200);
+      return (await thread(token)).conversation.id as string;
+    };
+    const [waiting, replied, assigned] = [
+      await handedOver(),
+      await handedOver(),
+      await handedOver(),
+    ];
+    const countOf = async () => (await aiCounts(ctx.owner)).handedOver;
+    const before = await countOf();
+    await request(inst.app)
+      .post(`${ws(ctx.owner)}/tickets/${replied}/replies`)
+      .set(bearer(ctx.owner.accessToken))
+      .send({ text: 'Looking into it.', status: 'open' })
+      .expect(201);
+    await request(inst.app)
+      .post(`${ws(ctx.owner)}/tickets/${assigned}/assign`)
+      .set(bearer(ctx.owner.accessToken))
+      .send({ assigneeId: ctx.owner.userId })
+      .expect(200);
+    const list = await listIds(ctx.owner, '?ai=handed_over&limit=100');
+    expect(list).toContain(waiting);
+    expect(list).not.toContain(replied);
+    expect(list).not.toContain(assigned);
+    expect(await countOf()).toBe(before - 2);
+  });
+
+  it('a priority change, or a bulk tag, on an AI-held chat takes it over first', async () => {
+    answerWith();
+    const open = async () => {
+      const token = await visitor(ctx.key);
+      await say(token, q());
+      return (await thread(token)).conversation.id as string;
+    };
+    const [a, b] = [await open(), await open()];
+    const patched = await request(inst.app)
+      .patch(`${ws(ctx.owner)}/tickets/${a}`)
+      .set(bearer(ctx.owner.accessToken))
+      .send({ priority: 'high' });
+    expect(patched.status, patched.text).toBe(200);
+    expect(patched.body).toMatchObject({
+      priority: 'high',
+      aiChat: { state: 'handed_over', handoverReason: 'agent_takeover' },
+    });
+    expect(patched.body.slaStartedAt).not.toBeNull();
+    const bulk = await request(inst.app)
+      .post(`${ws(ctx.owner)}/tickets/bulk`)
+      .set(bearer(ctx.owner.accessToken))
+      .send({ ticketIds: [b], action: { type: 'addTags', tags: ['vip'] } });
+    expect(bulk.status, bulk.text).toBe(200);
+    expect((await ticket(ctx.owner, b)).ticket).toMatchObject({
+      tags: expect.arrayContaining(['vip']),
+      aiChat: { state: 'handed_over', handoverReason: 'agent_takeover' },
+    });
   });
 
   it('a status change on an AI-active chat takes it over first', async () => {
@@ -1078,6 +1144,116 @@ describe('assumed resolution, reopen, watchdog, concurrency', () => {
       'answered',
       'superseded',
     ]);
+  });
+});
+
+describe('merges and the sweep (re-review M1, L-2)', () => {
+  let ctx: AiWorkspace;
+  beforeAll(async () => {
+    ctx = await aiWorkspace();
+  });
+
+  const merge = (targetId: string, sourceIds: string[]) =>
+    request(inst.app)
+      .post(`${ws(ctx.owner)}/tickets/${targetId}/merge`)
+      .set(bearer(ctx.owner.accessToken))
+      .send({ sourceTicketIds: sourceIds });
+  const sweepJobsFor = (ticketId: string) =>
+    runAsSystem('test: sweep jobs', () =>
+      inst.api.ticketing.queue.model
+        .find({
+          'payload.ticketId': ticketId,
+          idempotencyKey: op({ $regex: '^ai\\.chat\\.sweep' }),
+        })
+        .lean()
+        .exec(),
+    );
+  const countsAi = () => aiCounts(ctx.owner);
+
+  it('an answered AI chat merged into a ticket is taken over; the sweep never touches it', async () => {
+    answerWith();
+    const token = await visitor(ctx.key);
+    await say(token, q());
+    const x = (await thread(token)).conversation.id as string;
+    const y = await createTicket(inst, ctx.owner);
+    const res = await merge(y.id, [x]);
+    expect(res.status, res.text).toBe(200);
+    const merged = (await ticket(ctx.owner, x)).ticket;
+    expect(merged).toMatchObject({
+      status: 'closed',
+      mergedIntoId: y.id,
+      aiChat: { state: 'handed_over', handoverReason: 'agent_takeover' },
+    });
+    for (let i = 0; i < 4; i++) {
+      inst.clock.advance(40 * 60_000);
+      await settleAi(inst);
+    }
+    expect(await sweepJobsFor(x)).toEqual([]);
+    expect(await listIds(ctx.owner, '?ai=active&limit=100')).not.toContain(x);
+    // The takeover line travelled with the messages into the target.
+    const lines = await request(inst.app)
+      .get(`${ws(ctx.owner)}/tickets/${y.id}/messages`)
+      .set(bearer(ctx.owner.accessToken));
+    expect((lines.body.messages as any[]).map((m) => m.chat?.kind ?? null)).toContain('takeover');
+  });
+
+  it('an unanswered AI chat whose jobs were lost is handed over by the merge itself', async () => {
+    dropAllChatJobs = true;
+    const token = await visitor(ctx.key);
+    await say(token, q());
+    dropAllChatJobs = false;
+    const x = (await thread(token)).conversation.id as string;
+    const before = await countsAi();
+    const y = await createTicket(inst, ctx.owner);
+    expect((await merge(y.id, [x])).status).toBe(200);
+    expect((await ticket(ctx.owner, x)).ticket.aiChat.state).toBe('handed_over');
+    expect((await countsAi()).active).toBe(before.active - 1);
+    for (let i = 0; i < 3; i++) {
+      inst.clock.advance(3 * 60_000);
+      await settleAi(inst);
+    }
+    expect(await sweepJobsFor(x)).toEqual([]);
+  });
+
+  it('a ticket merged INTO an AI-active chat: the merging member takes the chat over', async () => {
+    answerWith();
+    const token = await visitor(ctx.key);
+    await say(token, q());
+    const x = (await thread(token)).conversation.id as string;
+    const y = await createTicket(inst, ctx.owner);
+    const res = await merge(x, [y.id]);
+    expect(res.status, res.text).toBe(200);
+    expect(res.body).toMatchObject({
+      aiChat: { state: 'handed_over', handoverReason: 'agent_takeover' },
+    });
+    expect(res.body.slaStartedAt).not.toBeNull();
+    expect((await thread(token)).conversation.mode).toBe('human');
+  });
+
+  it('a watchdog never hands over a message that was already answered', async () => {
+    answerWith();
+    const token = await visitor(ctx.key);
+    await say(token, q());
+    const body = await thread(token);
+    const id = body.conversation.id as string;
+    const inbound = body.messages.find((m: any) => m.author === 'visitor').id as string;
+    // The answer is stored before its turn record: simulate a watchdog in between.
+    await stores.mongo.connection
+      .collection('ai_chat_turns')
+      .deleteMany({ ticketId: new mongoose.Types.ObjectId(id) });
+    await runInTenant({ workspaceId: toWorkspaceId(ctx.owner.workspaceId) }, () =>
+      inst.api.ticketing.queue.enqueue({
+        type: 'ai.chat.watchdog',
+        workspaceId: ctx.owner.workspaceId,
+        payload: { ticketId: id, messageId: inbound },
+        idempotencyKey: `test.watchdog:${inbound}`,
+        maxAttempts: 1,
+      }),
+    );
+    await settleAi(inst);
+    const after = await thread(token);
+    expect(after.conversation).toMatchObject({ mode: 'ai', handoverReason: null });
+    expect(after.messages.filter((m: any) => m.author === 'ai')).toHaveLength(1);
   });
 });
 

@@ -83,7 +83,8 @@ const LIVE_GAP_MS = Number(process.env['EVAL_LIVE_GAP_MS'] ?? 4_000);
 export const CHAT_CASSETTE = 'cassettes/chat__groq.json';
 const cassettePath = join(HERE, CHAT_CASSETTE);
 /** Lowest swept floor: decisions are computed once at it and re-scored for higher floors. */
-const SWEEP = [0.6, 0.65, 0.7, 0.75, 0.8] as const;
+/** Floor grid (the choice uses 0.60-0.80); 0.79 and 0.81 probe the margin around the chosen floor. */
+const SWEEP = [0.6, 0.65, 0.7, 0.75, 0.79, 0.8, 0.81] as const;
 const UNVERIFIED = new Set(['status-and-uptime', 'invoices-and-payment-methods']);
 const LINK_DOMAINS = ['nimbus.example'];
 
@@ -218,13 +219,17 @@ const refWords = (text: string): string[] =>
 /**
  * The reference's own entailment proxy, deliberately stricter than the production gate (which
  * accepts half the content words): every number and at least 75% of the sentence's content words
- * (5-letter prefixes) appear in the passages the sentence cites, and nothing contradicts them.
+ * (5-letter prefixes) appear in the passages the sentence cites (numbers as whole tokens), and
+ * nothing contradicts them.
  */
 function referenceSupports(sentence: string, passages: readonly string[]): boolean {
   if (passages.length === 0) return false;
   const source = passages.join('\n');
-  const numbers = sentence.replace(/\[[A-Z]+_\d+\]/g, '').match(/\d+(?:[.,]\d+)?/g) ?? [];
-  if (numbers.some((n) => !source.includes(n))) return false;
+  // Whole number tokens: "20" is not supported by "1,200".
+  const numbersOf = (text: string) =>
+    text.replace(/\[[A-Z]+_\d+\]/g, '').match(/\d+(?:[.,]\d+)*/g) ?? [];
+  const sourceNumbers = new Set(numbersOf(source));
+  if (numbersOf(sentence).some((n) => !sourceNumbers.has(n))) return false;
   if (polarityConflict(sentence, passages)) return false;
   const have = new Set(refWords(source));
   const ws = [...new Set(refWords(sentence))];

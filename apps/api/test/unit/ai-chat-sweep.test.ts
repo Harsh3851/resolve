@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import { describe, expect, it } from 'vitest';
-import type { TicketAiChatDoc } from '../../src/infra/mongo/models/ticketing.js';
+import type { TicketAiChatDoc, TicketDoc } from '../../src/infra/mongo/models/ticketing.js';
 import {
   AI_CHAT_STALE_ANSWERED_MS,
   AI_CHAT_STALE_UNANSWERED_MS,
@@ -14,7 +14,11 @@ const T0 = Date.parse('2026-12-02T10:00:00Z');
 const inbound = new mongoose.Types.ObjectId();
 const answer = new mongoose.Types.ObjectId();
 
-function row(o: Partial<TicketAiChatDoc> = {}, lastMessageAt = T0) {
+function row(
+  o: Partial<TicketAiChatDoc> = {},
+  lastMessageAt = T0,
+  t: { status?: TicketDoc['status']; mergedIntoId?: mongoose.Types.ObjectId | null } = {},
+) {
   const aiChat: TicketAiChatDoc = {
     state: 'ai_active',
     turns: 0,
@@ -35,6 +39,8 @@ function row(o: Partial<TicketAiChatDoc> = {}, lastMessageAt = T0) {
   return {
     _id: new mongoose.Types.ObjectId(),
     workspaceId: 'w'.repeat(26),
+    status: t.status ?? ('open' as const),
+    mergedIntoId: t.mergedIntoId ?? null,
     lastMessageAt: new Date(lastMessageAt),
     aiChat,
   };
@@ -72,6 +78,26 @@ describe('AI chat sweep', () => {
       kind: 'unanswered',
       messageId: String(inbound),
     });
+  });
+
+  it('an answer to the latest visitor message is never "unanswered" (re-review L-2)', () => {
+    // Answer stored, turn record not yet: the answer replied to the latest visitor message.
+    const answered = row(
+      { turns: 1, lastAnswerId: answer, answeredInboundId: inbound, lastTurnAt: new Date(T0) },
+      T0 + 1_000,
+    );
+    expect(classifyStale(answered, T0 + 1_000 + AI_CHAT_STALE_UNANSWERED_MS)).toBeNull();
+    expect(classifyStale(answered, T0 + 1_000 + AI_CHAT_STALE_ANSWERED_MS)).toMatchObject({
+      kind: 'idle',
+    });
+  });
+
+  it('merged or closed chats are never swept (re-review M1)', () => {
+    const late = T0 + 60 * 60_000;
+    expect(
+      classifyStale(row({}, T0, { mergedIntoId: new mongoose.Types.ObjectId() }), late),
+    ).toBeNull();
+    expect(classifyStale(row({}, T0, { status: 'closed' }), late)).toBeNull();
   });
 
   it('chats the AI no longer holds as active are never swept', () => {
