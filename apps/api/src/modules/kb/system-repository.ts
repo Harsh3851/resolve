@@ -48,9 +48,15 @@ async function reserveDaily(
     );
     return true;
   } catch (err) {
-    // 11000: today's document exists and the condition failed (the upsert collided): full.
-    if ((err as { code?: unknown }).code === 11000) return false;
-    throw err;
+    if ((err as { code?: unknown }).code !== 11000) throw err;
+    // 11000: either today's document exists and is full (the filter missed and the upsert's
+    // insert collided), or two first reservations of the day raced on the insert (review L1).
+    // One plain conditional update tells them apart, as StorageQuota.take does.
+    const r = await m.updateOne(
+      { _id: id, count: mongoose.trusted({ $lte: limit - n }) },
+      { $inc: { count: n } },
+    );
+    return r.modifiedCount === 1;
   }
 }
 
@@ -82,6 +88,16 @@ export const kbPlatformSystemRepository = {
     return runAsSystem('reserve an owner account slice of KB embeddings', () =>
       reserveDaily(connection, `embed:${dayOf(now)}:owner:${ownerUserId}`, n, limit, now),
     );
+  },
+
+  /** Gives back platform units (the job failed before its chunks were stored). */
+  refundEmbeddings(connection: Connection, n: number, now = new Date()): Promise<void> {
+    return runAsSystem('refund platform-wide KB embeddings', async () => {
+      await kbModels(connection).platformUsage.updateOne(
+        { _id: `embed:${dayOf(now)}`, count: mongoose.trusted({ $gte: n }) },
+        { $inc: { count: -n } },
+      );
+    });
   },
 
   /** Gives back an owner's units (the platform cap refused the batch). Never below zero. */

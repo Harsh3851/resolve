@@ -55,3 +55,9 @@ across all its workspaces (`KB_EMBED_OWNER_DAILY_CHUNKS`, so one account cannot 
 cap through several workspaces) and 12 000 for the platform (`KB_EMBED_PLATFORM_DAILY_CHUNKS`).
 The rest is headroom for query embeddings, which are not counted. Reservations run workspace,
 then owner, then platform, and a refusal at any step gives back what the earlier steps took.
+Review fixes (02-12-2026): an attempt that fails before its chunks are stored (a transient
+Workers AI error, a storage refusal, a lost lease) gives all its units back, so the counters
+charge successful indexing once instead of once per retry; the provider calls of a failing job
+are bounded by its five attempts. The storage pre-check also covers the owner's aggregate (a
+readable "owner ... allowance shared by all their workspaces" error instead of the workspace
+one), and the first two reservations of a day no longer refuse each other on the upsert race.

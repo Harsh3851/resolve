@@ -41,6 +41,9 @@ export const KB_INGEST_RETRY: RetryPolicy = { baseMs: 5_000, capMs: 5 * 60_000 }
 const EMBED_BATCH = 32;
 const STORAGE_FULL =
   'This workspace has used its storage allowance; delete documents or verify the owner email, then re-index';
+/** The owner account's aggregate (STORAGE_OWNER_QUOTA_EXCEEDED), not the workspace's. */
+const OWNER_STORAGE_FULL =
+  'The owner of this workspace has used the storage allowance shared by all their workspaces; delete documents in one of them, then re-index';
 
 export interface IngestPayload {
   documentId: string;
@@ -102,6 +105,31 @@ export function createIngestHandler(deps: IngestDeps) {
       return;
     }
 
+    // Units this attempt took from the daily embedding counters. They are given back when the
+    // attempt fails before its chunks are stored, so a retry charges them once, not once per
+    // attempt (review M6); the provider calls of a failing job are bounded by its retries.
+    const charged = { workspace: 0, owner: null as string | null, ownerUnits: 0, platform: 0 };
+    let committed = false;
+    const refundCharged = async () => {
+      if (committed) return;
+      committed = true;
+      try {
+        if (charged.workspace > 0) await repo.refundEmbeddings(ws, charged.workspace);
+        if (charged.owner && charged.ownerUnits > 0) {
+          await kbPlatformSystemRepository.refundOwnerEmbeddings(
+            deps.connection,
+            charged.owner,
+            charged.ownerUnits,
+          );
+        }
+        if (charged.platform > 0) {
+          await kbPlatformSystemRepository.refundEmbeddings(deps.connection, charged.platform);
+        }
+      } catch (err) {
+        deps.logger.warn({ err, documentId }, 'embedding units not given back after a failure');
+      }
+    };
+
     try {
       await repo.setIndexIfVersion(ws, documentId, version, {
         state: 'processing',
@@ -152,8 +180,14 @@ export function createIngestHandler(deps: IngestDeps) {
             sum + 2 * (c.text.length + c.context.length) + embeddings.dimensions * 4 + 300,
           0,
         );
-        const { usedBytes, limitBytes } = await storage.usage(ws);
-        if (usedBytes + estimate > limitBytes) throw new PermanentJobError(STORAGE_FULL);
+        const usage = await storage.usage(ws);
+        if (usage.usedBytes + estimate > usage.limitBytes) {
+          throw new PermanentJobError(STORAGE_FULL);
+        }
+        // The owner's aggregate too: otherwise the embeddings are spent and the write refused.
+        if (usage.owner && usage.owner.usedBytes + estimate > usage.owner.limitBytes) {
+          throw new PermanentJobError(OWNER_STORAGE_FULL);
+        }
       }
       // Per-workspace daily embedding quota (review M7): one tenant cannot burn the shared
       // provider budget. Reused vectors are free.
@@ -163,6 +197,7 @@ export function createIngestHandler(deps: IngestDeps) {
           `Daily embedding quota reached (${String(quota)} chunks per workspace per day); re-index this document tomorrow`,
         );
       }
+      charged.workspace = pending.length;
       // The owner account's slice: all its workspaces together, below the platform cap.
       const owner = pending.length > 0 ? ((await deps.ownerOf?.(ws)) ?? null) : null;
       const ownerCap = deps.ownerDailyEmbeddings ?? DEFAULT_OWNER_DAILY_EMBEDDINGS;
@@ -175,10 +210,13 @@ export function createIngestHandler(deps: IngestDeps) {
           ownerCap,
         ))
       ) {
-        await repo.refundEmbeddings(ws, pending.length);
         throw new PermanentJobError(
           `Daily embedding allowance of this workspace's owner reached (${String(ownerCap)} chunks per account per day across its workspaces); re-index this document tomorrow`,
         );
+      }
+      if (owner) {
+        charged.owner = owner;
+        charged.ownerUnits = pending.length;
       }
       const platformCap = deps.platformDailyEmbeddings ?? DEFAULT_PLATFORM_DAILY_EMBEDDINGS;
       if (
@@ -189,18 +227,11 @@ export function createIngestHandler(deps: IngestDeps) {
           platformCap,
         ))
       ) {
-        await repo.refundEmbeddings(ws, pending.length);
-        if (owner) {
-          await kbPlatformSystemRepository.refundOwnerEmbeddings(
-            deps.connection,
-            owner,
-            pending.length,
-          );
-        }
         throw new PermanentJobError(
           'The platform reached its daily embedding allowance; re-index this document tomorrow',
         );
       }
+      if (pending.length > 0) charged.platform = pending.length;
       for (let i = 0; i < pending.length; i += EMBED_BATCH) {
         job.signal.throwIfAborted();
         const batch = pending.slice(i, i + EMBED_BATCH);
@@ -252,15 +283,16 @@ export function createIngestHandler(deps: IngestDeps) {
       } catch (err) {
         // A full workspace or owner allowance is permanent for this job; a full platform (503)
         // is retried.
-        if (err instanceof StorageQuotaError || err instanceof OwnerStorageQuotaError) {
-          throw new PermanentJobError(STORAGE_FULL);
-        }
+        if (err instanceof OwnerStorageQuotaError) throw new PermanentJobError(OWNER_STORAGE_FULL);
+        if (err instanceof StorageQuotaError) throw new PermanentJobError(STORAGE_FULL);
         throw err;
       }
       const stored = await repo.countVersionChunks(ws, documentId, version);
       if (stored !== rows.length) {
         throw new Error(`stored ${String(stored)} of ${String(rows.length)} chunks; retrying`);
       }
+      // Stored: the units are spent for good, whatever happens to the flip below.
+      committed = true;
 
       // Fencing: only the lease holder may make its result live, checked inside the flip
       // transaction (a reclaim of the job conflicts with it).
@@ -315,6 +347,7 @@ export function createIngestHandler(deps: IngestDeps) {
         'kb document indexed',
       );
     } catch (err) {
+      await refundCharged();
       if (err instanceof LeaseLostError || job.signal.aborted) throw err;
       const permanent = err instanceof PermanentJobError;
       const final = permanent || job.finalAttempt;
