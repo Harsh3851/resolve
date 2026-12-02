@@ -16,6 +16,8 @@ import { type AppError, toAppError } from '../../../core/api/app-error';
 import { formatDateTime, formatRelative } from '../../../core/format/date';
 import { BadgeComponent, type BadgeTone } from '../../../ui/badge/badge.component';
 import { ButtonDirective } from '../../../ui/button/button.directive';
+import { CommitSelectComponent } from '../../../ui/forms/commit-select.component';
+import { type SelectOption } from '../../../ui/forms/select.component';
 import { EmptyStateComponent } from '../../../ui/empty-state/empty-state.component';
 import { ErrorStateComponent } from '../../../ui/error-state/error-state.component';
 import { SkeletonComponent } from '../../../ui/skeleton/skeleton.component';
@@ -46,6 +48,7 @@ export function canRedeliver(d: WebhookDelivery): boolean {
   selector: 'rs-webhook-deliveries',
   imports: [
     BadgeComponent,
+    CommitSelectComponent,
     ButtonDirective,
     EmptyStateComponent,
     ErrorStateComponent,
@@ -55,19 +58,15 @@ export function canRedeliver(d: WebhookDelivery): boolean {
     <div class="log" data-testid="webhook-deliveries">
       <div class="log-head">
         <h3 [id]="headingId()">Recent deliveries</h3>
-        <label class="filter">
-          <span>Status</span>
-          <select
-            class="native-select"
+        <span class="filter">
+          <label [for]="headingId() + '-status'">Status</label>
+          <rs-commit-select
+            [inputId]="headingId() + '-status'"
+            [options]="statusOptions"
             [value]="status()"
-            (change)="setStatus($any($event.target).value)"
-          >
-            <option value="">All</option>
-            @for (s of statuses; track s) {
-              <option [value]="s">{{ statusInfo[s].label }}</option>
-            }
-          </select>
-        </label>
+            (commit)="setStatus($event)"
+          />
+        </span>
         <button type="button" rsButton size="sm" variant="ghost" (click)="reload()">Refresh</button>
       </div>
       @let list = deliveries();
@@ -294,8 +293,11 @@ export class WebhookDeliveriesComponent implements OnInit {
   readonly workspaceId = input.required<string>();
   readonly endpointId = input.required<string>();
 
-  protected readonly statuses = WEBHOOK_DELIVERY_STATUSES;
   protected readonly statusInfo = DELIVERY_STATUS;
+  protected readonly statusOptions: readonly SelectOption[] = [
+    { value: '', label: 'All' },
+    ...WEBHOOK_DELIVERY_STATUSES.map((s) => ({ value: s, label: DELIVERY_STATUS[s].label })),
+  ];
   protected readonly result = deliveryResult;
   protected readonly canRedeliver = canRedeliver;
   protected readonly formatDateTime = formatDateTime;

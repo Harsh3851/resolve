@@ -374,21 +374,19 @@
         <rs-badge size="sm">Owners and admins</rs-badge>
       </header>
       <div class="panel-body settings-body">
-        <label class="field">
-          <span>Reporting time zone</span>
-          <select
-            class="native-select"
+        <div class="field">
+          <label for="analytics-timezone">Reporting time zone</label>
+          <rs-commit-select
+            inputId="analytics-timezone"
+            testId="analytics-timezone"
+            size="md"
+            [options]="zoneOptions()"
             [value]="st.timezone"
             [disabled]="savingSettings() === 'timezone'"
-            (change)="saveTimezone($any($event.target).value)"
-            data-testid="analytics-timezone"
-          >
-            @for (z of zones(); track z) {
-              <option [value]="z" [selected]="z === st.timezone">{{ z }}</option>
-            }
-          </select>
+            (commit)="saveTimezone($event)"
+          />
           <small>Days start at midnight in this zone. Changing it recounts the last 90 days.</small>
-        </label>
+        </div>
         <label class="rs-check csat-toggle">
           <input
             type="checkbox"

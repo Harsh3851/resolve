@@ -79,7 +79,8 @@
   gap: var(--rs-space-1);
   font: var(--rs-text-body-sm);
 
-  > span {
+  > span,
+  > label {
     font: var(--rs-text-body-strong);
   }
 
@@ -428,25 +429,10 @@
   align-items: start;
   gap: var(--rs-space-4) var(--rs-space-6);
 
-  .native-select {
-    width: 100%;
-    max-width: 20rem;
-  }
-
   small {
     color: var(--rs-text-muted);
     font: var(--rs-text-body-sm);
   }
-}
-
-.native-select {
-  height: var(--rs-control-md);
-  padding: 0 var(--rs-space-6) 0 var(--rs-space-2-5);
-  border: 1px solid var(--rs-border-control);
-  border-radius: var(--rs-radius-md);
-  background: var(--rs-surface-raised);
-  color: var(--rs-text);
-  font: var(--rs-text-body);
 }
 
 .csat-toggle {

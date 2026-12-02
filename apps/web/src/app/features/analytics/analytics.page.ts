@@ -20,6 +20,8 @@ import { formatDateTime, formatRelative } from '../../core/format/date';
 import { AuthService } from '../../core/identity/auth.service';
 import { BadgeComponent } from '../../ui/badge/badge.component';
 import { ButtonDirective } from '../../ui/button/button.directive';
+import { CommitSelectComponent } from '../../ui/forms/commit-select.component';
+import { type SelectOption } from '../../ui/forms/select.component';
 import { CalloutComponent } from '../../ui/callout/callout.component';
 import { EmptyStateComponent } from '../../ui/empty-state/empty-state.component';
 import { ErrorStateComponent } from '../../ui/error-state/error-state.component';
@@ -92,6 +94,7 @@ export function timeZones(current?: string): string[] {
     BadgeComponent,
     ButtonDirective,
     CalloutComponent,
+    CommitSelectComponent,
     EmptyStateComponent,
     ErrorStateComponent,
     IconComponent,
@@ -117,7 +120,9 @@ export class AnalyticsPageComponent implements OnInit {
   protected readonly formatDateTime = formatDateTime;
   protected readonly formatRate = formatRate;
   protected readonly formatSeconds = formatSeconds;
-  protected readonly zones = computed(() => timeZones(this.settings()?.timezone));
+  protected readonly zoneOptions = computed<readonly SelectOption[]>(() =>
+    timeZones(this.settings()?.timezone).map((z) => ({ value: z, label: z })),
+  );
   protected readonly exportItems: MenuItem<CsvExport>[] = [
     { id: 'days', label: 'Daily totals (CSV)', icon: 'chart-column' },
     { id: 'csat', label: 'CSAT responses (CSV)', icon: 'face-smile' },
