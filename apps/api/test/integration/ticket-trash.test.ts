@@ -642,6 +642,30 @@ describe('purge', () => {
     expect(
       (await auditActions(user.workspaceId, t.id)).filter((a) => a === 'ticket.purged'),
     ).toHaveLength(1);
+    // The one entry names who purged and what went, and the audit log API shows it.
+    const log = await request(inst.app)
+      .get(`${ws(user)}/audit-logs`)
+      .query({ action: 'ticket.purged', limit: 100 })
+      .set(bearer(user.accessToken));
+    expect(log.status).toBe(200);
+    const entries = (
+      log.body as {
+        entries: {
+          targetId: string | null;
+          actorType: string;
+          actorId: string | null;
+          meta: Record<string, unknown>;
+        }[];
+      }
+    ).entries.filter((e) => e.targetId === t.id);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      actorType: 'user',
+      actorId: user.userId,
+      meta: { number: t.number, trigger: 'manual' },
+    });
+    // Ticket, 3 notes and the customer at least.
+    expect(entries[0]?.meta['documents']).toBeGreaterThanOrEqual(5);
   });
 
   it('a purge in progress holds the ticket (409 PURGE_IN_PROGRESS); a stalled one is taken over after the lease', async () => {
@@ -697,7 +721,11 @@ describe('purge', () => {
       );
       expect(rows).toHaveLength(1);
       expect(rows[0]?.actor_type).toBe('system');
-      expect(JSON.stringify(rows[0]?.meta)).toContain('retention');
+      const meta = (
+        typeof rows[0]?.meta === 'string' ? JSON.parse(rows[0].meta) : rows[0]?.meta
+      ) as Record<string, unknown>;
+      expect(meta).toMatchObject({ number: old.number, trigger: 'retention' });
+      expect(meta['documents']).toBeGreaterThanOrEqual(1);
     } finally {
       inst.clock.set(start);
     }
