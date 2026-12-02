@@ -1877,6 +1877,188 @@
         "x-permission": "workspace.read"
       }
     },
+    "/api/v1/workspaces/{workspaceId}/storage": {
+      "get": {
+        "operationId": "getWorkspaceStorage",
+        "summary": "Storage used by the workspace against its allowance, the owner account aggregate (to that owner only) and the coarse platform state.",
+        "tags": ["workspaces"],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspaceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "workspace": {
+                      "type": "object",
+                      "properties": {
+                        "usedBytes": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "quotaBytes": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "tier": {
+                          "type": "string",
+                          "enum": ["demo", "unverified", "verified"]
+                        }
+                      },
+                      "required": ["usedBytes", "quotaBytes", "tier"],
+                      "additionalProperties": false
+                    },
+                    "owner": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "usedBytes": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "quotaBytes": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "workspaces": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": ["usedBytes", "quotaBytes", "workspaces"],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "availableBytes": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "platform": {
+                      "type": "object",
+                      "properties": {
+                        "state": {
+                          "type": "string",
+                          "enum": ["normal", "restricted", "read_only"]
+                        },
+                        "writesAllowed": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": ["state", "writesAllowed"],
+                      "additionalProperties": false
+                    },
+                    "reconciledAt": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": ["workspace", "owner", "availableBytes", "platform", "reconciledAt"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed (`VALIDATION_FAILED`, with field paths in `details`) or bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired, tampered or revoked credentials (`UNAUTHENTICATED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated but not allowed (`FORBIDDEN`; see `reason`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or the workspace is not visible to the caller (never 403 for non-members)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited (`RATE_LIMITED`); honour `Retry-After`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A dependency (for example email delivery) is unavailable (`SERVICE_UNAVAILABLE`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": "workspace.update"
+      }
+    },
     "/api/v1/workspaces/{workspaceId}/transfer-ownership": {
       "post": {
         "operationId": "transferOwnership",
@@ -19716,6 +19898,9 @@
                     "enabled": {
                       "type": "boolean"
                     },
+                    "operatorAllowed": {
+                      "type": "boolean"
+                    },
                     "consent": {
                       "anyOf": [
                         {
@@ -19909,6 +20094,7 @@
                   },
                   "required": [
                     "enabled",
+                    "operatorAllowed",
                     "consent",
                     "currentConsentVersion",
                     "providers",
@@ -20018,6 +20204,9 @@
                     "enabled": {
                       "type": "boolean"
                     },
+                    "operatorAllowed": {
+                      "type": "boolean"
+                    },
                     "consent": {
                       "anyOf": [
                         {
@@ -20211,6 +20400,7 @@
                   },
                   "required": [
                     "enabled",
+                    "operatorAllowed",
                     "consent",
                     "currentConsentVersion",
                     "providers",
@@ -30388,7 +30578,9 @@
                   "AI_DISABLED",
                   "AI_CONSENT_REQUIRED",
                   "AI_PROVIDER_NOT_PERMITTED",
+                  "AI_DISABLED_BY_OPERATOR",
                   "STORAGE_QUOTA_EXCEEDED",
+                  "STORAGE_OWNER_QUOTA_EXCEEDED",
                   "STORAGE_PLATFORM_FULL",
                   "DRAFT_NOT_PENDING",
                   "ACTION_NOT_PENDING",
@@ -30403,7 +30595,8 @@
                   "IDENTITY_REQUIRED",
                   "IDENTITY_SECRET_MISSING",
                   "CONVERSATION_CLOSED",
-                  "DEMO_RESTRICTED"
+                  "DEMO_RESTRICTED",
+                  "IDENTITY_EXPIRY_REQUIRED"
                 ]
               },
               "requestId": {

@@ -53,6 +53,10 @@ import {
   type InviteLimits,
 } from './modules/workspaces/invites.service.js';
 import { registerWorkspaceRoutes } from './modules/workspaces/router.js';
+import {
+  registerStorageUsageRoutes,
+  StorageUsageService,
+} from './modules/workspaces/storage-usage.js';
 import { WorkspacesService } from './modules/workspaces/service.js';
 import {
   composeAi,
@@ -376,6 +380,14 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
   const bind = createBinder(router, binderDeps, bound);
   registerAuthRoutes(bind, auth, limiters);
   registerWorkspaceRoutes(bind, workspaces, invites, auth, limiters);
+  registerStorageUsageRoutes(
+    bind,
+    new StorageUsageService({
+      storage,
+      ownedWorkspaceCount: async (userId) =>
+        (await workspaces.listForUser(userId)).filter((w) => w.role === 'owner').length,
+    }),
+  );
   registerApiKeyRoutes(bind, apiKeys);
   registerAuditRoutes(bind, audit);
   // The operator gate runs before validation and limiters: no token, always 404 (review L2).
@@ -406,6 +418,8 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     logger,
     audit,
     systemEvents: events,
+    // The account charged for a workspace (its embedding slice), read in the job's own scope.
+    ownerOf: async (ws) => (await workspaces.storageProfile(ws))?.ownerUserId ?? null,
     options: {
       ...opts.kb,
       queue: opts.kb?.queue ?? ticketing.queue,
@@ -428,6 +442,8 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     runner: ticketing.runner,
     kb: kbPortFromModule(kb),
     quotas: demoGate.gate.wrapAiQuotas(quotas),
+    isDemoWorkspace: async (ws) => (await demoGate.gate.sessionOfWorkspace(ws)) !== null,
+    alert: opsAlert,
     // Default link allowlist for drafts: the hosts of the widget's allowed origins.
     workspaceDomains: async (ws) =>
       ((await widgetRef.current?.service.activeConfig(ws))?.allowedOrigins ?? []).flatMap((o) => {
@@ -441,6 +457,8 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
       ...opts.ai,
       providers: demoGate.gate.wrapProviders(
         opts.ai?.providers ?? providersFromConfig(aiConfig, opts.ai?.fetch),
+        // RS-M6: while tenant AI is off, demo workspaces get recorded responses only.
+        { live: aiConfig.tenantEnableAllowed ?? opts.ai?.production !== true },
       ),
       http: demoGate.gate.guardHttp(
         opts.ai?.http ?? new SafeHttpClient({ allowHttp: false, defaultTimeoutMs: 5_000 }),
@@ -561,6 +579,11 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     edgeUsage,
     retention,
     init: async () => {
+      // The timing dummy for unknown-account logins, before the first request (RH1). A failure
+      // is not fatal: the first unknown-account login creates it instead.
+      await passwords.warmUp().catch((err: unknown) => {
+        logger.warn({ err }, 'password hasher warm-up failed; the dummy hash is created on demand');
+      });
       await ticketing.ready();
       await kb.ready();
       await ai.repo.ensureIndexes();
@@ -589,6 +612,8 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
       await events.stop();
       await kb.stop();
       await background.drain();
+      // Native argon2 work must finish before the environment goes away (Napi::Error abort).
+      await passwords.drain();
     },
   };
 }

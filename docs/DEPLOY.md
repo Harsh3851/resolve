@@ -190,6 +190,17 @@ node scripts/smoke-prod.mjs --base http://127.0.0.1:8788 --api http://127.0.0.1:
 -H "X-Resolve-Client-IP: <your IP>"`.
 
 - **Operator alerts** (runbook, ADR-0018). Mailed to `ALERT_EMAIL` with the subject below.
+  - _AI provider groq rejected the API key; AI is unavailable on it for every workspace_: a 401
+    or 403 from the provider (key revoked, expired, mistyped). Logged and mailed once per 15
+    minutes per provider; the chain no longer retries the provider's other model with the same
+    key. Rotate the key in the Render environment (`GROQ_API_KEY`, `GEMINI_API_KEY` or
+    `CLOUDFLARE_API_TOKEN`) and redeploy; tickets meanwhile show "AI unavailable".
+  - _AI provider groq: 80 % of the daily token budget used_ / _daily token budget used up_:
+    Groq is counted in tokens as well as requests (`AI_DAILY_TOKEN_BUDGET_GROQ`, 180 000, below
+    the free tier's ~200 000 tokens/day). When a call would not fit, Groq is skipped like an open
+    circuit and AI work degrades to "AI unavailable" until 00:00 UTC (retry jobs pick it up).
+    Check `ai_calls` for the workspaces using the most tokens; lower `AI_WORKSPACE_BUDGET_SHARE`
+    if one tenant dominates.
   - _Outbound mail: daily send budget exhausted_: a shared pool is empty, so customer replies
     wait until the next UTC day.
     1. Render logs: search `workspace reply volume high` and `mail refused` to find which
@@ -208,6 +219,12 @@ node scripts/smoke-prod.mjs --base http://127.0.0.1:8788 --api http://127.0.0.1:
     (`harsh:<hash>,alice:<hash>`) and keep the token in your password manager. To revoke or
     rotate, remove or replace the pair (saving restarts the service).
 
+- **Tenant AI switch** (RS-M6). `AI_TENANT_ENABLE_ALLOWED` stays `false` (render.yaml) until
+  `docs/legal/subprocessors.md` has passed legal review. While it is false no workspace can turn
+  AI on, no provider is called for any tenant, and the live demo serves recorded responses. Turning
+  it on (after the sign-off) restarts the service; workspaces that had enabled AI resume without
+  new consent. To stop all tenant AI at once (a provider incident, a terms change), set it back to
+  `false`.
 - **Storage** (release security RS-H2). Atlas M0 holds 512 MB for every tenant, and a full M0
   refuses writes cluster-wide. Two layers:
   - Per-workspace quotas by tier, counted on every insert (tickets, messages, customers, AI
@@ -215,6 +232,16 @@ node scripts/smoke-prod.mjs --base http://127.0.0.1:8788 --api http://127.0.0.1:
     versions and chunks, quarantined mail payloads): demo 2 MB, unverified owner 2 MB, verified
     owner 25 MB (`STORAGE_QUOTA_*_MB`). Over it: 413 `STORAGE_QUOTA_EXCEEDED`. A daily
     reconciliation recounts the real bytes, so deletes and expiries are given back within a day.
+  - Per owner account, an aggregate cap across every non-demo workspace it is charged for
+    (`STORAGE_QUOTA_OWNER_MB`, 50 MB; the account charged is the workspace's verified owner with
+    the lowest user id, as for outbound mail). An account owns at most 3 workspaces
+    (`MAX_OWNED_WORKSPACES`), so one verified account holds at most 50 MB (about 10 % of M0)
+    instead of 250 MB. Over it: 413 `STORAGE_OWNER_QUOTA_EXCEEDED`. The aggregate
+    (`storage_owner_usage`) is charged with the workspace ledger and recounted by the same daily
+    reconciliation; after an ownership change the old account keeps the bytes until that recount.
+  - `GET /api/v1/workspaces/:id/storage` (owners and admins) shows a workspace its usage, the
+    owner aggregate (to that owner only) and the coarse platform state (`normal`, `restricted`,
+    `read_only`); no platform byte counts are exposed.
   - The platform guard reads `dbStats` every 5 minutes. From 80 % of `STORAGE_PLATFORM_LIMIT_MB`
     (_Platform storage admission control_ alert): only verified workspaces may store content;
     sign-ups, new workspaces and demos are refused (503 `STORAGE_PLATFORM_FULL`). From 95 %
@@ -224,7 +251,12 @@ node scripts/smoke-prod.mjs --base http://127.0.0.1:8788 --api http://127.0.0.1:
     which workspaces write the most. Purge abandoned demo or deleted workspaces (they are purged
     automatically after 30 days), lower `STORAGE_QUOTA_*` if one tier is the cause, or move to a
     paid cluster. The guard clears itself on the next check once usage falls (_back to normal_).
-  - Embeddings have a platform-wide daily cap besides the per-workspace one (`modules/kb`).
+  - Embeddings have three daily caps (chunks), all below the Workers AI free allocation of 10 000
+    neurons/day (about 15 500 chunks): per workspace `KB_EMBED_DAILY_CHUNKS` (3 000), per owner
+    account across its workspaces `KB_EMBED_OWNER_DAILY_CHUNKS` (4 000) and platform-wide
+    `KB_EMBED_PLATFORM_DAILY_CHUNKS` (12 000). The remaining headroom is for interactive query
+    embeddings (searches and drafts), which are short and not counted. A document over a cap
+    fails with a clear "re-index tomorrow" error; refused batches give their units back.
 - **Pages Functions quota** (RS-M5). Each request through the proxy is one Function invocation
   against the free daily quota (100 000, reset 00:00 UTC); static files are not (`_routes.json`
   limits the Function to `/api/*` and `/health`). The API counts proxied requests per UTC day and

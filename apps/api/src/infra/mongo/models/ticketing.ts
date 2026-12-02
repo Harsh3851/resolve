@@ -228,6 +228,11 @@ export interface MessageDoc {
   } | null;
   attachments: AttachmentDoc[];
   attachmentsOmitted: number;
+  /**
+   * Payment card data masked before storage (infra/privacy/card-mask.ts): how many card numbers
+   * and security codes were replaced. Absent when nothing was masked (and on older messages).
+   */
+  redactions?: { cards: number; cvv: number } | null;
   delivery: {
     status: DeliveryStatus;
     attempts: number;
@@ -277,6 +282,10 @@ const messageSchema = new Schema<MessageDoc>(
       default: [],
     },
     attachmentsOmitted: { type: Number, default: 0 },
+    redactions: {
+      type: new Schema({ cards: Number, cvv: Number }, { _id: false }),
+      default: undefined,
+    },
     delivery: {
       type: new Schema(
         {

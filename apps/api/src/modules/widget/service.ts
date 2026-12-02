@@ -41,6 +41,9 @@ import {
 } from './repository.js';
 import { verifyIdentitySignature, type VisitorClaims, type VisitorTokens } from './tokens.js';
 
+/** Longest validity of a visitor identity signature (`expires` at most this far ahead). */
+export const IDENTITY_MAX_TTL_S = 86_400;
+
 /*
  * The chat widget's use cases (Phase 7): dashboard settings and the public visitor API.
  *
@@ -535,10 +538,17 @@ export class WidgetService {
       const secret = config.identitySecretEnc
         ? this.deps.secrets.decrypt(config.identitySecretEnc, this.aad(workspaceId))
         : null;
+      // Every signature expires (security P2, review L1): a signature copied from a page stops
+      // working within IDENTITY_MAX_TTL_S. Without `expires` the request is refused with its own
+      // reason, so an integration that still signs the bare email learns what to change.
+      if (id.expires === undefined) {
+        throw AppError.unauthenticated(
+          'The identity signature must carry `expires` (Unix seconds, at most 24 hours ahead) and sign `email|expires`',
+          'IDENTITY_EXPIRY_REQUIRED',
+        );
+      }
       const nowSec = Math.floor(this.now().getTime() / 1000);
-      // Optional expiring form (review L1): at most 24 h ahead, never in the past.
-      const expiryOk =
-        id.expires === undefined || (id.expires > nowSec && id.expires <= nowSec + 86_400);
+      const expiryOk = id.expires > nowSec && id.expires <= nowSec + IDENTITY_MAX_TTL_S;
       if (
         !secret ||
         !expiryOk ||

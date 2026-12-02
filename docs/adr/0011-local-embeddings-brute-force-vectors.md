@@ -48,3 +48,10 @@ backfill at the same version is picked up at once and old-model rows never stay 
 Cold loads are serialised process-wide and stream rows from a cursor straight into a pre-sized
 shared matrix (exact `(document, version)` pairs in the query). Each workspace has a daily
 embedding quota (`KB_EMBED_DAILY_CHUNKS`, default 20 000 chunks).
+
+**Release fixes (01-12-2026).** The daily caps now fit the Workers AI free allocation (10 000
+neurons/day, about 15 500 bge-small chunks): 3 000 chunks per workspace, 4 000 per owner account
+across all its workspaces (`KB_EMBED_OWNER_DAILY_CHUNKS`, so one account cannot spend the platform
+cap through several workspaces) and 12 000 for the platform (`KB_EMBED_PLATFORM_DAILY_CHUNKS`).
+The rest is headroom for query embeddings, which are not counted. Reservations run workspace,
+then owner, then platform, and a refusal at any step gives back what the earlier steps took.

@@ -47,7 +47,19 @@ export const aiCategorySchema = z
   .regex(/^[a-z][a-z0-9_]{1,39}$/, 'use 2-40 lower-case letters, digits and underscores');
 
 export const aiSettingsSchema = z.object({
+  /**
+   * Whether AI runs for this workspace now: the workspace enabled it with current consent AND the
+   * deployment allows tenant AI (`operatorAllowed`).
+   */
   enabled: z.boolean(),
+  /**
+   * Whether this deployment lets workspaces use AI at all (server switch
+   * `AI_TENANT_ENABLE_ALLOWED`, off in production until the subprocessor legal review is signed
+   * off). When false, enabling AI is refused (403 `AI_DISABLED_BY_OPERATOR`), no provider is
+   * called even for workspaces that enabled it earlier, and their consent record is kept so AI
+   * resumes once the operator allows it; show "AI is not available on this deployment".
+   */
+  operatorAllowed: z.boolean(),
   /** Who enabled AI, when, and which consent text version they accepted (null: never enabled). */
   consent: z
     .object({ by: ulidSchema.nullable(), at: isoDateTimeSchema, version: z.string() })

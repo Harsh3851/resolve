@@ -116,3 +116,27 @@ share (default 25 %) of each provider's daily budget. The cache is skipped when 
 Client refusals do not open breakers. Tool calls are https-only on ports 443/8443. AI counts as
 enabled only with the current consent version. `AI_REPLAY_CASSETTES` (test only) replays recorded
 output through the real code paths.
+
+**Release fixes (01-12-2026, release security RS-M6).** The "legal review before real tenants"
+rule is a server switch, not a document: `AI_TENANT_ENABLE_ALLOWED` (default false in production,
+true in dev/test). Off, enabling AI answers 403 `AI_DISABLED_BY_OPERATOR`, the effective settings
+read by every AI entry point say disabled (the stored consent is kept, so turning the switch on
+resumes AI without a new consent), and the gateway refuses before cache or provider. Demo
+workspaces are exempt from the settings gate because their data is synthetic and they are purged
+after the TTL, but their provider wrapper serves only labelled recorded responses while the
+switch is off; visitor-typed text never leaves the platform. Rejected: hiding the toggle in the
+UI only (an API call bypasses it), and refusing demo AI entirely (the demo would lose its main
+flow for no privacy gain, since recorded responses make no network call).
+
+**Release fixes, budgets and failures (01-12-2026).** Groq's free tier limits tokens per day as
+well as requests, so the platform budget counts both: `AI_DAILY_TOKEN_BUDGET_GROQ` (180 000) is
+checked before each call with an estimate (prompt characters / 4 plus the completion cap) and
+charged afterwards with the tokens the response reports; a call that would not fit is skipped
+like an open circuit (the existing degradation to "AI unavailable" and retry jobs), operators
+are warned at 80 % and when it is spent. The `x-ratelimit-*` headers were not used: Groq reports
+per-minute tokens and per-day requests there, not tokens per day. A 401/403 (bad or revoked key)
+is now reported (error log and `ALERT_EMAIL`, once per provider per 15 minutes) and ends that
+provider for the run instead of retrying its second model with the same key. Gemini requests
+set the thinking level per model family (Gemini 3 Flash/Flash-Lite `minimal`, Pro `low`,
+Gemini 2.5 Flash/Flash-Lite `thinkingBudget: 0`), so the fallback answers inside the triage
+budget.

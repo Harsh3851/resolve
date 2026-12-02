@@ -7,6 +7,7 @@ import type { InboundOutcome, TicketsService } from '../tickets/service.js';
 import { serialiseInbound, type InboundEmail } from './email.js';
 import { classify, replyTokenIn } from './filters.js';
 import { isSenderVerified } from './sender-auth.js';
+import { maskPaymentCards } from '../../infra/privacy/card-mask.js';
 
 export interface InboundPipelineDeps {
   tickets: TicketsService;
@@ -64,7 +65,7 @@ export class InboundPipeline {
         senderVerified,
         messageId: email.messageId,
         from: email.from?.address ?? null,
-        subject: email.subject,
+        subject: maskPaymentCards(email.subject).text,
         error: `flood cap: ${outcome.cap ?? 'unknown'}`,
         // The normalised mail (not the raw MIME) is what an admin release ingests (RM1, RH3).
         email: serialiseInbound(email, QUARANTINE_PAYLOAD_BYTES),

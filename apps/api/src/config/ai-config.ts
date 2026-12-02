@@ -15,6 +15,12 @@ import * as z from 'zod';
  * - AI_DAILY_BUDGET_<PROVIDER>: platform-wide provider requests per UTC day, kept below the free
  *   tiers (Groq about 1 000/day, Gemini Flash-Lite about 500/day). A provider over its budget is
  *   skipped like an open circuit.
+ * - AI_DAILY_TOKEN_BUDGET_GROQ: platform-wide Groq tokens (prompt + completion, as reported by
+ *   the API) per UTC day, below the free tier's ~200 000 tokens/day per organisation. Checked with
+ *   an estimate before each call; when spent, Groq is skipped like an open circuit.
+ * - AI_TENANT_ENABLE_ALLOWED: operator switch for tenant AI (release security RS-M6). Off by
+ *   default in production until the subprocessor register passes legal review: workspaces cannot
+ *   enable AI and no provider is called for them, even if they enabled it earlier.
  */
 const positiveInt = z.coerce.number().int().positive();
 const bool = z.enum(['true', 'false']).transform((v) => v === 'true');
@@ -44,6 +50,8 @@ const aiEnvSchema = z
     AI_DAILY_BUDGET_GROQ: positiveInt.max(1_000_000).default(900),
     AI_DAILY_BUDGET_GEMINI: positiveInt.max(1_000_000).default(450),
     AI_DAILY_BUDGET_WORKERS_AI: positiveInt.max(1_000_000).default(1_000),
+    /** Groq tokens per UTC day, platform-wide (free tier: about 200 000 per organisation). */
+    AI_DAILY_TOKEN_BUDGET_GROQ: positiveInt.max(1_000_000_000).default(180_000),
     /**
      * Fair share: the most of each provider's daily budget one workspace may use (0-1), so a few
      * busy tenants cannot drain the shared free tier for everyone.
@@ -56,6 +64,12 @@ const aiEnvSchema = z
     AI_REPLAY_CASSETTES: z.string().min(1).optional(),
     /** Per-request timeout of one provider call (each call also gets the purpose budget). */
     AI_PROVIDER_TIMEOUT_MS: positiveInt.max(60_000).default(12_000),
+    /**
+     * Operator switch: may workspaces use AI on this deployment? Default false in production
+     * (docs/legal/subprocessors.md: no real tenant may enable AI before legal review), true in
+     * development and test.
+     */
+    AI_TENANT_ENABLE_ALLOWED: bool.optional(),
   })
   .superRefine((env, ctx) => {
     for (const key of ['GROQ_API_KEY', 'GEMINI_API_KEY'] as const) {
@@ -110,12 +124,19 @@ export interface AiConfig {
   /** Models tried first for drafts, per provider (then the provider's default model). */
   draftModels: Partial<Record<'groq' | 'gemini' | 'workers-ai', string[]>>;
   dailyBudgets: { groq: number; gemini: number; 'workers-ai': number };
+  /** Daily token budgets per provider (prompt + completion); a provider without one is uncapped. */
+  dailyTokenBudgets?: Partial<Record<'groq' | 'gemini' | 'workers-ai', number>>;
   providerTimeoutMs: number;
   workspaceBudgetShare: number;
   /** Test-only replay directory (NODE_ENV=test), else null. */
   replayDir: string | null;
   /** AI_GEMINI_PAID_TIER: Gemini runs on a paid project (required for Gemini in production). */
   geminiPaidTier?: boolean;
+  /**
+   * AI_TENANT_ENABLE_ALLOWED: workspaces may enable and use AI. When absent the AI module
+   * treats it as false in production and true elsewhere.
+   */
+  tenantEnableAllowed?: boolean;
 }
 
 /** Returns the AI config, or the list of problems (`path: message`, never values). */
@@ -155,10 +176,12 @@ export function parseAiConfig(
         gemini: e.AI_DAILY_BUDGET_GEMINI,
         'workers-ai': e.AI_DAILY_BUDGET_WORKERS_AI,
       },
+      dailyTokenBudgets: { groq: e.AI_DAILY_TOKEN_BUDGET_GROQ },
       providerTimeoutMs: e.AI_PROVIDER_TIMEOUT_MS,
       workspaceBudgetShare: e.AI_WORKSPACE_BUDGET_SHARE,
       replayDir: e.AI_REPLAY_CASSETTES ?? null,
       geminiPaidTier: e.AI_GEMINI_PAID_TIER,
+      tenantEnableAllowed: e.AI_TENANT_ENABLE_ALLOWED ?? e.NODE_ENV !== 'production',
     },
   };
 }
@@ -168,6 +191,7 @@ export const DEFAULT_AI_CONFIG: AiConfig = {
   providers: { groq: null, gemini: null, workersAi: null },
   draftModels: {},
   dailyBudgets: { groq: 900, gemini: 450, 'workers-ai': 1_000 },
+  dailyTokenBudgets: { groq: 180_000 },
   providerTimeoutMs: 12_000,
   workspaceBudgetShare: 0.25,
   replayDir: null,

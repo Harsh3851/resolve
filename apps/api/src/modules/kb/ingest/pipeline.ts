@@ -3,7 +3,7 @@ import type { Logger } from 'pino';
 import { scanPassage } from '../../ai/policy.js';
 import { LeaseLostError, PermanentJobError, type RetryPolicy } from '../../../infra/jobs/queue.js';
 import type { JobContext } from '../../../infra/jobs/runner.js';
-import { StorageQuotaError } from '../../../infra/storage/storage-quota.js';
+import { OwnerStorageQuotaError, StorageQuotaError } from '../../../infra/storage/storage-quota.js';
 import { currentScope, type WorkspaceId } from '../../../infra/tenancy/context.js';
 import {
   bufferToVector,
@@ -28,12 +28,15 @@ import { chunkDocument, DocumentTooLargeError, type ChunkingOptions } from './ch
  */
 export const KB_INGEST_JOB = 'kb.ingest';
 export const KB_INGEST_MAX_ATTEMPTS = 5;
-export const DEFAULT_DAILY_EMBEDDING_QUOTA = 20_000;
 /**
- * Chunks the whole platform may embed per UTC day, across every workspace (release sweep RS-H2):
- * the shared provider allowance cannot be spent by many workspaces at their own caps.
+ * Daily embedding caps (chunks per UTC day), below the Workers AI free allocation of 10 000
+ * neurons/day (about 15 500 bge-small chunks), leaving room for interactive query embeddings:
+ * per workspace, per owner account (so one account's workspaces cannot take the platform cap
+ * together) and for the whole platform (release sweep RS-H2).
  */
-export const DEFAULT_PLATFORM_DAILY_EMBEDDINGS = 100_000;
+export const DEFAULT_DAILY_EMBEDDING_QUOTA = 3_000;
+export const DEFAULT_OWNER_DAILY_EMBEDDINGS = 4_000;
+export const DEFAULT_PLATFORM_DAILY_EMBEDDINGS = 12_000;
 export const KB_INGEST_RETRY: RetryPolicy = { baseMs: 5_000, capMs: 5 * 60_000 };
 const EMBED_BATCH = 32;
 const STORAGE_FULL =
@@ -63,10 +66,14 @@ export interface IngestDeps {
   events: KbEventSink;
   logger: Logger;
   maxChunksPerWorkspace: number;
-  /** Chunks a workspace may embed per UTC day (default 20 000). */
+  /** Chunks a workspace may embed per UTC day (default 3 000). */
   dailyEmbeddingQuota?: number;
-  /** Chunks all workspaces together may embed per UTC day (default 100 000). */
+  /** Chunks all the workspaces of one owner account may embed per UTC day (default 4 000). */
+  ownerDailyEmbeddings?: number;
+  /** Chunks all workspaces together may embed per UTC day (default 12 000). */
   platformDailyEmbeddings?: number;
+  /** The account charged for a workspace (null: none known; the owner slice is then skipped). */
+  ownerOf?: (ws: WorkspaceId) => Promise<string | null>;
   /** The connection holding the platform usage counter (kb/system-repository.ts). */
   connection: Connection;
   chunking?: ChunkingOptions;
@@ -156,6 +163,23 @@ export function createIngestHandler(deps: IngestDeps) {
           `Daily embedding quota reached (${String(quota)} chunks per workspace per day); re-index this document tomorrow`,
         );
       }
+      // The owner account's slice: all its workspaces together, below the platform cap.
+      const owner = pending.length > 0 ? ((await deps.ownerOf?.(ws)) ?? null) : null;
+      const ownerCap = deps.ownerDailyEmbeddings ?? DEFAULT_OWNER_DAILY_EMBEDDINGS;
+      if (
+        owner &&
+        !(await kbPlatformSystemRepository.reserveOwnerEmbeddings(
+          deps.connection,
+          owner,
+          pending.length,
+          ownerCap,
+        ))
+      ) {
+        await repo.refundEmbeddings(ws, pending.length);
+        throw new PermanentJobError(
+          `Daily embedding allowance of this workspace's owner reached (${String(ownerCap)} chunks per account per day across its workspaces); re-index this document tomorrow`,
+        );
+      }
       const platformCap = deps.platformDailyEmbeddings ?? DEFAULT_PLATFORM_DAILY_EMBEDDINGS;
       if (
         pending.length > 0 &&
@@ -166,6 +190,13 @@ export function createIngestHandler(deps: IngestDeps) {
         ))
       ) {
         await repo.refundEmbeddings(ws, pending.length);
+        if (owner) {
+          await kbPlatformSystemRepository.refundOwnerEmbeddings(
+            deps.connection,
+            owner,
+            pending.length,
+          );
+        }
         throw new PermanentJobError(
           'The platform reached its daily embedding allowance; re-index this document tomorrow',
         );
@@ -219,8 +250,11 @@ export function createIngestHandler(deps: IngestDeps) {
       try {
         await repo.replaceVersionChunks(ws, documentId, version, rows);
       } catch (err) {
-        // A full workspace is permanent for this job; a full platform (503) is retried.
-        if (err instanceof StorageQuotaError) throw new PermanentJobError(STORAGE_FULL);
+        // A full workspace or owner allowance is permanent for this job; a full platform (503)
+        // is retried.
+        if (err instanceof StorageQuotaError || err instanceof OwnerStorageQuotaError) {
+          throw new PermanentJobError(STORAGE_FULL);
+        }
         throw err;
       }
       const stored = await repo.countVersionChunks(ws, documentId, version);
