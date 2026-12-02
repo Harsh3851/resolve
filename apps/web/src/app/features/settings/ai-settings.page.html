@@ -39,6 +39,21 @@
         {{ s.usage.tokensIn.toLocaleString('en-IN') }} tokens in,
         {{ s.usage.tokensOut.toLocaleString('en-IN') }} out today.
       </p>
+      @if (aiAnswers(); as a) {
+        <p class="ai-answers" aria-live="polite" data-testid="ai-answers-status">
+          <span
+            >AI answers in chat: <strong>{{ a.value }}</strong> (<a
+              routerLink="/settings/widget"
+              fragment="w-ai"
+              data-testid="ai-answers-configure"
+              >configure in Chat widget</a
+            >)</span
+          >
+          @if (a.note) {
+            <span class="ai-answers-note" data-testid="ai-answers-note">{{ a.note }}</span>
+          }
+        </p>
+      }
       @if (s.enabled) {
         @if (s.consent) {
           <p class="muted">
