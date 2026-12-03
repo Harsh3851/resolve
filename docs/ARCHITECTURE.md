@@ -1058,39 +1058,59 @@ docker-compose.yml -f docker-compose.ci.yml up -d --wait`, the `migrate` service
 
 ## 14. Security baseline
 
-- Payment card data at rest (release fixes, 01-12-2026; review fixes 02-12-2026; re-review
+- Payment card data at rest (release fixes, 01-12-2026; review fixes 02-12-2026; re-reviews
   03-12-2026): every message (API, mail, widget, replies, notes) passes
-  `TicketsRepository.insertMessage`, which masks card numbers to `•••• •••• •••• 1111` and
-  security codes to `•••` in the text, the sanitised HTML and the mail subject, and records
-  `redactions: { cards, cvv }` on the message (`infra/privacy/card-mask.ts`). Card numbers: the
-  text is cut into digit groups (ASCII or full-width) joined by card-style separators (spaces,
-  tabs, no-break spaces, dash or dot, one line break); every 13-19 digit window that passes Luhn
-  and a real issuer prefix and length is a candidate, whatever digits follow (an expiry, a CVV).
-  Overlapping candidates are decided together: those printed like a card (one run, 4-4-4-4,
-  4-6-5, 4-6-4) win over other groupings, and their union is masked keeping the last four of the
-  rightmost, so a PIN code or phone number before a card never leaves its digits in clear (a
-  randomised property test holds this). Left alone, so agents keep order numbers and links: a
-  single run over 19 digits, a number touching letters (`OD1234...`, ULIDs), inside a link or a
-  mail address, after `+`, or right after an identifier label (order, account, A/c, UTR, ref,
-  invoice, tracking, AWB, IMEI, serial...) unless card words are near or it is printed in card
-  groups; Maestro and 13-digit Visa numbers, and groupings no card uses, need card words near
-  (Maestro also when printed 4-4-4-4). HTML is searched on its visible text (entities decoded,
-  inline tags zero-width, a `<` that starts no tag is text) and the digits replaced in place.
-  Security codes: after a label (CVV, CVC, CVN, "security code", "3 digit code"; CID and CSC
-  only with ":", "=" or "is"), also "the CVV on the back is 123" and "123 is my CVV", never
-  inside a URL parameter or a mail content id. Every pass is linear (evals/perf/redos.ts times
-  the size caps). Ticket subjects (create and edit) and quarantined mail payloads are masked the
-  same way; the IMAP poison quarantine masks the raw message (`infra/privacy/mime-mask.ts`):
-  headers including RFC 2047 encoded words, text parts decoded from their transfer encoding
-  (base64, quoted-printable, soft line breaks included) and charset (UTF-8 no-break spaces and
-  full-width digits; other multi-byte charsets are re-encoded as UTF-8), nested
-  `message/rfc822` parts, and attachments byte for byte (a card in a CSV or text attachment;
-  not text inside compressed formats such as PDF streams or DOCX); digits become `*` and the
-  parts are re-encoded so the message still parses. Model prompts redact security codes
-  (`SECRET`) and turn card numbers in the same layouts, and stored masks (grouped or masked in
-  place in HTML), into `[CARD_n]` placeholders. Not covered: text inside compressed attachments
-  in quarantined raw mail, and messages stored before this change (no migration; they age out
-  with the workspace or can be masked by a one-off script).
+  `TicketsRepository.insertMessage`, which masks card numbers to `•••• •••• •••• 1111` and security
+  codes to `•••` in the text, the sanitised HTML and the mail subject, and records
+  `redactions: { cards, cvv }` on the message (`infra/privacy/card-mask.ts`). Card numbers: the text
+  is cut into digit groups (ASCII or full-width) joined by card-style separators (up to six blanks:
+  spaces, tabs, no-break, thin, ideographic spaces and the invisible zero-width space and soft
+  hyphen; a hyphen, en or em dash, minus or dot with blanks around it; a line break with a little
+  indentation); every 13-19 digit window that passes Luhn and a real issuer prefix and length is a
+  candidate, whatever digits follow (an expiry, a CVV). Overlapping candidates are decided together:
+  the card-like ones (one run, 4-4-4-4, 4-6-5, 4-6-4, and fours with a short last group such as Amex
+  4-4-4-3 or a 19-digit 4-4-4-4-3) all stay, and each union is masked keeping the last four of its
+  rightmost card, so a PIN code or phone number before a card never leaves its digits in clear, and
+  neither does a second card next to the first (randomised property tests over every layout, alone
+  and two side by side, hold this). Left alone, so agents keep order numbers and links: a single run
+  over 19 digits, a number touching letters (`OD1234...`, ULIDs; letters that still say card,
+  `card no4111...`, `cc4111...`, `...1111exp`, `...1111cvv`, do not count), in a link (`://` or a
+  leading `www.` in its token), in a mail address (local-part characters join it to an `@`, or it
+  ends the domain after one: `card 4111...,asha@example.com` is masked), after `+`; right after a
+  label of numbers that are never cards (tracking, AWB, IMEI, serial, ISBN, EAN, UTR...) unless card
+  words are near or it is printed in card groups; right after an identifier label (order, account,
+  A/c, ref, customer, ticket, policy, booking, invoice, txn) under the same exceptions and only when
+  it is no strong-scheme card of the usual length (16 digits, Amex 15), so "my account
+  4111111111111111 was charged twice" is masked while an HDFC account (14 digits, Maestro range) or
+  an Amazon order id stays readable. Maestro and 13-digit Visa numbers, and groupings no card uses,
+  need card words near (Maestro also when printed 4-4-4-4). Slashes, underscores and commas never
+  join groups (dates, file names, lists), nor are digits of other scripts (Devanagari...) read. HTML
+  is searched on its visible text (entities decoded, inline tags zero-width, block tags a line
+  break, whitespace runs collapsed as a browser does, a `<` that starts no tag is text) and the
+  digits replaced in place; the sanitiser keeps block tags outside its allowlist (dt, dd, section,
+  header, footer, center, address, label) as `div`. Security codes: after a label (CVV, CVC, CVN,
+  "security code", "3 digit code"; CID and CSC only with ":", "=" or "is"), also "the CVV on the
+  back is 123" and "123 is my CVV", never inside a URL parameter or a mail content id. Every pass is
+  linear (evals/perf/redos.ts times the size caps). Ticket subjects (create and edit) and
+  quarantined mail payloads are masked the same way; the IMAP poison quarantine masks the raw
+  message (`infra/privacy/mime-mask.ts`): headers including RFC 2047 encoded words (re-encoded and
+  folded), except the structural Content-Type, Content-Disposition and Content-Transfer-Encoding
+  fields (a Luhn-valid Python boundary stays intact; a card typed into an attachment's file name
+  stays in the copy), text parts decoded from their transfer encoding (base64, quoted-printable,
+  soft line breaks included) and charset (UTF-8 no-break spaces and full-width digits; other
+  multi-byte charsets are re-encoded as UTF-8 and the part's own Content-Type says so), nested
+  `message/rfc822` parts, multipart bodies split on exact delimiter lines, and attachments byte for
+  byte (a card in a CSV or text attachment, UTF-16 ones with a byte-order mark included; not text
+  inside compressed formats such as PDF streams or DOCX); digits become `*` and the parts are
+  re-encoded so the message still parses. The quarantine copy has a hard budget: parts past 8 MB are
+  left out and no part is started after 10 s, and a message that cannot be masked within either
+  keeps only its masked main headers; the copy then starts with an `X-Resolve-Quarantine-Note`
+  header and the quarantine record's error says why. Model prompts redact security codes (`SECRET`)
+  and turn card numbers in the same layouts, and stored masks (grouped with the same separators, or
+  masked in place in HTML), into `[CARD_n]` placeholders. Not covered: text inside compressed
+  attachments in quarantined raw mail, UTF-16 attachments without a byte-order mark, and messages
+  stored before this change (no migration; they age out with the workspace or can be masked by a
+  one-off script).
 - API: helmet (JSON-only CSP `default-src 'none'`, HSTS); CORS allowlist with credentials only
   for listed origins (origins validated on the parsed URL: scheme + host + port only, https in
   production); zod on every input via `route({ body, query, params, headers }, handler)`, which infers the handler's input types from the schemas; JSON body 1 MB
