@@ -284,11 +284,5 @@ describe('demo gate helpers', () => {
       maxConcurrent: 5,
     });
     expect(() => demoLimitsFromEnv({ DEMO_MAX_CONCURRENT: 'many' })).toThrow(/demo configuration/);
-    // The demo token pool: 10 % of the provider's daily token budget unless configured (D-1).
-    expect(DEFAULT_DEMO_LIMITS.aiTokenShare).toBe(0.1);
-    expect(demoLimitsFromEnv({ DEMO_AI_TOKEN_SHARE: '0.05' }).aiTokenShare).toBe(0.05);
-    expect(demoLimitsFromEnv({ DEMO_AI_TOKEN_SHARE: '0' }).aiTokenShare).toBe(0);
-    expect(() => demoLimitsFromEnv({ DEMO_AI_TOKEN_SHARE: '1.5' })).toThrow(/demo configuration/);
-    expect(() => demoLimitsFromEnv({ DEMO_AI_TOKEN_SHARE: '-0.1' })).toThrow(/demo configuration/);
   });
 });

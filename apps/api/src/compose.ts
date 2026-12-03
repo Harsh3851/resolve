@@ -203,7 +203,6 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     audit,
     logger,
     providerBudgets: aiConfig.dailyBudgets,
-    providerTokenBudgets: aiConfig.dailyTokenBudgets ?? {},
     ...(opts.demo ? { options: opts.demo } : {}),
   });
   // Every transport sits behind the per-recipient caps and the daily budget (review H1).

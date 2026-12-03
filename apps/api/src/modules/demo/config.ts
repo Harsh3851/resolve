@@ -16,10 +16,7 @@ import { parseDemoEnv } from '../../config/demo-config.js';
  * - Fair share of the slots (RS-M7): one client prefix holds at most 2 demos at a time and one
  *   network 4; once half the slots are taken, 1 and 2.
  * - AI: Groq's platform budget is 900 calls a day (AI_DAILY_BUDGET_GROQ); demos may use at most
- *   90 of them (10 %), 8 per demo, so real tenants keep 90 % whatever the demo traffic. Tokens:
- *   live demo calls draw on their own pool, `aiTokenShare` (10 %) of the provider's daily token
- *   budget (AI_DAILY_TOKEN_BUDGET_GROQ), never on the counters tenants are checked against;
- *   recorded responses cost no tokens at all.
+ *   90 of them (10 %), 8 per demo, so real tenants keep 90 % whatever the demo traffic.
  */
 export interface DemoLimits {
   /** Off unless DEMO_ENABLED=true (RS-M1). Demo accounts stay contained either way. */
@@ -41,11 +38,6 @@ export interface DemoLimits {
   aiCallsPerDemo: number;
   /** Live model calls per UTC day across all demos. */
   aiCallsPerDay: number;
-  /**
-   * Daily token pool of all live demo calls, as a share of each provider's daily token budget
-   * (AI_DAILY_TOKEN_BUDGET_<PROVIDER>); 0 makes every demo answer a recorded response.
-   */
-  aiTokenShare: number;
   /** Mutating requests per demo (storage guard), and of those the KB writes (embeddings). */
   writesPerDemo: number;
   kbWritesPerDemo: number;
@@ -71,7 +63,6 @@ export const DEFAULT_DEMO_LIMITS: DemoLimits = {
   perNetworkHour: 6,
   aiCallsPerDemo: 8,
   aiCallsPerDay: 90,
-  aiTokenShare: 0.1,
   writesPerDemo: 200,
   kbWritesPerDemo: 10,
   maxBodyBytes: 16_384,
@@ -94,7 +85,6 @@ export function demoLimitsFromEnv(env: NodeJS.ProcessEnv): DemoLimits {
     ...(e.DEMO_DAILY_CREATIONS !== undefined ? { dailyCreations: e.DEMO_DAILY_CREATIONS } : {}),
     ...(e.DEMO_AI_CALLS_PER_DEMO !== undefined ? { aiCallsPerDemo: e.DEMO_AI_CALLS_PER_DEMO } : {}),
     ...(e.DEMO_AI_CALLS_PER_DAY !== undefined ? { aiCallsPerDay: e.DEMO_AI_CALLS_PER_DAY } : {}),
-    ...(e.DEMO_AI_TOKEN_SHARE !== undefined ? { aiTokenShare: e.DEMO_AI_TOKEN_SHARE } : {}),
   };
 }
 

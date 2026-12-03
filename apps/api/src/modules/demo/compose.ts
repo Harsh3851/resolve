@@ -48,7 +48,6 @@ export function createDemoGate(deps: {
   audit: AuditService;
   logger: Logger;
   providerBudgets: Readonly<Record<AiProvider, number>>;
-  providerTokenBudgets: Readonly<Partial<Record<AiProvider, number>>>;
   options?: DemoComposeOptions;
 }): { gate: DemoGate; sys: DemoSystemRepository } {
   const limits: DemoLimits = { ...demoLimitsFromEnv(process.env), ...deps.options?.limits };
@@ -61,7 +60,6 @@ export function createDemoGate(deps: {
     audit: deps.audit,
     logger: deps.logger.child({ module: 'demo' }),
     providerBudgets: deps.providerBudgets,
-    providerTokenBudgets: deps.providerTokenBudgets,
   });
   return { gate, sys };
 }
