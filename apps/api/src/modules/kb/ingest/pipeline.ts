@@ -112,7 +112,9 @@ export function createIngestHandler(deps: IngestDeps) {
     // attempt (review M6); the provider calls of a failing job are bounded by its retries.
     const charged = { workspace: 0, owner: null as string | null, ownerUnits: 0, platform: 0 };
     // Units go back to the day they were taken from, even when the attempt ends after midnight.
-    const reservedAt = deps.now?.() ?? new Date();
+    // Set again right before the first reservation (re-review 3: chunking and the storage check
+    // can take a while, and a stale time would charge yesterday's counter).
+    let reservedAt = deps.now?.() ?? new Date();
     let committed = false;
     const refundCharged = async () => {
       if (committed) return;
@@ -203,6 +205,7 @@ export function createIngestHandler(deps: IngestDeps) {
       // Per-workspace daily embedding quota (review M7): one tenant cannot burn the shared
       // provider budget. Reused vectors are free.
       const quota = deps.dailyEmbeddingQuota ?? DEFAULT_DAILY_EMBEDDING_QUOTA;
+      reservedAt = deps.now?.() ?? new Date();
       if (
         pending.length > 0 &&
         !(await repo.reserveEmbeddings(ws, pending.length, quota, reservedAt))

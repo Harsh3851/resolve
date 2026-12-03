@@ -4,6 +4,7 @@ import { sql } from 'kysely';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { MailDeliveryError, type Mailer } from '../../src/infra/mail/mailer.js';
+import { MemoryQuotaStore } from '../../src/infra/quota/quota-store.js';
 import { runAsSystem } from '../../src/infra/tenancy/context.js';
 import {
   addMember,
@@ -137,6 +138,51 @@ describe('creating invites', () => {
         .get(`${API}/workspaces/${owner.workspaceId}/invites`)
         .set(bearer(owner.accessToken));
       expect(list.body.invites.map((i: { status: string }) => i.status)).toEqual(['revoked']);
+    } finally {
+      await broken.api.stop();
+    }
+  });
+});
+
+describe('invite quota refunds (re-review 3)', () => {
+  it('give the units back to the window they were taken in, not the refund time', async () => {
+    const reserved = new Map<string, number | undefined>();
+    const refunds: { key: string; now: number | undefined; at: number }[] = [];
+    class Recording extends MemoryQuotaStore {
+      override async reserve(key: string, windowMs: number, limit: number, now?: number) {
+        if (key.startsWith('invite:')) reserved.set(key, now);
+        return super.reserve(key, windowMs, limit, now);
+      }
+      override async refund(key: string, windowMs: number, now?: number) {
+        refunds.push({ key, now, at: Date.now() });
+        return super.refund(key, windowMs, now);
+      }
+    }
+    const quotas = new Recording();
+    // Delivery fails after a while: the refund comes later than the reservation.
+    const failing: Mailer = {
+      send: () =>
+        new Promise((_resolve, reject) =>
+          setTimeout(() => {
+            reject(new MailDeliveryError(new Error('smtp down')));
+          }, 30),
+        ),
+    };
+    const broken = startInstance(stores, { mailer: failing, quotas });
+    try {
+      const owner = await createUser(inst);
+      const res = await request(broken.app)
+        .post(`${API}/workspaces/${owner.workspaceId}/invites`)
+        .set(bearer(owner.accessToken))
+        .send({ email: uniqueEmail(), role: 'agent' });
+      expect(res.status).toBe(503);
+      const inviteRefunds = refunds.filter((r) => r.key.startsWith('invite:'));
+      expect(inviteRefunds.map((r) => r.key).sort()).toEqual([...reserved.keys()].sort());
+      for (const r of inviteRefunds) {
+        expect(r.now).toBeDefined();
+        expect(r.now).toBe(reserved.get(r.key));
+        expect(r.at).toBeGreaterThan(r.now ?? Infinity);
+      }
     } finally {
       await broken.api.stop();
     }
