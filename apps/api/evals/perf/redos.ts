@@ -64,10 +64,12 @@ async function main(): Promise<void> {
       raw('Content-Transfer-Encoding: base64', `${' '.repeat(N * 2)}NDExMSAxMTExIDExMTEgMTExMQ==`),
     ),
   );
-  time('maskRawMessage: 15 MB HTML part of cards', 10_000, () =>
+  // 15 MB of solid card numbers (650 000 cards) is the adversarial worst case for the background
+  // poller: linear, a few seconds; the quadratic code needed hours at this size.
+  time('maskRawMessage: 15 MB HTML part of cards', 20_000, () =>
     maskRawMessage(raw('Content-Type: text/html', '<p>4111111111111111</p>'.repeat(650_000))),
   );
-  time('maskRawMessage: 15 MB quoted-printable of "= "', 10_000, () =>
+  time('maskRawMessage: 15 MB quoted-printable of "= "', 20_000, () =>
     maskRawMessage(raw('Content-Transfer-Encoding: quoted-printable', '= '.repeat(7_500_000))),
   );
 

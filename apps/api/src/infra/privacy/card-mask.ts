@@ -450,6 +450,7 @@ const NAMED_ENTITIES: Record<string, string> = {
 const BLOCK_TAG = /^<\/?(?:br|p|div|li|tr|td|th|h[1-6]|blockquote|pre|ul|ol|table|hr)\b/i;
 /** A tag: `<` then a name, `/`, `!` or `?`, up to the next `>` without crossing another `<`. */
 const TAG = /<[A-Za-z/!?][^<>]*>/y;
+const SPECIAL = /[<&]/g;
 const ENTITY = /&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([a-zA-Z]{2,8}));/y;
 /** Quoted attribute values inside one tag (no `<` or `>` in it: linear). */
 const ATTRIBUTE = /=\s*(?:"([^"]*)"|'([^']*)')/g;
@@ -525,7 +526,9 @@ function htmlEdits(html: string): { edits: number[]; cards: number; cvv: number 
         continue;
       }
     }
-    i++;
+    // Skip straight to the next character that may start a tag or an entity.
+    SPECIAL.lastIndex = i + 1;
+    i = SPECIAL.exec(html)?.index ?? html.length;
   }
   flush(html.length);
   const visible = chunks.join('');

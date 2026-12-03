@@ -100,13 +100,6 @@ function decodeUtf8(bytes: string): { text: string; offsets: Int32Array } {
   return { text: parts.join(''), offsets };
 }
 
-/** One identity offset per byte (attachments, single-byte charsets). */
-function identity(n: number): Int32Array {
-  const offsets = new Int32Array(n + 1);
-  for (let k = 0; k <= n; k++) offsets[k] = k;
-  return offsets;
-}
-
 /**
  * Masks the bytes (a latin1 string) of one text: decoded with `charset` (null: bytes as they
  * are, ASCII digits only), searched as text or HTML. Returns the masked bytes; `utf8` is set
@@ -118,12 +111,13 @@ function maskBytes(
   html: boolean,
 ): { bytes: string; cards: number; cvv: number; utf8: boolean } {
   let text = bytes;
-  let offsets: Int32Array | null = null;
+  // How code units map back to bytes: one to one, through offsets, or not at all (re-encode).
+  let map: 'identity' | Int32Array | null = 'identity';
   if (charset === null) {
     if (!/[0-9]{3}|&#/.test(bytes)) return { bytes, cards: 0, cvv: 0, utf8: false };
-    offsets = identity(bytes.length);
   } else if (UTF8_LABELS.has(charset)) {
-    ({ text, offsets } = decodeUtf8(bytes));
+    // Pure ASCII (most mail) needs no decoding.
+    if (/[^ -~\t\r\n]/.test(bytes)) ({ text, offsets: map } = decodeUtf8(bytes));
   } else {
     let decoder: InstanceType<typeof TextDecoder> | null = null;
     try {
@@ -134,14 +128,18 @@ function maskBytes(
     if (decoder) {
       text = decoder.decode(Buffer.from(bytes, 'latin1'));
       // One code unit per byte: a single-byte charset, digits are in place.
-      if (text.length === bytes.length) offsets = identity(bytes.length);
-    } else {
-      ({ text, offsets } = decodeUtf8(bytes));
+      if (text.length !== bytes.length) map = null;
+    } else if (/[^ -~\t\r\n]/.test(bytes)) {
+      ({ text, offsets: map } = decodeUtf8(bytes));
     }
   }
   const r = cardMaskEdits(text, html);
   if (r.edits.length === 0) return { bytes, cards: 0, cvv: 0, utf8: false };
-  if (offsets) {
+  if (map === 'identity') {
+    return { bytes: applyMaskEdits(bytes, r.edits, '*'), cards: r.cards, cvv: r.cvv, utf8: false };
+  }
+  if (map) {
+    const offsets = map;
     const mapped = r.edits.map((k) => offsets[k] ?? 0);
     return { bytes: applyMaskEdits(bytes, mapped, '*'), cards: r.cards, cvv: r.cvv, utf8: false };
   }
@@ -219,30 +217,47 @@ function qpDecode(body: string): string {
   return out.join('');
 }
 
-/** Bytes (a latin1 string) to quoted-printable, lines of at most 76 characters. */
+/** Bytes (a latin1 string) to quoted-printable, lines of at most 76 characters (one pass). */
 function qpEncode(bytes: string, eol: string): string {
-  const lines = bytes.split(/\r?\n/);
-  const out: string[] = [];
-  for (const line of lines) {
-    let current = '';
-    const encoded: string[] = [];
-    for (let k = 0; k < line.length; k++) {
-      const c = line.charCodeAt(k);
-      const last = k === line.length - 1;
-      const token =
-        (c >= 33 && c <= 126 && c !== 61) || ((c === 32 || c === 9) && !last)
-          ? (line[k] ?? '')
-          : `=${c.toString(16).toUpperCase().padStart(2, '0')}`;
-      if (current.length + token.length > 75) {
-        encoded.push(`${current}=`);
-        current = '';
-      }
-      current += token;
+  const n = bytes.length;
+  // Worst case: every byte escaped (3) plus a soft break ("=" + eol) every 25 bytes.
+  const out = new Uint8Array(n * 3 + Math.ceil(n / 25) * 3 + 16);
+  const eolCodes = Array.from(eol, (c) => c.charCodeAt(0));
+  const hex = '0123456789ABCDEF';
+  let o = 0;
+  let col = 0;
+  const put = (c: number) => {
+    out[o++] = c;
+  };
+  const softBreak = () => {
+    put(61);
+    for (const c of eolCodes) put(c);
+    col = 0;
+  };
+  for (let k = 0; k < n; k++) {
+    const c = bytes.charCodeAt(k);
+    // Line ends (CRLF or LF) are kept as hard breaks.
+    if (c === 13 && bytes.charCodeAt(k + 1) === 10) continue;
+    if (c === 10) {
+      for (const e of eolCodes) put(e);
+      col = 0;
+      continue;
     }
-    encoded.push(current);
-    out.push(encoded.join(eol));
+    const next = bytes.charCodeAt(k + 1);
+    const lastOnLine = k + 1 >= n || next === 10 || (next === 13 && bytes.charCodeAt(k + 2) === 10);
+    const literal = (c >= 33 && c <= 126 && c !== 61) || ((c === 32 || c === 9) && !lastOnLine);
+    const width = literal ? 1 : 3;
+    if (col + width > 75) softBreak();
+    if (literal) {
+      put(c);
+    } else {
+      put(61);
+      put(hex.charCodeAt(c >> 4));
+      put(hex.charCodeAt(c & 15));
+    }
+    col += width;
   }
-  return out.join(eol);
+  return Buffer.from(out.buffer, 0, o).toString('latin1');
 }
 
 const ENCODED_WORD = /=\?([^?\s]{1,64})\?([BbQq])\?([^?\s]{0,2000})\?=/g;
