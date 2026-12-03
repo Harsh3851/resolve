@@ -59,16 +59,16 @@ function languageName(code: string): string {
   }
 }
 
-/**
- * The AI assistant for one ticket: triage (with confidence, the reasons and overrides), the
- * cited draft and the proposed tool actions. It is optional by design: a failure here shows
- * a note and never blocks reading, replying or changing the ticket.
- */
 /** The ticket's AI chat state moved on from the one the summary card shows. */
 export function chatCardStale(ticketState: string | null, cardState: string | null): boolean {
   return ticketState !== null && cardState !== null && ticketState !== cardState;
 }
 
+/**
+ * The AI assistant for one ticket: triage (with confidence, the reasons and overrides), the
+ * cited draft and the proposed tool actions. It is optional by design: a failure here shows
+ * a note and never blocks reading, replying or changing the ticket.
+ */
 @Component({
   selector: 'rs-ai-panel',
   imports: [
@@ -188,11 +188,13 @@ export class AiPanelComponent {
 
   private refetchTimer: ReturnType<typeof setTimeout> | null = null;
   private loadSeq = 0;
+  /** Only another ticket clears and reloads the panel, not a new version of the same one. */
+  private readonly ticketId = computed(() => this.ticket().id);
 
   constructor() {
     effect(() => {
       const ws = this.workspaceId();
-      const id = this.ticket().id;
+      const id = this.ticketId();
       untracked(() => {
         this.data.set(null);
         this.why.set(false);
@@ -203,7 +205,8 @@ export class AiPanelComponent {
 
     // Any member edit (reply, status, priority, tags, assignment, merge) takes an AI-held chat
     // over on the server. Its live event reloads the card; if the stream missed it, the ticket
-    // from the edit's response still does, so the card never keeps "AI is answering".
+    // from the edit's response still does, in place (the card stays mounted), so it never keeps
+    // "AI is answering". A new version in the same state reloads nothing.
     effect(() => {
       const state = this.ticket().aiChat?.state ?? null;
       untracked(() => {
