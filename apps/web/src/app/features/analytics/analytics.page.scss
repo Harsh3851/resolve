@@ -96,53 +96,6 @@
   font: var(--rs-text-body-sm);
 }
 
-.kpis {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: var(--rs-space-3);
-  margin: 0 0 var(--rs-space-3);
-  padding: 0;
-  list-style: none;
-}
-
-.kpi {
-  display: grid;
-  align-content: start;
-  gap: var(--rs-space-1);
-  min-width: 0;
-  padding: var(--rs-space-4);
-  border: 1px solid var(--rs-border);
-  border-radius: var(--rs-radius-lg);
-  background: var(--rs-surface-raised);
-  box-shadow: var(--rs-highlight);
-}
-
-.kpi-label {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--rs-space-1-5);
-  color: var(--rs-text-muted);
-  font: var(--rs-text-caption);
-}
-
-.kpi-value {
-  margin-top: var(--rs-space-1);
-  color: var(--rs-text);
-  font: var(--rs-text-title);
-  font-variant-numeric: tabular-nums;
-}
-
-.kpi-def {
-  color: var(--rs-text-muted);
-  font: var(--rs-text-body-sm);
-}
-
-.kpi-note {
-  margin: 0 0 var(--rs-space-3);
-  color: var(--rs-text-muted);
-  font: var(--rs-text-caption);
-}
-
 .refreshing {
   opacity: 0.6;
   transition: opacity var(--rs-duration-fast);
@@ -207,42 +160,6 @@
   display: block;
   min-height: 2px;
   background: var(--series);
-}
-
-.hbar {
-  display: grid;
-  grid-template-columns: minmax(5.5rem, auto) minmax(0, 1fr) minmax(3rem, auto);
-  gap: var(--rs-space-3);
-  align-items: center;
-  font: var(--rs-text-body-sm);
-}
-
-.hbar-label {
-  color: var(--rs-text);
-}
-
-.hbar-track {
-  height: 0.5rem;
-  overflow: hidden;
-  border-radius: var(--rs-radius-full);
-  background: var(--rs-surface-sunken);
-}
-
-.hbar-fill {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--rs-accent);
-
-  &.seq {
-    background: var(--rs-chart-seq);
-  }
-}
-
-.hbar-value {
-  color: var(--rs-text-muted);
-  font-variant-numeric: tabular-nums;
-  text-align: right;
 }
 
 .dist {
@@ -328,12 +245,6 @@
   padding: var(--rs-space-5);
 }
 
-@media (max-width: 87.99rem) {
-  .kpis {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
 @media (max-width: 63.99rem) {
   .grid {
     grid-template-columns: minmax(0, 1fr);
@@ -341,18 +252,8 @@
 }
 
 @media (max-width: 47.99rem) {
-  .kpis {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .panel-head,
   .panel-body {
     padding-inline: var(--rs-space-4);
-  }
-}
-
-@media (max-width: 29.99rem) {
-  .kpis {
-    grid-template-columns: minmax(0, 1fr);
   }
 }
