@@ -494,11 +494,13 @@ export class WidgetService {
     entries: readonly { key: string; windowMs: number; limit: number }[],
   ): Promise<() => Promise<void>> {
     const taken: { key: string; windowMs: number }[] = [];
+    // Refunds go to the window the units were taken in, even after a window boundary.
+    const at = Date.now();
     const refund = async () => {
-      for (const t of taken) await this.deps.quotas.refund(t.key, t.windowMs);
+      for (const t of taken) await this.deps.quotas.refund(t.key, t.windowMs, at);
     };
     for (const e of entries) {
-      if (!(await this.deps.quotas.reserve(e.key, e.windowMs, e.limit))) {
+      if (!(await this.deps.quotas.reserve(e.key, e.windowMs, e.limit, at))) {
         await refund();
         throw rateLimited();
       }
@@ -831,15 +833,17 @@ export class WidgetService {
     // inside a small daily widget slice; anonymous conversations wait until an agent opens them.
     let triage: 'now' | 'defer' | 'none' = 'none';
     const aiKey = `wai:ws:${ws}`;
+    const aiAt = Date.now();
     if (opening) {
       triage =
-        verified && (await this.deps.quotas.reserve(aiKey, DAY, L.verifiedTriagePerWorkspaceDay))
+        verified &&
+        (await this.deps.quotas.reserve(aiKey, DAY, L.verifiedTriagePerWorkspaceDay, aiAt))
           ? 'now'
           : 'defer';
     }
     const refund = async () => {
       await refundQuotas();
-      if (triage === 'now') await this.deps.quotas.refund(aiKey, DAY);
+      if (triage === 'now') await this.deps.quotas.refund(aiKey, DAY, aiAt);
     };
     const customer = {
       email: v.visitor.email ?? `visitor-${vid.toLowerCase()}@widget.invalid`,

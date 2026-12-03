@@ -80,6 +80,8 @@ export interface IngestDeps {
   /** The connection holding the platform usage counter (kb/system-repository.ts). */
   connection: Connection;
   chunking?: ChunkingOptions;
+  /** The time daily embedding units are charged at (tests). */
+  now?: () => Date;
 }
 
 export function createIngestHandler(deps: IngestDeps) {
@@ -109,21 +111,30 @@ export function createIngestHandler(deps: IngestDeps) {
     // attempt fails before its chunks are stored, so a retry charges them once, not once per
     // attempt (review M6); the provider calls of a failing job are bounded by its retries.
     const charged = { workspace: 0, owner: null as string | null, ownerUnits: 0, platform: 0 };
+    // Units go back to the day they were taken from, even when the attempt ends after midnight.
+    const reservedAt = deps.now?.() ?? new Date();
     let committed = false;
     const refundCharged = async () => {
       if (committed) return;
       committed = true;
       try {
-        if (charged.workspace > 0) await repo.refundEmbeddings(ws, charged.workspace);
+        if (charged.workspace > 0) {
+          await repo.refundEmbeddings(ws, charged.workspace, reservedAt);
+        }
         if (charged.owner && charged.ownerUnits > 0) {
           await kbPlatformSystemRepository.refundOwnerEmbeddings(
             deps.connection,
             charged.owner,
             charged.ownerUnits,
+            reservedAt,
           );
         }
         if (charged.platform > 0) {
-          await kbPlatformSystemRepository.refundEmbeddings(deps.connection, charged.platform);
+          await kbPlatformSystemRepository.refundEmbeddings(
+            deps.connection,
+            charged.platform,
+            reservedAt,
+          );
         }
       } catch (err) {
         deps.logger.warn({ err, documentId }, 'embedding units not given back after a failure');
@@ -192,7 +203,10 @@ export function createIngestHandler(deps: IngestDeps) {
       // Per-workspace daily embedding quota (review M7): one tenant cannot burn the shared
       // provider budget. Reused vectors are free.
       const quota = deps.dailyEmbeddingQuota ?? DEFAULT_DAILY_EMBEDDING_QUOTA;
-      if (pending.length > 0 && !(await repo.reserveEmbeddings(ws, pending.length, quota))) {
+      if (
+        pending.length > 0 &&
+        !(await repo.reserveEmbeddings(ws, pending.length, quota, reservedAt))
+      ) {
         throw new PermanentJobError(
           `Daily embedding quota reached (${String(quota)} chunks per workspace per day); re-index this document tomorrow`,
         );
@@ -208,6 +222,7 @@ export function createIngestHandler(deps: IngestDeps) {
           owner,
           pending.length,
           ownerCap,
+          reservedAt,
         ))
       ) {
         throw new PermanentJobError(
@@ -225,6 +240,7 @@ export function createIngestHandler(deps: IngestDeps) {
           deps.connection,
           pending.length,
           platformCap,
+          reservedAt,
         ))
       ) {
         throw new PermanentJobError(

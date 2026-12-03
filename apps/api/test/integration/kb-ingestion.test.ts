@@ -615,6 +615,52 @@ describe('a run that loses the flip never deletes live chunks (review M1) and th
     );
   });
 
+  it('a failed attempt gives units back to the day it took them from (re-review 2)', async () => {
+    const t = await createUser(inst);
+    const tws = toWorkspaceId(t.workspaceId);
+    const owner = `midnight-${t.workspaceId}`;
+    const id = await create(t, 'Midnight', `# Midnight\n\nMidnight refund text ${t.workspaceId}.`);
+    await waitState(t, id, ['ready', 'failed']);
+    const version = await runInTenant({ workspaceId: tws }, () =>
+      inst.api.kb.repo.transaction(async (session) => {
+        const d = await inst.api.kb.repo.updateDocumentIfVersion(
+          tws,
+          id,
+          1,
+          { body: `# Midnight\n\nOther midnight words ${t.workspaceId}.`, title: 'Midnight 2' },
+          true,
+          session,
+        );
+        return d?.version ?? 0;
+      }),
+    );
+    // The attempt starts one second before midnight and fails after it.
+    const takenAt = new Date(Date.UTC(2097, 2, 4, 23, 59, 59));
+    const failing = new ControlledEmbeddings(new HashEmbeddings());
+    failing.failWith = unavailable();
+    const err = await runInTenant({ workspaceId: tws }, () =>
+      createIngestHandler({
+        connection: stores.mongo.connection,
+        repo: inst.api.kb.repo,
+        embeddings: failing,
+        events: { publish: () => Promise.resolve() },
+        logger: silentLogger,
+        maxChunksPerWorkspace: 100,
+        ownerOf: (w) => Promise.resolve(w === tws ? owner : null),
+        now: () => takenAt,
+      })({ ...jobContext({ documentId: id, version }), workspaceId: tws }),
+    ).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(failing.calls).toBe(1);
+    expect(
+      await runInTenant({ workspaceId: tws }, () => inst.api.kb.repo.embeddingUsage(tws, takenAt)),
+    ).toBe(0);
+    expect(
+      await kbPlatformSystemRepository.ownerUsage(stores.mongo.connection, owner, takenAt),
+    ).toBe(0);
+    expect(await kbPlatformSystemRepository.usage(stores.mongo.connection, takenAt)).toBe(0);
+  });
+
   it('two first reservations of the day never refuse each other (review L1)', async () => {
     let refused = 0;
     for (let i = 0; i < 40; i++) {
