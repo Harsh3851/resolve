@@ -6,7 +6,7 @@ import { counterModel } from '../../infra/mongo/outbox.js';
 import { markSystemSchema } from '../../infra/mongo/tenancy-plugin.js';
 import { op } from '../../infra/mongo/trusted.js';
 import type { MysqlDb } from '../../infra/mysql/db.js';
-import { storageOwnerUsageModel } from '../../infra/storage/storage-quota.js';
+import { storageOwnerUsageModel, storageUsageModel } from '../../infra/storage/storage-quota.js';
 import { runAsSystem } from '../../infra/tenancy/context.js';
 import { kbPlatformSystemRepository } from '../kb/system-repository.js';
 import { DEMO_EMAIL_DOMAIN } from './config.js';
@@ -452,7 +452,9 @@ export class DemoSystemRepository {
   /**
    * Deletes the workspace's entries in system collections keyed by it: sequence counters
    * (`<ws>:events`, `<ws>:tickets`), durable quota counters whose key names it (AI shares,
-   * widget and mail caps) and quarantined inbound mail routed to it. The workspace id is a ULID, so it is safe inside a regex.
+   * widget and mail caps), its storage ledger (`storage_usage`; demo bytes are charged to no
+   * account, so there is nothing to give back) and quarantined inbound mail routed to it. The
+   * workspace id is a ULID, so it is safe inside a regex.
    */
   async deleteWorkspaceKeys(workspaceId: string): Promise<void> {
     if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(workspaceId)) throw new Error('not a workspace id');
@@ -462,6 +464,7 @@ export class DemoSystemRepository {
         .exec();
       const quotas = this.connection.models['QuotaCounter'] as Model<{ _id: string }> | undefined;
       await quotas?.deleteMany({ _id: op({ $regex: workspaceId }) }).exec();
+      await storageUsageModel(this.connection).deleteOne({ _id: workspaceId }).exec();
       // Held inbound mail routed to the workspace (a demo has no channel, but stay complete).
       await ticketingModels(this.connection)
         .quarantine.deleteMany({ routedWorkspaceId: workspaceId })

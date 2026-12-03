@@ -63,7 +63,7 @@ at most 16 KB per demo, inside the demo storage tier (`STORAGE_QUOTA_DEMO_MB`, 2
 stay under about 45 MB (under 9 % of Atlas M0); 8 live AI calls per demo and 90 a day for all
 demos (`DEMO_AI_CALLS_PER_*`), within a daily demo token pool of 10 % of
 `AI_DAILY_TOKEN_BUDGET_GROQ` (`DEMO_AI_TOKEN_SHARE`), never from a tenant's share. Demos never send mail or call external URLs; everything but the audit
-trail is deleted at expiry (job + 5-minute sweeper). Turning it on: set `DEMO_ENABLED=true` on
+trail (attachment files and storage ledgers included) is deleted at expiry (job + 5-minute sweeper). Turning it on: set `DEMO_ENABLED=true` on
 Render, then the web flag `DEMO_ENABLED_BY_DEFAULT`; check `POST /api/v1/demo/sessions` (with
 the app's Origin) answers 201, and 404 again after switching it off.
 

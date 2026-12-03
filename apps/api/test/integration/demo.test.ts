@@ -5,6 +5,8 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DEFAULT_AI_CONFIG } from '../../src/config/ai-config.js';
 import { createMongoQuotaStore } from '../../src/infra/mongo/quota-store.js';
+import { AttachmentStore, ATTACHMENT_BUCKET } from '../../src/infra/storage/attachment-store.js';
+import { registerStorageQuota, StorageQuota } from '../../src/infra/storage/storage-quota.js';
 import { runAsSystem, runInTenant, toWorkspaceId } from '../../src/infra/tenancy/context.js';
 import { demoTokenKey } from '../../src/modules/demo/gate.js';
 import { RECORDED_LABEL } from '../../src/modules/demo/recorded.js';
@@ -695,6 +697,61 @@ describe('expiry', () => {
       .send({ title: 'Gift cards', body: 'Gift cards never expire.', status: 'published' });
     expect(article.status).toBe(201);
     await get(demo, '/kb/search?q=gift%20cards');
+    // A widget attachment from a visitor of the demo's widget (enabled for the app origin),
+    // stored and charged through the real upload path (D-3). The demo storage tier refuses file
+    // content; a storage quota that does not know the demo plan stands in for any way a file
+    // could still get there, so the file, its chunks and both ledgers must go with the purge.
+    const visitor = await request(inst.app)
+      .post(`${API}/widget/sessions`)
+      .set('Origin', ORIGIN)
+      .send({ key: (await get(demo, '/widget')).body.publicKey });
+    expect(visitor.status).toBe(201);
+    const original = inst.api.storage?.quota ?? null;
+    registerStorageQuota(
+      stores.mongo.connection,
+      new StorageQuota({
+        connection: stores.mongo.connection,
+        profile: () =>
+          Promise.resolve({
+            plan: 'free',
+            verifiedOwner: true,
+            ownerUserId: session?.ownerUserId ?? null,
+          }),
+      }),
+    );
+    const png = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.alloc(1_500, 0x41),
+    ]);
+    let upload: request.Response;
+    try {
+      upload = await request(inst.app)
+        .post(`${API}/widget/attachments`)
+        .set('Authorization', `Bearer ${String(visitor.body.token)}`)
+        .set('Origin', ORIGIN)
+        .attach('file', png, { filename: 'error.png', contentType: 'image/png' });
+    } finally {
+      registerStorageQuota(stores.mongo.connection, original);
+    }
+    expect(upload.status, upload.text).toBe(201);
+    const files = await mongoDb()
+      .collection(`${ATTACHMENT_BUCKET}.files`)
+      .find({ 'metadata.workspaceId': demo.workspaceId })
+      .toArray();
+    expect(files).toHaveLength(1);
+    const chunks = () =>
+      mongoDb()
+        .collection(`${ATTACHMENT_BUCKET}.chunks`)
+        .countDocuments({ files_id: { $in: files.map((f) => f._id) } });
+    expect(await chunks()).toBeGreaterThan(0);
+    expect(await new AttachmentStore(stores.mongo.connection).budgetUsed(demo.workspaceId)).toBe(
+      png.length,
+    );
+    expect(
+      await mongoDb()
+        .collection('storage_usage')
+        .countDocuments({ _id: demo.workspaceId } as any),
+    ).toBe(1);
     await settle(inst);
     expect(inst.api.kb.index.has(demo.workspaceId)).toBe(true);
     const before = await leftovers(stores, { workspaceId: demo.workspaceId, userIds });
@@ -718,6 +775,8 @@ describe('expiry', () => {
     // append-only audit log is the documented exception and is checked separately.
     expect(Object.keys(after.mongo).filter((c) => c !== 'system_events')).toEqual([]);
     expect(Object.keys(after.mysql).filter((t) => t !== 'audit_logs')).toEqual([]);
+    // The scan above finds the file and both ledgers by the workspace id; chunks name their file.
+    expect(await chunks()).toBe(0);
     expect(inst.api.kb.index.has(demo.workspaceId)).toBe(false);
     const trail = await runAsSystem('test', () =>
       sql<{
