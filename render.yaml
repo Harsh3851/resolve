@@ -122,6 +122,9 @@ services:
         value: '450'
       - key: AI_DAILY_BUDGET_WORKERS_AI
         value: '1000'
+      # Groq free tier counts tokens too (~200 000/day per organisation): stay below it.
+      - key: AI_DAILY_TOKEN_BUDGET_GROQ
+        value: '180000'
       # Live demo (modules/demo): OFF until the release security sweep says GO (RS-M1).
       - key: DEMO_ENABLED
         value: 'false'
@@ -137,6 +140,11 @@ services:
         value: '90'
       - key: AI_PROVIDER_TIMEOUT_MS
         value: '12000'
+      # Operator switch for tenant AI (RS-M6): stays 'false' until docs/legal/subprocessors.md has
+      # passed legal review. Off: no workspace can enable AI and no provider is called for tenants;
+      # the live demo answers with recorded responses only.
+      - key: AI_TENANT_ENABLE_ALLOWED
+        value: 'false'
       - key: ROLE
         value: all
       # Phase 9 (DEPLOY.md): every variable the API reads is listed here (config completeness
@@ -208,6 +216,9 @@ services:
         value: '2'
       - key: STORAGE_QUOTA_DEMO_MB
         value: '2'
+      # Aggregate cap of one owner account across its workspaces (at most 3 owned workspaces).
+      - key: STORAGE_QUOTA_OWNER_MB
+        value: '50'
       - key: STORAGE_PLATFORM_LIMIT_MB
         value: '512'
       - key: STORAGE_ADMISSION_PERCENT
@@ -237,8 +248,14 @@ services:
         value: '10000'
       - key: KB_MAX_CHUNKS_PER_WORKSPACE
         value: '20000'
+      # Daily embedding caps (chunks) below the Workers AI free 10 000 neurons/day (~15 500
+      # chunks), leaving headroom for query embeddings: workspace < owner account < platform.
       - key: KB_EMBED_DAILY_CHUNKS
-        value: '20000'
+        value: '3000'
+      - key: KB_EMBED_OWNER_DAILY_CHUNKS
+        value: '4000'
+      - key: KB_EMBED_PLATFORM_DAILY_CHUNKS
+        value: '12000'
       - key: KB_VECTOR_CACHE_MB
         value: '64'
       - key: JOBS_CONCURRENCY

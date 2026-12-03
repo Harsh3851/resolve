@@ -442,8 +442,11 @@ export class DemoGate {
    * uses a tenant's fair share or the shared busy pool, and a recorded response costs nothing.
    */
   wrapAiQuotas(inner: QuotaStore): QuotaStore {
+    // Request keys, and the per-workspace and busy-pool token keys (`ai:tokens:<p>:...`); the
+    // platform token total (`ai:tokens:<p>`) still counts live demo calls.
     const isDemoKey = async (key: string) =>
-      key.startsWith('ai:provider:') && (await this.demoInScope()) !== null;
+      (key.startsWith('ai:provider:') || /^ai:tokens:[^:]+:/.test(key)) &&
+      (await this.demoInScope()) !== null;
     return {
       reserve: async (key, windowMs, limit, now) =>
         (await isDemoKey(key)) ? true : inner.reserve(key, windowMs, limit, now),
@@ -451,20 +454,37 @@ export class DemoGate {
         if (!(await isDemoKey(key))) await inner.refund(key, windowMs, now);
       },
       hit: (key, windowMs, now) => inner.hit(key, windowMs, now),
+      // Live demo calls use real provider tokens: they count against the platform token budget.
+      add: async (key, windowMs, n, now) =>
+        (await isDemoKey(key)) ? 0 : inner.add(key, windowMs, n, now),
+      take: async (key, windowMs, n, limit, now) =>
+        (await isDemoKey(key)) ? true : inner.take(key, windowMs, n, limit, now),
+      give: async (key, windowMs, n, now) => {
+        if (!(await isDemoKey(key))) await inner.give(key, windowMs, n, now);
+      },
       peek: (key, windowMs, now) => inner.peek(key, windowMs, now),
       mark: (key, ttlMs, now) => inner.mark(key, ttlMs, now),
       has: (key, now) => inner.has(key, now),
     };
   }
 
-  /** Wraps each provider: demo scopes spend the demo budget, then get recorded responses. */
-  wrapProviders(providers: readonly LlmProvider[]): LlmProvider[] {
+  /**
+   * Wraps each provider: demo scopes spend the demo budget, then get recorded responses. With
+   * `live: false` (the operator has not allowed tenant AI, RS-M6) a demo never reaches a provider:
+   * visitor-typed text stays on the platform and every answer is a labelled recorded response.
+   */
+  wrapProviders(
+    providers: readonly LlmProvider[],
+    options: { live?: boolean } = {},
+  ): LlmProvider[] {
+    const live = options.live ?? true;
     return providers.map((p) => ({
       id: p.id,
       model: p.model,
       complete: async (req: LlmRequest, signal: AbortSignal): Promise<LlmResult> => {
         const session = await this.demoInScope();
         if (!session) return p.complete(req, signal);
+        if (!live) return recordedResponse(req, p.id);
         if (await this.reserveLive(session, p.id)) {
           try {
             return await p.complete(req, signal);

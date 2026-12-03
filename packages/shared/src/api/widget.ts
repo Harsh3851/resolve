@@ -164,16 +164,18 @@ export type WidgetPublicConfig = z.infer<typeof widgetPublicConfigSchema>;
 
 /**
  * Identity verification: the company's backend computes
- * `hex(HMAC-SHA256(identitySecret, email))` (or, recommended, the expiring form with `expires`)
- * for its signed-in user and passes it to the page.
+ * `hex(HMAC-SHA256(identitySecret, email + "|" + expires))` for its signed-in user on every page
+ * view and passes email, expires and signature to the page.
  */
 export const widgetIdentitySchema = z.object({
   email: emailSchema,
   name: labelSchema(80).optional(),
   signature: z.string().regex(/^[a-f0-9]{64}$/i, 'must be a hex HMAC-SHA256'),
   /**
-   * Optional expiry (Unix seconds, at most 24 h ahead): the signature is then
-   * `hex(HMAC-SHA256(secret, email + "|" + expires))`, so a leaked page stops working.
+   * Expiry (Unix seconds, in the future and at most 24 h ahead, 5 minutes of clock skew
+   * tolerated), covered by the signature, so a leaked page stops working. A signature without
+   * it identifies no one: an anonymous session in `optional` mode, 401
+   * `IDENTITY_EXPIRY_REQUIRED` in `required` mode (kept optional in the schema for that).
    */
   expires: z.number().int().positive().optional(),
 });

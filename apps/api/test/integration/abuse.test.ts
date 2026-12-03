@@ -6,6 +6,7 @@ import { MemoryQuotaStore } from '../../src/infra/quota/quota-store.js';
 import { PasswordHasher } from '../../src/infra/security/passwords.js';
 import { runAsSystem } from '../../src/infra/tenancy/context.js';
 import { TABLE_SCOPES } from '../../src/infra/mysql/tenant-guard.js';
+import { MAX_OWNED_WORKSPACES } from '../../src/modules/workspaces/service.js';
 import {
   addMember,
   API,
@@ -338,9 +339,9 @@ describe('lows', () => {
     expect(String(res.headers['set-cookie'])).toMatch(/__Secure-rs_rt=;/);
   });
 
-  it('L4: at most 10 owned workspaces', async () => {
+  it('L4: at most MAX_OWNED_WORKSPACES (3) owned workspaces', async () => {
     const user = await createUser(inst);
-    for (let n = 2; n <= 10; n++) {
+    for (let n = 2; n <= MAX_OWNED_WORKSPACES; n++) {
       const r = await request(inst.app)
         .post(`${API}/workspaces`)
         .set(bearer(user.accessToken))
@@ -350,9 +351,25 @@ describe('lows', () => {
     const over = await request(inst.app)
       .post(`${API}/workspaces`)
       .set(bearer(user.accessToken))
-      .send({ name: 'Eleven' });
+      .send({ name: 'One too many' });
     expect(over.status).toBe(409);
     expect(over.body.error.reason).toBe('WORKSPACE_LIMIT_REACHED');
+    // A soft-deleted workspace still counts until it is purged (its data is kept and charged):
+    // delete and recreate does not lift the cap (review M3).
+    const ws = await request(inst.app)
+      .get(`${API}/workspaces/${user.workspaceId}`)
+      .set(bearer(user.accessToken));
+    const del = await request(inst.app)
+      .delete(`${API}/workspaces/${user.workspaceId}`)
+      .set(bearer(user.accessToken))
+      .send({ confirmSlug: (ws.body as { slug: string }).slug, password: PASSWORD });
+    expect(del.status).toBe(204);
+    const again = await request(inst.app)
+      .post(`${API}/workspaces`)
+      .set(bearer(user.accessToken))
+      .send({ name: 'Recreated' });
+    expect(again.status).toBe(409);
+    expect(again.body.error.reason).toBe('WORKSPACE_LIMIT_REACHED');
   });
 
   it('L5: an admin cannot revoke an invitation for a role above their own', async () => {

@@ -42,16 +42,29 @@ The email must be trimmed and lower-cased exactly as you send it. Then add it to
 Or set it from JavaScript after the page loads:
 `Resolve.identify({ email, name, expires, signature })`.
 
-The older form without an expiry, `hex(HMAC-SHA256(identitySecret, email))`, is still accepted.
-It works like a password for that customer until you rotate the secret, so use it only if you
-cannot add `expires`.
+Every signature must expire. `expires` must be in the future and at most 24 hours ahead (five
+minutes of clock difference with our servers are tolerated on both bounds), and is part of the
+signed message. A signature with a past or too distant `expires`, or one whose `expires` was
+changed after signing, gets `401 IDENTITY_INVALID`. Mint a fresh signature on every page render;
+one hour is a good default.
 
 How each identity mode behaves:
 
 - **off:** emails sent by the page are ignored.
-- **optional:** a valid signature makes the email the ticket's customer; without one the visitor
-  stays anonymous.
-- **required:** anonymous visitors cannot chat.
+- **optional:** a valid signature makes the email the ticket's customer; without one, or with an
+  old-style signature without `expires`, the visitor stays anonymous.
+- **required:** anonymous visitors cannot chat; an old-style signature gets
+  `401 IDENTITY_EXPIRY_REQUIRED`.
+
+**Migrating from the signature without an expiry (since 02-12-2026).** The older form,
+`hex(HMAC-SHA256(identitySecret, email))`, worked like a password for that customer until the
+secret was rotated, so it no longer identifies anyone. In `optional` mode visitors whose page
+still sends it chat anonymously (their tickets are not linked to the customer); in `required`
+mode they are refused with `401 IDENTITY_EXPIRY_REQUIRED` ("The identity signature must carry
+`expires` ..."). To migrate: on your server, sign `email + "|" + expires` with `expires` set an
+hour ahead, send `expires` (`data-user-expires` or `Resolve.identify`), and deploy; nothing
+changes in Resolve. Sites in `required` mode should switch to `optional` while they deploy, then
+back.
 
 If a secret may have leaked, rotate it in Settings, Widget. Every older signature stops working.
 

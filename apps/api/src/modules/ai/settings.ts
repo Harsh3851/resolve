@@ -194,8 +194,18 @@ export class AiSettingsService {
       workspaceDomains?: (ws: WorkspaceId) => Promise<string[]>;
       /** KB article lookup for the verified-policy marks. */
       kb?: Pick<KbPort, 'document'>;
+      /**
+       * Operator switch (AI_TENANT_ENABLE_ALLOWED, RS-M6): may this workspace use AI on this
+       * deployment? Absent: allowed (programmatic test setups).
+       */
+      operatorAllows?: (ws: WorkspaceId) => Promise<boolean>;
     },
   ) {}
+
+  /** Whether the deployment lets this workspace use AI (the operator switch, RS-M6). */
+  async operatorAllows(ws: WorkspaceId): Promise<boolean> {
+    return (await this.deps.operatorAllows?.(ws)) ?? true;
+  }
 
   /** Domains the workspace derives from its settings (lower-case hosts; none on failure). */
   async workspaceDomains(ws: WorkspaceId): Promise<string[]> {
@@ -280,20 +290,31 @@ export class AiSettingsService {
     });
   }
 
-  /** The workspace's settings (defaults when never saved). Tenant scope required. */
+  /**
+   * The workspace's settings (defaults when never saved), as every AI entry point must see them:
+   * `enabled` is false while the operator switch refuses tenant AI, whatever the workspace stored
+   * (its consent record is kept, so AI resumes when the operator allows it). Tenant scope required.
+   */
   async effective(ws: WorkspaceId): Promise<EffectiveAiSettings> {
-    return fromRow(await this.deps.repo.findSettings(ws));
+    const [row, allowed] = await Promise.all([
+      this.deps.repo.findSettings(ws),
+      this.operatorAllows(ws),
+    ]);
+    const s = fromRow(row);
+    return allowed ? s : { ...s, enabled: false };
   }
 
   async view(ctx: TenantContext): Promise<AiSettings> {
-    const s = await this.effective(ctx.workspaceId);
     const day = utcDay(this.deps.clock.now());
-    const [quota, usage] = await Promise.all([
+    const [s, operatorAllowed, quota, usage] = await Promise.all([
+      this.effective(ctx.workspaceId),
+      this.operatorAllows(ctx.workspaceId),
       this.deps.repo.dailyQuota(ctx.workspaceId),
       this.deps.repo.usage(ctx.workspaceId, day),
     ]);
     return {
       enabled: s.enabled,
+      operatorAllowed,
       consent: s.consent
         ? { by: s.consent.by, at: s.consent.at.toISOString(), version: s.consent.version }
         : null,
@@ -383,6 +404,16 @@ export class AiSettingsService {
       },
     );
 
+    // RS-M6: until the operator allows tenant AI, no workspace may switch it on (switching it
+    // off and every other setting stay available).
+    if (input.enabled === true && !(await this.operatorAllows(ws))) {
+      throw AppError.withReason(
+        403,
+        'FORBIDDEN',
+        'AI_DISABLED_BY_OPERATOR',
+        'AI is not available on this deployment',
+      );
+    }
     const enabling = input.enabled === true && !current.enabled;
     const disablingTools =
       (current.enabled && input.enabled === false) ||

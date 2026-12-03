@@ -30,6 +30,13 @@ export async function purgeWorkspace(
   db: MysqlDb,
   workspaceId: string,
   logger?: Logger,
+  opts: {
+    /**
+     * Drops the storage ledger and gives its bytes back to the account charged for them
+     * (StorageQuota.forget, review M2); without accounting the ledger row is just deleted.
+     */
+    forgetStorage?: (workspaceId: string) => Promise<void>;
+  } = {},
 ): Promise<PurgeResult> {
   const mongo = connection.db;
   if (!mongo) throw new Error('mongo not connected');
@@ -43,7 +50,8 @@ export async function purgeWorkspace(
   mongoDocuments += (
     await mongo.collection('inbound_quarantine').deleteMany({ routedWorkspaceId: workspaceId })
   ).deletedCount;
-  await mongo.collection('storage_usage').deleteOne({ _id: workspaceId as never });
+  if (opts.forgetStorage) await opts.forgetStorage(workspaceId);
+  else await mongo.collection('storage_usage').deleteOne({ _id: workspaceId as never });
 
   // Explicit deletes instead of ON DELETE CASCADE: TiDB may run with foreign keys unenforced.
   await db.transaction().execute(async (trx) => {

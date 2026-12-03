@@ -29,6 +29,7 @@ import type { CachedUser, IdentityCache } from './identity-cache.js';
 import type { KnownNetworks } from './known-networks.js';
 import { MailQuotaError } from '../../infra/mail/guarded-mailer.js';
 import { authRepository, type UserRow } from './repository.js';
+import { assertPasswordAllowed } from './common-passwords.js';
 
 const DAY = 86_400_000;
 /** Sliding refresh-token lifetime. */
@@ -108,6 +109,11 @@ export interface AuthServiceDeps {
     meta: RequestMeta,
     now: Date,
   ) => Promise<{ deletedWorkspaces: string[]; leftWorkspaces: string[] }>;
+  /**
+   * Account deletion, system side (release fixes): removes the counters keyed by the account
+   * (KB embedding slices, the storage aggregate of an owner). Runs after the commit.
+   */
+  forgetAccountCounters?: (userId: string) => Promise<void>;
 }
 
 export function toUser(row: UserRow): User {
@@ -171,6 +177,8 @@ export class AuthService {
    * background, so neither the body nor the timing discloses which branch ran (review L1).
    */
   async signup(input: SignupRequest, meta: RequestMeta): Promise<void> {
+    // A property of the password alone: refusing it discloses nothing about the account.
+    assertPasswordAllowed(input.password, 'password');
     const passwordHash = await this.passwords.hash(input.password);
     this.deps.background.run('auth.signup', () => this.completeSignup(input, passwordHash, meta));
   }
@@ -685,6 +693,7 @@ export class AuthService {
     if (!candidate || candidate.used_at || candidate.expires_at.getTime() <= Date.now()) {
       throw tokenInvalid();
     }
+    assertPasswordAllowed(password, 'password');
     const passwordHash = await this.passwords.hash(password);
     const now = new Date();
     let revokedKeys: { workspaceId: string; keyId: string }[] = [];
@@ -743,6 +752,7 @@ export class AuthService {
         'Current password is incorrect',
       );
     }
+    assertPasswordAllowed(input.newPassword, 'newPassword');
     const passwordHash = await this.passwords.hash(input.newPassword);
     const now = new Date();
     const revoked = await withTransaction(this.db, async (trx) => {
@@ -843,6 +853,11 @@ export class AuthService {
       userId: ctx.userId,
       familyIds: 'all',
     });
+    // The account is gone; a failure here only delays the cleanup (the counters expire within
+    // two days and the daily storage recount drops an aggregate whose account owns nothing).
+    await this.deps.forgetAccountCounters?.(ctx.userId).catch((err: unknown) => {
+      this.deps.logger.warn({ err }, 'account counters not removed after deletion');
+    });
     for (const ws of outcome.deletedWorkspaces) {
       await this.deps.events.publish({ type: 'workspace.deleted', workspaceId: ws });
     }
@@ -905,7 +920,9 @@ export class AuthService {
 
   // ---------------------------------------------------------------- invites (new accounts)
 
-  hashPassword(password: string): Promise<string> {
+  /** Hashes a NEW password (invite acceptance): the server-side deny-list applies. */
+  async hashPassword(password: string): Promise<string> {
+    assertPasswordAllowed(password, 'password');
     return this.passwords.hash(password);
   }
 

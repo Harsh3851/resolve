@@ -46,6 +46,7 @@ import {
   workspaceListResponseSchema,
   workspaceParamsSchema,
   workspaceSchema,
+  workspaceStorageSchema,
   workspaceWithRoleSchema,
 } from '../workspaces/workspaces.schemas.js';
 
@@ -329,6 +330,19 @@ export const CONTRACTS = {
     permission: 'workspace.read',
     params: workspaceParamsSchema,
     responses: { 200: workspaceWithRoleSchema },
+  }),
+  getWorkspaceStorage: contract({
+    operationId: 'getWorkspaceStorage',
+    method: 'get',
+    path: `${WS}/storage`,
+    summary:
+      'Storage used by the workspace against its allowance, the owner account aggregate (to that owner only) and the coarse platform state.',
+    tag: 'workspaces',
+    auth: 'bearer',
+    permission: 'workspace.update',
+    params: workspaceParamsSchema,
+    responses: { 200: workspaceStorageSchema },
+    errors: [503],
   }),
   transferOwnership: contract({
     operationId: 'transferOwnership',

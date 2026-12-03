@@ -101,14 +101,19 @@ export class InvitesService {
     const senderLimit = young ? this.limits.newSenderHour : this.limits.perSenderHour;
     const refused = () =>
       new AppError(429, 'RATE_LIMITED', 'Invitation limit reached; try again later');
-    if (!(await this.quotas.reserve(senderKey, HOUR, senderLimit))) throw refused();
-    if (!(await this.quotas.reserve(wsKey, DAY, this.limits.perWorkspaceDay))) {
-      await this.quotas.refund(senderKey, HOUR);
+    // Refunds go to the windows the units were taken in (delivery can cross a boundary).
+    const at = Date.now();
+    if (!(await this.quotas.reserve(senderKey, HOUR, senderLimit, at))) throw refused();
+    if (!(await this.quotas.reserve(wsKey, DAY, this.limits.perWorkspaceDay, at))) {
+      await this.quotas.refund(senderKey, HOUR, at);
       throw refused();
     }
     return async () => {
       try {
-        await Promise.all([this.quotas.refund(senderKey, HOUR), this.quotas.refund(wsKey, DAY)]);
+        await Promise.all([
+          this.quotas.refund(senderKey, HOUR, at),
+          this.quotas.refund(wsKey, DAY, at),
+        ]);
       } catch (err) {
         this.logger.warn({ err }, 'invite quota refund failed');
       }

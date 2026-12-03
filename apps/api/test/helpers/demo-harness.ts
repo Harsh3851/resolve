@@ -10,6 +10,7 @@ import { op } from '../../src/infra/mongo/trusted.js';
 import { TABLE_SCOPES } from '../../src/infra/mysql/tenant-guard.js';
 import { PasswordHasher } from '../../src/infra/security/passwords.js';
 import { runAsSystem } from '../../src/infra/tenancy/context.js';
+import type { AiComposeOptions } from '../../src/modules/ai/compose.js';
 import type { DemoLimits } from '../../src/modules/demo/config.js';
 import { ScriptedProvider, TEST_KEY, testHttpClient } from './ai-harness.js';
 import {
@@ -52,7 +53,13 @@ let counter = 0;
  */
 export function startDemoInstance(
   stores: Stores,
-  opts: { limits?: Partial<DemoLimits>; perIpPerMinute?: number; clock?: ManualClock } = {},
+  opts: {
+    limits?: Partial<DemoLimits>;
+    perIpPerMinute?: number;
+    clock?: ManualClock;
+    /** AI module overrides (e.g. a config with the operator switch off). */
+    ai?: Partial<AiComposeOptions>;
+  } = {},
 ): DemoInstance {
   const clock = opts.clock ?? new ManualClock();
   const groq = new ScriptedProvider('groq');
@@ -99,6 +106,7 @@ export function startDemoInstance(
       encryptionKeys: [TEST_KEY],
       http: testHttpClient(),
       chain: { sleep: () => Promise.resolve(), maxRetryWaitMs: 2_000 },
+      ...opts.ai,
     },
     demo: {
       limits: { ...ROOMY, ...opts.limits },

@@ -40,6 +40,19 @@ describe('AI config', () => {
     expect(issues({ ...prod, AI_GEMINI_PAID_TIER: 'true' })).toEqual([]);
   });
 
+  it('keeps tenant AI off in production unless the operator allows it (RS-M6)', () => {
+    const allowed = (env: Record<string, string>) => {
+      const r = parseAiConfig(env);
+      return r.ok ? r.config.tenantEnableAllowed : 'invalid';
+    };
+    expect(allowed({ NODE_ENV: 'production' })).toBe(false);
+    expect(allowed({ NODE_ENV: 'production', AI_TENANT_ENABLE_ALLOWED: 'true' })).toBe(true);
+    expect(allowed({ NODE_ENV: 'development' })).toBe(true);
+    expect(allowed({ NODE_ENV: 'test' })).toBe(true);
+    expect(allowed({ NODE_ENV: 'development', AI_TENANT_ENABLE_ALLOWED: 'false' })).toBe(false);
+    expect(allowed({ AI_TENANT_ENABLE_ALLOWED: 'yes' })).toBe('invalid');
+  });
+
   it('needs Cloudflare credentials for Workers AI generation and validates values', () => {
     expect(issues({ AI_WORKERS_AI_ENABLED: 'true' }).join()).toContain('CLOUDFLARE');
     expect(issues({ GROQ_API_KEY: 'gsk_with whitespace_0123456789' }).join()).toContain(

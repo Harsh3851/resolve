@@ -1,13 +1,24 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as z from 'zod';
+import { MemoryQuotaStore } from '../../src/infra/quota/quota-store.js';
+import { DEFAULT_AI_CONFIG } from '../../src/config/ai-config.js';
+import {
+  fairShareBudget,
+  RESERVE_SHARE,
+  WIDGET_TOKEN_SLICE_SHARE,
+} from '../../src/modules/ai/compose.js';
+import { CircuitBreaker, CircuitOpenError } from '../../src/infra/resilience/circuit-breaker.js';
 import {
   GeminiProvider,
+  geminiThinkingConfig,
   GroqProvider,
   WorkersAiProvider,
 } from '../../src/modules/ai/providers/adapters.js';
 import {
+  estimateTokens,
   extractJson,
   ProviderChain,
+  type BudgetGrant,
   type ProviderBudget,
 } from '../../src/modules/ai/providers/chain.js';
 import { parseRetryAfter } from '../../src/modules/ai/providers/http.js';
@@ -172,6 +183,26 @@ describe('adapters (recorded responses)', () => {
       .complete(REQ, signal())
       .catch((e: unknown) => e);
     expect((err as ProviderError).retryAfterMs).toBe(17_000);
+    // Gemini rejects a bad key with 400 API_KEY_INVALID: an auth error (alerted, no retry).
+    const bad = recorder(400, {
+      error: {
+        code: 400,
+        status: 'INVALID_ARGUMENT',
+        details: [
+          { '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'API_KEY_INVALID' },
+        ],
+      },
+    });
+    const badKey = await new GeminiProvider('AQ.key-0123456789abcdef', 'm', bad.fetchImpl)
+      .complete(REQ, signal())
+      .catch((e: unknown) => e);
+    expect((badKey as ProviderError).kind).toBe('auth_error');
+    // Any other 400 stays a refused request.
+    const other = recorder(400, { error: { code: 400, status: 'INVALID_ARGUMENT' } });
+    const refused = await new GeminiProvider('AQ.key-0123456789abcdef', 'm', other.fetchImpl)
+      .complete(REQ, signal())
+      .catch((e: unknown) => e);
+    expect((refused as ProviderError).kind).toBe('bad_request');
   });
 
   it('maps an aborted call to a timeout', async () => {
@@ -388,5 +419,392 @@ describe('provider chain', () => {
     expect(extractJson('```json\n{"a":1}\n```')).toEqual({ a: 1 });
     expect(extractJson('Sure! {"a":2} hope that helps')).toEqual({ a: 2 });
     expect(extractJson('no json')).toBeUndefined();
+  });
+});
+
+describe('Gemini thinking (functional audit: fallback timed out while the model thought)', () => {
+  it('asks Gemini 3 Flash/Flash-Lite for minimal thinking on every call', async () => {
+    const { calls, fetchImpl } = recorder(200, {
+      candidates: [{ content: { parts: [{ text: '{"a":2}' }] }, finishReason: 'STOP' }],
+    });
+    const p = new GeminiProvider('AQ.test-key-0123456789', 'gemini-3.1-flash-lite', fetchImpl);
+    await p.complete(REQ, signal());
+    await p.complete({ ...REQ, model: 'gemini-3-flash-preview' }, signal());
+    for (const c of calls) {
+      expect(c.body).toMatchObject({
+        generationConfig: { thinkingConfig: { thinkingLevel: 'minimal' } },
+      });
+    }
+  });
+
+  it('chooses the setting each model family accepts, and none for unknown models', () => {
+    expect(geminiThinkingConfig('gemini-3.1-flash-lite')).toEqual({ thinkingLevel: 'minimal' });
+    expect(geminiThinkingConfig('models/gemini-3-flash-preview')).toEqual({
+      thinkingLevel: 'minimal',
+    });
+    // Pro models do not accept minimal.
+    expect(geminiThinkingConfig('gemini-3.1-pro-preview')).toEqual({ thinkingLevel: 'low' });
+    // Gemini 2.5 Flash/Flash-Lite: a zero budget turns thinking off (thinkingLevel is an error).
+    expect(geminiThinkingConfig('gemini-2.5-flash-lite')).toEqual({ thinkingBudget: 0 });
+    expect(geminiThinkingConfig('gemini-2.5-flash')).toEqual({ thinkingBudget: 0 });
+    // 2.5 Pro cannot turn thinking off; older and unknown models get nothing (would be an error).
+    expect(geminiThinkingConfig('gemini-2.5-pro')).toBeUndefined();
+    expect(geminiThinkingConfig('gemini-2.0-flash')).toBeUndefined();
+    expect(geminiThinkingConfig('m')).toBeUndefined();
+  });
+
+  it('sends no thinkingConfig for a model without one', async () => {
+    const { calls, fetchImpl } = recorder(200, {
+      candidates: [{ content: { parts: [{ text: '{"a":2}' }] }, finishReason: 'STOP' }],
+    });
+    await new GeminiProvider('AQ.test-key-0123456789', 'gemini-2.0-flash', fetchImpl).complete(
+      REQ,
+      signal(),
+    );
+    expect(JSON.stringify(must(calls[0]).body)).not.toContain('thinking');
+  });
+});
+
+describe('rejected provider credentials (functional audit: a bad key was silent)', () => {
+  it('does not try the same provider’s other model after a 401, and reports it once per window', async () => {
+    let at = 1_000_000;
+    const alerts: { key: string; details: Record<string, unknown> }[] = [];
+    const groq = new Fake('groq', [err('auth_error', 401), err('auth_error', 401)]);
+    const gemini = new Fake('gemini', [ok('{"v":2}'), ok('{"v":3}'), ok('{"v":4}')]);
+    const { chain: c } = chain([groq, gemini], unlimited, {
+      now: () => at,
+      alert: (key: string, _subject: string, details: Record<string, unknown>) => {
+        alerts.push({ key, details });
+      },
+    });
+    const models = { groq: ['groq-big'] };
+    const r = await c.run(['groq', 'gemini'], REQ, schema, { budgetMs: 5_000, models });
+    expect(r).toMatchObject({ ok: true, provider: 'gemini' });
+    // One call on the preferred model only; the default model was skipped (same key).
+    expect(groq.requests.map((q) => q.model)).toEqual(['groq-big']);
+    expect(r.attempts.filter((a) => a.outcome === 'auth_error')).toHaveLength(1);
+    expect(alerts).toEqual([
+      { key: 'ai:auth:groq', details: expect.objectContaining({ status: 401 }) as unknown },
+    ]);
+    // Within the window: no second report. After it: reported again.
+    at += 60_000;
+    await c.run(['groq', 'gemini'], REQ, schema, { budgetMs: 5_000 });
+    expect(alerts).toHaveLength(1);
+    at += 15 * 60_000;
+    groq.requests.length = 0;
+    const third = new Fake('groq', [err('auth_error', 403)]);
+    const c2 = chain([third, gemini], unlimited, {
+      now: () => at,
+      alert: (key: string, _s: string, details: Record<string, unknown>) => {
+        alerts.push({ key, details });
+      },
+    }).chain;
+    await c2.run(['groq', 'gemini'], REQ, schema, { budgetMs: 5_000 });
+    expect(alerts.map((a) => a.key)).toEqual(['ai:auth:groq', 'ai:auth:groq']);
+    // No secret material in what is reported.
+    expect(JSON.stringify(alerts)).not.toMatch(/gsk_|AQ\./);
+  });
+
+  it('keeps trying the next model after errors that are not about the key', async () => {
+    const groq = new Fake('groq', [err('bad_request', 400), ok('{"v":5}')]);
+    const { chain: c } = chain([groq]);
+    const r = await c.run(['groq'], REQ, schema, {
+      budgetMs: 5_000,
+      models: { groq: ['groq-big'] },
+    });
+    expect(r).toMatchObject({ ok: true, data: { v: 5 } });
+    expect(groq.requests.map((q) => q.model)).toEqual(['groq-big', 'groq-m']);
+  });
+});
+
+describe('daily token budget (Groq free tier: ~200 000 tokens/day)', () => {
+  const config = {
+    dailyBudgets: { groq: 1_000, gemini: 1_000, 'workers-ai': 1_000 },
+    workspaceBudgetShare: 1,
+    dailyTokenBudgets: { groq: 1_000 },
+  };
+
+  it('estimates a request from its text and completion cap', () => {
+    expect(
+      estimateTokens({
+        system: 'x'.repeat(400),
+        messages: [{ role: 'user', content: 'y'.repeat(400) }],
+        maxTokens: 50,
+      }),
+    ).toBe(250);
+  });
+
+  it('counts actual prompt + completion tokens and skips the provider when a call would not fit', async () => {
+    const quotas = new MemoryQuotaStore();
+    const alerts: string[] = [];
+    const budget = fairShareBudget(
+      quotas,
+      config,
+      () => 0,
+      (key) => alerts.push(key),
+    );
+    // Each scripted answer reports 10 + 5 tokens; REQ estimates 7 + 100 tokens.
+    const groq = new Fake('groq', []);
+    const gemini = new Fake('gemini', []);
+    const { chain: c } = chain([groq, gemini], budget);
+    const r = await c.run(['groq', 'gemini'], REQ, schema, { budgetMs: 5_000, workspaceId: 'W1' });
+    expect(r).toMatchObject({ ok: true, provider: 'groq' });
+    expect(await quotas.peek('ai:tokens:groq', 86_400_000, 0)).toBe(15);
+    // Gemini has no token budget: not counted.
+    expect(await quotas.peek('ai:tokens:gemini', 86_400_000, 0)).toBe(0);
+
+    // Near the budget: the next call (estimate 107) would pass it, so Groq is skipped.
+    expect(alerts).toEqual([]);
+    const big = await budget.reserve('groq', 'W1', 'main', 10);
+    await (big as BudgetGrant).settle(885);
+    expect(await quotas.peek('ai:tokens:groq', 86_400_000, 0)).toBe(900);
+    expect(alerts).toEqual(['ai:tokens:groq:warn']);
+    const r2 = await c.run(['groq', 'gemini'], REQ, schema, { budgetMs: 5_000, workspaceId: 'W1' });
+    expect(r2).toMatchObject({ ok: true, provider: 'gemini' });
+    expect(r2.attempts[0]).toMatchObject({ provider: 'groq', outcome: 'budget_exhausted' });
+    expect(alerts).toContain('ai:tokens:groq:exhausted');
+    // The refused call took no request unit (two granted: the first run and the large call).
+    expect(await quotas.peek('ai:provider:groq', 86_400_000, 0)).toBe(2);
+
+    // Groq only: the work degrades to "unavailable" (needs a human), no provider call.
+    const before = groq.requests.length;
+    const r3 = await c.run(['groq'], REQ, schema, { budgetMs: 5_000, workspaceId: 'W1' });
+    expect(r3).toMatchObject({ ok: false, reason: 'unavailable' });
+    expect(groq.requests.length).toBe(before);
+    // The exhaustion alert is not repeated for every refused call.
+    expect(alerts.filter((a) => a === 'ai:tokens:groq:exhausted')).toHaveLength(1);
+  });
+
+  it('a new UTC day starts a new token count', async () => {
+    const quotas = new MemoryQuotaStore();
+    let at = 0;
+    const budget = fairShareBudget(quotas, config, () => at);
+    await quotas.add('ai:tokens:groq', 86_400_000, 1_000, at);
+    expect(await budget.reserve('groq', 'W1', 'main', 10)).toBe(false);
+    at += 86_400_000;
+    expect(await budget.reserve('groq', 'W1', 'main', 10)).toBeTruthy();
+  });
+
+  it('the call budget still applies on its own', async () => {
+    const quotas = new MemoryQuotaStore();
+    const budget = fairShareBudget(
+      quotas,
+      { ...config, dailyBudgets: { ...config.dailyBudgets, groq: 1 } },
+      () => 0,
+    );
+    expect(await budget.reserve('groq', undefined, 'main', 1)).toBeTruthy();
+    expect(await budget.reserve('groq', undefined, 'main', 1)).toBe(false);
+  });
+});
+
+const GROQ_TOKENS = must(DEFAULT_AI_CONFIG.dailyTokenBudgets?.groq);
+
+describe('token fair share (review H2: one tenant drained the platform Groq tokens)', () => {
+  const DAY = 86_400_000;
+  const at = Date.UTC(2026, 11, 2, 6);
+
+  it('a busy workspace runs out of its token share while other workspaces still get drafts', async () => {
+    const quotas = new MemoryQuotaStore();
+    const alerts: string[] = [];
+    const budget = fairShareBudget(
+      quotas,
+      DEFAULT_AI_CONFIG,
+      () => at,
+      (k) => alerts.push(k),
+    );
+    const tokenBudget = GROQ_TOKENS;
+    const share = Math.floor(tokenBudget * DEFAULT_AI_CONFIG.workspaceBudgetShare);
+    let calls = 0;
+    for (;;) {
+      const grant = await budget.reserve('groq', 'WS_BUSY', 'main', 4_000);
+      if (!grant) break;
+      await (grant as BudgetGrant).settle(3_500);
+      calls++;
+    }
+    const busyUsed = await quotas.peek('ai:tokens:groq:WS_BUSY', DAY, at);
+    expect(busyUsed).toBeLessThanOrEqual(share);
+    expect(busyUsed + 4_000).toBeGreaterThan(share);
+    expect(calls).toBe(Math.floor((share - 4_000) / 3_500) + 1);
+    // The platform total is far from used up: quiet workspaces keep drafting.
+    for (const ws of ['WS_QUIET', 'WS_QUIET2', 'WS_QUIET3']) {
+      expect(await budget.reserve('groq', ws, 'main', 4_000)).toBeTruthy();
+    }
+    expect(alerts).not.toContain('ai:tokens:groq:exhausted');
+  });
+
+  it('busy workspaces together stop at the busy pool, leaving the reserve for quiet ones', async () => {
+    const quotas = new MemoryQuotaStore();
+    const config = { ...DEFAULT_AI_CONFIG, workspaceBudgetShare: 1 };
+    const budget = fairShareBudget(quotas, config, () => at);
+    const tokenBudget = GROQ_TOKENS;
+    // Four busy workspaces: each one's first call is within its light allowance, the rest
+    // comes from the busy pool.
+    for (let w = 0; w < 4; w++) {
+      for (;;) {
+        const grant = await budget.reserve('groq', `BUSY_${String(w)}`, 'main', 4_000);
+        if (!grant) break;
+        await (grant as BudgetGrant).settle(4_000);
+      }
+    }
+    const busyPool = await quotas.peek('ai:tokens:groq:busy', DAY, at);
+    expect(busyPool).toBeLessThanOrEqual(Math.floor(tokenBudget * (1 - RESERVE_SHARE)));
+    expect(await budget.reserve('groq', 'QUIET', 'main', 1_500)).toBeTruthy();
+  });
+
+  it('widget calls stay within half the workspace share and count toward it (re-review 2)', async () => {
+    const quotas = new MemoryQuotaStore();
+    const budget = fairShareBudget(quotas, DEFAULT_AI_CONFIG, () => at);
+    const share = Math.floor(GROQ_TOKENS * DEFAULT_AI_CONFIG.workspaceBudgetShare);
+    const widgetLimit = Math.floor(share * WIDGET_TOKEN_SLICE_SHARE);
+    expect(widgetLimit).toBe(22_500);
+    // One AI chat answer (T3-core): the chat call (estimate ~1 450, ~1 160 real) and its
+    // verification (estimate ~800, ~510 real), as measured in the chat eval cassettes.
+    let answers = 0;
+    for (;;) {
+      const chat = await budget.reserve('groq', 'WS', 'widget', 1_450);
+      if (!chat) break;
+      await (chat as BudgetGrant).settle(1_160);
+      const verify = await budget.reserve('groq', 'WS', 'widget', 800);
+      if (!verify) break;
+      await (verify as BudgetGrant).settle(510);
+      answers++;
+    }
+    expect(answers).toBeGreaterThanOrEqual(10);
+    const widgetUsed = await quotas.peek('ai:tokens:groq:WS:widget', DAY, at);
+    expect(widgetUsed).toBeLessThanOrEqual(widgetLimit);
+    // Widget tokens are part of the workspace's share: the tenant never exceeds its fair share.
+    expect(await quotas.peek('ai:tokens:groq:WS', DAY, at)).toBe(widgetUsed);
+    let mainCalls = 0;
+    while (await budget.reserve('groq', 'WS', 'main', 2_000)) mainCalls++;
+    expect(mainCalls).toBeGreaterThan(0);
+    expect(await quotas.peek('ai:tokens:groq:WS', DAY, at)).toBeLessThanOrEqual(share);
+  });
+
+  it('a counter that throws midway gives back what the call had taken (re-review 2)', async () => {
+    const quotas = new MemoryQuotaStore();
+    const flaky = Object.create(quotas) as MemoryQuotaStore;
+    flaky.take = (key, windowMs, n, limit, now) =>
+      key === 'ai:tokens:groq:W'
+        ? Promise.reject(new Error('mongo blip'))
+        : quotas.take(key, windowMs, n, limit, now);
+    const budget = fairShareBudget(flaky, DEFAULT_AI_CONFIG, () => at);
+    await expect(budget.reserve('groq', 'W', 'main', 2_000)).rejects.toThrow('mongo blip');
+    expect(await quotas.peek('ai:tokens:groq', DAY, at)).toBe(0);
+    expect(await quotas.peek('ai:provider:groq', DAY, at)).toBe(0);
+    expect(await quotas.peek('ai:provider:groq:W', DAY, at)).toBe(0);
+  });
+
+  it('a refused reservation gives back every request and token unit it took', async () => {
+    const quotas = new MemoryQuotaStore();
+    const config = {
+      ...DEFAULT_AI_CONFIG,
+      dailyTokenBudgets: { groq: 10_000 },
+      workspaceBudgetShare: 0.25,
+    };
+    const budget = fairShareBudget(quotas, config, () => at);
+    expect(await budget.reserve('groq', 'W', 'main', 2_000)).toBeTruthy();
+    expect(await budget.reserve('groq', 'W', 'main', 1_000)).toBe(false); // share 2 500
+    expect(await quotas.peek('ai:tokens:groq', DAY, at)).toBe(2_000);
+    expect(await quotas.peek('ai:tokens:groq:W', DAY, at)).toBe(2_000);
+    expect(await quotas.peek('ai:provider:groq', DAY, at)).toBe(1);
+    expect(await quotas.peek('ai:provider:groq:W', DAY, at)).toBe(1);
+  });
+
+  it('settles the estimate to the real cost, up or down, on every counter it took', async () => {
+    const quotas = new MemoryQuotaStore();
+    const budget = fairShareBudget(quotas, DEFAULT_AI_CONFIG, () => at);
+    const g = (await budget.reserve('groq', 'W', 'main', 1_000)) as BudgetGrant;
+    expect(await quotas.peek('ai:tokens:groq', DAY, at)).toBe(1_000);
+    await g.settle(400);
+    expect(await quotas.peek('ai:tokens:groq', DAY, at)).toBe(400);
+    expect(await quotas.peek('ai:tokens:groq:W', DAY, at)).toBe(400);
+    await g.settle(5_000); // settles once
+    expect(await quotas.peek('ai:tokens:groq', DAY, at)).toBe(400);
+    const h = (await budget.reserve('groq', 'W', 'main', 100)) as BudgetGrant;
+    await h.settle(700);
+    expect(await quotas.peek('ai:tokens:groq', DAY, at)).toBe(1_100);
+    expect(await quotas.peek('ai:tokens:groq:W', DAY, at)).toBe(1_100);
+  });
+});
+
+describe('what a call costs the token budget (review M1)', () => {
+  const DAY = 86_400_000;
+  const noUsage: Step = () =>
+    Promise.resolve({ text: '{"v":1}', model: 'm', tokensIn: 0, tokensOut: 0 });
+  const tokens = (quotas: MemoryQuotaStore) => quotas.peek('ai:tokens:groq', DAY, 0);
+  const setup = (steps: Step[]) => {
+    const quotas = new MemoryQuotaStore();
+    const budget = fairShareBudget(quotas, DEFAULT_AI_CONFIG, () => 0);
+    const groq = new Fake('groq', steps);
+    return { quotas, groq, run: chain([groq], budget).chain };
+  };
+  // REQ: 'SYSTEM PROMPT' + 'USER PROMPT' (24 chars, 7 tokens) + maxTokens 100.
+  const estimate = estimateTokens(REQ);
+  const prompt = estimate - REQ.maxTokens;
+
+  it('a response without usage is charged its estimate', async () => {
+    const { quotas, run } = setup([noUsage]);
+    expect(
+      await run.run(['groq'], REQ, schema, { budgetMs: 5_000, workspaceId: 'W' }),
+    ).toMatchObject({ ok: true });
+    expect(await tokens(quotas)).toBe(estimate);
+  });
+
+  it.each([
+    ['a timeout', err('timeout', null)],
+    ['a 5xx', err('server_error', 503)],
+    ['a 429', err('rate_limited', 429, 60_000)],
+    ['a dropped connection', err('network_error', null)],
+  ])('%s is charged at least the prompt', async (_label, step) => {
+    // Transient errors are retried once on the same model: both attempts fail.
+    const { quotas, groq, run } = setup([step, step]);
+    const r = await run.run(['groq'], REQ, schema, { budgetMs: 5_000, workspaceId: 'W' });
+    expect(r.ok).toBe(false);
+    expect(groq.requests.length).toBeGreaterThan(0);
+    expect(await tokens(quotas)).toBe(prompt * groq.requests.length);
+    expect(await quotas.peek('ai:tokens:groq:W', DAY, 0)).toBe(prompt * groq.requests.length);
+  });
+
+  it.each([
+    ['a rejected key', err('auth_error', 401)],
+    ['a refused request', err('bad_request', 400)],
+  ])('%s costs nothing', async (_label, step) => {
+    const { quotas, run } = setup([step, step]);
+    await run.run(['groq'], REQ, schema, {
+      budgetMs: 5_000,
+      workspaceId: 'W',
+      models: { groq: ['only'] },
+    });
+    expect(await tokens(quotas)).toBe(0);
+  });
+
+  it('a call refused by an open circuit costs nothing (settled to 0)', async () => {
+    const { quotas, groq, run } = setup([noUsage]);
+    const spy = vi
+      .spyOn(CircuitBreaker.prototype, 'run')
+      .mockRejectedValueOnce(new CircuitOpenError('groq', Date.now() + 60_000));
+    try {
+      const r = await run.run(['groq'], REQ, schema, { budgetMs: 5_000, workspaceId: 'W' });
+      expect(r.ok).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(groq.requests).toHaveLength(0);
+    expect(await tokens(quotas)).toBe(0);
+    expect(await quotas.peek('ai:tokens:groq:W', DAY, 0)).toBe(0);
+  });
+
+  it('900 calls without usage are charged, so the budget still stops them', async () => {
+    const quotas = new MemoryQuotaStore();
+    const budget = fairShareBudget(quotas, DEFAULT_AI_CONFIG, () => 0);
+    let allowed = 0;
+    for (let i = 0; i < 2_000; i++) {
+      const g = await budget.reserve('groq', `WS_${String(i % 50)}`, 'main', 4_000);
+      if (!g) break;
+      await (g as BudgetGrant).settle(4_000);
+      allowed++;
+    }
+    expect(allowed).toBeLessThan(GROQ_TOKENS / 4_000 + 1);
+    expect(await tokens(quotas)).toBeLessThanOrEqual(GROQ_TOKENS);
   });
 });

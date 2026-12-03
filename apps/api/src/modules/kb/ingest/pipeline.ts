@@ -3,7 +3,7 @@ import type { Logger } from 'pino';
 import { scanPassage } from '../../ai/policy.js';
 import { LeaseLostError, PermanentJobError, type RetryPolicy } from '../../../infra/jobs/queue.js';
 import type { JobContext } from '../../../infra/jobs/runner.js';
-import { StorageQuotaError } from '../../../infra/storage/storage-quota.js';
+import { OwnerStorageQuotaError, StorageQuotaError } from '../../../infra/storage/storage-quota.js';
 import { currentScope, type WorkspaceId } from '../../../infra/tenancy/context.js';
 import {
   bufferToVector,
@@ -28,16 +28,22 @@ import { chunkDocument, DocumentTooLargeError, type ChunkingOptions } from './ch
  */
 export const KB_INGEST_JOB = 'kb.ingest';
 export const KB_INGEST_MAX_ATTEMPTS = 5;
-export const DEFAULT_DAILY_EMBEDDING_QUOTA = 20_000;
 /**
- * Chunks the whole platform may embed per UTC day, across every workspace (release sweep RS-H2):
- * the shared provider allowance cannot be spent by many workspaces at their own caps.
+ * Daily embedding caps (chunks per UTC day), below the Workers AI free allocation of 10 000
+ * neurons/day (about 15 500 bge-small chunks), leaving room for interactive query embeddings:
+ * per workspace, per owner account (so one account's workspaces cannot take the platform cap
+ * together) and for the whole platform (release sweep RS-H2).
  */
-export const DEFAULT_PLATFORM_DAILY_EMBEDDINGS = 100_000;
+export const DEFAULT_DAILY_EMBEDDING_QUOTA = 3_000;
+export const DEFAULT_OWNER_DAILY_EMBEDDINGS = 4_000;
+export const DEFAULT_PLATFORM_DAILY_EMBEDDINGS = 12_000;
 export const KB_INGEST_RETRY: RetryPolicy = { baseMs: 5_000, capMs: 5 * 60_000 };
 const EMBED_BATCH = 32;
 const STORAGE_FULL =
   'This workspace has used its storage allowance; delete documents or verify the owner email, then re-index';
+/** The owner account's aggregate (STORAGE_OWNER_QUOTA_EXCEEDED), not the workspace's. */
+const OWNER_STORAGE_FULL =
+  'The owner of this workspace has used the storage allowance shared by all their workspaces; delete documents in one of them, then re-index';
 
 export interface IngestPayload {
   documentId: string;
@@ -63,13 +69,19 @@ export interface IngestDeps {
   events: KbEventSink;
   logger: Logger;
   maxChunksPerWorkspace: number;
-  /** Chunks a workspace may embed per UTC day (default 20 000). */
+  /** Chunks a workspace may embed per UTC day (default 3 000). */
   dailyEmbeddingQuota?: number;
-  /** Chunks all workspaces together may embed per UTC day (default 100 000). */
+  /** Chunks all the workspaces of one owner account may embed per UTC day (default 4 000). */
+  ownerDailyEmbeddings?: number;
+  /** Chunks all workspaces together may embed per UTC day (default 12 000). */
   platformDailyEmbeddings?: number;
+  /** The account charged for a workspace (null: none known; the owner slice is then skipped). */
+  ownerOf?: (ws: WorkspaceId) => Promise<string | null>;
   /** The connection holding the platform usage counter (kb/system-repository.ts). */
   connection: Connection;
   chunking?: ChunkingOptions;
+  /** The time daily embedding units are charged at (tests). */
+  now?: () => Date;
 }
 
 export function createIngestHandler(deps: IngestDeps) {
@@ -94,6 +106,40 @@ export function createIngestHandler(deps: IngestDeps) {
     ) {
       return;
     }
+
+    // Units this attempt took from the daily embedding counters. They are given back when the
+    // attempt fails before its chunks are stored, so a retry charges them once, not once per
+    // attempt (review M6); the provider calls of a failing job are bounded by its retries.
+    const charged = { workspace: 0, owner: null as string | null, ownerUnits: 0, platform: 0 };
+    // Units go back to the day they were taken from, even when the attempt ends after midnight.
+    const reservedAt = deps.now?.() ?? new Date();
+    let committed = false;
+    const refundCharged = async () => {
+      if (committed) return;
+      committed = true;
+      try {
+        if (charged.workspace > 0) {
+          await repo.refundEmbeddings(ws, charged.workspace, reservedAt);
+        }
+        if (charged.owner && charged.ownerUnits > 0) {
+          await kbPlatformSystemRepository.refundOwnerEmbeddings(
+            deps.connection,
+            charged.owner,
+            charged.ownerUnits,
+            reservedAt,
+          );
+        }
+        if (charged.platform > 0) {
+          await kbPlatformSystemRepository.refundEmbeddings(
+            deps.connection,
+            charged.platform,
+            reservedAt,
+          );
+        }
+      } catch (err) {
+        deps.logger.warn({ err, documentId }, 'embedding units not given back after a failure');
+      }
+    };
 
     try {
       await repo.setIndexIfVersion(ws, documentId, version, {
@@ -145,16 +191,47 @@ export function createIngestHandler(deps: IngestDeps) {
             sum + 2 * (c.text.length + c.context.length) + embeddings.dimensions * 4 + 300,
           0,
         );
-        const { usedBytes, limitBytes } = await storage.usage(ws);
-        if (usedBytes + estimate > limitBytes) throw new PermanentJobError(STORAGE_FULL);
+        const usage = await storage.usage(ws);
+        if (usage.usedBytes + estimate > usage.limitBytes) {
+          throw new PermanentJobError(STORAGE_FULL);
+        }
+        // The owner's aggregate too: otherwise the embeddings are spent and the write refused.
+        if (usage.owner && usage.owner.usedBytes + estimate > usage.owner.limitBytes) {
+          throw new PermanentJobError(OWNER_STORAGE_FULL);
+        }
       }
       // Per-workspace daily embedding quota (review M7): one tenant cannot burn the shared
       // provider budget. Reused vectors are free.
       const quota = deps.dailyEmbeddingQuota ?? DEFAULT_DAILY_EMBEDDING_QUOTA;
-      if (pending.length > 0 && !(await repo.reserveEmbeddings(ws, pending.length, quota))) {
+      if (
+        pending.length > 0 &&
+        !(await repo.reserveEmbeddings(ws, pending.length, quota, reservedAt))
+      ) {
         throw new PermanentJobError(
           `Daily embedding quota reached (${String(quota)} chunks per workspace per day); re-index this document tomorrow`,
         );
+      }
+      charged.workspace = pending.length;
+      // The owner account's slice: all its workspaces together, below the platform cap.
+      const owner = pending.length > 0 ? ((await deps.ownerOf?.(ws)) ?? null) : null;
+      const ownerCap = deps.ownerDailyEmbeddings ?? DEFAULT_OWNER_DAILY_EMBEDDINGS;
+      if (
+        owner &&
+        !(await kbPlatformSystemRepository.reserveOwnerEmbeddings(
+          deps.connection,
+          owner,
+          pending.length,
+          ownerCap,
+          reservedAt,
+        ))
+      ) {
+        throw new PermanentJobError(
+          `Daily embedding allowance of this workspace's owner reached (${String(ownerCap)} chunks per account per day across its workspaces); re-index this document tomorrow`,
+        );
+      }
+      if (owner) {
+        charged.owner = owner;
+        charged.ownerUnits = pending.length;
       }
       const platformCap = deps.platformDailyEmbeddings ?? DEFAULT_PLATFORM_DAILY_EMBEDDINGS;
       if (
@@ -163,13 +240,14 @@ export function createIngestHandler(deps: IngestDeps) {
           deps.connection,
           pending.length,
           platformCap,
+          reservedAt,
         ))
       ) {
-        await repo.refundEmbeddings(ws, pending.length);
         throw new PermanentJobError(
           'The platform reached its daily embedding allowance; re-index this document tomorrow',
         );
       }
+      if (pending.length > 0) charged.platform = pending.length;
       for (let i = 0; i < pending.length; i += EMBED_BATCH) {
         job.signal.throwIfAborted();
         const batch = pending.slice(i, i + EMBED_BATCH);
@@ -219,7 +297,9 @@ export function createIngestHandler(deps: IngestDeps) {
       try {
         await repo.replaceVersionChunks(ws, documentId, version, rows);
       } catch (err) {
-        // A full workspace is permanent for this job; a full platform (503) is retried.
+        // A full workspace or owner allowance is permanent for this job; a full platform (503)
+        // is retried.
+        if (err instanceof OwnerStorageQuotaError) throw new PermanentJobError(OWNER_STORAGE_FULL);
         if (err instanceof StorageQuotaError) throw new PermanentJobError(STORAGE_FULL);
         throw err;
       }
@@ -227,6 +307,8 @@ export function createIngestHandler(deps: IngestDeps) {
       if (stored !== rows.length) {
         throw new Error(`stored ${String(stored)} of ${String(rows.length)} chunks; retrying`);
       }
+      // Stored: the units are spent for good, whatever happens to the flip below.
+      committed = true;
 
       // Fencing: only the lease holder may make its result live, checked inside the flip
       // transaction (a reclaim of the job conflicts with it).
@@ -281,6 +363,7 @@ export function createIngestHandler(deps: IngestDeps) {
         'kb document indexed',
       );
     } catch (err) {
+      await refundCharged();
       if (err instanceof LeaseLostError || job.signal.aborted) throw err;
       const permanent = err instanceof PermanentJobError;
       const final = permanent || job.finalAttempt;

@@ -41,6 +41,11 @@ import {
 } from './repository.js';
 import { verifyIdentitySignature, type VisitorClaims, type VisitorTokens } from './tokens.js';
 
+/** Longest validity of a visitor identity signature (`expires` at most this far ahead). */
+export const IDENTITY_MAX_TTL_S = 86_400;
+/** Clock difference tolerated between the site's server and ours, on both bounds of `expires`. */
+export const IDENTITY_CLOCK_SKEW_S = 300;
+
 /*
  * The chat widget's use cases (Phase 7): dashboard settings and the public visitor API.
  *
@@ -489,11 +494,13 @@ export class WidgetService {
     entries: readonly { key: string; windowMs: number; limit: number }[],
   ): Promise<() => Promise<void>> {
     const taken: { key: string; windowMs: number }[] = [];
+    // Refunds go to the window the units were taken in, even after a window boundary.
+    const at = Date.now();
     const refund = async () => {
-      for (const t of taken) await this.deps.quotas.refund(t.key, t.windowMs);
+      for (const t of taken) await this.deps.quotas.refund(t.key, t.windowMs, at);
     };
     for (const e of entries) {
-      if (!(await this.deps.quotas.reserve(e.key, e.windowMs, e.limit))) {
+      if (!(await this.deps.quotas.reserve(e.key, e.windowMs, e.limit, at))) {
         await refund();
         throw rateLimited();
       }
@@ -530,15 +537,27 @@ export class WidgetService {
   ): Promise<WidgetSessionResponse> {
     let email: string | null = null;
     let name = input.name ?? null;
-    if (config.identityMode !== 'off' && input.identity) {
-      const id = input.identity;
+    const id = config.identityMode !== 'off' ? input.identity : undefined;
+    // Every signature expires (security P2, review L1): a signature copied from a page stops
+    // working within IDENTITY_MAX_TTL_S. An old-style signature without `expires` identifies
+    // no one: in `optional` mode the visitor chats anonymously (the embed keeps working while
+    // the site migrates, review L3); in `required` mode it is refused with its own reason, so
+    // the integration learns what to change.
+    if (id?.expires === undefined && id && config.identityMode === 'required') {
+      throw AppError.unauthenticated(
+        'The identity signature must carry `expires` (Unix seconds, at most 24 hours ahead) and sign `email|expires`',
+        'IDENTITY_EXPIRY_REQUIRED',
+      );
+    }
+    if (id?.expires !== undefined) {
       const secret = config.identitySecretEnc
         ? this.deps.secrets.decrypt(config.identitySecretEnc, this.aad(workspaceId))
         : null;
+      // A few minutes of clock difference with the site's server are tolerated on both bounds.
       const nowSec = Math.floor(this.now().getTime() / 1000);
-      // Optional expiring form (review L1): at most 24 h ahead, never in the past.
       const expiryOk =
-        id.expires === undefined || (id.expires > nowSec && id.expires <= nowSec + 86_400);
+        id.expires > nowSec - IDENTITY_CLOCK_SKEW_S &&
+        id.expires <= nowSec + IDENTITY_MAX_TTL_S + IDENTITY_CLOCK_SKEW_S;
       if (
         !secret ||
         !expiryOk ||
@@ -814,15 +833,17 @@ export class WidgetService {
     // inside a small daily widget slice; anonymous conversations wait until an agent opens them.
     let triage: 'now' | 'defer' | 'none' = 'none';
     const aiKey = `wai:ws:${ws}`;
+    const aiAt = Date.now();
     if (opening) {
       triage =
-        verified && (await this.deps.quotas.reserve(aiKey, DAY, L.verifiedTriagePerWorkspaceDay))
+        verified &&
+        (await this.deps.quotas.reserve(aiKey, DAY, L.verifiedTriagePerWorkspaceDay, aiAt))
           ? 'now'
           : 'defer';
     }
     const refund = async () => {
       await refundQuotas();
-      if (triage === 'now') await this.deps.quotas.refund(aiKey, DAY);
+      if (triage === 'now') await this.deps.quotas.refund(aiKey, DAY, aiAt);
     };
     const customer = {
       email: v.visitor.email ?? `visitor-${vid.toLowerCase()}@widget.invalid`,

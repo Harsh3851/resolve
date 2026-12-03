@@ -97,7 +97,7 @@ const api = composeApi({
   },
   // Per-workspace byte quotas and the platform storage guard (release security RS-H2).
   storage: {
-    limits: { tiers: config.storage.tiers },
+    limits: { tiers: config.storage.tiers, owner: config.storage.ownerBytes },
     platform: {
       platformBytes: config.storage.platformBytes,
       admissionRatio: config.storage.admissionRatio,

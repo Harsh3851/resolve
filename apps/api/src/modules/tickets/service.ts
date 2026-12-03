@@ -59,6 +59,7 @@ import {
   slaSummary,
   type SlaTargets,
 } from './sla-timers.js';
+import { maskPaymentCards } from '../../infra/privacy/card-mask.js';
 
 export const MAIL_SEND_JOB = 'mail.send';
 export const AUDIT_RECORD_JOB = 'audit.record';
@@ -561,8 +562,10 @@ export class TicketsService {
       const now = this.now();
       const changes: string[] = [];
       const set: Partial<TicketDoc> = {};
-      if (input.subject !== undefined && input.subject !== t.subject) {
-        set.subject = input.subject;
+      const subject =
+        input.subject === undefined ? undefined : maskPaymentCards(input.subject).text;
+      if (subject !== undefined && subject !== t.subject) {
+        set.subject = subject;
         changes.push('subject');
       }
       if (input.category !== undefined && input.category !== t.category) {

@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { pruneAuditLog } from '../../src/infra/retention/audit-retention.js';
 import { RetentionSweeper } from '../../src/infra/retention/sweeper.js';
 import { runAsSystem } from '../../src/infra/tenancy/context.js';
+import { kbPlatformSystemRepository } from '../../src/modules/kb/system-repository.js';
 import {
   addMember,
   API,
@@ -184,5 +185,23 @@ describe('account deletion (RS-M3)', () => {
     expect(left.status).toBe(204);
     expect(await mysqlRows('memberships', { workspace_id: owner.workspaceId })).toBe(1);
     expect(await mysqlRows('workspaces', { id: owner.workspaceId })).toBe(1);
+  });
+
+  it("removes the KB embedding slice counters of the account, every day, nobody else's", async () => {
+    const user = await createUser(inst);
+    const other = await createUser(inst);
+    const conn = stores.mongo.connection;
+    const today = new Date();
+    const yesterday = new Date(today.getTime() - DAY);
+    for (const id of [user.userId, other.userId]) {
+      expect(await kbPlatformSystemRepository.reserveOwnerEmbeddings(conn, id, 5, 100, today)).toBe(
+        true,
+      );
+    }
+    await kbPlatformSystemRepository.reserveOwnerEmbeddings(conn, user.userId, 3, 100, yesterday);
+    const res = await deleteAccount(user, { confirmEmail: user.email, password: PASSWORD });
+    expect(res.status).toBe(204);
+    expect(await mongoCount('kb_platform_usage', { _id: { $regex: user.userId } })).toBe(0);
+    expect(await kbPlatformSystemRepository.ownerUsage(conn, other.userId, today)).toBe(5);
   });
 });

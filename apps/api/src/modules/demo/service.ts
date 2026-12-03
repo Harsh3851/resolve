@@ -568,6 +568,8 @@ export class DemoService {
       await repo.purgeMongo(ws);
       await sys.deleteWorkspaceKeys(ws);
     }
+    // Counters keyed by the accounts themselves (KB embedding slices, storage aggregates).
+    await sys.deleteAccountKeys(userIds);
     // Every instance drops its caches (identity, vectors) and closes the demo's streams.
     for (const ws of workspaceIds)
       await events.publish({ type: 'workspace.deleted', workspaceId: ws });

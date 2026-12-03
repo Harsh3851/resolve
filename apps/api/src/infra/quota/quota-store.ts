@@ -10,10 +10,19 @@ export interface QuotaStore {
    * exceed `limit` (re-review RH2).
    */
   reserve(key: string, windowMs: number, limit: number, now?: number): Promise<boolean>;
+  /**
+   * Atomically adds `n` units to `key` in the current window if the result stays within
+   * `limit`; false (nothing changed) otherwise. reserve() for weighted units (AI tokens).
+   */
+  take(key: string, windowMs: number, n: number, limit: number, now?: number): Promise<boolean>;
+  /** Removes up to `n` units from `key` in the current window (never below zero). */
+  give(key: string, windowMs: number, n: number, now?: number): Promise<void>;
   /** Gives back a unit taken by reserve() (the guarded action did not happen). */
   refund(key: string, windowMs: number, now?: number): Promise<void>;
   /** Increments `key` in the current window and returns the new count. */
   hit(key: string, windowMs: number, now?: number): Promise<number>;
+  /** Adds `n` (> 0) to `key` in the current window and returns the new count (token totals). */
+  add(key: string, windowMs: number, n: number, now?: number): Promise<number>;
   /** Count of `key` in the current window, without incrementing. */
   peek(key: string, windowMs: number, now?: number): Promise<number>;
   /** Sets a marker that expires after `ttlMs` (refreshing its expiry if it exists). */
@@ -48,6 +57,14 @@ export class MemoryQuotaStore implements QuotaStore {
     return Promise.resolve(e.count);
   }
 
+  add(key: string, windowMs: number, n: number, now = Date.now()): Promise<number> {
+    const k = windowKey(key, windowMs, now);
+    const e = this.live(k, now) ?? { count: 0, expires: windowEnd(windowMs, now).getTime() };
+    e.count += Math.max(0, n);
+    this.counts.set(k, e);
+    return Promise.resolve(e.count);
+  }
+
   peek(key: string, windowMs: number, now = Date.now()): Promise<number> {
     return Promise.resolve(this.live(windowKey(key, windowMs, now), now)?.count ?? 0);
   }
@@ -59,6 +76,28 @@ export class MemoryQuotaStore implements QuotaStore {
     e.count++;
     this.counts.set(k, e);
     return Promise.resolve(true);
+  }
+
+  take(
+    key: string,
+    windowMs: number,
+    n: number,
+    limit: number,
+    now = Date.now(),
+  ): Promise<boolean> {
+    const k = windowKey(key, windowMs, now);
+    const e = this.live(k, now) ?? { count: 0, expires: windowEnd(windowMs, now).getTime() };
+    const units = Math.max(0, Math.round(n));
+    if (e.count + units > limit) return Promise.resolve(false);
+    e.count += units;
+    this.counts.set(k, e);
+    return Promise.resolve(true);
+  }
+
+  give(key: string, windowMs: number, n: number, now = Date.now()): Promise<void> {
+    const e = this.live(windowKey(key, windowMs, now), now);
+    if (e) e.count = Math.max(0, e.count - Math.max(0, Math.round(n)));
+    return Promise.resolve();
   }
 
   refund(key: string, windowMs: number, now = Date.now()): Promise<void> {

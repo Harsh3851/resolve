@@ -116,3 +116,48 @@ share (default 25 %) of each provider's daily budget. The cache is skipped when 
 Client refusals do not open breakers. Tool calls are https-only on ports 443/8443. AI counts as
 enabled only with the current consent version. `AI_REPLAY_CASSETTES` (test only) replays recorded
 output through the real code paths.
+
+**Release fixes (01-12-2026, release security RS-M6).** The "legal review before real tenants"
+rule is a server switch, not a document: `AI_TENANT_ENABLE_ALLOWED` (default false in production,
+true in dev/test). Off, enabling AI answers 403 `AI_DISABLED_BY_OPERATOR`, the effective settings
+read by every AI entry point say disabled (the stored consent is kept, so turning the switch on
+resumes AI without a new consent), and the gateway refuses before cache or provider. Demo
+workspaces are exempt from the settings gate because their data is synthetic and they are purged
+after the TTL, but their provider wrapper serves only labelled recorded responses while the
+switch is off; visitor-typed text never leaves the platform. Rejected: hiding the toggle in the
+UI only (an API call bypasses it), and refusing demo AI entirely (the demo would lose its main
+flow for no privacy gain, since recorded responses make no network call).
+
+**Release fixes, budgets and failures (01-12-2026).** Groq's free tier limits tokens per day as
+well as requests, so the platform budget counts both: `AI_DAILY_TOKEN_BUDGET_GROQ` (180 000) is
+checked before each call with an estimate (prompt characters / 4 plus the completion cap) and
+charged afterwards with the tokens the response reports; a call that would not fit is skipped
+like an open circuit (the existing degradation to "AI unavailable" and retry jobs), operators
+are warned at 80 % and when it is spent. The `x-ratelimit-*` headers were not used: Groq reports
+per-minute tokens and per-day requests there, not tokens per day. A 401/403 (bad or revoked key)
+is now reported (error log and `ALERT_EMAIL`, once per provider per 15 minutes) and ends that
+provider for the run instead of retrying its second model with the same key. Gemini requests
+set the thinking level per model family (Gemini 3 Flash/Flash-Lite `minimal`, Pro `low`,
+Gemini 2.5 Flash/Flash-Lite `thinkingBudget: 0`), so the fallback answers inside the triage
+budget.
+
+**Review fixes (02-12-2026).** The token budget was one platform pool, so one busy workspace
+could spend it and leave every tenant without AI until midnight UTC. Tokens now follow the
+request fair share: a call atomically takes its estimate from the platform total, the
+workspace's share (widget slice apart) and, past a light allowance, the busy pool capped at
+80 %, and the grant is settled to the real cost afterwards. A response without usage is charged
+its estimate, and a timeout, 5xx, 429 or dropped connection at least its prompt, since the
+provider may have processed it; a rejected key or request costs nothing. Gemini's 400
+`API_KEY_INVALID` counts as a rejected key.
+
+**Re-review (03-12-2026).** The widget token slice was a separate key at a fifth of the
+workspace share: 180 000 x 0.25 x 0.2 = 9 000 Groq tokens, two or three answers of the AI-first
+widget chat (ADR-0019) a day. It is now a sub-limit inside the share: widget calls take from
+`ai:tokens:groq:<ws>` (45 000) AND `ai:tokens:groq:<ws>:widget` (half of the share, 22 500).
+One chat answer is a chat call (~1 040 prompt + ~120 completion tokens in the chat eval
+cassettes, estimate ~1 450 with the 350-token cap) and a verification (~450 + ~60, estimate
+~800): about 1 700 tokens, so 22 500 tokens are about 13 answers (about 10 with four
+500-character thread messages). A tenant still gets at most its 25 % in total, and agents keep at
+least the other half of the share for drafts. Widget requests keep their own key (`:widget`, a
+fifth of the request share: 45 of 900, about 22 answers). A counter call that throws midway now
+gives back every unit the call had taken.

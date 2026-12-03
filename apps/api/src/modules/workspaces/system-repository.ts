@@ -26,6 +26,23 @@ export const workspacesSystemRepository = {
     );
   },
 
+  /**
+   * Workspaces the user owns, soft-deleted ones included: their data stays (and is charged to
+   * the account) until purge, so deleting and recreating does not lift MAX_OWNED_WORKSPACES.
+   */
+  async countOwnedWorkspaces(db: Kysely<Database>, userId: string): Promise<number> {
+    return runAsSystem('count workspaces owned by the signed-in user', async () => {
+      const row = await db
+        .selectFrom('memberships as m')
+        .innerJoin('workspaces as w', 'w.id', 'm.workspace_id')
+        .select((eb) => eb.fn.countAll<number>().as('n'))
+        .where('m.user_id', '=', userId)
+        .where('m.role', '=', 'owner')
+        .executeTakeFirst();
+      return row ? Number(String(row.n)) : 0;
+    });
+  },
+
   /** Resolves an invite token (its SHA-256): declarative workspace lookup, then a tenant read. */
   async findInviteByTokenHash(
     db: Kysely<Database>,
