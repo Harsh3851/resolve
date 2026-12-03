@@ -350,6 +350,10 @@ function findPans(text: string): MaskSpan[] {
     let evenDoubled = 0;
     let oddDoubled = 0;
     lens.length = 0;
+    const accepted = winI.length;
+    // A printed window refused only for letters glued after it ("...1353 419thanks").
+    let gluedJ = -1;
+    let gluedScore = 0;
     for (let j = i; j < groupCount; j++) {
       const lj = len(j);
       if (lj < 3 || (j > i && !joins(j)) || total + lj > 19) break;
@@ -365,7 +369,8 @@ function findPans(text: string): MaskSpan[] {
       const end = gEnd[j] ?? 0;
       // The last digit is never doubled: digits at the other parity are.
       if ((total % 2 === 1 ? oddDoubled : evenDoubled) % 10 !== 0) continue;
-      if (isWordChar(text[end] ?? '') && !CARD_WORD_AFTER.test(text.slice(end, end + 3))) continue;
+      const gluedAfter =
+        isWordChar(text[end] ?? '') && !CARD_WORD_AFTER.test(text.slice(end, end + 3));
       if (gLocal[j] === 1) continue;
       const score = shapeScore(lens);
       let words: boolean | undefined;
@@ -385,9 +390,23 @@ function findPans(text: string): MaskSpan[] {
           (total === 16 || (total === 15 && (p2Of(head) === 34 || p2Of(head) === 37)));
         if ((NOT_A_CARD.test(label) || (!usual && ID_LABEL.test(label))) && !cardWords()) continue;
       }
+      if (gluedAfter) {
+        if (printed) {
+          gluedJ = j;
+          gluedScore = score;
+        }
+        continue;
+      }
       winI.push(i);
       winJ.push(j);
       winS.push(score);
+    }
+    // Round 4: when a shorter window from this group is a card, the glued longer one is masked
+    // with it, so a 19-digit 4-4-4-4-3 shows only its last four, not "1353 419".
+    if (gluedJ >= 0 && winI.length > accepted && gluedJ > (winJ.data[winJ.length - 1] ?? 0)) {
+      winI.push(i);
+      winJ.push(gluedJ);
+      winS.push(gluedScore);
     }
   }
 

@@ -20,9 +20,10 @@ import { applyMaskEdits, cardMaskEdits } from './card-mask.js';
  * - Nested messages (`message/rfc822`) are walked like the outer one; multipart bodies are split
  *   on their exact delimiter lines (quoted boundary or not, trailing spaces ignored).
  * - Headers, including RFC 2047 encoded words (`=?UTF-8?Q?...?=`, adjacent words joined): a
- *   masked run of encoded words is written back as folded UTF-8 base64 encoded words. The
- *   structural fields (Content-Type, Content-Disposition, Content-Transfer-Encoding) are never
- *   masked: their parameters (boundary, charset, filename) are the message's structure.
+ *   masked run of encoded words is written back as folded UTF-8 base64 encoded words. In
+ *   Content-Type and Content-Disposition only the attachment name parameters (`name`,
+ *   `filename`, RFC 2231 `filename*` and its sections) are masked; the type, boundary, charset
+ *   and Content-Transfer-Encoding are the message's structure and never touched.
  *
  * Bounded: 20 nesting levels, then the rest is masked as plain text; every pass is linear in the
  * message size. A hard budget (re-review 3) caps the copy at 8 MB of parts and 10 s; past it,
@@ -370,7 +371,7 @@ function encodeWords(text: string, eol: string): string {
 }
 
 /** Encoded words in a header block (runs separated only by whitespace are one text). */
-function maskEncodedWords(head: string, totals: Totals): string {
+function maskEncodedWords(head: string, totals: Totals, inline = false): string {
   if (!head.includes('=?')) return head;
   const runs: { start: number; end: number; text: string }[] = [];
   for (const m of head.matchAll(ENCODED_WORD)) {
@@ -390,8 +391,8 @@ function maskEncodedWords(head: string, totals: Totals): string {
     if (r.edits.length === 0) continue;
     totals.cards += r.cards;
     totals.cvv += r.cvv;
-    // The head's own line ends (CRLF unless it uses bare LF).
-    const eol = head.includes('\n') && !head.includes('\r\n') ? '\n' : '\r\n';
+    // The head's own line ends (CRLF unless it uses bare LF); inside a parameter, one line.
+    const eol = inline ? '' : head.includes('\n') && !head.includes('\r\n') ? '\n' : '\r\n';
     out.push(head.slice(at, run.start), encodeWords(applyMaskEdits(run.text, r.edits, '*'), eol));
     at = run.end;
   }
@@ -400,21 +401,185 @@ function maskEncodedWords(head: string, totals: Totals): string {
   return out.join('');
 }
 
-function maskHeaderText(head: string, totals: Totals): string {
+function maskHeaderText(head: string, totals: Totals, inline = false): string {
   if (head === '') return head;
   const h = maskBytes(head, 'utf-8', false);
   totals.cards += h.cards;
   totals.cvv += h.cvv;
-  return maskEncodedWords(h.bytes, totals);
+  return maskEncodedWords(h.bytes, totals, inline);
 }
 
 /**
- * Header fields whose parameters are the message's structure (boundary, charset, name,
- * filename*): never masked (re-review 3: a Python-style boundary `===============<19 digits>==`
- * was masked in the header but not on its delimiter lines, which broke the message). A card
- * typed into an attachment's file name stays in this copy.
+ * Header fields that carry the message's structure (re-review 3: a Python-style boundary
+ * `===============<19 digits>==` was masked in the header but not on its delimiter lines, which
+ * broke the message). The media type, boundary, charset and Content-Transfer-Encoding are never
+ * touched; only the attachment name parameters are masked (maskNameParams).
  */
 const STRUCTURAL = /^(?:content-type|content-disposition|content-transfer-encoding)[ \t]*:/i;
+
+interface Param {
+  attr: string;
+  start: number;
+  end: number;
+  quoted: boolean;
+}
+
+/** A Content-Type / Content-Disposition field's parameters, each value's [start, end). */
+function fieldParams(field: string): Param[] {
+  const out: Param[] = [];
+  const n = field.length;
+  const space = (c: string | undefined) => c === ' ' || c === '\t' || c === '\r' || c === '\n';
+  let k = field.indexOf(':') + 1;
+  // The type (or disposition) itself, up to the first ';' outside quotes.
+  for (let quoted = false; k < n && (quoted || field[k] !== ';'); k++) {
+    if (field[k] === '"') quoted = !quoted;
+    else if (quoted && field[k] === '\\') k++;
+  }
+  while (k < n) {
+    k++; // the ';'
+    const a = k;
+    while (k < n && field[k] !== '=' && field[k] !== ';') k++;
+    if (k >= n || field[k] === ';') continue;
+    const attr = field.slice(a, k).trim().toLowerCase();
+    k++;
+    while (k < n && space(field[k])) k++;
+    if (field[k] === '"') {
+      const start = ++k;
+      while (k < n && field[k] !== '"') k += field[k] === '\\' ? 2 : 1;
+      out.push({ attr, start, end: Math.min(k, n), quoted: true });
+      while (k < n && field[k] !== ';') k++;
+    } else {
+      const start = k;
+      while (k < n && field[k] !== ';') k++;
+      let end = k;
+      while (end > start && space(field[end - 1])) end--;
+      out.push({ attr, start, end, quoted: false });
+    }
+  }
+  return out;
+}
+
+/** `name`, `filename`, and their RFC 2231 forms (`filename*`, `filename*0*`, `name*1`...). */
+const NAME_ATTR = /^(file)?name(?:\*([0-9]{1,3}))?(\*)?$/;
+
+/**
+ * Masks card digits in the attachment name parameters of one Content-Type or
+ * Content-Disposition field, in place: a plain value as header text (RFC 2047 encoded words
+ * re-encoded on one line), an RFC 2231 value across all its sections (percent-decoded, a
+ * masked digit written as `%2A` in an extended section). Other parameters are left as they are.
+ */
+function maskNameParams(field: string, totals: Totals): string {
+  if (!/name/i.test(field)) return field;
+  const groups = new Map<string, { index: number; p: Param; ext: boolean }[]>();
+  for (const p of fieldParams(field)) {
+    const m = NAME_ATTR.exec(p.attr);
+    if (!m) continue;
+    const key = `${m[1] ?? ''}name${m[2] !== undefined || m[3] !== undefined ? '*' : ''}`;
+    const list = groups.get(key) ?? [];
+    list.push({ index: Number(m[2] ?? 0), p, ext: m[3] !== undefined });
+    groups.set(key, list);
+  }
+  const edits: [number, number, string][] = [];
+  // Per-byte RFC 2231 edits: the span from `k` to spanEnd[k] becomes `*` (1) or `%2A` (2).
+  let mark: Uint8Array | null = null;
+  let spanEnd: Int32Array | null = null;
+  for (const [key, list] of groups) {
+    if (!key.endsWith('*')) {
+      for (const { p } of list) {
+        const value = field.slice(p.start, p.end);
+        let masked = maskHeaderText(value, totals, true);
+        if (masked === value) continue;
+        if (!p.quoted && /[\s;"]/.test(masked)) masked = `"${masked}"`;
+        edits.push([p.start, p.end, masked]);
+      }
+      continue;
+    }
+    list.sort((a, b) => a.index - b.index);
+    // The value's bytes across its sections, each byte's source span and section kind.
+    let size = 0;
+    for (const { p } of list) size += p.end - p.start;
+    const raw = new Uint8Array(size);
+    const from = new Int32Array(size);
+    const to = new Int32Array(size);
+    const pct = new Uint8Array(size);
+    let nb = 0;
+    let charset = 'utf-8';
+    for (const [s, { p, ext }] of list.entries()) {
+      let k = p.start;
+      if (ext && s === 0) {
+        const q1 = field.indexOf("'", k);
+        const q2 = q1 === -1 || q1 >= p.end ? -1 : field.indexOf("'", q1 + 1);
+        if (q2 !== -1 && q2 < p.end) {
+          charset = field.slice(k, q1).trim().toLowerCase();
+          k = q2 + 1;
+        }
+      }
+      while (k < p.end) {
+        let len = 1;
+        let byte = field.charCodeAt(k);
+        const h1 = hexValue(field.charCodeAt(k + 1));
+        const h2 = hexValue(field.charCodeAt(k + 2));
+        if (ext && byte === 37 && h1 >= 0 && h2 >= 0 && k + 2 < p.end) {
+          byte = h1 * 16 + h2;
+          len = 3;
+        } else if (p.quoted && byte === 92 && k + 1 < p.end) {
+          byte = field.charCodeAt(k + 1);
+          len = 2;
+        }
+        raw[nb] = byte & 0xff;
+        from[nb] = k;
+        to[nb] = k + len;
+        pct[nb++] = ext ? 1 : 0;
+        k += len;
+      }
+    }
+    const bytes = Buffer.from(raw.buffer, 0, nb).toString('latin1');
+    let text = bytes;
+    let offsets: Int32Array | null = null;
+    if (UTF8_LABELS.has(charset) && /[^ -~\t\r\n]/.test(bytes))
+      ({ text, offsets } = decodeUtf8(bytes));
+    const r = cardMaskEdits(text, false);
+    if (r.edits.length === 0) continue;
+    totals.cards += r.cards;
+    totals.cvv += r.cvv;
+    mark ??= new Uint8Array(field.length);
+    spanEnd ??= new Int32Array(field.length);
+    for (let e = 0; e < r.edits.length; e += 2) {
+      for (let u = r.edits[e] ?? 0; u < (r.edits[e + 1] ?? 0); u++) {
+        const b1 = offsets ? (offsets[u + 1] ?? nb) : u + 1;
+        // Every byte of a masked character (a full-width digit is three).
+        for (let b = offsets ? (offsets[u] ?? 0) : u; b < b1; b++) {
+          const k = from[b] ?? 0;
+          mark[k] = pct[b] ? 2 : 1;
+          spanEnd[k] = to[b] ?? 0;
+        }
+      }
+    }
+  }
+  if (edits.length === 0 && !mark) return field;
+  edits.sort((a, b) => a[0] - b[0]);
+  // The field is bytes (latin1); a masked byte never grows by more than two.
+  const src = Buffer.from(field, 'latin1');
+  const out = Buffer.alloc(src.length * 3 + edits.reduce((n, e) => n + e[2].length, 0));
+  let o = 0;
+  let next = 0;
+  for (let k = 0; k < src.length;) {
+    const edit = edits[next];
+    if (edit?.[0] === k) {
+      o += out.write(edit[2], o, 'latin1');
+      k = edit[1];
+      next++;
+    } else if (mark?.[k]) {
+      if (mark[k] === 2) o += out.write('%2A', o, 'latin1');
+      else out[o++] = 42;
+      k = spanEnd?.[k] ?? k + 1;
+    } else {
+      out[o++] = src[k] ?? 0;
+      k++;
+    }
+  }
+  return out.toString('latin1', 0, o);
+}
 
 /** One header field (its folded lines included): [start, end) from `at`. */
 function fieldEnd(head: string, at: number): number {
@@ -432,7 +597,9 @@ function maskHeaders(head: string, totals: Totals): string {
   for (let at = 0; at < head.length;) {
     const end = fieldEnd(head, at);
     if (STRUCTURAL.test(head.slice(at, at + 40))) {
-      out.push(maskHeaderText(head.slice(pending, at), totals), head.slice(at, end));
+      const field = head.slice(at, end);
+      const kept = /^content-transfer/i.test(field) ? field : maskNameParams(field, totals);
+      out.push(maskHeaderText(head.slice(pending, at), totals), kept);
       pending = end;
     }
     at = end;

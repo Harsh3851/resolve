@@ -453,6 +453,7 @@ export function composeAi(deps: {
     providerTimeoutMs: config.providerTimeoutMs,
     budget: fairShareBudget(deps.quotas, config, () => clock.now().getTime(), deps.alert),
     ...(deps.alert ? { alert: deps.alert } : {}),
+    logger,
     ...opts.chain,
   });
   // https only, to ports 443/8443, in every environment; tests inject their own client (L3).
