@@ -1,9 +1,11 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { MatDialog } from '@angular/material/dialog';
 import { type Attachment } from '@resolve/shared';
 import { of, throwError } from 'rxjs';
 import { AuthService } from '../../core/identity/auth.service';
 import { ToastService } from '../../ui/toast/toast.service';
+import { AttachmentViewerComponent } from './attachment-viewer.component';
 import { AttachmentsApi, type AttachmentRef } from './data/attachments-api';
 import { MessageAttachmentsComponent } from './message-attachments.component';
 
@@ -25,11 +27,13 @@ const att = (over: Partial<Attachment>): Attachment => ({
 describe('MessageAttachmentsComponent', () => {
   function setup(attachments: Attachment[], fetch = jasmine.createSpy('fetch')) {
     const error = jasmine.createSpy('error');
+    const open = jasmine.createSpy('open');
     TestBed.configureTestingModule({
       providers: [
         { provide: AuthService, useValue: { activeWorkspace: signal({ id: WS }) } },
         { provide: AttachmentsApi, useValue: { fetch } },
         { provide: ToastService, useValue: { error } },
+        { provide: MatDialog, useValue: { open } },
       ],
     });
     const fixture = TestBed.createComponent(MessageAttachmentsComponent);
@@ -37,7 +41,7 @@ describe('MessageAttachmentsComponent', () => {
     fixture.componentRef.setInput('messageId', MESSAGE);
     fixture.componentRef.setInput('attachments', attachments);
     fixture.detectChanges();
-    return { fixture, el: fixture.nativeElement as HTMLElement, fetch, error };
+    return { fixture, el: fixture.nativeElement as HTMLElement, fetch, error, open };
   }
 
   it('previews stored raster images through a blob: URL and offers a download', async () => {
@@ -61,9 +65,94 @@ describe('MessageAttachmentsComponent', () => {
     const img = el.querySelector<HTMLImageElement>('[data-testid="attachment-preview"]');
     expect(img?.src.startsWith('blob:')).toBeTrue();
     expect(img?.alt).toBe('Preview of shot.png');
-    expect(el.querySelector('[data-testid="attachment-download"]')?.textContent).toContain(
-      'Download',
+    expect(el.querySelector('[data-testid="attachment-thumb"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="attachment-file"]')).toBeNull();
+    expect(
+      el.querySelector('[data-testid="attachment-download"]')?.getAttribute('aria-label'),
+    ).toBe('Download shot.png');
+    expect(el.querySelector('[data-testid="attachment-open"]')?.getAttribute('aria-label')).toBe(
+      'View image shot.png',
     );
+  });
+
+  it('opens the full-size viewer from the thumbnail with the blob: URL and a download', async () => {
+    const fetch = jasmine
+      .createSpy('fetch')
+      .and.returnValue(of(new Blob([new Uint8Array([0x89, 0x50])], { type: 'image/png' })));
+    const id = 'cccccccccccccccccccccccc';
+    const { fixture, el, open } = setup(
+      [att({ id, name: 'shot.png', size: 2048, contentType: 'image/png', previewable: true })],
+      fetch,
+    );
+    await fixture.whenStable();
+    fixture.detectChanges();
+    el.querySelector<HTMLButtonElement>('[data-testid="attachment-open"]')?.click();
+    expect(open).toHaveBeenCalledTimes(1);
+    const [component, config] = open.calls.mostRecent().args as [
+      unknown,
+      { data: { name: string; size: string; src: string }; restoreFocus: boolean },
+    ];
+    expect(component).toBe(AttachmentViewerComponent);
+    expect(config.data.name).toBe('shot.png');
+    expect(config.data.size).toBe('2 KB');
+    expect(config.data.src.startsWith('blob:')).toBeTrue();
+    expect(config.restoreFocus).toBeTrue();
+  });
+
+  it('a preview that cannot be fetched falls back to a file card with a working download', async () => {
+    const fetch = jasmine.createSpy('fetch').and.returnValue(throwError(() => new Error('403')));
+    const id = 'cccccccccccccccccccccccc';
+    const { fixture, el } = setup(
+      [att({ id, name: 'shot.png', contentType: 'image/png', previewable: true })],
+      fetch,
+    );
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(el.querySelector('img')).toBeNull();
+    expect(el.querySelector('[data-testid="attachment-file"]')?.textContent).toContain('PNG');
+    expect(el.querySelector('[data-testid="attachment-download"]')).not.toBeNull();
+  });
+
+  it('a preview the browser cannot decode (CSP, corrupt file) becomes a file card, never a broken image', async () => {
+    const fetch = jasmine
+      .createSpy('fetch')
+      .and.returnValue(of(new Blob(['not an image'], { type: 'image/png' })));
+    const id = 'cccccccccccccccccccccccc';
+    const { fixture, el } = setup(
+      [att({ id, name: 'shot.png', contentType: 'image/png', previewable: true })],
+      fetch,
+    );
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const img = el.querySelector<HTMLImageElement>('[data-testid="attachment-preview"]');
+    expect(img).not.toBeNull();
+    img?.dispatchEvent(new Event('error'));
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="attachment-preview"]')).toBeNull();
+    expect(el.textContent).not.toContain('Preview of');
+    expect(el.querySelector('[data-testid="attachment-file"] .name')?.textContent?.trim()).toBe(
+      'shot.png',
+    );
+  });
+
+  it('previews at most five images per message; the rest are file cards', async () => {
+    const fetch = jasmine
+      .createSpy('fetch')
+      .and.returnValue(of(new Blob([new Uint8Array([0x89, 0x50])], { type: 'image/png' })));
+    const images = Array.from({ length: 6 }, (_, i) =>
+      att({
+        id: String(i).repeat(24),
+        name: `p${i}.png`,
+        contentType: 'image/png',
+        previewable: true,
+      }),
+    );
+    const { fixture, el } = setup(images, fetch);
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(fetch).toHaveBeenCalledTimes(5);
+    expect(el.querySelectorAll('[data-testid="attachment-thumb"]').length).toBe(5);
+    expect(el.querySelectorAll('[data-testid="attachment-file"]').length).toBe(1);
   });
 
   it('does not fetch PDFs for a preview; downloading one fetches it as an attachment', async () => {
@@ -106,7 +195,8 @@ describe('MessageAttachmentsComponent', () => {
     await fixture.whenStable();
     expect(saved).toBe('invoice.pdf');
     // Long names are truncated on screen; the full name stays available as a tooltip.
-    expect(el.querySelector('.text')?.getAttribute('title')).toBe('invoice.html');
+    expect(el.querySelector('.name')?.getAttribute('title')).toBe('invoice.html');
+    expect(el.querySelector('[data-testid="attachment-file"]')?.textContent).toContain('PDF');
   });
 
   it('explains why a file was not kept and offers no download', () => {

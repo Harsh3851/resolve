@@ -36,9 +36,11 @@ import {
   FaceNeutral,
   FaceSlightlyFrowning,
   FaceSlightlySmiling,
+  File,
   FileText,
   Funnel,
   Gauge,
+  Image,
   Inbox,
   Info,
   KeyRound,
@@ -87,6 +89,8 @@ import {
   Workflow,
   X,
   Zap,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide';
 
 /** Lucide icon geometry: `[tagName, attributes][]` drawn on a 24 x 24 grid. */
@@ -137,9 +141,11 @@ export const ICONS = {
   'face-neutral': FaceNeutral,
   'face-frown': FaceSlightlyFrowning,
   'face-smile': FaceSlightlySmiling,
+  file: File,
   'file-text': FileText,
   funnel: Funnel,
   gauge: Gauge,
+  image: Image,
   inbox: Inbox,
   info: Info,
   'key-round': KeyRound,
@@ -188,6 +194,8 @@ export const ICONS = {
   workflow: Workflow,
   x: X,
   zap: Zap,
+  'zoom-in': ZoomIn,
+  'zoom-out': ZoomOut,
 } as const satisfies Record<string, IconNode>;
 
 export type IconName = keyof typeof ICONS;

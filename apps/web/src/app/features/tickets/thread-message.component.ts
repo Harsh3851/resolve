@@ -12,7 +12,11 @@ import {
 } from '@angular/core';
 import { DomSanitizer } from '@angular/platform-browser';
 import { RouterLink } from '@angular/router';
-import { AI_ANSWERS_DEFAULT_ASSISTANT_NAME, type Message } from '@resolve/shared';
+import {
+  AI_ANSWERS_DEFAULT_ASSISTANT_NAME,
+  displayMessageText,
+  type Message,
+} from '@resolve/shared';
 import { formatDateTime, formatRelative } from '../../core/format/date';
 import { AvatarComponent } from '../../ui/avatar/avatar.component';
 import { BadgeComponent } from '../../ui/badge/badge.component';
@@ -81,8 +85,8 @@ import { MessageAttachmentsComponent } from './message-attachments.component';
         </header>
         @if (safeHtml(); as html) {
           <div #body class="body mail-html" tabindex="0" [innerHTML]="html"></div>
-        } @else {
-          <div class="body text">{{ m.text }}</div>
+        } @else if (bodyText()) {
+          <div class="body text" data-testid="message-text">{{ bodyText() }}</div>
         }
         @if (aiAnswer() && m.chat?.citations?.length) {
           <div class="sources">
@@ -202,6 +206,15 @@ export class ThreadMessageComponent {
     () =>
       `${this.kindLabel()} from ${this.displayName()}, ${formatDateTime(this.message().createdAt)}`,
   );
+
+  /**
+   * The plain text to show; empty (no paragraph at all) for a message that is only files, and
+   * for the automatic "Attached <name>" caption older widget messages carry (ADR-0023).
+   */
+  protected readonly bodyText = computed(() => {
+    const m = this.message();
+    return displayMessageText(m.text, m.attachments);
+  });
 
   protected readonly safeHtml = computed(() => {
     const html = this.message().html;
