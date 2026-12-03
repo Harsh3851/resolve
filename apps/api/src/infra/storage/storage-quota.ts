@@ -377,7 +377,6 @@ export class StorageQuota {
     );
   }
 
-  /** Workspaces whose bytes are charged to the account, soft-deleted ones until purge. */
   /** Creates the ledger collections and the owner index (production runs without autoIndex). */
   ensureIndexes(): Promise<void> {
     return ensureIndexes(this.deps.connection, [
@@ -386,6 +385,7 @@ export class StorageQuota {
     ]);
   }
 
+  /** Workspaces whose bytes are charged to the account, soft-deleted ones until purge. */
   async chargedWorkspaceCount(ownerUserId: string): Promise<number> {
     return this.model.countDocuments({ ownerUserId });
   }
