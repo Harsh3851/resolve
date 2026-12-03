@@ -252,6 +252,25 @@ export function kbPortFromModule(kb: Pick<KbModule, 'search' | 'repo'>): KbPort 
 }
 
 /** Builds the Phase 5 AI module on the shared queue/runner, tickets and knowledge base. */
+/**
+ * Boot check (re-review L-4): the AI chat purposes no configured Groq model is vetted for. Chat
+ * runs the draft ladder then GROQ_MODEL; verify runs GROQ_MODEL. Empty without Groq or without a
+ * vetted list (replay).
+ */
+export function unvettedChatModels(
+  config: Pick<AiConfig, 'providers' | 'draftModels'>,
+  draftModels: Partial<Record<AiProvider, readonly string[]>> | undefined,
+  vetted: ChatVettedModels | null,
+): ('chat' | 'verify')[] {
+  const groq = config.providers.groq;
+  if (!vetted || !groq) return [];
+  const ladder = [...((draftModels ?? config.draftModels).groq ?? []), groq.model];
+  return unvettedChatPurposes(
+    { chat: ladder.map((m) => `groq:${m}`), verify: [`groq:${groq.model}`] },
+    vetted,
+  );
+}
+
 export function composeAi(deps: {
   mongo: Connection;
   db: Kysely<Database>;
@@ -291,19 +310,12 @@ export function composeAi(deps: {
         : CHAT_VETTED_MODELS;
   // An operator who changes GROQ_MODEL / GROQ_DRAFT_MODEL away from the vetted models silently
   // turns AI chat into "always hand over": say so at boot (DEPLOY.md, AI chat models).
-  const groq = config.providers.groq;
-  if (chatVetted && groq) {
-    const ladder = [...((opts.draftModels ?? config.draftModels).groq ?? []), groq.model];
-    const missing = unvettedChatPurposes(
-      { chat: ladder.map((m) => `groq:${m}`), verify: [`groq:${groq.model}`] },
-      chatVetted,
+  const missing = unvettedChatModels(config, opts.draftModels, chatVetted);
+  if (missing.length > 0) {
+    logger.warn(
+      { purposes: missing, vetted: chatVetted },
+      'AI chat: no vetted model configured; every widget AI chat will hand over',
     );
-    if (missing.length > 0) {
-      logger.warn(
-        { purposes: missing, vetted: chatVetted },
-        'AI chat: no vetted model configured; every widget AI chat will hand over',
-      );
-    }
   }
   const clock = opts.clock ?? systemClock;
   const repo = new AiRepository(deps.mongo);

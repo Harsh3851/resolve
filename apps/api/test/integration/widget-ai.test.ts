@@ -1,9 +1,10 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-return -- supertest response bodies are untyped JSON; each value is asserted with expect() */
-import { AI_ANSWERS_CONFIRMATION_VERSION } from '@resolve/shared';
+import { AI_ANSWERS_CONFIRMATION_VERSION, AI_HANDOVER_TAG, AI_RESOLVED_TAG } from '@resolve/shared';
 import mongoose from 'mongoose';
 import request from 'supertest';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eventModel } from '../../src/infra/mongo/outbox.js';
+import { createMongoQuotaStore } from '../../src/infra/mongo/quota-store.js';
 import { op } from '../../src/infra/mongo/trusted.js';
 import { runAsSystem, runInTenant, toWorkspaceId } from '../../src/infra/tenancy/context.js';
 import { chatJobs, enqueueChatOnMessage } from '../../src/modules/ai/jobs.js';
@@ -1014,6 +1015,118 @@ describe('handover, SLA and the team', () => {
     expect((await thread(token)).conversation.mode).toBe('human');
   });
 
+  const openAiChat = async () => {
+    answerWith();
+    const token = await visitor(ctx.key);
+    await say(token, q());
+    return { token, id: (await thread(token)).conversation.id as string };
+  };
+  const patchTicket = (id: string, body: Record<string, unknown>) =>
+    request(inst.app)
+      .patch(`${ws(ctx.owner)}/tickets/${id}`)
+      .set(bearer(ctx.owner.accessToken))
+      .send(body);
+  const bulkOne = (id: string, action: Record<string, unknown>) =>
+    request(inst.app)
+      .post(`${ws(ctx.owner)}/tickets/bulk`)
+      .set(bearer(ctx.owner.accessToken))
+      .send({ ticketIds: [id], action });
+
+  it('a PATCH tag edit takes over and swaps the AI tags in the full list it sends', async () => {
+    // The web sends the whole tag list as it was before the edit.
+    const resolved = await resolvedByAi();
+    const before = (await ticket(ctx.owner, resolved.id)).ticket;
+    expect(before.tags).toContain(AI_RESOLVED_TAG);
+    const r1 = await patchTicket(resolved.id, { tags: [...before.tags, 'vip'] });
+    expect(r1.status, r1.text).toBe(200);
+    expect(r1.body).toMatchObject({
+      status: 'open',
+      aiChat: { state: 'handed_over', handoverReason: 'agent_takeover' },
+    });
+    expect([...r1.body.tags].sort()).toEqual([AI_HANDOVER_TAG, 'vip']);
+
+    const active = await openAiChat();
+    const r2 = await patchTicket(active.id, { tags: ['vip'] });
+    expect(r2.status, r2.text).toBe(200);
+    expect(r2.body.aiChat).toMatchObject({
+      state: 'handed_over',
+      handoverReason: 'agent_takeover',
+    });
+    expect(r2.body.tags).toEqual(['vip', AI_HANDOVER_TAG]);
+  });
+
+  it('edits that change nothing leave the chat with the AI (PATCH and bulk)', async () => {
+    const { id } = await openAiChat();
+    const t0 = (await ticket(ctx.owner, id)).ticket;
+    for (const body of [
+      { status: t0.status },
+      { priority: t0.priority },
+      { tags: t0.tags },
+      { subject: t0.subject },
+      { category: t0.category ?? null },
+    ]) {
+      const r = await patchTicket(id, body);
+      expect(r.status, `${JSON.stringify(body)} ${r.text}`).toBe(200);
+      expect(r.body.aiChat.state, JSON.stringify(body)).toBe('ai_active');
+    }
+    for (const action of [
+      { type: 'priority', priority: t0.priority },
+      { type: 'status', status: t0.status },
+      { type: 'removeTags', tags: ['nope'] },
+      { type: 'assign', assigneeId: null },
+    ]) {
+      const r = await bulkOne(id, action);
+      expect(r.status, r.text).toBe(200);
+      expect(r.body.results[0], JSON.stringify(action)).toMatchObject({
+        outcome: 'unchanged',
+        ticket: { aiChat: { state: 'ai_active' } },
+      });
+    }
+    // A full tag list (the 20-tag cap): adding a tag adds nothing, so nothing is taken over.
+    const full = Array.from({ length: 20 }, (_, i) => `tag-${String(i)}`);
+    await stores.mongo.connection
+      .collection('tickets')
+      .updateOne({ _id: new mongoose.Types.ObjectId(id) }, { $set: { tags: full } });
+    const capped = await bulkOne(id, { type: 'addTags', tags: ['vip'] });
+    expect(capped.status, capped.text).toBe(200);
+    expect(capped.body.results[0]).toMatchObject({
+      outcome: 'unchanged',
+      ticket: { tags: full, aiChat: { state: 'ai_active' } },
+    });
+  });
+
+  it('a visitor message whose commit finds the chat no longer AI-held refunds the AI units', async () => {
+    const { token, id } = await openAiChat();
+    const quotas = createMongoQuotaStore(stores.mongo.connection);
+    const key = `wai-ans:ws:${ctx.owner.workspaceId}`;
+    const DAY_MS = 86_400_000;
+    const before = await quotas.peek(key, DAY_MS);
+    // A member takes the chat over between the AI-mode read and the commit.
+    const svc = inst.api.ticketing.tickets;
+    const original = svc.widgetCustomerMessage.bind(svc);
+    const spy = vi.spyOn(svc, 'widgetCustomerMessage').mockImplementationOnce(async (...args) => {
+      await stores.mongo.connection
+        .collection('tickets')
+        .updateOne(
+          { _id: new mongoose.Types.ObjectId(id) },
+          { $set: { 'aiChat.state': 'handed_over' } },
+        );
+      return original(...args);
+    });
+    let calls = 0;
+    try {
+      await say(token, 'And how long do card refunds take?');
+      calls = spy.mock.calls.length;
+    } finally {
+      spy.mockRestore();
+    }
+    expect(calls).toBe(1);
+    expect(await quotas.peek(key, DAY_MS)).toBe(before);
+    const body = await thread(token);
+    expect(body.messages.at(-1)).toMatchObject({ author: 'visitor' });
+    expect(body.messages.filter((m: any) => m.author === 'ai')).toHaveLength(1);
+  });
+
   it('follow-up email: anonymous visitors after handover only, at most 3 changes, never mailed', async () => {
     answerWith();
     const token = await visitor(ctx.key);
@@ -1228,6 +1341,40 @@ describe('merges and the sweep (re-review M1, L-2)', () => {
     });
     expect(res.body.slaStartedAt).not.toBeNull();
     expect((await thread(token)).conversation.mode).toBe('human');
+  });
+
+  it('a handover for an answered message is refused inside the transaction (no watchdog guard)', async () => {
+    answerWith();
+    const token = await visitor(ctx.key);
+    await say(token, q());
+    const id = (await thread(token)).conversation.id as string;
+    const wsId = toWorkspaceId(ctx.owner.workspaceId);
+    const state: any = await runInTenant({ workspaceId: wsId }, () =>
+      inst.api.ticketing.tickets.aiChatState(wsId, id),
+    );
+    const inbound = String(state.aiChat.lastInboundId);
+    expect(String(state.aiChat.answeredInboundId)).toBe(inbound);
+    const h = {
+      reason: 'ai_unavailable',
+      gate: 'error',
+      matched: null,
+      text: 'Connecting you with the team.',
+      triage: 'defer',
+      by: 'system',
+    } as const;
+    const handover = (unanswered: boolean) =>
+      runInTenant({ workspaceId: wsId }, () =>
+        inst.api.ticketing.tickets.widgetHandover(wsId, id, {
+          ...h,
+          expectInboundId: inbound,
+          onlyActive: true,
+          ...(unanswered ? { unanswered: true } : {}),
+        }),
+      );
+    expect((await handover(true)).handedOver).toBe(false);
+    expect((await thread(token)).conversation).toMatchObject({ mode: 'ai', handoverReason: null });
+    // The same call without `unanswered` (an explicit handover) still goes through.
+    expect((await handover(false)).handedOver).toBe(true);
   });
 
   it('a watchdog never hands over a message that was already answered', async () => {

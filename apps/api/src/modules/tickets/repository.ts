@@ -1,6 +1,7 @@
 import mongoose, { type ClientSession, type Connection, type UpdateQuery } from 'mongoose';
 import type { AiChatState, TicketAiFilter, TicketListQuery, TicketStatus } from '@resolve/shared';
 import {
+  AI_CHAT_SWEEP_FILTER,
   isMongoDuplicate,
   ticketingModels,
   type CustomerDoc,
@@ -239,7 +240,16 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
      */
     async countAi(): Promise<{ active: number; handedOver: number }> {
       const [active, handedOver] = await Promise.all([
-        m.tickets.countDocuments({ ...ws, 'aiChat.state': 'ai_active' }).exec(),
+        // The sweep's predicate (not merged; open, pending or resolved): a merged or closed
+        // chat is never one the AI is answering, whatever its stored state.
+        m.tickets
+          .countDocuments({
+            ...ws,
+            'aiChat.state': AI_CHAT_SWEEP_FILTER['aiChat.state'],
+            mergedIntoId: op({ ...AI_CHAT_SWEEP_FILTER.mergedIntoId }),
+            status: op({ $in: [...AI_CHAT_SWEEP_FILTER.status.$in] }),
+          })
+          .exec(),
         m.tickets
           .countDocuments({
             ...ws,

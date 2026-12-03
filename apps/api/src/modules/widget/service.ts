@@ -1126,6 +1126,12 @@ export class WidgetService {
         triage,
         ai: ai.mode,
       });
+      // Mapped before the post-commit refund: a mapping error past this point must not reach
+      // the outer catch after a refund (double refund, release of a committed ticket).
+      const response = {
+        conversation: toConversation(result.conversation, L.followUpEmailChanges),
+        message: toMessage(result.message, result.conversation),
+      };
       // Committed, but the AI no longer held the chat: the AI units (turn caps, handover triage)
       // reserved for it were not used.
       if (ai.mode.mode !== 'none' && result.aiApplied !== ai.mode.mode) {
@@ -1133,10 +1139,7 @@ export class WidgetService {
           this.deps.logger.warn({ err, workspaceId: ws }, 'AI units not refunded');
         });
       }
-      return {
-        conversation: toConversation(result.conversation, L.followUpEmailChanges),
-        message: toMessage(result.message, result.conversation),
-      };
+      return response;
     } catch (err) {
       await refund();
       if (claimed) await repo.releaseTicket(vid, claimed);
