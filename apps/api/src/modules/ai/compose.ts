@@ -107,7 +107,7 @@ export function providersFromConfig(config: AiConfig, fetchImpl: FetchLike = fet
  * Tokens (Groq free tier: ~200 000 a day per organisation, besides ~1 000 requests) get the same
  * structure, in weighted units: a call takes its estimate atomically from the platform total
  * (`ai:tokens:<provider>`, the key other features read for headroom), from the workspace's share
- * (`ai:tokens:<provider>:<ws>`, its widget slice separately) and, once the workspace is past
+ * (`ai:tokens:<provider>:<ws>`, widget calls also within `:<ws>:widget`, half of it) and, once past
  * a light allowance, from the busy pool (`ai:tokens:<provider>:busy`, capped below the total), so
  * one busy tenant can never use the tokens quiet workspaces need (review H2). The returned grant
  * settles each counter to what the call really cost (see ProviderChain for failed calls).
@@ -146,108 +146,130 @@ export function fairShareBudget(
   return {
     reserve: async (provider, workspaceId, slice = 'main', estimatedTokens = 0) => {
       const at = now();
+      // Everything taken so far, given back on a refusal AND when a counter call throws midway
+      // (re-review 2: a Mongo blip must not leave units taken until midnight).
       const undo: (() => Promise<void>)[] = [];
       const rollback = async () => {
-        for (const step of undo.reverse()) await step();
-      };
-      // Requests: platform, the workspace's share, then the busy pool.
-      const total = config.dailyBudgets[provider];
-      const platformKey = `ai:provider:${provider}`;
-      if (!(await quotas.reserve(platformKey, DAY_MS, total, at))) return false;
-      undo.push(() => quotas.refund(platformKey, DAY_MS, at));
-      if (workspaceId) {
-        const share = Math.max(1, Math.floor(total * config.workspaceBudgetShare));
-        // Widget traffic has its own key and a smaller share, so it cannot drain the workspace's.
-        const key =
-          slice === 'widget'
-            ? `ai:provider:${provider}:${workspaceId}:widget`
-            : `ai:provider:${provider}:${workspaceId}`;
-        const limit =
-          slice === 'widget' ? Math.max(1, Math.floor(share * WIDGET_SLICE_SHARE)) : share;
-        const used = await quotas.peek(key, DAY_MS, at);
-        if (!(await quotas.reserve(key, DAY_MS, limit, at))) {
-          await rollback();
-          return false;
-        }
-        undo.push(() => quotas.refund(key, DAY_MS, at));
-        // Beyond a light allowance, units also come from a shared "busy" pool capped below the
-        // total, so a reserve stays for quiet workspaces however many tenants are busy (final
-        // check M1: four workspaces at the 25 % share could otherwise drain a provider).
-        if (used >= Math.max(1, Math.floor(total * LIGHT_SHARE))) {
-          const busyKey = `ai:provider:${provider}:busy`;
-          const busyCap = Math.max(1, Math.floor(total * (1 - RESERVE_SHARE)));
-          if (!(await quotas.reserve(busyKey, DAY_MS, busyCap, at))) {
-            await rollback();
-            return false;
+        for (const step of undo.splice(0).reverse()) {
+          try {
+            await step();
+          } catch {
+            // Best effort: the original refusal or error is what the caller needs.
           }
-          undo.push(() => quotas.refund(busyKey, DAY_MS, at));
         }
-      }
-
-      const tokenBudget = config.dailyTokenBudgets?.[provider];
-      if (tokenBudget === undefined) return true;
+      };
       const units = Math.max(0, Math.round(estimatedTokens));
       // Token counters this call took its estimate from (settled to the real cost later).
       const charged: string[] = [];
-      const giveBack = async () => {
-        for (const key of charged) await quotas.give(key, DAY_MS, units, at);
-      };
-      const before = await quotas.peek(tokenKey(provider), DAY_MS, at);
-      if (!(await quotas.take(tokenKey(provider), DAY_MS, units, tokenBudget, at))) {
-        reportExhausted(provider, at, before, tokenBudget);
-        await rollback();
-        return false;
-      }
-      charged.push(tokenKey(provider));
-      warnIfCrossed(provider, tokenBudget, before, before + units);
-      if (workspaceId) {
-        const share = Math.max(1, Math.floor(tokenBudget * config.workspaceBudgetShare));
-        const key =
-          slice === 'widget'
-            ? `ai:tokens:${provider}:${workspaceId}:widget`
-            : `ai:tokens:${provider}:${workspaceId}`;
-        const limit =
-          slice === 'widget' ? Math.max(1, Math.floor(share * WIDGET_SLICE_SHARE)) : share;
-        const used = await quotas.peek(key, DAY_MS, at);
-        if (!(await quotas.take(key, DAY_MS, units, limit, at))) {
-          await giveBack();
-          await rollback();
-          return false;
-        }
+      const take = async (key: string, limit: number) => {
+        if (!(await quotas.take(key, DAY_MS, units, limit, at))) return false;
         charged.push(key);
-        if (used >= Math.max(1, Math.floor(tokenBudget * LIGHT_SHARE))) {
-          const busyKey = `ai:tokens:${provider}:busy`;
-          const busyCap = Math.max(1, Math.floor(tokenBudget * (1 - RESERVE_SHARE)));
-          if (!(await quotas.take(busyKey, DAY_MS, units, busyCap, at))) {
-            await giveBack();
+        undo.push(() => quotas.give(key, DAY_MS, units, at));
+        return true;
+      };
+      const reserve = async (key: string, limit: number) => {
+        if (!(await quotas.reserve(key, DAY_MS, limit, at))) return false;
+        undo.push(() => quotas.refund(key, DAY_MS, at));
+        return true;
+      };
+      try {
+        // Requests: platform, the workspace's share, then the busy pool.
+        const total = config.dailyBudgets[provider];
+        if (!(await reserve(`ai:provider:${provider}`, total))) return false;
+        if (workspaceId) {
+          const share = Math.max(1, Math.floor(total * config.workspaceBudgetShare));
+          // Widget traffic has its own key and a smaller share, so it cannot drain the workspace's.
+          const key =
+            slice === 'widget'
+              ? `ai:provider:${provider}:${workspaceId}:widget`
+              : `ai:provider:${provider}:${workspaceId}`;
+          const limit =
+            slice === 'widget' ? Math.max(1, Math.floor(share * WIDGET_SLICE_SHARE)) : share;
+          const used = await quotas.peek(key, DAY_MS, at);
+          if (!(await reserve(key, limit))) {
             await rollback();
             return false;
           }
-          charged.push(busyKey);
-        }
-      }
-      let settled = false;
-      return {
-        settle: async (tokens: number) => {
-          if (settled) return;
-          settled = true;
-          const delta = Math.max(0, Math.round(tokens)) - units;
-          if (delta === 0) return;
-          for (const key of charged) {
-            if (delta > 0) {
-              const after = await quotas.add(key, DAY_MS, delta, at);
-              if (key === tokenKey(provider)) {
-                warnIfCrossed(provider, tokenBudget, after - delta, after);
-              }
-            } else {
-              await quotas.give(key, DAY_MS, -delta, at);
+          // Beyond a light allowance, units also come from a shared "busy" pool capped below the
+          // total, so a reserve stays for quiet workspaces however many tenants are busy (final
+          // check M1: four workspaces at the 25 % share could otherwise drain a provider).
+          if (used >= Math.max(1, Math.floor(total * LIGHT_SHARE))) {
+            const busyCap = Math.max(1, Math.floor(total * (1 - RESERVE_SHARE)));
+            if (!(await reserve(`ai:provider:${provider}:busy`, busyCap))) {
+              await rollback();
+              return false;
             }
           }
-        },
-      };
+        }
+
+        const tokenBudget = config.dailyTokenBudgets?.[provider];
+        if (tokenBudget === undefined) return true;
+        const before = await quotas.peek(tokenKey(provider), DAY_MS, at);
+        if (!(await take(tokenKey(provider), tokenBudget))) {
+          reportExhausted(provider, at, before, tokenBudget);
+          await rollback();
+          return false;
+        }
+        warnIfCrossed(provider, tokenBudget, before, before + units);
+        if (workspaceId) {
+          // The workspace's share covers all its traffic; widget calls also stay within a
+          // sub-limit of it (half: about ten AI chat answers a day on the free Groq budget, while
+          // the rest of the share stays for agents' drafts).
+          const share = Math.max(1, Math.floor(tokenBudget * config.workspaceBudgetShare));
+          const key = `ai:tokens:${provider}:${workspaceId}`;
+          const used = await quotas.peek(key, DAY_MS, at);
+          if (!(await take(key, share))) {
+            await rollback();
+            return false;
+          }
+          if (slice === 'widget') {
+            const widgetLimit = Math.max(1, Math.floor(share * WIDGET_TOKEN_SLICE_SHARE));
+            if (!(await take(`${key}:widget`, widgetLimit))) {
+              await rollback();
+              return false;
+            }
+          }
+          if (used >= Math.max(1, Math.floor(tokenBudget * LIGHT_SHARE))) {
+            const busyCap = Math.max(1, Math.floor(tokenBudget * (1 - RESERVE_SHARE)));
+            if (!(await take(`ai:tokens:${provider}:busy`, busyCap))) {
+              await rollback();
+              return false;
+            }
+          }
+        }
+        let settled = false;
+        return {
+          settle: async (tokens: number) => {
+            if (settled) return;
+            settled = true;
+            const delta = Math.max(0, Math.round(tokens)) - units;
+            if (delta === 0) return;
+            for (const key of charged) {
+              if (delta > 0) {
+                const after = await quotas.add(key, DAY_MS, delta, at);
+                if (key === tokenKey(provider)) {
+                  warnIfCrossed(provider, tokenBudget, after - delta, after);
+                }
+              } else {
+                await quotas.give(key, DAY_MS, -delta, at);
+              }
+            }
+          },
+        };
+      } catch (err) {
+        await rollback();
+        throw err;
+      }
     },
   };
 }
+
+/**
+ * Widget calls' token sub-limit, as a share of the workspace's token share (re-review 2: 0.2 left
+ * 9 000 Groq tokens, two or three AI chat answers a day). 180 000 x 0.25 x 0.5 = 22 500 tokens,
+ * about 13 answers at the ~1 700 tokens one answer and its verification cost in the chat evals.
+ */
+export const WIDGET_TOKEN_SLICE_SHARE = 0.5;
 
 /** Share of a daily token budget at which operators are warned. */
 export const TOKEN_WARN_SHARE = 0.8;

@@ -149,3 +149,15 @@ workspace's share (widget slice apart) and, past a light allowance, the busy poo
 its estimate, and a timeout, 5xx, 429 or dropped connection at least its prompt, since the
 provider may have processed it; a rejected key or request costs nothing. Gemini's 400
 `API_KEY_INVALID` counts as a rejected key.
+
+**Re-review (03-12-2026).** The widget token slice was a separate key at a fifth of the
+workspace share: 180 000 x 0.25 x 0.2 = 9 000 Groq tokens, two or three answers of the AI-first
+widget chat (ADR-0019) a day. It is now a sub-limit inside the share: widget calls take from
+`ai:tokens:groq:<ws>` (45 000) AND `ai:tokens:groq:<ws>:widget` (half of the share, 22 500).
+One chat answer is a chat call (~1 040 prompt + ~120 completion tokens in the chat eval
+cassettes, estimate ~1 450 with the 350-token cap) and a verification (~450 + ~60, estimate
+~800): about 1 700 tokens, so 22 500 tokens are about 13 answers (at least 10 with four
+500-character thread messages). A tenant still gets at most its 25 % in total, and agents keep at
+least the other half of the share for drafts. Widget requests keep their own key (`:widget`, a
+fifth of the request share: 45 of 900, about 22 answers). A counter call that throws midway now
+gives back every unit the call had taken.

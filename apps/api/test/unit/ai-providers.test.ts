@@ -1,8 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as z from 'zod';
 import { MemoryQuotaStore } from '../../src/infra/quota/quota-store.js';
 import { DEFAULT_AI_CONFIG } from '../../src/config/ai-config.js';
-import { fairShareBudget, RESERVE_SHARE } from '../../src/modules/ai/compose.js';
+import {
+  fairShareBudget,
+  RESERVE_SHARE,
+  WIDGET_TOKEN_SLICE_SHARE,
+} from '../../src/modules/ai/compose.js';
+import { CircuitBreaker, CircuitOpenError } from '../../src/infra/resilience/circuit-breaker.js';
 import {
   GeminiProvider,
   geminiThinkingConfig,
@@ -646,14 +651,47 @@ describe('token fair share (review H2: one tenant drained the platform Groq toke
     expect(await budget.reserve('groq', 'QUIET', 'main', 1_500)).toBeTruthy();
   });
 
-  it('widget traffic has its own, smaller token slice', async () => {
+  it('widget calls stay within half the workspace share and count toward it (re-review 2)', async () => {
     const quotas = new MemoryQuotaStore();
     const budget = fairShareBudget(quotas, DEFAULT_AI_CONFIG, () => at);
-    let widgetCalls = 0;
-    while (await budget.reserve('groq', 'WS', 'widget', 2_000)) widgetCalls++;
-    expect(widgetCalls).toBeGreaterThan(0);
-    expect(await quotas.peek('ai:tokens:groq:WS', DAY, at)).toBe(0);
-    expect(await budget.reserve('groq', 'WS', 'main', 2_000)).toBeTruthy();
+    const share = Math.floor(GROQ_TOKENS * DEFAULT_AI_CONFIG.workspaceBudgetShare);
+    const widgetLimit = Math.floor(share * WIDGET_TOKEN_SLICE_SHARE);
+    expect(widgetLimit).toBe(22_500);
+    // One AI chat answer (T3-core): the chat call (estimate ~1 450, ~1 160 real) and its
+    // verification (estimate ~800, ~510 real), as measured in the chat eval cassettes.
+    let answers = 0;
+    for (;;) {
+      const chat = await budget.reserve('groq', 'WS', 'widget', 1_450);
+      if (!chat) break;
+      await (chat as BudgetGrant).settle(1_160);
+      const verify = await budget.reserve('groq', 'WS', 'widget', 800);
+      if (!verify) break;
+      await (verify as BudgetGrant).settle(510);
+      answers++;
+    }
+    expect(answers).toBeGreaterThanOrEqual(10);
+    const widgetUsed = await quotas.peek('ai:tokens:groq:WS:widget', DAY, at);
+    expect(widgetUsed).toBeLessThanOrEqual(widgetLimit);
+    // Widget tokens are part of the workspace's share: the tenant never exceeds its fair share.
+    expect(await quotas.peek('ai:tokens:groq:WS', DAY, at)).toBe(widgetUsed);
+    let mainCalls = 0;
+    while (await budget.reserve('groq', 'WS', 'main', 2_000)) mainCalls++;
+    expect(mainCalls).toBeGreaterThan(0);
+    expect(await quotas.peek('ai:tokens:groq:WS', DAY, at)).toBeLessThanOrEqual(share);
+  });
+
+  it('a counter that throws midway gives back what the call had taken (re-review 2)', async () => {
+    const quotas = new MemoryQuotaStore();
+    const flaky = Object.create(quotas) as MemoryQuotaStore;
+    flaky.take = (key, windowMs, n, limit, now) =>
+      key === 'ai:tokens:groq:W'
+        ? Promise.reject(new Error('mongo blip'))
+        : quotas.take(key, windowMs, n, limit, now);
+    const budget = fairShareBudget(flaky, DEFAULT_AI_CONFIG, () => at);
+    await expect(budget.reserve('groq', 'W', 'main', 2_000)).rejects.toThrow('mongo blip');
+    expect(await quotas.peek('ai:tokens:groq', DAY, at)).toBe(0);
+    expect(await quotas.peek('ai:provider:groq', DAY, at)).toBe(0);
+    expect(await quotas.peek('ai:provider:groq:W', DAY, at)).toBe(0);
   });
 
   it('a refused reservation gives back every request and token unit it took', async () => {
@@ -738,6 +776,22 @@ describe('what a call costs the token budget (review M1)', () => {
       models: { groq: ['only'] },
     });
     expect(await tokens(quotas)).toBe(0);
+  });
+
+  it('a call refused by an open circuit costs nothing (settled to 0)', async () => {
+    const { quotas, groq, run } = setup([noUsage]);
+    const spy = vi
+      .spyOn(CircuitBreaker.prototype, 'run')
+      .mockRejectedValueOnce(new CircuitOpenError('groq', Date.now() + 60_000));
+    try {
+      const r = await run.run(['groq'], REQ, schema, { budgetMs: 5_000, workspaceId: 'W' });
+      expect(r.ok).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(groq.requests).toHaveLength(0);
+    expect(await tokens(quotas)).toBe(0);
+    expect(await quotas.peek('ai:tokens:groq:W', DAY, 0)).toBe(0);
   });
 
   it('900 calls without usage are charged, so the budget still stops them', async () => {
