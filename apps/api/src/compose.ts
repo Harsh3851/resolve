@@ -566,6 +566,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
       await ticketing.ready();
       await kb.ready();
       await ai.repo.ensureIndexes();
+      await storage?.quota.ensureIndexes();
       await widget.ready();
       await integrations.ready();
       await demo.ready();

@@ -26,7 +26,6 @@ export const workspacesSystemRepository = {
     );
   },
 
-  /** Resolves an invite token (its SHA-256): declarative workspace lookup, then a tenant read. */
   /**
    * Workspaces the user owns, soft-deleted ones included: their data stays (and is charged to
    * the account) until purge, so deleting and recreating does not lift MAX_OWNED_WORKSPACES.
@@ -44,6 +43,7 @@ export const workspacesSystemRepository = {
     });
   },
 
+  /** Resolves an invite token (its SHA-256): declarative workspace lookup, then a tenant read. */
   async findInviteByTokenHash(
     db: Kysely<Database>,
     tokenHash: Buffer,

@@ -1,6 +1,7 @@
 import mongoose, { Schema, type Connection, type Model } from 'mongoose';
 import type { Logger } from 'pino';
 import { AppError } from '../../http/errors.js';
+import { ensureIndexes } from '../mongo/indexes.js';
 import { markSystemSchema } from '../mongo/tenancy-plugin.js';
 import { TtlCache } from '../ttl-cache.js';
 import type { PlatformStorageGuard } from './platform-guard.js';
@@ -152,6 +153,8 @@ const usageSchema = markSystemSchema(
     { collection: 'storage_usage', versionKey: false },
   ),
 );
+// chargedWorkspaceCount (the usage endpoint and workspace creation) counts by owner.
+usageSchema.index({ ownerUserId: 1 }, { sparse: true });
 
 export function storageUsageModel(connection: Connection): Model<UsageDoc> {
   return (
@@ -375,6 +378,14 @@ export class StorageQuota {
   }
 
   /** Workspaces whose bytes are charged to the account, soft-deleted ones until purge. */
+  /** Creates the ledger collections and the owner index (production runs without autoIndex). */
+  ensureIndexes(): Promise<void> {
+    return ensureIndexes(this.deps.connection, [
+      this.model as unknown as Model<never>,
+      this.ownerModel as unknown as Model<never>,
+    ]);
+  }
+
   async chargedWorkspaceCount(ownerUserId: string): Promise<number> {
     return this.model.countDocuments({ ownerUserId });
   }
