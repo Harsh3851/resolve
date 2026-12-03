@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-unsafe-class-instance-assignment -- Mongoose types SchemaTypeOptions as classes; schema definitions are plain option objects by design */
 import { Schema, type Connection, type Model } from 'mongoose';
-import type { WidgetIdentityMode } from '@resolve/shared';
+import type { WidgetAiAnswers, WidgetIdentityMode } from '@resolve/shared';
 
 /*
  * Chat widget collections (Phase 7). Both are tenant collections: every document carries
@@ -15,6 +15,13 @@ import type { WidgetIdentityMode } from '@resolve/shared';
  *   publishable key it started with (rotating the key ends every session), `ticketId` is the ONE
  *   conversation the session may read.
  */
+
+/** AI answers (ADR-0019) with the enablement record (who, when, which confirmation text). */
+export interface WidgetAiAnswersDoc extends WidgetAiAnswers {
+  enabledBy: string | null;
+  enabledAt: Date | null;
+  confirmationVersion: string | null;
+}
 
 export interface WidgetConfigDoc {
   workspaceId: string;
@@ -31,6 +38,8 @@ export interface WidgetConfigDoc {
   identityMode: WidgetIdentityMode;
   identitySecretEnc: string | null;
   identitySecretRotatedAt: Date | null;
+  /** Absent on configs saved before AI answers existed (defaults apply: off). */
+  aiAnswers?: WidgetAiAnswersDoc;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -70,6 +79,8 @@ const configSchema = new Schema<WidgetConfigDoc>(
     identityMode: { type: String, enum: ['off', 'optional', 'required'], required: true },
     identitySecretEnc: { type: String, default: null },
     identitySecretRotatedAt: { type: Date, default: null },
+    // Validated by the shared zod schema on write; stored as one subdocument.
+    aiAnswers: { type: Schema.Types.Mixed, default: undefined },
     createdAt: { type: Date, required: true },
     updatedAt: { type: Date, required: true },
   },

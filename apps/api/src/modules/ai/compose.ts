@@ -18,13 +18,25 @@ import type { KbModule } from '../kb/compose.js';
 import type { TicketsService } from '../tickets/service.js';
 import type { WorkspacesService } from '../workspaces/service.js';
 import { ActionService } from './actions.js';
+import {
+  CHAT_VETTED_MODELS,
+  unvettedChatPurposes,
+  ChatAnswerService,
+  type ChatConfigPort,
+  type ChatVettedModels,
+} from './chat.js';
 import { DraftService, type KbPort } from './drafts.js';
 import { AiGateway } from './gateway.js';
 import {
   actionPayloadSchema,
   AI_ACTION_JOB,
+  AI_CHAT_IDLE_JOB,
+  AI_CHAT_JOB,
+  AI_CHAT_WATCHDOG_JOB,
   AI_DRAFT_JOB,
   AI_TRIAGE_JOB,
+  chatIdlePayloadSchema,
+  chatPayloadSchema,
   draftPayloadSchema,
   triagePayloadSchema,
 } from './jobs.js';
@@ -37,6 +49,8 @@ import {
   type ProviderBudget,
 } from './providers/chain.js';
 import { ReplayProvider } from './providers/replay.js';
+import { AI_CHAT_SWEEP_INTERVAL_MS, AI_CHAT_SWEEP_JOB, staleChatJob } from './sweep.js';
+import { findStaleChats } from './system-repository.js';
 import type { FetchLike, LlmProvider } from './providers/types.js';
 import { AiRepository } from './repository.js';
 import { registerAiRoutes } from './router.js';
@@ -62,6 +76,19 @@ export interface AiComposeOptions {
   chain?: Partial<Pick<ChainOptions, 'maxRetryWaitMs' | 'breakerOpenMs' | 'sleep' | 'random'>>;
   /** Draft model ladder override (tests); default from config (GROQ_DRAFT_MODEL). */
   draftModels?: Partial<Record<AiProvider, readonly string[]>>;
+  /**
+   * Platform chat token share left today (ADR-0019 5.7); false makes AI chat hand over with
+   * `ai_budget`. Default: the token budget from config (AI_DAILY_TOKEN_BUDGET_GROQ).
+   */
+  chatTokensAvailable?: () => Promise<boolean>;
+  /** Retrieval floor for AI chat answers (tests); default CHAT_MIN_TOP_SIMILARITY. */
+  chatMinTopSimilarity?: number;
+  /**
+   * Models an autonomous chat send may come from (default CHAT_VETTED_MODELS, the ones the chat
+   * eval measures; tests with scripted providers pass their own). null accepts any model and is
+   * the default only with AI_REPLAY_CASSETTES (test-only replay).
+   */
+  chatVettedModels?: ChatVettedModels | null;
 }
 
 export interface AiModule {
@@ -70,6 +97,7 @@ export interface AiModule {
   triage: TriageService;
   drafts: DraftService;
   actions: ActionService;
+  chat: ChatAnswerService;
   gateway: AiGateway;
   chain: ProviderChain;
   repo: AiRepository;
@@ -271,6 +299,24 @@ export function fairShareBudget(
  */
 export const WIDGET_TOKEN_SLICE_SHARE = 0.5;
 
+/**
+ * AI-first widget chat's share of the platform Groq token budget (ADR-0019 5.7): chat may call the
+ * model only while the day's Groq tokens (T1b's `ai:tokens:groq` counter, every purpose) are below
+ * `budget * AI_CHAT_TOKEN_SHARE`. Soft by one call, accepted. Without a token budget: always true.
+ */
+export function chatTokenHeadroom(
+  quotas: QuotaStore,
+  config: Pick<AiConfig, 'dailyTokenBudgets' | 'chatTokenShare'>,
+  now: () => number,
+): () => Promise<boolean> {
+  return async () => {
+    const budget = config.dailyTokenBudgets?.groq;
+    if (budget === undefined) return true;
+    const used = await quotas.peek('ai:tokens:groq', DAY_MS, now());
+    return used < Math.floor(budget * (config.chatTokenShare ?? 0.5));
+  };
+}
+
 /** Share of a daily token budget at which operators are warned. */
 export const TOKEN_WARN_SHARE = 0.8;
 
@@ -298,6 +344,25 @@ export function kbPortFromModule(kb: Pick<KbModule, 'search' | 'repo'>): KbPort 
 }
 
 /** Builds the Phase 5 AI module on the shared queue/runner, tickets and knowledge base. */
+/**
+ * Boot check (re-review L-4): the AI chat purposes no configured Groq model is vetted for. Chat
+ * runs the draft ladder then GROQ_MODEL; verify runs GROQ_MODEL. Empty without Groq or without a
+ * vetted list (replay).
+ */
+export function unvettedChatModels(
+  config: Pick<AiConfig, 'providers' | 'draftModels'>,
+  draftModels: Partial<Record<AiProvider, readonly string[]>> | undefined,
+  vetted: ChatVettedModels | null,
+): ('chat' | 'verify')[] {
+  const groq = config.providers.groq;
+  if (!vetted || !groq) return [];
+  const ladder = [...((draftModels ?? config.draftModels).groq ?? []), groq.model];
+  return unvettedChatPurposes(
+    { chat: ladder.map((m) => `groq:${m}`), verify: [`groq:${groq.model}`] },
+    vetted,
+  );
+}
+
 export function composeAi(deps: {
   mongo: Connection;
   db: Kysely<Database>;
@@ -307,6 +372,10 @@ export function composeAi(deps: {
   tickets: TicketsService;
   queue: JobQueue;
   runner: JobRunner;
+  /** False for ROLE=http: no recurring sweep is scheduled from this process. */
+  runJobs?: boolean;
+  /** The job queue's clock: the recurring sweep schedules and ages chats on the queue's time. */
+  jobsClock?: Clock;
   kb: KbPort;
   quotas: QuotaStore;
   /** The workspace's own domains from its settings (default link allowlist for drafts). */
@@ -316,6 +385,8 @@ export function composeAi(deps: {
    * switch is off, and the demo provider wrapper serves them recorded responses instead.
    */
   isDemoWorkspace?: (ws: WorkspaceId) => Promise<boolean>;
+  /** The widget's AI-answers settings, read lazily (the widget is composed after AI). */
+  chatConfig?: () => ChatConfigPort | null;
   /** Operator alerts (bad provider key, token budget): logged, mailed to ALERT_EMAIL hourly. */
   alert?: ChainAlert;
   options?: AiComposeOptions;
@@ -323,6 +394,21 @@ export function composeAi(deps: {
   const opts = deps.options ?? {};
   const config = opts.config ?? DEFAULT_AI_CONFIG;
   const logger = deps.logger.child({ module: 'ai' });
+  const chatVetted =
+    opts.chatVettedModels !== undefined
+      ? opts.chatVettedModels
+      : config.replayDir
+        ? null
+        : CHAT_VETTED_MODELS;
+  // An operator who changes GROQ_MODEL / GROQ_DRAFT_MODEL away from the vetted models silently
+  // turns AI chat into "always hand over": say so at boot (DEPLOY.md, AI chat models).
+  const missing = unvettedChatModels(config, opts.draftModels, chatVetted);
+  if (missing.length > 0) {
+    logger.warn(
+      { purposes: missing, vetted: chatVetted },
+      'AI chat: no vetted model configured; every widget AI chat will hand over',
+    );
+  }
   const clock = opts.clock ?? systemClock;
   const repo = new AiRepository(deps.mongo);
   const settingsRepo = new AiSettingsRepository(deps.db);
@@ -377,7 +463,11 @@ export function composeAi(deps: {
     settings: settingsRepo,
     clock,
     logger,
-    purposeModels: { draft: opts.draftModels ?? config.draftModels },
+    // Chat answers use the drafts ladder (GROQ_DRAFT_MODEL first, then GROQ_MODEL).
+    purposeModels: {
+      draft: opts.draftModels ?? config.draftModels,
+      chat: opts.draftModels ?? config.draftModels,
+    },
     operatorAllows,
   });
   const triage = new TriageService({
@@ -414,6 +504,23 @@ export function composeAi(deps: {
     clock,
     logger,
   });
+  const chat = new ChatAnswerService({
+    gateway,
+    repo,
+    settings,
+    tickets: deps.tickets,
+    kb: deps.kb,
+    clock,
+    logger,
+    config: () => deps.chatConfig?.() ?? null,
+    chatTokensAvailable:
+      opts.chatTokensAvailable ??
+      chatTokenHeadroom(deps.quotas, config, () => clock.now().getTime()),
+    ...(opts.chatMinTopSimilarity !== undefined
+      ? { minTopSimilarity: opts.chatMinTopSimilarity }
+      : {}),
+    vettedModels: chatVetted,
+  });
   const service = new AiService({
     settings,
     triage,
@@ -444,6 +551,46 @@ export function composeAi(deps: {
     await ready();
     await drafts.generate(scopeWorkspace(), p.data, currentRequestId());
   });
+  deps.runner.register(AI_CHAT_JOB, async (job) => {
+    const p = chatPayloadSchema.safeParse(job.payload);
+    if (!p.success) throw new PermanentJobError('invalid ai.chat.answer payload');
+    await ready();
+    await chat.handle(scopeWorkspace(), p.data, currentRequestId());
+  });
+  deps.runner.register(AI_CHAT_WATCHDOG_JOB, async (job) => {
+    const p = chatPayloadSchema.safeParse(job.payload);
+    if (!p.success) throw new PermanentJobError('invalid ai.chat.watchdog payload');
+    await ready();
+    await chat.watchdog(scopeWorkspace(), p.data);
+  });
+  deps.runner.register(AI_CHAT_IDLE_JOB, async (job) => {
+    const p = chatIdlePayloadSchema.safeParse(job.payload);
+    if (!p.success) throw new PermanentJobError('invalid ai.chat.idle payload');
+    await ready();
+    await chat.idle(scopeWorkspace(), p.data);
+  });
+  // Backstop sweep (ai/sweep.ts): a recurring system job, one per slot cluster-wide; the next
+  // slot is queued before sweeping, so a failing sweep never stops the schedule.
+  const sweepSlot = (at: number) => Math.floor(at / AI_CHAT_SWEEP_INTERVAL_MS);
+  const sweepJob = (at: number) => ({
+    type: AI_CHAT_SWEEP_JOB,
+    workspaceId: null,
+    payload: { slot: sweepSlot(at) },
+    runAt: new Date(sweepSlot(at) * AI_CHAT_SWEEP_INTERVAL_MS),
+    priorityClass: 'bulk' as const,
+    maxAttempts: 3,
+    idempotencyKey: `${AI_CHAT_SWEEP_JOB}:${String(sweepSlot(at))}`,
+  });
+  const jobsClock = deps.jobsClock ?? clock;
+  deps.runner.register(AI_CHAT_SWEEP_JOB, async () => {
+    const now = jobsClock.now();
+    await deps.queue.enqueueSystem(
+      sweepJob((sweepSlot(now.getTime()) + 1) * AI_CHAT_SWEEP_INTERVAL_MS),
+    );
+    const stale = await findStaleChats(deps.mongo, now);
+    for (const s of stale) await deps.queue.enqueue(staleChatJob(s, sweepSlot(now.getTime())));
+    if (stale.length > 0) logger.info({ stale: stale.length }, 'ai chat sweep');
+  });
   deps.runner.register(AI_ACTION_JOB, async (job) => {
     const p = actionPayloadSchema.safeParse(job.payload);
     if (!p.success) throw new PermanentJobError('invalid ai.action.execute payload');
@@ -457,6 +604,7 @@ export function composeAi(deps: {
     triage,
     drafts,
     actions,
+    chat,
     gateway,
     chain,
     repo,
@@ -466,6 +614,10 @@ export function composeAi(deps: {
     start: () => {
       ready().catch((err: unknown) => {
         logger.error({ err }, 'ai collections/indexes could not be ensured');
+      });
+      if (deps.runJobs === false) return;
+      deps.queue.enqueueSystem(sweepJob(jobsClock.now().getTime())).catch((err: unknown) => {
+        logger.warn({ err }, 'could not schedule the AI chat sweep');
       });
     },
   };

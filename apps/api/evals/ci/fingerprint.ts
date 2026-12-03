@@ -8,6 +8,12 @@ import {
   draftSystemPrompt,
   draftUserPrompt,
 } from '../../src/modules/ai/prompts/draft.js';
+import {
+  CHAT_PROMPT_VERSION,
+  chatSystemPrompt,
+  chatUserPrompt,
+} from '../../src/modules/ai/prompts/chat.js';
+import { JUDGE_PROMPT_VERSION, judgeSystemPrompt } from '../../src/modules/ai/entailment.js';
 import { sourceBlock, untrustedBlock } from '../../src/modules/ai/prompts/safety.js';
 import {
   TRIAGE_PROMPT_VERSION,
@@ -30,11 +36,15 @@ import {
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 export const FINGERPRINT_FILE = join(HERE, 'cassette-fingerprints.json');
 /** Cassette files the fingerprint vouches for (relative to evals/ai). */
-export const CASSETTES = ['cassettes/groq__openai_gpt-oss-20b.json'] as const;
+export const CASSETTES = [
+  'cassettes/groq__openai_gpt-oss-20b.json',
+  'cassettes/chat__groq.json',
+] as const;
 
 export const RERECORD_HINT = [
   'Re-record the cassettes with live calls (needs GROQ_API_KEY, e.g. `set -a; . ~/.config/resolve/ai.env; set +a`):',
   '  npm run eval:ai -w @resolve/api -- --record',
+  '  npm run eval:chat -w @resolve/api -- --record   (AI-first chat, ADR-0019)',
   'smoke-test the providers with `npm run test:ai-live -w @resolve/api`,',
   'then `npm run eval:fingerprint -w @resolve/api -- --write` and commit the cassettes and the fingerprint',
   '(and the baseline with `--write-baseline` if the metrics changed on purpose).',
@@ -68,10 +78,25 @@ export function promptFingerprint(): {
     }),
     untrustedBlock('FIXTURE', 'fixture text'),
     sourceBlock(1, 'Fixture heading', 'fixture text'),
+    // AI-first chat (ADR-0019) and the judge it shares with drafts.
+    CHAT_PROMPT_VERSION,
+    JUDGE_PROMPT_VERSION,
+    chatSystemPrompt({ topics: ['billing_dispute', 'legal'] }),
+    chatUserPrompt({
+      history: ['[visitor] Fixture question?'],
+      question: 'Fixture follow-up?',
+      sources: [{ n: 1, heading: 'Fixture heading', text: 'Fixture passage.' }],
+    }),
+    judgeSystemPrompt(),
   ];
   return {
     fingerprint: createHash('sha256').update(JSON.stringify(parts)).digest('hex'),
-    promptVersions: { triage: TRIAGE_PROMPT_VERSION, draft: DRAFT_PROMPT_VERSION },
+    promptVersions: {
+      triage: TRIAGE_PROMPT_VERSION,
+      draft: DRAFT_PROMPT_VERSION,
+      chat: CHAT_PROMPT_VERSION,
+      judge: JUDGE_PROMPT_VERSION,
+    },
   };
 }
 

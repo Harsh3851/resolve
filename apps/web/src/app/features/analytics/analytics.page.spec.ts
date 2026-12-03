@@ -26,6 +26,20 @@ function summaryFixture(overrides: Partial<AnalyticsSummary> = {}): AnalyticsSum
     triageOverrideRate: 0.1,
     drafts: { accepted: 5, edited: 3, rejected: 2, meanEditRatio: 0.2 },
     csat: { responses: 4, average: 4.5, distribution: [0, 0, 0, 2, 2] },
+    aiChat: {
+      started: 0,
+      answeredTurns: 0,
+      resolved: { confirmed: 0, assumed: 0 },
+      reopenedAfterAi: 0,
+      handedOver: { total: 0, byReason: {} },
+      handoverByGate: {},
+      feedback: { helpful: 0, notHelpful: 0 },
+      answerLatency: { count: 0, meanSec: null, medianSec: null, p90Sec: null },
+      resolutionRateConfirmed: null,
+      resolutionRateAssumed: null,
+      handoverRate: null,
+      helpfulness: null,
+    },
     ...overrides,
   };
 }
@@ -47,6 +61,16 @@ const DAY: AnalyticsDay = {
     drafts: { accepted: 0, edited: 0, rejected: 0, meanEditRatio: null },
   },
   csat: { responses: 0, average: null, distribution: [0, 0, 0, 0, 0] },
+  aiChat: {
+    started: 0,
+    answeredTurns: 0,
+    resolved: { confirmed: 0, assumed: 0 },
+    reopenedAfterAi: 0,
+    handedOver: { total: 0, byReason: {} },
+    handoverByGate: {},
+    feedback: { helpful: 0, notHelpful: 0 },
+    answerLatency: { count: 0, meanSec: null, medianSec: null, p90Sec: null },
+  },
   computedAt: '2026-12-01T10:00:00.000Z',
 };
 

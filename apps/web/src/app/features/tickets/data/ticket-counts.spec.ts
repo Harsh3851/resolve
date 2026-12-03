@@ -11,6 +11,7 @@ function counts(views: Record<string, number>): TicketCountsResponse {
     status: { open: 3, pending: 0, resolved: 0, closed: 0 },
     mine: 0,
     unassigned: 3,
+    ai: { active: 0, handedOver: 0 },
     views,
     countedAt: '2026-12-02T10:00:00.000Z',
   };

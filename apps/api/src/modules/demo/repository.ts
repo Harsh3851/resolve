@@ -175,6 +175,7 @@ export class DemoRepository {
         insertIdempotent(ai.triage, docs.triage),
         insertIdempotent(ai.drafts, docs.drafts),
         insertIdempotent(ai.actions, docs.actions),
+        insertIdempotent(ai.chatTurns, docs.chatTurns),
         insertIdempotent(ai.verified, docs.verified),
         insertIdempotent(kb.collections, docs.kbCollections),
         insertIdempotent(kb.documents, docs.kbDocuments),

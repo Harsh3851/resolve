@@ -1,5 +1,6 @@
 import * as z from 'zod';
 import { emailSchema, isoDateTimeSchema, labelSchema, ulidSchema } from '../common/primitives.js';
+import { aiChatSummarySchema, messageAiChatSchema, TICKET_AI_FILTERS } from './ai-chat.js';
 
 /*
  * Phase 3 ticketing contracts: tickets, messages, SLA policies and email channels.
@@ -92,6 +93,14 @@ export const ticketSchema = z.object({
   assigneeId: ulidSchema.nullable(),
   tags: z.array(z.string()),
   sla: ticketSlaSchema,
+  /**
+   * When the SLA clock started: creation, or the AI handover for AI-first widget chats (no SLA
+   * runs while the AI answers). Null only while the AI still has the conversation.
+   */
+  slaStartedAt: isoDateTimeSchema.nullable(),
+  /** AI-first widget chat state (ADR-0019); null for every other conversation. */
+  aiChat: aiChatSummarySchema.nullable(),
+  /** First human (or approved) reply; AI-assistant and system messages never set it. */
   firstResponseAt: isoDateTimeSchema.nullable(),
   resolvedAt: isoDateTimeSchema.nullable(),
   closedAt: isoDateTimeSchema.nullable(),
@@ -100,6 +109,8 @@ export const ticketSchema = z.object({
     inbound: z.number().int(),
     outbound: z.number().int(),
     notes: z.number().int(),
+    /** Answers the AI assistant sent automatically (not counted in `outbound`). */
+    ai: z.number().int(),
   }),
   /** Opened by inbound mail whose sender failed SPF/DKIM/DMARC; it never joined another thread. */
   unverifiedSender: z.boolean(),
@@ -161,6 +172,12 @@ export const messageSchema = z.object({
   attachmentsOmitted: z.number().int().nonnegative(),
   /** Outbound mail delivery state; null for inbound messages and notes. */
   delivery: messageDeliverySchema.nullable(),
+  /**
+   * AI-first widget chat (ADR-0019): `kind: 'answer'` is an AI answer sent automatically (show
+   * the AI chip and "AI assistant (sent automatically)"); other kinds are fixed system lines.
+   * Null for every other message.
+   */
+  chat: messageAiChatSchema.nullable(),
   createdAt: isoDateTimeSchema,
 });
 export type Message = z.infer<typeof messageSchema>;
@@ -220,6 +237,14 @@ export const ticketListQuerySchema = z.object({
   /** `#42` / `42` matches the ticket number; otherwise full-text search on subject and customer. */
   q: z.string().trim().min(1).max(200).optional(),
   breached: z.enum(['true', 'false']).optional(),
+  /**
+   * AI-first widget chats (csv of `active`, `handed_over`, `resolved`, `none`). Absent: every
+   * ticket except those the AI is still answering (`active`), which are not actionable; chats the
+   * AI resolved are filtered by status like any other ticket. `handed_over` means "needs a
+   * person": handed-over chats a person already has are left out (taken over, `agent_takeover`;
+   * a human first response; or an assignee).
+   */
+  ai: csvOf(TICKET_AI_FILTERS).optional(),
   /** `slaDueAt` lists only tickets with a running SLA timer. */
   sort: z.enum(TICKET_SORTS).default('lastMessageAt'),
   order: z.enum(['asc', 'desc']).default('desc'),
@@ -276,6 +301,14 @@ export const ticketCountsResponseSchema = z.object({
   mine: z.number().int().nonnegative(),
   /** Open + pending tickets without an assignee. */
   unassigned: z.number().int().nonnegative(),
+  /**
+   * AI-first widget chats: `active` (the AI is answering) and open + pending AI handovers that
+   * still need a person (not taken over, no human first response, no assignee).
+   */
+  ai: z.object({
+    active: z.number().int().nonnegative(),
+    handedOver: z.number().int().nonnegative(),
+  }),
   /** Matching tickets per saved view the caller can see (personal + shared), by view id. */
   views: z.record(z.string(), z.number().int().nonnegative()),
   /** Server time of the snapshot (counts may be up to a few seconds old). */

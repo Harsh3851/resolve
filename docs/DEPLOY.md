@@ -249,6 +249,14 @@ node scripts/smoke-prod.mjs --base http://127.0.0.1:8788 --api http://127.0.0.1:
     (`harsh:<hash>,alice:<hash>`) and keep the token in your password manager. To revoke or
     rotate, remove or replace the pair (saving restarts the service).
 
+- **AI chat models** (ADR-0019). Widget AI chat sends an answer only if it was written by
+  `groq:openai/gpt-oss-120b` and judged by `groq:openai/gpt-oss-20b` (`CHAT_VETTED_MODELS`, the
+  models the chat eval measures). Changing `GROQ_DRAFT_MODEL` or `GROQ_MODEL` to anything else
+  makes every widget AI chat hand over to the team; the API logs `AI chat: no vetted model
+configured` at boot when that happens. To move models: add them to `CHAT_VETTED_MODELS`, record
+  the chat eval cassettes for them (`npm run eval:chat -w @resolve/api -- --record`), re-tune the
+  floor (ADR-0019) and ship that change first.
+
 - **Tenant AI switch** (RS-M6). `AI_TENANT_ENABLE_ALLOWED` stays `false` (render.yaml) until
   `docs/legal/subprocessors.md` has passed legal review. While it is false no workspace can turn
   AI on, no provider is called for any tenant, and the live demo serves recorded responses. Turning
@@ -322,6 +330,7 @@ node scripts/smoke-prod.mjs --base http://127.0.0.1:8788 --api http://127.0.0.1:
   | Email verification and reset tokens          | 7 days after use or expiry                | daily sweep                            |
   | Dead jobs / finished jobs                    | 30 days / 1 day                           | daily sweep / TTL                      |
   | AI call logs / AI cache                      | 90 days / 7 days                          | TTL                                    |
+  | AI chat turn log (`ai_chat_turns`)           | 90 days                                   | TTL                                    |
   | Quarantined inbound mail                     | 7 days                                    | TTL                                    |
   | Webhook delivery log / inbound receipts      | 30 days                                   | TTL                                    |
   | Outbox events                                | 24 hours                                  | TTL                                    |

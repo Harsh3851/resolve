@@ -33,7 +33,9 @@ export function makeTicket(overrides: Partial<Ticket> = {}): Ticket {
     resolvedAt: null,
     closedAt: null,
     lastMessageAt: at,
-    counts: { inbound: 1, outbound: 0, notes: 0 },
+    counts: { inbound: 1, outbound: 0, notes: 0, ai: 0 },
+    slaStartedAt: '2026-11-30T09:00:00.000Z',
+    aiChat: null,
     mergedIntoId: null,
     possibleDuplicateOfId: null,
     unverifiedSender: false,
@@ -57,6 +59,7 @@ export function makeMessage(overrides: Partial<Message> = {}): Message {
     attachments: [],
     attachmentsOmitted: 0,
     delivery: null,
+    chat: null,
     createdAt: '2026-11-30T10:00:00.000Z',
     ...overrides,
   };

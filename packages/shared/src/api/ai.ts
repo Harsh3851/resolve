@@ -1,6 +1,7 @@
 import * as z from 'zod';
 import { isoDateTimeSchema, labelSchema, ulidSchema } from '../common/primitives.js';
 import { workspaceParamsSchema } from '../workspaces/workspaces.schemas.js';
+import { aiChatGateSchema, aiChatSummarySchema, aiHandoverReasonSchema } from './ai-chat.js';
 import type { ApiContract } from './contracts.js';
 import {
   messageResultSchema,
@@ -9,6 +10,7 @@ import {
   tagSchema,
   ticketParamsSchema,
   ticketPrioritySchema,
+  ticketSchema,
 } from './tickets.js';
 
 /*
@@ -429,6 +431,77 @@ export const approveActionRequestSchema = z.object({
 });
 export type ApproveActionRequest = z.infer<typeof approveActionRequestSchema>;
 
+// ------------------------------------------------------------------ AI-first widget chat (ADR-0019)
+
+export const AI_CHAT_TURN_DECISIONS = ['answered', 'handover', 'superseded'] as const;
+export const AI_CHAT_JUDGE_RESULTS = ['supported', 'failed', 'unavailable', 'skipped'] as const;
+
+/** One AI decision on one visitor message (no prompt or sentence text is ever stored). */
+export const aiChatTurnSchema = z.object({
+  /**
+   * AI turn number: AI answers already sent in the conversation + 1 when the decision was made
+   * (several visitor messages can share a number: superseded ones, then the one decided).
+   */
+  turn: z.number().int(),
+  at: isoDateTimeSchema,
+  decision: z.enum(AI_CHAT_TURN_DECISIONS),
+  reason: aiHandoverReasonSchema.nullable(),
+  gate: aiChatGateSchema,
+  /** Articles retrieved for this turn (the ones shown to the visitor when answered). */
+  articles: z.array(
+    z.object({
+      documentId: z.string(),
+      title: z.string(),
+      anchor: z.string().nullable(),
+      similarity: z.number(),
+      verified: z.boolean(),
+    }),
+  ),
+  answerMessageId: objectIdSchema.nullable(),
+  feedback: z.enum(['helpful', 'not_helpful']).nullable(),
+  checks: z.object({
+    sentences: z.number().int().nonnegative(),
+    /** Check names that held a sentence back (`uncited`, `unsupported_citation`, ...). */
+    heldBack: z.array(z.string()),
+    judge: z.enum(AI_CHAT_JUDGE_RESULTS),
+  }),
+  latencyMs: z.number().int().nullable(),
+});
+export type AiChatTurn = z.infer<typeof aiChatTurnSchema>;
+
+/**
+ * The AI summary card on an AI-first widget conversation. Model-derived text (`intent`) is AI
+ * output from customer text: render as plain text, never as links or HTML. Masked personal data
+ * shows as type labels (`[email]`, `[phone]`).
+ */
+export const aiChatDetailSchema = aiChatSummarySchema.extend({
+  handover: z
+    .object({
+      reason: aiHandoverReasonSchema,
+      at: isoDateTimeSchema,
+      gate: aiChatGateSchema,
+      /** The phrase that triggered a rule (at most 60 characters), e.g. "agent se baat". */
+      matched: z.string().nullable(),
+    })
+    .nullable(),
+  resolvedAt: isoDateTimeSchema.nullable(),
+  startedAt: isoDateTimeSchema,
+  summary: z.object({
+    /** AI summary of the customer's messages (at most 120 characters), or null. */
+    intent: z.string().nullable(),
+    /** From the last model turn; -1 (negative) to 1 (positive). */
+    sentiment: z.number().min(-1).max(1).nullable(),
+    /** Sensitive topic id, when one triggered or the model classified one. */
+    topic: z.string().nullable(),
+    visitorVerified: z.boolean(),
+    /** Left by an anonymous visitor after handover; unverified. */
+    followUpEmail: z.string().nullable(),
+  }),
+  /** Oldest first (at most 20). */
+  turnLog: z.array(aiChatTurnSchema),
+});
+export type AiChatDetail = z.infer<typeof aiChatDetailSchema>;
+
 export const ticketAiResponseSchema = z.object({
   aiEnabled: z.boolean(),
   aiStatus: z.string().nullable(),
@@ -437,6 +510,8 @@ export const ticketAiResponseSchema = z.object({
   drafts: z.array(aiDraftSchema),
   /** Newest first (at most 50). */
   actions: z.array(agentActionSchema),
+  /** AI-first widget chat card; null when the AI never had this conversation. */
+  chat: aiChatDetailSchema.nullable(),
 });
 export type TicketAiResponse = z.infer<typeof ticketAiResponseSchema>;
 
@@ -485,8 +560,11 @@ export const upsertOrderStatusToolResponseSchema = z.object({
 
 // ------------------------------------------------------------------ AI call log
 
-/** `verify`: the entailment judge for cited draft sentences. */
-export const AI_PURPOSES = ['triage', 'draft', 'verify'] as const;
+/**
+ * `verify`: the entailment judge for cited sentences (drafts and chat answers); `chat`: an
+ * AI-first widget answer (ADR-0019).
+ */
+export const AI_PURPOSES = ['triage', 'draft', 'verify', 'chat'] as const;
 export const aiPurposeSchema = z.enum(AI_PURPOSES);
 export type AiPurpose = z.infer<typeof aiPurposeSchema>;
 
@@ -730,6 +808,19 @@ export const AI_CONTRACTS = {
     permission: 'drafts.read',
     params: ticketParamsSchema,
     responses: { 200: ticketAiResponseSchema },
+  }),
+  takeOverAiChat: contract({
+    operationId: 'takeOverAiChat',
+    method: 'post',
+    path: `${TICKET_AI}/chat/take-over`,
+    summary:
+      'Take an AI-first widget chat from the AI assistant: it stops answering, the SLA starts now and the visitor sees that a teammate joined (409 AI_CHAT_NOT_ACTIVE when the AI does not hold it: neither answering nor resolved by it).',
+    tag: 'ai',
+    auth: 'bearer',
+    permission: 'messages.reply',
+    params: ticketParamsSchema,
+    responses: { 200: ticketSchema },
+    errors: [409],
   }),
   runTicketTriage: contract({
     operationId: 'runTicketTriage',

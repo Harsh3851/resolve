@@ -147,7 +147,20 @@ export interface AnalyticsDayDoc {
     drafts: { accepted: number; edited: number; rejected: number; editRatioSum: number };
   };
   csat: { responses: number; sum: number; distribution: number[] };
+  /** AI-first widget chat (ADR-0019); absent on days rolled up before the feature. */
+  aiChat?: AnalyticsAiChatDayDoc;
   computedAt: Date;
+}
+
+export interface AnalyticsAiChatDayDoc {
+  started: number;
+  answeredTurns: number;
+  resolved: { confirmed: number; assumed: number };
+  reopenedAfterAi: number;
+  handedOver: { total: number; byReason: Record<string, number> };
+  handoverByGate: Record<string, number>;
+  feedback: { helpful: number; notHelpful: number };
+  answerLatency: DurationAggDoc;
 }
 
 const analyticsDaySchema = new Schema<AnalyticsDayDoc>(
@@ -162,6 +175,7 @@ const analyticsDaySchema = new Schema<AnalyticsDayDoc>(
     sla: { type: Schema.Types.Mixed, required: true },
     ai: { type: Schema.Types.Mixed, required: true },
     csat: { type: Schema.Types.Mixed, required: true },
+    aiChat: { type: Schema.Types.Mixed, default: undefined },
     computedAt: { type: Date, required: true },
   },
   { collection: 'analytics_days', versionKey: false, minimize: false },

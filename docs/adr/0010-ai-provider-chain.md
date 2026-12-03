@@ -2,6 +2,8 @@
 
 Status: Accepted; amended 28-11-2026 (Phase 0 review H5, L12; Phase 0 re-review N1) and
 30-11-2026 (Phase 5 implementation notes and quality round below) and 01-12-2026 (review fixes).
+Amended by [ADR-0019](0019-widget-ai-answers.md) (widget AI answers): grounded, judged AI answers in
+the chat widget are the one outbound reply sent without human approval.
 
 **Context.** We rely on free tiers (Groq gpt-oss models, Gemini Flash-Lite, Cloudflare Workers
 AI) whose limits are unverified and change without notice. AI must never block ticket intake.

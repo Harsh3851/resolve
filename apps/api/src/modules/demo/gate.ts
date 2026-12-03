@@ -85,6 +85,7 @@ export const DEMO_ALLOWED: ReadonlySet<ContractName> = new Set<ContractName>([
   'listInboundQuarantine',
   // AI review
   'getTicketAi',
+  'takeOverAiChat',
   'runTicketTriage',
   'overrideTicketTriage',
   'generateDraft',
@@ -145,8 +146,11 @@ const WRITE_EXEMPT: ReadonlySet<ContractName> = new Set<ContractName>([
   'switchWorkspace',
 ]);
 
-/** Widget fields that would put a demo's widget on other sites. */
-const WIDGET_LOCKED_FIELDS = ['allowedOrigins', 'identityMode'] as const;
+/**
+ * Widget fields that would put a demo's widget on other sites, or let AI answer visitors
+ * without review (ADR-0019: AI answers are refused in demos; the seed shows them instead).
+ */
+const WIDGET_LOCKED_FIELDS = ['allowedOrigins', 'identityMode', 'aiAnswers'] as const;
 
 /** Contract key by operationId (the binder passes contracts). */
 const NAME_OF: ReadonlyMap<string, ContractName> = new Map(

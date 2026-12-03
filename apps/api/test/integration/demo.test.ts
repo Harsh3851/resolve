@@ -115,7 +115,7 @@ describe('creating a demo', () => {
     const list = await get(demo, '/tickets?limit=100');
     expect(list.status).toBe(200);
     const tickets = list.body.tickets as any[];
-    expect(tickets).toHaveLength(25);
+    expect(tickets).toHaveLength(28);
     for (const s of ['open', 'pending', 'resolved', 'closed'])
       expect(tickets.some((t) => t.status === s)).toBe(true);
     for (const p of ['low', 'normal', 'high', 'urgent'])
@@ -160,6 +160,35 @@ describe('creating a demo', () => {
     expect(clean).toBeGreaterThanOrEqual(1);
     expect(drafts - clean).toBeGreaterThanOrEqual(1);
     expect(actions).toBeGreaterThanOrEqual(1);
+
+    // AI-first widget chat (ADR-0019): one resolved by the AI, two handed over, with turn logs.
+    // "AI handovers" (`ai=handed_over`) lists only the handover nobody has picked up yet; the
+    // other one already has an assignee and an agent reply (re-review L-5).
+    const byAi = async (f: string) =>
+      ((await get(demo, `/tickets?ai=${f}&limit=100`)).body.tickets as any[]).map((t) => t.id);
+    const [resolvedByAi, needsPerson] = [await byAi('resolved'), await byAi('handed_over')];
+    expect(resolvedByAi).toHaveLength(1);
+    expect(needsPerson).toHaveLength(1);
+    const resolvedChat = (await get(demo, `/tickets/${resolvedByAi[0]}/ai`)).body.chat;
+    expect(resolvedChat).toMatchObject({ state: 'ai_resolved', resolvedBy: 'visitor_confirmed' });
+    expect(resolvedChat.turnLog).toHaveLength(1);
+    expect(resolvedChat.turnLog[0]).toMatchObject({ decision: 'answered', feedback: 'helpful' });
+    const handedOver = ((await get(demo, '/tickets?limit=100')).body.tickets as any[]).filter(
+      (t) => t.aiChat?.state === 'handed_over',
+    );
+    expect(handedOver).toHaveLength(2);
+    const reasons = await Promise.all(
+      handedOver.map(
+        async (t) => (await get(demo, `/tickets/${t.id}/ai`)).body.chat.handover.reason,
+      ),
+    );
+    expect(reasons.sort()).toEqual(['customer_requested', 'no_kb_match']);
+    const picked = handedOver.find((t) => !needsPerson.includes(t.id));
+    expect(picked.assigneeId ?? picked.firstResponseAt).toBeTruthy();
+    const thread = (await get(demo, `/tickets/${resolvedByAi[0]}/messages`)).body.messages as any[];
+    const answer = thread.find((m) => m.chat?.kind === 'answer');
+    expect(answer.chat.citations).toHaveLength(2);
+    expect(thread.filter((m) => m.chat?.kind === 'intro')).toHaveLength(1);
 
     const docs = await get(demo, '/kb/documents?limit=50');
     expect(docs.status).toBe(200);
@@ -815,6 +844,6 @@ describe('idempotent seeding', () => {
       session?.createdAt ?? new Date(),
     );
     expect(await count()).toEqual(first);
-    expect(first['tickets']).toBe(25);
+    expect(first['tickets']).toBe(28);
   });
 });

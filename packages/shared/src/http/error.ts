@@ -120,6 +120,16 @@ export const ERROR_REASONS = [
   'IDENTITY_SECRET_MISSING',
   /** Widget: the conversation is closed (merged); start a new session. */
   'CONVERSATION_CLOSED',
+  /** AI answers: feedback is only for the latest AI answer while the AI holds the chat. */
+  'FEEDBACK_NOT_ALLOWED',
+  /** AI answers: the action needs a different chat state (e.g. follow-up email after handover). */
+  'AI_CHAT_STATE',
+  /** AI answers: the AI assistant is not answering this conversation (take-over). */
+  'AI_CHAT_NOT_ACTIVE',
+  /** AI answers cannot be turned on: see `blockedBy` in the error details. */
+  'AI_ANSWERS_UNAVAILABLE',
+  /** AI answers: the current confirmation text version must be sent when turning them on. */
+  'AI_ANSWERS_CONFIRMATION_REQUIRED',
   /** Demo: the action is not available in a demo workspace (invites, API keys, external calls). */
   'DEMO_RESTRICTED',
   /** Widget: a visitor identity signature without `expires` (every signature must expire). */

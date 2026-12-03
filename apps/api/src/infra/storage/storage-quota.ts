@@ -56,6 +56,7 @@ export const CHARGED_COLLECTIONS: ReadonlySet<string> = new Set([
   'ai_drafts',
   'ai_triage',
   'ai_calls',
+  'ai_chat_turns',
   'agent_actions',
   'webhook_deliveries',
   'widget_visitors',

@@ -1,7 +1,12 @@
 import * as z from 'zod';
 import type { JobSpec } from '../../infra/jobs/queue.js';
 import type { OutboxTx } from '../../infra/mongo/outbox.js';
-import type { CustomerMessageEvent } from '../tickets/service.js';
+import { AI_CHAT_IDLE_RESOLVE_MINUTES } from '@resolve/shared';
+import type {
+  AiAnswerEvent,
+  AiChatMessageEvent,
+  CustomerMessageEvent,
+} from '../tickets/service.js';
 
 /*
  * AI job types (ADR-0009, interactive class). Triage is enqueued inside the transaction that
@@ -95,6 +100,86 @@ export function enqueueTriageOnMessage(tx: OutboxTx, e: CustomerMessageEvent): v
         slice: e.source === 'widget' ? 'widget' : 'main',
       },
       `ai.triage:${e.messageId}`,
+    ),
+  );
+}
+
+// ------------------------------------------------------------------ AI-first widget chat (ADR-0019)
+
+/** Answer (or hand over) one visitor message. No retries: a late answer is worse than a handover. */
+export const AI_CHAT_JOB = 'ai.chat.answer';
+/** Hands over when no decision exists for a visitor message after the watchdog delay. */
+export const AI_CHAT_WATCHDOG_JOB = 'ai.chat.watchdog';
+/** Assumed resolution: no visitor reply, feedback or handover for the idle window after an answer. */
+export const AI_CHAT_IDLE_JOB = 'ai.chat.idle';
+
+export const AI_CHAT_WATCHDOG_MS = 20_000;
+
+const objectIdString = z.string().regex(/^[a-f0-9]{24}$/);
+
+export const chatPayloadSchema = z.object({
+  ticketId: objectIdString,
+  messageId: objectIdString,
+});
+export type ChatPayload = z.infer<typeof chatPayloadSchema>;
+
+export const chatIdlePayloadSchema = z.object({
+  ticketId: objectIdString,
+  answerMessageId: objectIdString,
+});
+export type ChatIdlePayload = z.infer<typeof chatIdlePayloadSchema>;
+
+/** The answer job and its watchdog, enqueued with the visitor message (same transaction). */
+export function chatJobs(workspaceId: string, p: ChatPayload, now: Date): JobSpec[] {
+  return [
+    {
+      type: AI_CHAT_JOB,
+      workspaceId,
+      payload: p,
+      idempotencyKey: `ai.chat:${p.messageId}`,
+      maxAttempts: 1,
+    },
+    {
+      type: AI_CHAT_WATCHDOG_JOB,
+      workspaceId,
+      payload: p,
+      idempotencyKey: `ai.chat.wd:${p.messageId}`,
+      maxAttempts: 3,
+      runAt: new Date(now.getTime() + AI_CHAT_WATCHDOG_MS),
+    },
+  ];
+}
+
+/** Assumed-resolution check after an AI answer (enqueued with the answer). */
+export function chatIdleJob(workspaceId: string, p: ChatIdlePayload, runAt: Date): JobSpec {
+  return {
+    type: AI_CHAT_IDLE_JOB,
+    workspaceId,
+    payload: p,
+    idempotencyKey: `ai.chat.idle:${p.answerMessageId}`,
+    maxAttempts: 3,
+    runAt,
+  };
+}
+
+/** The tickets module's `onAiChatMessage` hook: answer job + watchdog in the message's transaction. */
+export function enqueueChatOnMessage(tx: OutboxTx, e: AiChatMessageEvent): void {
+  for (const job of chatJobs(
+    e.workspaceId,
+    { ticketId: e.ticketId, messageId: e.messageId },
+    e.at,
+  )) {
+    tx.enqueue(job);
+  }
+}
+
+/** The tickets module's `onAiAnswer` hook: the assumed-resolution check after the idle window. */
+export function enqueueIdleOnAnswer(tx: OutboxTx, e: AiAnswerEvent): void {
+  tx.enqueue(
+    chatIdleJob(
+      e.workspaceId,
+      { ticketId: e.ticketId, answerMessageId: e.answerMessageId },
+      new Date(e.at.getTime() + AI_CHAT_IDLE_RESOLVE_MINUTES * 60_000),
     ),
   );
 }

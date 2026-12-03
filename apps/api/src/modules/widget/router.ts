@@ -158,7 +158,7 @@ export function widgetPublicRouter(deps: WidgetRouterDeps): Router {
     const origin = originOf(req);
     await runInTenant({ workspaceId: ws }, async () => {
       const { config } = await widget.byKey(ws, query.key, origin);
-      res.set('Cache-Control', 'no-store').json(widget.publicConfig(config));
+      res.set('Cache-Control', 'no-store').json(await widget.publicConfig(ws, config));
     });
   });
 
@@ -227,6 +227,34 @@ export function widgetPublicRouter(deps: WidgetRouterDeps): Router {
     [visitor()],
     scoped(async ({ query }, _req, res) => {
       res.json({ suggestions: await widget.suggest(visitorOf(res), query.q) });
+    }),
+  );
+
+  // AI-first chat (ADR-0019): the conversation comes from the visitor token, never the request.
+  mount(
+    CONTRACTS.widgetFeedback,
+    [visitor()],
+    scoped(async ({ body }, _req, res) => {
+      const conversation = await widget.feedback(visitorOf(res), body.messageId, body.helpful);
+      res.set('Cache-Control', 'no-store').json({ conversation });
+    }),
+  );
+
+  mount(
+    CONTRACTS.widgetHandover,
+    [visitor()],
+    scoped(async (_input, _req, res) => {
+      const conversation = await widget.requestHuman(visitorOf(res));
+      res.set('Cache-Control', 'no-store').json({ conversation });
+    }),
+  );
+
+  mount(
+    CONTRACTS.widgetFollowUpEmail,
+    [visitor()],
+    scoped(async ({ body }, _req, res) => {
+      const conversation = await widget.followUpEmail(visitorOf(res), body.email);
+      res.set('Cache-Control', 'no-store').json({ conversation });
     }),
   );
 

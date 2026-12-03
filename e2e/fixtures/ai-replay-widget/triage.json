@@ -1,0 +1,8 @@
+{
+  "category": "billing",
+  "priority": "normal",
+  "sentiment": "negative",
+  "language": "en",
+  "summary": "Customer reports duplicate charge of 49 EUR for subscription and requests refund.",
+  "confidence": { "category": 0.95, "priority": 0.9, "sentiment": 0.9, "language": 1.0 }
+}
