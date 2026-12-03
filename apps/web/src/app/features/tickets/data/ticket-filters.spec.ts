@@ -221,12 +221,13 @@ describe('ticket filters', () => {
         expect(personHasIt(t)).toBeTrue();
         expect(matchesFilter(t, handovers, ME)).toBeFalse();
         expect(matchesFilter(t, DEFAULT_FILTER, ME)).toBeTrue();
-        // Other AI filters are not narrowed by it.
+        // Still left out when "resolved" is selected too: a handed-over chat never matches it.
         expect(
           matchesFilter(t, { ...BASE_FILTER, ai: ['handed_over', 'resolved'] }, ME),
         ).toBeFalse();
       }
       expect(personHasIt(base)).toBeFalse();
+      // Other AI filters are not narrowed by it: an assigned chat the AI resolved still matches.
       const resolved = { ...chat('ai_resolved'), assigneeId: ME };
       expect(matchesFilter(resolved, { ...BASE_FILTER, ai: ['resolved'] }, ME)).toBeTrue();
     });

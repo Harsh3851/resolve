@@ -291,11 +291,6 @@ export function aiFilterValue(ticket: Pick<Ticket, 'aiChat'>): TicketAiFilter {
 }
 
 /**
- * Client-side mirror of the server filter, used to decide whether a live event belongs in
- * the loaded list. Search is approximated (number, or a substring of subject or customer):
- * the server's full-text match is authoritative on the next fetch.
- */
-/**
  * A handed-over AI chat a person already has: taken over by a teammate, answered by a person
  * (first response) or assigned. Mirrors the server's `ai=handed_over` and
  * `ticketCounts.ai.handedOver`, so a live assignment or first reply drops the row from
@@ -309,6 +304,11 @@ export function personHasIt(ticket: Ticket): boolean {
   );
 }
 
+/**
+ * Client-side mirror of the server filter, used to decide whether a live event belongs in
+ * the loaded list. Search is approximated (number, or a substring of subject or customer):
+ * the server's full-text match is authoritative on the next fetch.
+ */
 export function matchesFilter(ticket: Ticket, filter: TicketFilter, meId: string | null): boolean {
   if (filter.statuses.length && !filter.statuses.includes(ticket.status)) return false;
   if (filter.priorities.length && !filter.priorities.includes(ticket.priority)) return false;
