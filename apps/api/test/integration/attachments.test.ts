@@ -1,10 +1,13 @@
 /* eslint-disable @typescript-eslint/no-unsafe-member-access -- supertest response bodies are untyped JSON; each value is asserted with expect() */
 import { ATTACHMENT_LIMITS, ticketDetailResponseSchema, type Attachment } from '@resolve/shared';
 import { request as httpRequest } from 'node:http';
+import { connect } from 'node:net';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createMongoQuotaStore } from '../../src/infra/mongo/quota-store.js';
 import { ATTACHMENT_BUCKET, AttachmentStore } from '../../src/infra/storage/attachment-store.js';
+import { kbUploadsInFlight } from '../../src/modules/kb/upload.js';
 import { registerStorageQuota, StorageQuota } from '../../src/infra/storage/storage-quota.js';
 import { toWorkspaceId } from '../../src/infra/tenancy/context.js';
 import {
@@ -641,15 +644,88 @@ describe('chat widget attachments', () => {
 
   it('masks card numbers in file names (thread, widget and the stored file)', async () => {
     const token = await session();
-    const res = await upload(token, 'card 4111 1111 1111 1111.png', file('png', 200), 'image/png');
+    // A caption without a card number: the flag below comes from the file name alone.
+    const res = await upload(
+      token,
+      'card 4111 1111 1111 1111.png',
+      file('png', 200),
+      'image/png',
+      'Here it is',
+    );
     expect(res.status, res.text).toBe(201);
     const shown = res.body.message.attachments[0].name as string;
     expect(shown).not.toMatch(/4111 1111 1111 1111/);
     expect(shown).toMatch(/1111\.png$/);
     const { message } = await latest(owner);
     expect(message.attachments[0]?.name).toBe(shown);
+    // The message is flagged like one whose text had a card number.
+    const raw = await stores.mongo.connection.db
+      ?.collection('messages')
+      .findOne({ _id: new mongoose.Types.ObjectId(message.id) });
+    expect(raw?.['redactions']).toMatchObject({ cards: 1 });
     const files = await filesOf(owner.workspaceId);
     expect(files.some((f) => String(f['filename']).includes('4111 1111 1111 1111'))).toBe(false);
+  });
+
+  it('a write that reports failure after committing keeps its files, units and ticket; a real failure gives them back (review L4)', async () => {
+    type Tx = (...args: unknown[]) => Promise<unknown>;
+    const svc = inst.api.ticketing.tickets as unknown as { widgetMessageTx: Tx };
+    const original = svc.widgetMessageTx;
+    const unknownCommit = () =>
+      Object.assign(new Error('commit result unknown'), {
+        errorLabels: ['UnknownTransactionCommitResult'],
+      });
+    const quotas = createMongoQuotaStore(stores.mongo.connection);
+    const units = () =>
+      Promise.all(
+        [`wmsg:ws:${owner.workspaceId}`, `wconv:ws:${owner.workspaceId}`].map((k) =>
+          quotas.peek(k, 86_400_000),
+        ),
+      );
+    const conversationOf = async (token: string) => {
+      const res = await request(inst.app)
+        .get(w('/conversation'))
+        .set('Authorization', `Bearer ${token}`)
+        .set('Origin', SHOP);
+      expect(res.status).toBe(200);
+      return (res.body.conversation?.id as string | undefined) ?? null;
+    };
+    const png = file('png', 900);
+    try {
+      // Committed, then reported as failed (UnknownTransactionCommitResult after a commit).
+      svc.widgetMessageTx = async (...args) => {
+        await original.apply(svc, args);
+        throw unknownCommit();
+      };
+      const kept = await session();
+      const before = await units();
+      expect((await upload(kept, 'kept.png', png, 'image/png')).status).toBe(500);
+      const { ticket, message } = await latest(owner);
+      expect(message.attachments[0]?.name).toBe('kept.png');
+      const dl = await download(agent, {
+        ticketId: ticket.id,
+        messageId: message.id,
+        attachmentId: stored(message.attachments[0]),
+      });
+      expect(dl.status).toBe(200);
+      expect(Buffer.compare(dl.body as Buffer, png)).toBe(0);
+      // The units stay charged and the visitor keeps the conversation it opened.
+      expect(await units()).toEqual(before.map((n) => n + 1));
+      expect(await conversationOf(kept)).toBe(ticket.id);
+
+      // Never committed: the written file is removed, the units come back, the claim is released.
+      svc.widgetMessageTx = () => Promise.reject(unknownCommit());
+      const lost = await session();
+      const before2 = await units();
+      const name = `lost-${String(Date.now())}.png`;
+      expect((await upload(lost, name, file('png', 700), 'image/png')).status).toBe(500);
+      const files = await filesOf(owner.workspaceId);
+      expect(files.some((f) => f['filename'] === name)).toBe(false);
+      expect(await units()).toEqual(before2);
+      expect(await conversationOf(lost)).toBeNull();
+    } finally {
+      svc.widgetMessageTx = original;
+    }
   });
 
   it('refuses spoofed types (415), oversized files (413) and missing tokens (401), storing nothing', async () => {
@@ -778,9 +854,16 @@ describe('chat widget attachments', () => {
     const { server, base } = await listen(inst);
     const url = new URL(`${base}${w('/attachments')}`);
     const boundary = 'stall0';
-    // A slow sender: the file part starts and then nothing more arrives. It may be refused (503)
-    // while an earlier upload's slot is still being released; it then tries again.
+    // A slow sender: the file part starts and then nothing more arrives. A client holds one
+    // upload slot at a time, so this upload is refused (503) whenever that slot is still taken:
+    // by a probe below racing it for the per-client slot, or by an earlier attempt still being
+    // torn down. A refusal can arrive late, so it is watched for the whole test, not only for a
+    // fixed time, and the upload is opened again.
+    let answered = false;
+    // Read through a function: the flag changes in a listener, between awaits.
+    const wasAnswered = () => answered;
     const open = () => {
+      answered = false;
       const req = httpRequest({
         host: url.hostname,
         port: url.port,
@@ -794,36 +877,36 @@ describe('chat widget attachments', () => {
         },
       });
       req.on('error', () => undefined);
+      req.once('response', (r) => {
+        if (req === stalled) answered = true;
+        r.resume();
+      });
       req.write(
         `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.png"\r\nContent-Type: image/png\r\n\r\n`,
       );
       return req;
     };
-    const holding = async (req: ReturnType<typeof httpRequest>) =>
-      new Promise<boolean>((resolve) => {
-        const timer = setTimeout(() => {
-          resolve(true);
-        }, 1_000);
-        req.once('response', (r) => {
-          clearTimeout(timer);
-          r.resume();
-          resolve(false);
-        });
-      });
-    let stalled = open();
-    for (let i = 0; i < 10 && !(await holding(stalled)); i++) {
-      stalled.destroy();
+    let stalled: ReturnType<typeof httpRequest> | null = null;
+    const reopen = () => {
+      stalled?.destroy();
+      stalled = null;
       stalled = open();
-    }
+    };
+    reopen();
 
     try {
-      // Wait until the stalled upload holds its slot. The probe is refused by its bytes (415)
-      // while the slot is free, which gives its file allowance back, so probing costs nothing.
+      // Wait until the stalled upload holds its slot: the probe is then refused (503). While the
+      // slot is free the probe is refused by its bytes (415), which gives its file allowance
+      // back, so probing costs nothing. A stalled upload that was answered is opened again.
       await expect
         .poll(
           async () => {
+            if (answered) {
+              reopen();
+              return 'reopened';
+            }
             const r = await upload(token, 'b.png', file('html', 100), 'image/png', undefined, ip);
-            return r.status;
+            return wasAnswered() ? 'answered' : r.status;
           },
           { timeout: 20_000, interval: 250 },
         )
@@ -838,8 +921,68 @@ describe('chat widget attachments', () => {
       expect(kb.status).not.toBe(503);
       expect(kb.status).toBeLessThan(300);
       expect((await upload(token, 'c.png', file('png', 100), 'image/png')).status).toBe(201);
+      // The stalled upload was holding its slot the whole time.
+      expect(answered).toBe(false);
     } finally {
-      stalled.destroy();
+      (stalled as ReturnType<typeof httpRequest> | null)?.destroy();
+      server.close();
+    }
+  });
+
+  /** Headers of an upload (a 1 000-byte body announced), then the client hangs up. */
+  function abortedUpload(base: string, path: string, auth: string, ip: string, delayMs: number) {
+    const url = new URL(`${base}${path}`);
+    return new Promise<void>((resolve) => {
+      const s = connect(Number(url.port), url.hostname, () => {
+        s.write(
+          `POST ${url.pathname} HTTP/1.1\r\nHost: ${url.host}\r\nAuthorization: Bearer ${auth}\r\nOrigin: ${SHOP}\r\nX-Forwarded-For: ${ip}\r\nContent-Type: multipart/form-data; boundary=zz\r\nContent-Length: 1000\r\n\r\n`,
+        );
+        setTimeout(() => {
+          s.destroy();
+          resolve();
+        }, delayMs);
+      });
+      s.on('error', () => {
+        resolve();
+      });
+    });
+  }
+
+  it('a client that hangs up before its upload starts gives every slot back (no lock-out)', async () => {
+    const u = await createUser(inst);
+    const k = await siteOf(u);
+    const ip = nextIp();
+    const { server, base } = await listen(inst);
+    try {
+      // More aborts than the whole pool holds, at several points of sign-in and admission.
+      for (const delay of [0, 1, 5, 20, 50, 0, 1, 5, 20, 50]) {
+        await abortedUpload(base, w('/attachments'), await sessionFor(k, ip), ip, delay);
+      }
+      await expect
+        .poll(() => inst.api.widget.uploadSlots.held(), { timeout: 10_000, interval: 100 })
+        .toEqual({ total: 0, workspaces: 0, clients: 0 });
+      // The same client, and the site, upload normally afterwards.
+      const ok = await upload(
+        await sessionFor(k, ip),
+        'after.png',
+        file('png', 200),
+        'image/png',
+        undefined,
+        ip,
+      );
+      expect(ok.status, ok.text).toBe(201);
+      // Members' KB uploads have the same guarantee.
+      for (const delay of [0, 5, 20, 0, 5, 20]) {
+        await abortedUpload(
+          base,
+          `${wsPath(owner)}/kb/documents/upload`,
+          owner.accessToken,
+          nextIp(),
+          delay,
+        );
+      }
+      await expect.poll(() => kbUploadsInFlight(), { timeout: 10_000, interval: 100 }).toBe(0);
+    } finally {
       server.close();
     }
   });

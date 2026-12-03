@@ -827,17 +827,21 @@ up to 100).
   `{workspaceId, deletedAt:-1, _id:-1}`, partial on deleted tickets) with who deleted them and
   when they are purged; it shows metadata, never the conversation.
 - **Restore** within 30 days puts the ticket back unchanged and re-arms its running SLA checks
-  (realtime and webhook `ticket.restored`, with the ticket). A reply still queued when the ticket
+  (realtime and webhook `ticket.restored`, with the ticket); a check that already ran while the
+  ticket was in the trash (its done job is kept a day under the same key) is queued again
+  (`jobs.requeue`), so a deadline that passed in the trash is still recorded as a breach. A reply still queued when the ticket
   was deleted is held as failed by its `mail.send` job ("Not sent: the ticket was deleted before
   sending", retryable) and the restore queues it again. The widget visitor gets the conversation
   back unless they started a new one meanwhile (`widget_visitors.detachedTicketId`). Inbound mail
   that arrived meanwhile opened new tickets.
-- **AI-first chats (7.9).** Deleting (also in bulk) is a member action: a chat the AI holds is
+- **AI-first chats (7.9).** Deleting (also in bulk) is a member action: an AI-active chat is
   taken over first in the same transaction (`agent_takeover`), so nothing AI-active sits in the
   trash and a restore brings back a chat people handle (one trashed while still AI-active is
-  taken over by the restore). The AI sweep, its partial index `ai_chat_sweep`, the inbox AI
-  counts and AI conditional writes all match `deletedAt: null`, so AI jobs never act on a deleted
-  chat; purge removes `ai_chat_turns`.
+  taken over by the restore). AI-resolved, handed-over and closed chats are left exactly as they
+  are and come back the same (never reopened, no SLA started). The AI sweep, its partial index
+  `ai_chat_sweep`, the inbox AI counts, the AI chat rollup (turns of trashed chats are dropped by
+  their ticket) and AI conditional writes all match `deletedAt: null`, so AI jobs never act on a
+  deleted chat and a turn is never recorded for one; purge removes `ai_chat_turns`.
 - **Threading never resurrects.** Inbound mail whose headers or reply token point at a deleted
   ticket does not see it, so it opens a new ticket. Widget visitors are detached from a deleted
   conversation (while it is deleted their next message opens a new one and the old thread is not

@@ -2031,7 +2031,7 @@ export class TicketsService {
         return await write();
       }
     } catch (err) {
-      await this.deps.attachments?.discard(workspaceId, files.written);
+      await this.discardUnlessCommitted(workspaceId, messageId, files.written);
       if (err instanceof DuplicateInbound) return { status: 'duplicate' };
       if (typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 11000) {
         // The Message-ID is already stored (our own outbound mail came back, or a racing delivery).
@@ -2098,6 +2098,8 @@ export class TicketsService {
       /** Files the visitor attached (strict: a refused file refuses the message, ADR-0022). */
       files?: readonly OfferedFile[];
       ai?: WidgetAiMode;
+      /** Pre-assigned message id, so the caller can tell whether a failed write committed. */
+      messageId?: string;
     },
   ): Promise<{
     conversation: WidgetConversationState;
@@ -2134,7 +2136,9 @@ export class TicketsService {
         'The conversation changed; send the message again',
       );
     }
-    const messageId = new mongoose.Types.ObjectId();
+    const messageId = input.messageId
+      ? this.parseId(input.messageId)
+      : new mongoose.Types.ObjectId();
     const ticketId =
       existing?._id ??
       (input.newTicketId ? this.parseId(input.newTicketId) : new mongoose.Types.ObjectId());
@@ -2148,9 +2152,48 @@ export class TicketsService {
         attachments: files.attachments,
       });
     } catch (err) {
-      await this.deps.attachments?.discard(ws, files.written);
+      await this.discardUnlessCommitted(ws, messageId, files.written);
       throw err;
     }
+  }
+
+  /**
+   * Discards the files written for a message whose write failed, unless the message did commit:
+   * a commit that reports an unknown result after succeeding (UnknownTransactionCommitResult)
+   * must not leave a stored message pointing at deleted files (review L4). When the check itself
+   * fails the files are kept; the daily orphan sweep removes them if nothing refers to them.
+   */
+  private async discardUnlessCommitted(
+    ws: WorkspaceId,
+    messageId: mongoose.Types.ObjectId,
+    written: StoredBatch['written'],
+  ): Promise<void> {
+    if (written.length === 0 || !this.deps.attachments) return;
+    const committed = await this.repo(ws)
+      .findMessageById(messageId)
+      .then((m) => m !== null)
+      .catch(() => true);
+    if (committed) {
+      this.deps.logger.warn(
+        { workspaceId: ws, messageId: String(messageId) },
+        'message write reported a failure but the message exists: its files are kept',
+      );
+      return;
+    }
+    await this.deps.attachments.discard(ws, written);
+  }
+
+  /**
+   * Whether a message was stored: true, false, or null when the check itself failed. Callers
+   * whose write reported a failure use it before giving anything back (review L4): a commit can
+   * succeed and still report UnknownTransactionCommitResult.
+   */
+  async messageCommitted(workspaceId: WorkspaceId, messageId: string): Promise<boolean | null> {
+    if (!mongoose.isValidObjectId(messageId)) return false;
+    return this.repo(workspaceId)
+      .findMessageById(new mongoose.Types.ObjectId(messageId))
+      .then((m) => m !== null)
+      .catch(() => null);
   }
 
   /** Strict store of a visitor's files; refused when content storage is off. */
@@ -2839,18 +2882,21 @@ export class TicketsService {
   }
 
   /**
-   * Ticket trash (T4): deleting and restoring are member actions, so a chat the AI holds is taken
-   * over first, like a merge (no AI state survives in the trash; a restore brings back a chat
-   * people handle). `tickets` are read before the transaction (SLA targets are read here, out of
-   * it); the returned step runs inside it on the live ticket and returns the tickets it took
-   * over, by id.
+   * Ticket trash (T4): a chat the AI is still answering (`ai_active`) is taken over when it is
+   * deleted, like a merge, so the AI stops and a restore brings back a chat people handle; the
+   * restore applies the same step as a safety net. AI-resolved, handed-over and closed chats are
+   * left exactly as they are (a restore brings them back unchanged). `tickets` are read before
+   * the transaction (SLA targets are read here, out of it); the returned step runs inside it on
+   * the live ticket and returns the tickets it took over, by id.
    */
   async aiTakeoverStep(
     workspaceId: WorkspaceId,
     tickets: readonly TicketDoc[],
   ): Promise<(tx: OutboxTx, actor: Actor) => Promise<Map<string, TicketDoc>>> {
     const ws = workspaceId;
-    const held = tickets.filter((t) => aiHeld(t));
+    const answering = (t: TicketDoc | null): t is TicketDoc =>
+      t?.aiChat?.state === 'ai_active' && t.status !== 'closed' && !t.mergedIntoId;
+    const held = tickets.filter((t) => answering(t));
     const targets = new Map<TicketPriority, SlaTargets | null>();
     for (const p of new Set(held.map((t) => t.priority))) targets.set(p, await this.targets(ws, p));
     return async (tx, actor) => {
@@ -2858,16 +2904,12 @@ export class TicketsService {
       const now = this.now();
       for (const pre of held) {
         const t = await this.repo(ws).findTicket(pre._id, tx.session);
-        if (!t || !aiHeld(t)) continue;
-        const updated = await this.applyHandover(
-          tx,
-          ws,
-          t,
-          takeoverInput(),
-          targets.get(t.priority) ?? null,
-          now,
-          actor,
-        );
+        if (!answering(t)) continue;
+        // Targets of the priority the ticket has now (read up front; rarely changed meanwhile).
+        const sla = targets.has(t.priority)
+          ? (targets.get(t.priority) ?? null)
+          : await this.targets(ws, t.priority);
+        const updated = await this.applyHandover(tx, ws, t, takeoverInput(), sla, now, actor);
         if (updated) out.set(String(updated._id), updated);
       }
       return out;

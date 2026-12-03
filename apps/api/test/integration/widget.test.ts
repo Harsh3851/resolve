@@ -17,6 +17,8 @@ import {
   type TestUser,
 } from '../helpers/api-harness.js';
 import { ControlledEmbeddings, HashEmbeddings } from '../helpers/kb-harness.js';
+import { createMongoQuotaStore } from '../../src/infra/mongo/quota-store.js';
+import type { QuotaStore } from '../../src/infra/quota/quota-store.js';
 import { startTicketingInstance, type TicketingInstance } from '../helpers/ticketing.js';
 import type { CustomerMessageEvent } from '../../src/modules/tickets/service.js';
 
@@ -41,6 +43,9 @@ let otherKey = '';
 let ipCounter = 0;
 const embeddings = new ControlledEmbeddings(new HashEmbeddings());
 const triageCalls: CustomerMessageEvent[] = [];
+let quotas: QuotaStore;
+/** Makes the AI triage reservation throw (review L3: a store outage mid-send). */
+let failTriageReserve = false;
 const nextIp = () => `198.51.100.${String((++ipCounter % 250) + 1)}`;
 
 const w = (path: string) => `${API}/widget${path}`;
@@ -129,8 +134,21 @@ async function openStream(token: string, origin = SHOP) {
 
 beforeAll(async () => {
   stores = await startStores();
+  const real = createMongoQuotaStore(stores.mongo.connection);
+  quotas = new Proxy(real, {
+    get(target, prop, receiver) {
+      if (prop === 'reserve') {
+        return (key: string, windowMs: number, limit: number, now?: number) =>
+          failTriageReserve && key.startsWith('wai:ws:')
+            ? Promise.reject(new Error('quota store unavailable'))
+            : target.reserve(key, windowMs, limit, now);
+      }
+      return Reflect.get(target, prop, receiver) as unknown;
+    },
+  });
   inst = startTicketingInstance(stores, {
     trustProxy: true,
+    quotas,
     kb: { embeddings },
     // Records the AI triage hook instead of enqueueing jobs (review H1 assertions).
     ticketing: {
@@ -437,6 +455,25 @@ describe('identity verification', () => {
       .set(bearer(ws.accessToken));
     expect(t.body.ticket.customer).toMatchObject({ email, name: 'Priya' });
     expect(t.body.ticket.channel).toBe('widget');
+  });
+
+  it('a failing triage reservation gives back every unit taken before it (review L3)', async () => {
+    const res = await start({ identity: sign('outage@customer.example') });
+    expect(res.status).toBe(201);
+    const keys = [`wmsg:ws:${ws.workspaceId}`, `wconv:ws:${ws.workspaceId}`];
+    const peek = () => Promise.all(keys.map((k) => quotas.peek(k, 86_400_000)));
+    const before = await peek();
+    failTriageReserve = true;
+    try {
+      expect((await send(res.body.token, 'Where is my order?')).status).toBe(500);
+    } finally {
+      failTriageReserve = false;
+    }
+    expect(await peek()).toEqual(before);
+    // Nothing was committed: the next message opens the conversation normally.
+    const sent = await send(res.body.token, 'Where is my order?');
+    expect(sent.status).toBe(201);
+    expect(await peek()).toEqual(before.map((n) => n + 1));
   });
 
   it('a rotated secret invalidates old signatures', async () => {

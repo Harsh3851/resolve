@@ -79,9 +79,9 @@ export interface TicketTrashDeps {
   /** Attempts of a re-queued reply (same as a new reply). */
   mailMaxAttempts?: number;
   /**
-   * AI-first chats (ADR-0019, tickets service): takes over the AI-held chats among `tickets`
-   * (read before the transaction) inside the delete or restore transaction; returns the tickets
-   * it took over. Without it AI state is left as it is.
+   * AI-first chats (ADR-0019, tickets service): takes over the chats among `tickets` the AI is
+   * answering (read before the transaction) inside the delete or restore transaction; returns
+   * the tickets it took over. Without it AI state is left as it is.
    */
   aiTakeover?: (
     workspaceId: WorkspaceId,
@@ -193,8 +193,8 @@ export class TicketTrashService {
   ): Promise<TicketDoc[]> {
     const ws = ctx.workspaceId;
     const actor = actorOf(ctx);
-    // An AI-held chat is taken over first: the AI stops answering a deleted conversation, and a
-    // restore brings back a chat people handle.
+    // A chat the AI is answering is taken over first: the AI stops answering a deleted
+    // conversation, and a restore brings back a chat people handle.
     const takeOver = await this.deps.aiTakeover?.(ws, await this.repo(ws).findTickets(ids));
     const deleted = await this.tx(async (tx) => {
       const r = this.repo(ws);
@@ -288,7 +288,7 @@ export class TicketTrashService {
     const ws = ctx.workspaceId;
     const actor = actorOf(ctx);
     const id = this.parseId(ticketId);
-    // Deletion takes AI chats over; one deleted before that comes back with people too.
+    // Deletion takes AI-active chats over; one deleted before that comes back with people too.
     const trashed = await this.repo(ws).findTrashedTicket(id);
     const takeOver = trashed ? await this.deps.aiTakeover?.(ws, [trashed]) : undefined;
     const restored = await this.tx(async (tx) => {
@@ -305,8 +305,13 @@ export class TicketTrashService {
       tx.emit('ticket.restored', { ticket }, actor.sse);
       this.audit(tx, ws, actor, 'ticket.restored', ticketId, { number: t.number });
       // Breach checks that ran while it was deleted found nothing; deadlines still running (or
-      // already passed) get their check again, so a breach is still recorded.
-      for (const job of slaJobs(ws, ticketId, t)) tx.enqueue(job);
+      // already passed) get their check again, so a breach is still recorded. A check that ran
+      // in the trash is kept as done for a day under the same key: it is queued again (a plain
+      // enqueue would be a no-op).
+      for (const job of slaJobs(ws, ticketId, t)) {
+        const key = job.idempotencyKey;
+        if (!key || !(await this.deps.jobs.requeue(key, ws, tx.session))) tx.enqueue(job);
+      }
       await this.requeueHeldReplies(tx, ws, t._id, actor);
       return ticket;
     });

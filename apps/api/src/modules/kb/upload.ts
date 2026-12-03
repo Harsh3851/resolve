@@ -2,6 +2,7 @@ import { AsyncResource } from 'node:async_hooks';
 import { safeFileName } from '@resolve/shared';
 import busboy from 'busboy';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
+import { clientGone } from '../../http/client-gone.js';
 import { AppError } from '../../http/errors.js';
 import type { UploadedFile } from './ingest/extract.js';
 
@@ -18,6 +19,8 @@ import type { UploadedFile } from './ingest/extract.js';
 /** Uploads buffered and processed at once per process (2 MiB each, review M8). */
 export const MAX_UPLOADS_IN_FLIGHT = 4;
 let inFlight = 0;
+/** Shared upload slots held now (diagnostics and tests). */
+export const kbUploadsInFlight = (): number => inFlight;
 
 export interface UploadOptions {
   /**
@@ -96,9 +99,21 @@ export function kbUpload(
         return;
       }
       inFlight++;
-      res.once('close', () => {
+      let held = true;
+      const release = () => {
+        if (!held) return;
+        held = false;
         inFlight--;
+      };
+      res.once('close', release);
+      req.once('close', () => {
+        if (!req.complete) release();
       });
+      // The client hung up before this ran (during sign-in checks): 'close' has fired already.
+      if (clientGone(req, res)) {
+        release();
+        return;
+      }
     }
     const fields: Record<string, string> = {};
     let file: UploadedFile | undefined;

@@ -316,6 +316,36 @@ describe('soft delete', () => {
     expect((await restore(owner, t.id)).status).toBe(200);
   });
 
+  it('a breach whose check ran while the ticket was in the trash is recorded after the restore', async () => {
+    const MIN = 60_000;
+    const u = await createUser(inst);
+    const policy = await request(inst.app)
+      .put(`${ws(u)}/sla-policies/normal`)
+      .set(bearer(u.accessToken))
+      .send({ firstResponseMins: 30, resolutionMins: 240 });
+    expect(policy.status, policy.text).toBe(200);
+    const t = await createTicket(inst, u);
+    expect(t.sla.firstResponseDueAt).not.toBeNull();
+    expect((await del(u, t.id)).status).toBe(200);
+    const start = inst.clock.now().getTime();
+    try {
+      // The deadline passes in the trash: its check runs, finds no live ticket and is done
+      // (kept for a day under the same key, so a plain enqueue at restore would be a no-op).
+      inst.clock.set(start + 31 * MIN);
+      await settleJobs(inst);
+      expect((await restore(u, t.id)).status).toBe(200);
+      await settleJobs(inst);
+      const res = await request(inst.app)
+        .get(`${ws(u)}/tickets/${t.id}`)
+        .set(bearer(u.accessToken));
+      expect(res.status).toBe(200);
+      expect(res.body.ticket.sla.firstResponseBreachedAt).toBe(t.sla.firstResponseDueAt);
+      expect(res.body.ticket.sla.breached).toBe(true);
+    } finally {
+      inst.clock.set(start);
+    }
+  });
+
   it('detaches widget visitors so a deleted conversation cannot be continued', async () => {
     const t = await createTicket(inst, owner);
     await mongo()

@@ -274,27 +274,49 @@ export async function computeAiChat(
 ): Promise<AnalyticsAiChatDayDoc> {
   const tickets = ticketingModels(connection).tickets;
   const turns = aiModels(connection).chatTurns;
-  const ws = { workspaceId };
+  // Chats in the trash are left out, like every other count of the day (computeDay).
+  const live = { workspaceId, deletedAt: null };
   const range = () => op({ $gte: start, $lt: end });
-  const [started, resolvedRows, reopened, handedRows, turnRows] = await Promise.all([
-    tickets.countDocuments({ ...ws, 'aiChat.startedAt': range() }).exec(),
+  const [started, resolvedRows, reopened, handedRows, allTurns] = await Promise.all([
+    tickets.countDocuments({ ...live, 'aiChat.startedAt': range() }).exec(),
     tickets
-      .find({ ...ws, 'aiChat.resolution.at': range() })
+      .find({ ...live, 'aiChat.resolution.at': range() })
       .select({ 'aiChat.resolution': 1 })
       .lean<Pick<TicketDoc, 'aiChat'>[]>()
       .exec(),
-    tickets.countDocuments({ ...ws, 'aiChat.lastReopenedAt': range() }).exec(),
+    tickets.countDocuments({ ...live, 'aiChat.lastReopenedAt': range() }).exec(),
     tickets
-      .find({ ...ws, 'aiChat.handover.at': range() })
+      .find({ ...live, 'aiChat.handover.at': range() })
       .select({ 'aiChat.handover': 1 })
       .lean<Pick<TicketDoc, 'aiChat'>[]>()
       .exec(),
     turns
-      .find({ ...ws, createdAt: range() })
-      .select({ decision: 1, feedback: 1, latencyMs: 1 })
-      .lean<{ decision: string; feedback: string | null; latencyMs: number | null }[]>()
+      .find({ workspaceId, createdAt: range() })
+      .select({ ticketId: 1, decision: 1, feedback: 1, latencyMs: 1 })
+      .lean<
+        {
+          ticketId: TicketDoc['_id'];
+          decision: string;
+          feedback: string | null;
+          latencyMs: number | null;
+        }[]
+      >()
       .exec(),
   ]);
+  // The turn log has no deletion mark: turns of trashed chats are dropped by their ticket.
+  const turnTickets = [...new Map(allTurns.map((t) => [String(t.ticketId), t.ticketId])).values()];
+  const trashed = new Set(
+    turnTickets.length === 0
+      ? []
+      : (
+          await tickets
+            .find({ workspaceId, _id: op({ $in: turnTickets }), deletedAt: op({ $type: 'date' }) })
+            .select({ _id: 1 })
+            .lean<Pick<TicketDoc, '_id'>[]>()
+            .exec()
+        ).map((t) => String(t._id)),
+  );
+  const turnRows = allTurns.filter((t) => !trashed.has(String(t.ticketId)));
   const byReason: Record<string, number> = {};
   const byGate: Record<string, number> = {};
   for (const t of handedRows) {

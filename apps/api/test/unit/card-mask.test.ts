@@ -408,7 +408,14 @@ describe('quarantined mail (admin release payload)', () => {
         subject: 'Card 4111111111111111',
         text: 'Card 4111 1111 1111 1111 cvv 123',
         html: '<p>4111-1111-1111-1111</p>',
-        attachments: [],
+        attachments: [
+          {
+            name: 'card 4111 1111 1111 1111.pdf',
+            size: 10,
+            contentType: 'application/pdf',
+            sha256: null,
+          },
+        ],
         attachmentsOmitted: 0,
         headers: new Map(),
       },
@@ -417,6 +424,8 @@ describe('quarantined mail (admin release payload)', () => {
     expect(json).not.toBeNull();
     expect(json).not.toMatch(/4111[ -]?1111[ -]?1111[ -]?1111|cvv 123/);
     expect(json).toContain('•••• •••• •••• 1111');
+    // Attachment names too (the file itself is never copied into the quarantine).
+    expect(json).toContain('card •••• •••• •••• 1111.pdf');
   });
 });
 

@@ -1176,11 +1176,19 @@ export class WidgetService {
     const aiKey = `wai:ws:${ws}`;
     const aiAt = Date.now();
     if (opening && ai.mode.mode === 'none') {
-      triage =
-        verified &&
-        (await this.deps.quotas.reserve(aiKey, DAY, L.verifiedTriagePerWorkspaceDay, aiAt))
-          ? 'now'
-          : 'defer';
+      try {
+        triage =
+          verified &&
+          (await this.deps.quotas.reserve(aiKey, DAY, L.verifiedTriagePerWorkspaceDay, aiAt))
+            ? 'now'
+            : 'defer';
+      } catch (err) {
+        // A failed reservation took nothing: give back what was taken before it.
+        await refundQuotas();
+        await upload?.admission.refund();
+        await ai.refund();
+        throw err;
+      }
     }
     const refund = async () => {
       await refundQuotas();
@@ -1195,6 +1203,7 @@ export class WidgetService {
     const repo = this.repo(ws);
     let claimed: string | null = null;
     let ticketId = v.visitor.ticketId;
+    const messageId = String(new mongoose.Types.ObjectId());
     try {
       if (!ticketId) {
         const fresh = String(new mongoose.Types.ObjectId());
@@ -1215,6 +1224,7 @@ export class WidgetService {
         triage,
         ...(upload ? { files: [upload.file] } : {}),
         ai: ai.mode,
+        messageId,
       });
       // Mapped before the post-commit refund: a mapping error past this point must not reach
       // the outer catch after a refund (double refund, release of a committed ticket).
@@ -1231,6 +1241,19 @@ export class WidgetService {
       }
       return response;
     } catch (err) {
+      // A write can commit and still report a failure (UnknownTransactionCommitResult): a stored
+      // message keeps its units charged and its ticket claimed (review L4). When the check itself
+      // fails, nothing is given back either (fail safe).
+      const committed = await this.deps.tickets.messageCommitted(ws, messageId);
+      if (committed !== false) {
+        this.deps.logger.warn(
+          { err, workspaceId: ws, messageId, committed },
+          committed
+            ? 'widget message stored despite a reported failure: units kept'
+            : 'widget message state unknown after a failure: units kept',
+        );
+        throw err;
+      }
       await refund();
       if (claimed) await repo.releaseTicket(vid, claimed);
       throw err;

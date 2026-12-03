@@ -431,7 +431,10 @@ export function serialiseInbound(input: InboundEmail, maxBytes: number): string 
   };
   const headers = [...email.headers].filter(([k]) => STORED_HEADERS.has(k));
   // File bytes are never copied into the quarantine: a released mail keeps attachment metadata.
-  const attachments = email.attachments.map(({ content: _content, ...meta }) => meta);
+  const attachments = email.attachments.map(({ content: _content, ...meta }) => ({
+    ...meta,
+    name: maskPaymentCards(meta.name).text,
+  }));
   const full = JSON.stringify({ ...email, attachments, headers });
   if (Buffer.byteLength(full) <= maxBytes) return full;
   const lean = JSON.stringify({ ...email, attachments, html: null, headers });
