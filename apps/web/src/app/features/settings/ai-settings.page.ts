@@ -8,17 +8,22 @@ import {
   inject,
   signal,
 } from '@angular/core';
+import { RouterLink } from '@angular/router';
 import {
   AI_PROVIDERS,
   type AiProvider,
   type AiSettings,
   type OrderStatusTool,
   type UpdateAiSettingsRequest,
+  type WidgetSettings,
+  widgetSettingsSchema,
 } from '@resolve/shared';
 import { firstValueFrom } from 'rxjs';
+import { ApiClient } from '../../core/api/api-client';
 import { type AppError, toAppError } from '../../core/api/app-error';
 import { formatDate, formatDateTime } from '../../core/format/date';
 import { AuthService } from '../../core/identity/auth.service';
+import { endpoint } from '../../core/identity/endpoints';
 import { BadgeComponent } from '../../ui/badge/badge.component';
 import { ButtonDirective } from '../../ui/button/button.directive';
 import { CalloutComponent } from '../../ui/callout/callout.component';
@@ -30,6 +35,7 @@ import { SkeletonComponent } from '../../ui/skeleton/skeleton.component';
 import { ToastService } from '../../ui/toast/toast.service';
 import { MembersDirectory } from '../tickets/data/members-directory';
 import { AiApi } from '../ai/data/ai-api';
+import { aiAnswersStatus, aiAnswersStopWarning } from './ai-answers-status';
 
 const PROVIDER_INFO: Record<AiProvider, { label: string; text: string }> = {
   groq: {
@@ -53,7 +59,8 @@ const CATEGORY = /^[a-z][a-z0-9_]{1,39}$/;
 /**
  * Settings > AI (owners and admins): consent and enablement, providers (opt-in for those
  * that may reuse data), automation switches, privacy, the triage taxonomy and rubric, the
- * order-status tool (secret shown once) and today's quota usage.
+ * order-status tool (secret shown once) and today's quota usage. A read-only line says whether
+ * the chat widget's AI answers run; they are configured in Settings > Chat widget.
  */
 @Component({
   selector: 'rs-ai-settings-page',
@@ -64,6 +71,7 @@ const CATEGORY = /^[a-z][a-z0-9_]{1,39}$/;
     ErrorStateComponent,
     IconComponent,
     PageHeaderComponent,
+    RouterLink,
     SkeletonComponent,
   ],
   templateUrl: './ai-settings.page.html',
@@ -73,6 +81,7 @@ const CATEGORY = /^[a-z][a-z0-9_]{1,39}$/;
 export class AiSettingsPageComponent implements OnInit {
   private readonly auth = inject(AuthService);
   private readonly api = inject(AiApi);
+  private readonly http = inject(ApiClient);
   private readonly toast = inject(ToastService);
   private readonly confirm = inject(ConfirmService);
   private readonly clipboard = inject(Clipboard);
@@ -101,10 +110,24 @@ export class AiSettingsPageComponent implements OnInit {
   protected readonly toolError = signal<string | null>(null);
   protected readonly secret = signal<string | null>(null);
   protected readonly copied = signal(false);
+  /** Chat widget settings for the AI answers line: undefined while loading, null if not loaded. */
+  protected readonly widget = signal<WidgetSettings | null | undefined>(undefined);
+  protected readonly widgetLoading = signal(false);
+  /** Overlapping loads (a save while one runs): only the latest response is shown. */
+  private widgetSeq = 0;
 
   protected readonly canTools = computed(() => {
     this.auth.role();
     return this.auth.can('tools.configure');
+  });
+  protected readonly canWidget = computed(() => {
+    this.auth.role();
+    return this.auth.can('channels.manage');
+  });
+  /** The "AI answers in chat" line; null while loading or for members who cannot see the widget. */
+  protected readonly aiAnswers = computed(() => {
+    const w = this.widget();
+    return this.canWidget() && w !== undefined ? aiAnswersStatus(w) : null;
   });
   protected readonly hasRubric = computed(() => {
     const s = this.settings();
@@ -146,6 +169,7 @@ export class AiSettingsPageComponent implements OnInit {
     const ws = this.ws();
     if (!ws) return;
     this.loadError.set(null);
+    void this.loadWidget();
     try {
       this.apply(await firstValueFrom(this.api.settings(ws)));
       if (this.canTools()) {
@@ -161,6 +185,28 @@ export class AiSettingsPageComponent implements OnInit {
     }
   }
 
+  /**
+   * Never fails the page: an unreadable widget shows the AI answers state as unknown (with
+   * Retry, which calls this again).
+   */
+  protected async loadWidget(): Promise<void> {
+    const ws = this.ws();
+    if (!ws || !this.canWidget()) return;
+    const seq = ++this.widgetSeq;
+    this.widgetLoading.set(true);
+    let next: WidgetSettings | null;
+    try {
+      next = await firstValueFrom(
+        this.http.get(endpoint('getWidgetSettings', { workspaceId: ws }), widgetSettingsSchema),
+      );
+    } catch {
+      next = null;
+    }
+    if (seq !== this.widgetSeq) return;
+    this.widget.set(next);
+    this.widgetLoading.set(false);
+  }
+
   private apply(s: AiSettings): void {
     this.settings.set(s);
     this.rubric.set((s as { priorityRubric?: string | null }).priorityRubric ?? '');
@@ -174,6 +220,10 @@ export class AiSettingsPageComponent implements OnInit {
     try {
       this.apply(await firstValueFrom(this.api.updateSettings(ws, body)));
       this.toast.success(done);
+      // AI answers depend on AI being on, masking and a provider: refresh their line.
+      if ('enabled' in body || 'piiRedaction' in body || 'providers' in body) {
+        void this.loadWidget();
+      }
       return true;
     } catch (err: unknown) {
       const error = toAppError(err);
@@ -201,7 +251,7 @@ export class AiSettingsPageComponent implements OnInit {
   protected async disable(): Promise<void> {
     const ok = await this.confirm.ask({
       title: 'Turn AI off?',
-      message: 'Triage, drafts and tool proposals stop. Existing tickets and history are kept.',
+      message: `Triage, drafts and tool proposals stop. Existing tickets and history are kept.${aiAnswersStopWarning(this.aiAnswers())}`,
       confirmLabel: 'Turn off',
       tone: 'danger',
     });
@@ -216,8 +266,7 @@ export class AiSettingsPageComponent implements OnInit {
     if (!value) {
       const ok = await this.confirm.ask({
         title: 'Send personal data to AI providers?',
-        message:
-          'Names, emails, phone numbers and similar details will no longer be masked before ticket text is sent to the AI provider.',
+        message: `Names, emails, phone numbers and similar details will no longer be masked before ticket text is sent to the AI provider.${aiAnswersStopWarning(this.aiAnswers())}`,
         confirmLabel: 'Turn redaction off',
         tone: 'danger',
       });

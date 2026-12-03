@@ -67,6 +67,10 @@ export default defineConfig({
         CORS_ORIGINS: WEB_URL,
         // Test-only AES key: identity-verification secrets are stored encrypted (FC7-M1 e2e).
         ENCRYPTION_KEYS: `e2e:${Buffer.alloc(32, 9).toString('base64')}`,
+        // AI answers (ADR-0019): recorded chat answer, judge verdict and triage replayed by the
+        // API's test-only provider (no live calls), and the operator switch that allows tenant AI.
+        AI_REPLAY_CASSETTES: fileURLToPath(new URL('./fixtures/ai-replay-widget', import.meta.url)),
+        AI_TENANT_ENABLE_ALLOWED: 'true',
       },
     },
     {

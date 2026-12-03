@@ -42,6 +42,7 @@
           @if (isWidget()) {
             <rs-badge size="sm" icon="messages">Chat widget</rs-badge>
           }
+          <rs-ai-chat-badge [aiChat]="t.aiChat" />
           @if (riskText(); as warn) {
             <rs-badge tone="danger" icon="triangle-alert" size="sm" data-testid="sender-risk">{{
               warn
@@ -175,6 +176,13 @@
               <p class="muted" data-testid="reply-unverified">
                 Replies are emailed from the shared support address, so they need a confirmed email
                 (see the banner above). You can still add internal notes.
+              </p>
+            }
+            @if (t.aiChat?.state === 'ai_active' && canReply()) {
+              <p class="muted" data-testid="ai-active-note">
+                The AI assistant is answering this chat. Sending a reply or changing the ticket
+                (subject, category, status, priority, tags, assignee or a merge) takes it over: the
+                AI stops and the SLA starts.
               </p>
             }
             <rs-reply-composer

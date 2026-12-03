@@ -1,9 +1,11 @@
 import {
+  TICKET_AI_FILTERS,
   TICKET_CHANNELS,
   TICKET_PRIORITIES,
   TICKET_SORTS,
   TICKET_STATUSES,
   type Ticket,
+  type TicketAiFilter,
   type TicketChannel,
   type TicketPriority,
   type TicketStatus,
@@ -25,6 +27,11 @@ export interface TicketFilter {
   /** SLA state: breached, or not breached. */
   readonly sla: 'breached' | 'ok' | null;
   readonly q: string;
+  /**
+   * AI-first widget chats (ADR-0019). Empty means the server default: every ticket except those
+   * the AI is still answering (`active`), which are not actionable.
+   */
+  readonly ai: readonly TicketAiFilter[];
   readonly sort: TicketSort;
   readonly order: SortOrder;
 }
@@ -39,6 +46,7 @@ export const BASE_FILTER: TicketFilter = {
   channel: null,
   sla: null,
   q: '',
+  ai: [],
   sort: 'lastMessageAt',
   order: 'desc',
 };
@@ -82,7 +90,31 @@ export const BUILT_IN_VIEWS: readonly TicketView[] = [
     builtIn: true,
   },
   { id: 'all', name: 'All tickets', filter: BASE_FILTER, builtIn: true },
+  {
+    id: 'ai-handovers',
+    name: 'AI handovers',
+    // Open + pending chats the AI handed to the team that still need a person (the server leaves
+    // out chats a person already has: see `personHasIt`). Not sorted by SLA due: that sort lists only running
+    // timers, and a workspace without an SLA policy would see an empty view.
+    filter: { ...DEFAULT_FILTER, ai: ['handed_over'] },
+    builtIn: true,
+  },
+  {
+    id: 'ai-active',
+    name: 'AI handling',
+    // Supervision only: the AI is still answering these (no SLA runs yet).
+    filter: { ...BASE_FILTER, ai: ['active'] },
+    builtIn: true,
+  },
 ];
+
+/** Labels for the `ai` filter values (filter panel and chips). */
+export const AI_FILTER_LABELS: Readonly<Record<TicketAiFilter, string>> = {
+  active: 'AI handling now',
+  handed_over: 'Handed over by AI',
+  resolved: 'Resolved by AI',
+  none: 'No AI chat',
+};
 
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const TAG = /^[\p{L}\p{N}][\p{L}\p{N} _:-]{0,39}$/u;
@@ -130,6 +162,7 @@ export function filterFromParams(params: Readonly<Record<string, string | null>>
     channel: pick(TICKET_CHANNELS, params['channel']),
     sla: params['sla'] === 'breached' || params['sla'] === 'ok' ? params['sla'] : null,
     q: (params['q'] ?? '').trim().slice(0, 200),
+    ai: ordered(TICKET_AI_FILTERS, pickList(TICKET_AI_FILTERS, params['ai'])),
     sort,
     order: params['order'] === 'asc' ? 'asc' : 'desc',
   };
@@ -152,6 +185,7 @@ export function filterToParams(filter: TicketFilter): Record<string, string | nu
     channel: filter.channel,
     sla: filter.sla,
     q: filter.q || null,
+    ai: filter.ai.length ? ordered(TICKET_AI_FILTERS, filter.ai).join(',') : null,
     sort: filter.sort === 'lastMessageAt' ? null : filter.sort,
     order: filter.order === 'desc' ? null : filter.order,
   };
@@ -173,9 +207,18 @@ export function filterFromQuery(query: Readonly<Record<string, string>>): Ticket
 /** Badge counts for the built-in views the server counts exactly. */
 export function builtInViewCount(
   id: string,
-  counts: { status: { open: number; pending: number }; mine: number; unassigned: number },
+  counts: {
+    status: { open: number; pending: number };
+    mine: number;
+    unassigned: number;
+    ai?: { active: number; handedOver: number };
+  },
 ): number | undefined {
   switch (id) {
+    case 'ai-active':
+      return counts.ai?.active;
+    case 'ai-handovers':
+      return counts.ai?.handedOver;
     case 'open':
       return counts.status.open + counts.status.pending;
     case 'mine':
@@ -198,6 +241,7 @@ export function filterToQuery(filter: TicketFilter): Record<string, string> {
   if (filter.channel) query['channel'] = filter.channel;
   if (filter.sla) query['breached'] = filter.sla === 'breached' ? 'true' : 'false';
   if (filter.q) query['q'] = filter.q;
+  if (filter.ai.length) query['ai'] = ordered(TICKET_AI_FILTERS, filter.ai).join(',');
   return query;
 }
 
@@ -214,6 +258,7 @@ export function sameFilter(a: TicketFilter, b: TicketFilter): boolean {
     a.channel === b.channel &&
     a.sla === b.sla &&
     a.q === b.q &&
+    sameList(a.ai, b.ai) &&
     a.sort === b.sort &&
     a.order === b.order
   );
@@ -226,7 +271,36 @@ export function activeFilterCount(filter: TicketFilter): number {
     (filter.assignee ? 1 : 0) +
     (filter.tag ? 1 : 0) +
     (filter.channel ? 1 : 0) +
-    (filter.sla ? 1 : 0)
+    (filter.sla ? 1 : 0) +
+    (filter.ai.length ? 1 : 0)
+  );
+}
+
+/** Which `ai` filter value a ticket falls under (`none`: not an AI-first chat). */
+export function aiFilterValue(ticket: Pick<Ticket, 'aiChat'>): TicketAiFilter {
+  switch (ticket.aiChat?.state) {
+    case 'ai_active':
+      return 'active';
+    case 'handed_over':
+      return 'handed_over';
+    case 'ai_resolved':
+      return 'resolved';
+    default:
+      return 'none';
+  }
+}
+
+/**
+ * A handed-over AI chat a person already has: taken over by a teammate, answered by a person
+ * (first response) or assigned. Mirrors the server's `ai=handed_over` and
+ * `ticketCounts.ai.handedOver`, so a live assignment or first reply drops the row from
+ * "AI handovers".
+ */
+export function personHasIt(ticket: Ticket): boolean {
+  return (
+    ticket.aiChat?.handoverReason === 'agent_takeover' ||
+    ticket.firstResponseAt !== null ||
+    ticket.assigneeId !== null
   );
 }
 
@@ -252,6 +326,13 @@ export function matchesFilter(ticket: Ticket, filter: TicketFilter, meId: string
   if (filter.sla === 'breached' && !ticket.sla.breached) return false;
   if (filter.sla === 'ok' && ticket.sla.breached) return false;
   if (filter.sort === 'slaDueAt' && ticket.sla.nextDueAt === null) return false;
+  // Like the server: no `ai` filter hides chats the AI is still answering (ADR-0019), and
+  // `handed_over` means "needs a person", so chats a person already has are left out of it.
+  const ai = aiFilterValue(ticket);
+  if (filter.ai.length) {
+    if (!filter.ai.includes(ai)) return false;
+    if (ai === 'handed_over' && personHasIt(ticket)) return false;
+  } else if (ai === 'active') return false;
   if (filter.q) {
     const q = filter.q.toLowerCase();
     const number = /^#?(\d+)$/.exec(q);

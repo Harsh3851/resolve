@@ -10,6 +10,16 @@
     }
   </header>
 
+  @if (d?.chat; as chat) {
+    <rs-ai-chat-card
+      [chat]="chat"
+      [ticket]="ticket()"
+      [workspaceId]="workspaceId()"
+      [canTakeOver]="canReply()"
+      (takenOver)="onTakenOver($event)"
+    />
+  }
+
   @if (loadError()) {
     <p class="note" data-testid="ai-unavailable">
       <rs-icon name="cloud-off" [size]="14" /> The AI assistant could not be loaded. The ticket

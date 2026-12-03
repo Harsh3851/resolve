@@ -50,6 +50,8 @@ import { domainOf, senderLabel, senderRisk } from './data/sender-risk';
 import { TicketApi } from './data/ticket-api';
 import { TicketCounts } from './data/ticket-counts';
 import { type LiveEvent, WorkspaceEvents } from './data/workspace-events';
+import { AiChatBadgeComponent } from './ai-chat-badge.component';
+import { AiHandoverNotifier } from './data/ai-handover-notifier';
 import { LiveIndicatorComponent } from './live-indicator.component';
 import { type ComposerDraft, ReplyComposerComponent } from './reply-composer.component';
 import { ThreadMessageComponent } from './thread-message.component';
@@ -68,6 +70,7 @@ const OBJECT_ID = /^[a-f0-9]{24}$/;
   selector: 'rs-ticket-detail-page',
   imports: [
     RouterLink,
+    AiChatBadgeComponent,
     BadgeComponent,
     ButtonDirective,
     CalloutComponent,
@@ -144,6 +147,7 @@ export class TicketDetailPageComponent {
   protected readonly duplicateOf = signal<Ticket | null>(null);
   private readonly router = inject(Router);
   private readonly ticketCounts = inject(TicketCounts);
+  private readonly handovers = inject(AiHandoverNotifier);
 
   protected readonly ticket = computed(() => {
     const t = this.base();
@@ -261,6 +265,9 @@ export class TicketDetailPageComponent {
             ref.instance.sent.subscribe((result) => {
               this.onAiSent(result);
             });
+            ref.instance.ticketChange.subscribe((ticket) => {
+              this.applyServer(ticket);
+            });
             this.aiRef = ref;
           })
           .catch(() => {
@@ -366,6 +373,10 @@ export class TicketDetailPageComponent {
           this.lastSeq = Math.max(this.lastSeq, event.seq);
           this.applyServer(event.data.ticket, tieWins);
         }
+        break;
+      case 'ai.chat.handover':
+        this.handovers.notify(event.data, current.id);
+        this.ticketCounts.schedule();
         break;
       case 'conversation.typing':
         if (event.data.ticketId === current.id && event.data.author === 'visitor') {

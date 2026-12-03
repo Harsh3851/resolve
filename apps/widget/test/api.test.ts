@@ -146,4 +146,57 @@ describe('widget transport', () => {
     storage.setItem(`resolve-widget:${KEY}`, JSON.stringify(session('legacy', 60)));
     expect(new WidgetApi('https://api.example', KEY, storage).hasSession).toBe(false);
   });
+
+  it('posts AI feedback, handover and follow-up email with the visitor token', async () => {
+    const calls: { path: string; body: unknown; auth: string }[] = [];
+    const conversation = {
+      id: 'c'.repeat(24),
+      status: 'open',
+      createdAt: '2026-12-01T10:00:00.000Z',
+      mode: 'human',
+      handoverReason: 'customer_requested',
+      followUpEmail: null,
+      followUpEmailChangesLeft: 3,
+    };
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+      if (url.endsWith('/widget/sessions')) return Promise.resolve(json(201, session('t1', 60)));
+      calls.push({
+        path: url.split('/api/v1')[1] ?? '',
+        body: init.body ? JSON.parse(init.body as string) : null,
+        auth: (init.headers as Record<string, string>)['Authorization'] ?? '',
+      });
+      return Promise.resolve(json(200, { conversation }));
+    });
+    const api = new WidgetApi('https://api.example', KEY, memoryStorage());
+    expect((await api.feedback('m'.repeat(24), true)).conversation.mode).toBe('human');
+    await api.requestHuman();
+    await api.followUpEmail('priya@customer.example');
+    expect(calls).toEqual([
+      {
+        path: '/widget/feedback',
+        body: { messageId: 'm'.repeat(24), helpful: true },
+        auth: 'Bearer t1',
+      },
+      { path: '/widget/handover', body: {}, auth: 'Bearer t1' },
+      {
+        path: '/widget/follow-up-email',
+        body: { email: 'priya@customer.example' },
+        auth: 'Bearer t1',
+      },
+    ]);
+  });
+
+  it('surfaces 409 FEEDBACK_NOT_ALLOWED as an ApiError the UI can handle', async () => {
+    vi.stubGlobal('fetch', (url: string) => {
+      if (url.endsWith('/widget/sessions')) return Promise.resolve(json(201, session('t1', 60)));
+      return Promise.resolve(
+        json(409, { error: { code: 'CONFLICT', reason: 'FEEDBACK_NOT_ALLOWED', message: 'no' } }),
+      );
+    });
+    const api = new WidgetApi('https://api.example', KEY, memoryStorage());
+    await expect(api.feedback('m'.repeat(24), false)).rejects.toMatchObject({
+      status: 409,
+      reason: 'FEEDBACK_NOT_ALLOWED',
+    });
+  });
 });

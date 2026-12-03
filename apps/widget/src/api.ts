@@ -1,4 +1,5 @@
 import type {
+  WidgetActionResponse,
   WidgetArticleSuggestion,
   WidgetConversation,
   WidgetConversationResponse,
@@ -6,6 +7,7 @@ import type {
   WidgetPublicConfig,
   WidgetSessionResponse,
 } from '@resolve/shared';
+import { conversationWithDefaults, withAiDefaults } from './ai.js';
 import { createSseParser, type SseFrame } from './sse.js';
 
 /*
@@ -177,10 +179,12 @@ export class WidgetApi {
   }
 
   async config(): Promise<WidgetPublicConfig> {
-    return (await this.fetchJson(
-      'GET',
-      `/widget/config?key=${encodeURIComponent(this.key)}`,
-    )) as WidgetPublicConfig;
+    return withAiDefaults(
+      (await this.fetchJson(
+        'GET',
+        `/widget/config?key=${encodeURIComponent(this.key)}`,
+      )) as WidgetPublicConfig,
+    );
   }
 
   private async createSession(previousToken?: string): Promise<StoredSession> {
@@ -245,7 +249,10 @@ export class WidgetApi {
   }
 
   async conversation(): Promise<WidgetConversationResponse> {
-    return (await this.visitor('GET', '/widget/conversation')) as WidgetConversationResponse;
+    const res = (await this.visitor('GET', '/widget/conversation')) as WidgetConversationResponse;
+    return res.conversation
+      ? { ...res, conversation: conversationWithDefaults(res.conversation) }
+      : res;
   }
 
   async messagesAfter(after: string | null): Promise<WidgetMessage[]> {
@@ -257,10 +264,31 @@ export class WidgetApi {
   }
 
   async send(text: string): Promise<{ conversation: WidgetConversation; message: WidgetMessage }> {
-    return (await this.visitor('POST', '/widget/messages', { text })) as {
+    const res = (await this.visitor('POST', '/widget/messages', { text })) as {
       conversation: WidgetConversation;
       message: WidgetMessage;
     };
+    return { ...res, conversation: conversationWithDefaults(res.conversation) };
+  }
+
+  private async action(path: string, body: unknown): Promise<WidgetActionResponse> {
+    const res = (await this.visitor('POST', path, body)) as WidgetActionResponse;
+    return { conversation: conversationWithDefaults(res.conversation) };
+  }
+
+  /** "Did this answer your question?" on the latest AI answer (409 FEEDBACK_NOT_ALLOWED). */
+  async feedback(messageId: string, helpful: boolean): Promise<WidgetActionResponse> {
+    return this.action('/widget/feedback', { messageId, helpful });
+  }
+
+  /** "Talk to a person": the AI stops and the support team gets the conversation. */
+  async requestHuman(): Promise<WidgetActionResponse> {
+    return this.action('/widget/handover', {});
+  }
+
+  /** Optional follow-up email after an AI handover (anonymous visitors, limited changes). */
+  async followUpEmail(email: string): Promise<WidgetActionResponse> {
+    return this.action('/widget/follow-up-email', { email });
   }
 
   async typing(): Promise<void> {

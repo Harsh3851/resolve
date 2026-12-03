@@ -38,6 +38,7 @@ import { ToastService } from '../../ui/toast/toast.service';
 import { TicketApi } from '../tickets/data/ticket-api';
 import { WorkspaceEvents } from '../tickets/data/workspace-events';
 import { type ActionDecision, AiActionsComponent } from './ai-actions.component';
+import { AiChatCardComponent } from './ai-chat-card.component';
 import { AiDraftComponent, type DraftApproval } from './ai-draft.component';
 import { AiApi } from './data/ai-api';
 import { band } from './data/review';
@@ -58,6 +59,11 @@ function languageName(code: string): string {
   }
 }
 
+/** The ticket's AI chat state moved on from the one the summary card shows. */
+export function chatCardStale(ticketState: string | null, cardState: string | null): boolean {
+  return ticketState !== null && cardState !== null && ticketState !== cardState;
+}
+
 /**
  * The AI assistant for one ticket: triage (with confidence, the reasons and overrides), the
  * cited draft and the proposed tool actions. It is optional by design: a failure here shows
@@ -68,6 +74,7 @@ function languageName(code: string): string {
   imports: [
     RouterLink,
     AiActionsComponent,
+    AiChatCardComponent,
     AiDraftComponent,
     BadgeComponent,
     ButtonDirective,
@@ -90,6 +97,8 @@ export class AiPanelComponent {
   readonly insert = output<{ readonly draft: AiDraft; readonly text: string }>();
   /** A draft was approved and sent: the reply and the updated ticket. */
   readonly sent = output<MessageResult>();
+  /** The ticket changed here (taken over from the AI assistant). */
+  readonly ticketChange = output<Ticket>();
 
   private readonly api = inject(AiApi);
   private readonly auth = inject(AuthService);
@@ -122,8 +131,10 @@ export class AiPanelComponent {
       drafts: this.auth.can('drafts.approve'),
       actions: this.auth.can('agentActions.approve'),
       configure: this.auth.can('ai.configure'),
+      reply: this.auth.can('messages.reply'),
     };
   });
+  protected readonly canReply = computed(() => this.perms().reply);
   protected readonly canUpdate = computed(() => this.perms().update);
   protected readonly canDraft = computed(() => this.perms().drafts);
   protected readonly canAct = computed(() => this.perms().actions);
@@ -177,16 +188,29 @@ export class AiPanelComponent {
 
   private refetchTimer: ReturnType<typeof setTimeout> | null = null;
   private loadSeq = 0;
+  /** Only another ticket clears and reloads the panel, not a new version of the same one. */
+  private readonly ticketId = computed(() => this.ticket().id);
 
   constructor() {
     effect(() => {
       const ws = this.workspaceId();
-      const id = this.ticket().id;
+      const id = this.ticketId();
       untracked(() => {
         this.data.set(null);
         this.why.set(false);
         void this.load(ws, id);
         void this.loadSettings(ws);
+      });
+    });
+
+    // Any member edit (reply, status, priority, tags, assignment, merge) takes an AI-held chat
+    // over on the server. Its live event reloads the card; if the stream missed it, the ticket
+    // from the edit's response still does, in place (the card stays mounted), so it never keeps
+    // "AI is answering". A new version in the same state reloads nothing.
+    effect(() => {
+      const state = this.ticket().aiChat?.state ?? null;
+      untracked(() => {
+        if (chatCardStale(state, this.data()?.chat?.state ?? null)) this.scheduleRefetch();
       });
     });
 
@@ -215,11 +239,12 @@ export class AiPanelComponent {
     const id = this.ticket().id;
     const data = e.data as { ticketId?: string; ticket?: { id: string }; changes?: string[] };
     if (e.type?.startsWith('ai.')) return data.ticketId === id;
-    // The ticket's aiStatus moves (pending -> triaged / unavailable / quota_exceeded).
+    // The ticket's aiStatus moves (pending -> triaged / unavailable / quota_exceeded), or its
+    // AI chat state does (answer, handover, resolution, take-over).
     return (
       e.type === 'ticket.updated' &&
       data.ticket?.id === id &&
-      (data.changes ?? []).includes('aiStatus')
+      (data.changes ?? []).some((c) => c === 'aiStatus' || c === 'aiChat')
     );
   }
 
@@ -249,6 +274,12 @@ export class AiPanelComponent {
     } catch {
       // Quota and categories are extras; the panel works without them.
     }
+  }
+
+  /** After "Take over": show the new ticket state at once and reload the card. */
+  protected onTakenOver(ticket: Ticket | null): void {
+    if (ticket) this.ticketChange.emit(ticket);
+    this.scheduleRefetch();
   }
 
   protected retry(): void {

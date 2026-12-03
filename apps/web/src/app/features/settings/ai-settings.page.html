@@ -80,6 +80,43 @@
           {{ s.usage.tokensIn.toLocaleString('en-IN') }} tokens in,
           {{ s.usage.tokensOut.toLocaleString('en-IN') }} out today.
         </p>
+        @if (aiAnswers(); as a) {
+          <p
+            id="ai-answers-status"
+            class="ai-answers"
+            aria-live="polite"
+            aria-atomic="true"
+            data-testid="ai-answers-status"
+          >
+            <span
+              >AI answers in chat: <strong>{{ a.value }}</strong> (<a
+                routerLink="/settings/widget"
+                fragment="w-ai"
+                data-testid="ai-answers-configure"
+                >configure in Chat widget</a
+              >)</span
+            >
+            @if (a.note) {
+              <span class="ai-answers-note" data-testid="ai-answers-note">{{ a.note }}</span>
+            }
+          </p>
+          @if (a.state === 'unknown') {
+            <div class="form-actions">
+              <button
+                type="button"
+                rsButton
+                size="sm"
+                variant="secondary"
+                aria-describedby="ai-answers-status"
+                [loading]="widgetLoading()"
+                (click)="loadWidget()"
+                data-testid="ai-answers-retry"
+              >
+                Retry
+              </button>
+            </div>
+          }
+        }
         @if (s.enabled) {
           @if (s.consent) {
             <p class="muted">
