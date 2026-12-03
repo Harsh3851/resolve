@@ -148,12 +148,19 @@ export class AiDraftComponent {
       (!this.editing() || (this.sendText() ?? '').length > 0),
   );
 
+  /**
+   * What makes a draft "new" for the review: another draft, or this one in another state. Its
+   * text, issues and flags never change under the same id, so a refetch of the same draft (a
+   * live event, the reload after a 409) keeps the reviewer's ticks and edit.
+   */
+  private readonly draftKey = computed(() => `${this.draft().id}:${this.draft().status}`);
+
   constructor() {
-    // A new draft (regenerated or live update) starts fresh.
+    // A new draft (regenerated, or the same one sent, rejected or back to proposed) starts fresh.
     effect(() => {
-      const id = this.draft().id;
+      this.draftKey();
       untracked(() => {
-        if (!id) return;
+        if (!this.draft().id) return;
         this.editing.set(false);
         this.rejecting.set(false);
         this.openSource.set(null);

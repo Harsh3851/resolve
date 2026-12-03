@@ -75,7 +75,9 @@ test.describe('app shell', () => {
   test('unknown routes show the 404 page inside the shell', async ({ page }) => {
     await page.goto('/this/does/not/exist');
     await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible();
-    await expect(page.getByText('/this/does/not/exist')).toBeVisible();
+    // The page never echoes the requested path (no reflected content on a 404).
+    await expect(page.getByText('There is nothing at this address.')).toBeVisible();
+    await expect(page.getByText('/this/does/not/exist')).toHaveCount(0);
     await page.getByRole('link', { name: 'Go to inbox' }).click();
     await expect(page).toHaveURL(/\/inbox$/);
   });

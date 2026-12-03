@@ -132,6 +132,31 @@ describe('AiDraftComponent', () => {
     expect(stale.approvals[0]?.acknowledgeStale).toBeTrue();
   });
 
+  it('a refetch of the same draft keeps the ticks and the stale confirmation; a new draft resets', () => {
+    const d = draft();
+    const { fixture, el } = setup(d, { stale: true });
+    const anyway = (): HTMLButtonElement | null =>
+      el.querySelector('[data-testid="ai-stale-anyway"]');
+    expect(anyway()?.disabled).toBeTrue();
+    el.querySelector<HTMLInputElement>('[data-testid="ai-review-item"]')?.click();
+    fixture.detectChanges();
+    anyway()?.click();
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="ai-stale-send"]')).not.toBeNull();
+
+    // The panel reloads after the 409: same draft, new object. The confirmation (shown only
+    // while the review is complete) stays open.
+    fixture.componentRef.setInput('draft', { ...d });
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="ai-stale-send"]')).not.toBeNull();
+
+    // A regenerated draft is another review.
+    fixture.componentRef.setInput('draft', { ...d, id: 'cccccccccccccccccccccccc' });
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="ai-stale-send"]')).toBeNull();
+    expect(anyway()?.disabled).toBeTrue();
+  });
+
   it('never offers sending a draft without a confident answer', () => {
     const none = setup(
       draft({ body: '', noConfidentAnswer: true, flags: ['no_confident_answer'] }),
