@@ -1094,9 +1094,10 @@ docker-compose.yml -f docker-compose.ci.yml up -d --wait`, the `migrate` service
   linear (evals/perf/redos.ts times the size caps). Ticket subjects (create and edit) and
   quarantined mail payloads are masked the same way; the IMAP poison quarantine masks the raw
   message (`infra/privacy/mime-mask.ts`): headers including RFC 2047 encoded words (re-encoded and
-  folded), except the structural Content-Type, Content-Disposition and Content-Transfer-Encoding
-  fields (a Luhn-valid Python boundary stays intact; a card typed into an attachment's file name
-  stays in the copy), text parts decoded from their transfer encoding (base64, quoted-printable,
+  folded); in Content-Type and Content-Disposition only the attachment name parameters (`name`,
+  `filename`, RFC 2231 `filename*` across its sections, RFC 2047 encoded) are masked, while the
+  type, boundary, charset and Content-Transfer-Encoding are never touched (a Luhn-valid Python
+  boundary stays intact), text parts decoded from their transfer encoding (base64, quoted-printable,
   soft line breaks included) and charset (UTF-8 no-break spaces and full-width digits; other
   multi-byte charsets are re-encoded as UTF-8 and the part's own Content-Type says so), nested
   `message/rfc822` parts, multipart bodies split on exact delimiter lines, and attachments byte for

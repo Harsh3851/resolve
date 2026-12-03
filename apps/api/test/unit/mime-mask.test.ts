@@ -372,3 +372,101 @@ describe('maskRawMessage: structure, charsets and budget (re-review 3)', () => {
     expect(parsed.text).toContain('body omitted');
   });
 });
+
+describe('maskRawMessage: attachment name parameters', () => {
+  const PY_BOUNDARY = '===============4000000000000000006==';
+  const withAttachment = (typeLine: string, dispositionLine: string) =>
+    [
+      'From: a@example.com',
+      'Subject: files',
+      'MIME-Version: 1.0',
+      `Content-Type: multipart/mixed; boundary="${PY_BOUNDARY}"`,
+      '',
+      `--${PY_BOUNDARY}`,
+      'Content-Type: text/plain; charset="utf-8"',
+      '',
+      'see attached',
+      `--${PY_BOUNDARY}`,
+      typeLine,
+      dispositionLine,
+      'Content-Transfer-Encoding: base64',
+      '',
+      b64('a,b\r\n1,2\r\n'),
+      `--${PY_BOUNDARY}--`,
+      '',
+    ].join('\r\n');
+
+  const check = async (raw: string, name: string) => {
+    const buf = Buffer.from(raw, 'latin1');
+    const before = await PostalMime.parse(buf);
+    const r = maskRawMessage(buf);
+    const after = await PostalMime.parse(r.raw);
+    const text = r.raw.toString('latin1');
+    expect(text).toContain(`boundary="${PY_BOUNDARY}"`);
+    expect(text).toMatch(/Content-Type: text\/csv; charset=utf-8\b/);
+    expect(after.text?.trim()).toBe('see attached');
+    expect(after.attachments.map((a) => [a.mimeType, a.content])).toEqual(
+      before.attachments.map((a) => [a.mimeType, a.content]),
+    );
+    expect(after.attachments[0]?.filename).toBe(name);
+    expect(r.cards).toBeGreaterThan(0);
+    return text;
+  };
+
+  it('masks a card in a quoted filename', async () => {
+    await check(
+      withAttachment(
+        'Content-Type: text/csv; charset=utf-8; name="list.csv"',
+        'Content-Disposition: attachment; filename="card 4111 1111 1111 1111.csv"',
+      ),
+      'card **** **** **** 1111.csv',
+    );
+  });
+
+  it('masks a card in name (and in an RFC 2047 encoded name)', async () => {
+    await check(
+      withAttachment(
+        'Content-Type: text/csv; charset=utf-8; name=4111111111111111.csv',
+        'Content-Disposition: attachment',
+      ),
+      '************1111.csv',
+    );
+    await check(
+      withAttachment(
+        `Content-Type: text/csv; charset=utf-8; name="=?UTF-8?B?${b64('Karte 4111 1111 1111 1111.csv')}?="`,
+        'Content-Disposition: attachment',
+      ),
+      'Karte **** **** **** 1111.csv',
+    );
+  });
+
+  it('masks a card in an RFC 2231 filename*, across its sections', async () => {
+    const one = await check(
+      withAttachment(
+        'Content-Type: text/csv; charset=utf-8',
+        "Content-Disposition: attachment; filename*=utf-8''card%204111%201111%201111%201111.csv",
+      ),
+      'card **** **** **** 1111.csv',
+    );
+    expect(one).toContain("filename*=utf-8''card%20%2A%2A%2A%2A%20");
+    const sections = await check(
+      withAttachment(
+        'Content-Type: text/csv; charset=utf-8',
+        'Content-Disposition: attachment;\r\n filename*0*=utf-8\'\'card%204111%201111;\r\n filename*1=" 1111 1111.csv"',
+      ),
+      'card **** **** **** 1111.csv',
+    );
+    expect(sections).not.toMatch(/4111|1111 1111/);
+  });
+
+  it('leaves a Luhn-valid Python boundary and every other parameter untouched', () => {
+    const raw = Buffer.from(
+      withAttachment(
+        'Content-Type: text/csv; charset=utf-8; name="list.csv"',
+        'Content-Disposition: attachment; filename="list.csv"; size=4000000000000000006',
+      ),
+      'latin1',
+    );
+    expect(maskRawMessage(raw).raw).toBe(raw);
+  });
+});
