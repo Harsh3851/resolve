@@ -86,6 +86,11 @@ export const DEMO_ALLOWED: ReadonlySet<ContractName> = new Set<ContractName>([
   'retryMessageDelivery',
   'sendTicketTyping',
   'streamEvents',
+  // notification centre (the visitor's own feed; ADR-0024)
+  'listNotifications',
+  'markNotificationRead',
+  'markAllNotificationsRead',
+  'markTicketNotificationsRead',
   'listSlaPolicies',
   'upsertSlaPolicy',
   'deleteSlaPolicy',
@@ -148,10 +153,17 @@ const KB_WRITES: ReadonlySet<ContractName> = new Set<ContractName>([
   'reindexKbDocument',
 ]);
 
-/** Frequent, storage-free writes that do not count against the demo's write budget. */
+/**
+ * Frequent, storage-free writes that do not count against the demo's write budget. Marking
+ * notifications read only sets `readAt` on the visitor's own existing items (opening a ticket
+ * does it), so it must not use up the changes a visitor has for trying the product.
+ */
 const WRITE_EXEMPT: ReadonlySet<ContractName> = new Set<ContractName>([
   'sendTicketTyping',
   'switchWorkspace',
+  'markNotificationRead',
+  'markAllNotificationsRead',
+  'markTicketNotificationsRead',
 ]);
 
 /**

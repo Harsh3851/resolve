@@ -86,6 +86,8 @@ import {
 } from './modules/integrations/compose.js';
 import { composeKb, type KbComposeOptions, type KbModule } from './modules/kb/compose.js';
 import { kbPlatformSystemRepository } from './modules/kb/system-repository.js';
+import { composeNotifications, type NotificationsModule } from './modules/notifications/compose.js';
+import type { NotificationLimits } from './modules/notifications/router.js';
 import {
   composeTicketing,
   type TicketingComposeOptions,
@@ -132,6 +134,8 @@ export interface ComposeOptions {
   widget?: WidgetComposeOptions;
   /** Live demo limits (Phase 9; tests); production reads `DEMO_*` from the environment. */
   demo?: DemoComposeOptions;
+  /** Notification centre rate limits (ADR-0024; tests). */
+  notifications?: Partial<NotificationLimits>;
   /**
    * Storage governance (release security RS-H2): per-workspace byte quotas and the platform
    * guard. Off when omitted (tests); main.ts always passes the configured limits.
@@ -167,6 +171,7 @@ export interface ComposedApi {
   integrations: IntegrationsModule;
   widget: WidgetModule;
   demo: DemoModule;
+  notifications: NotificationsModule;
   /** Storage quotas and the platform guard; null when not configured (tests). */
   storage: StorageGovernance | null;
   /** Counts proxied requests per UTC day (pass `count` to createApp's onEdgeRequest). */
@@ -308,6 +313,8 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     forgetAccountCounters: async (userId) => {
       await kbPlatformSystemRepository.deleteOwnerCounters(opts.mongo, [userId]);
       await storage?.quota.dropOwner(userId);
+      // The account's notification feeds (ADR-0024; the module is composed below).
+      await notifications.forgetUser(userId);
     },
     publishApiKeysRevoked: (keys) => apiKeys.publishRevoked(keys),
     // RL5 follow-up: owners learn which integrations a member's password reset cut off.
@@ -426,6 +433,18 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     },
   });
   ticketing.register(bind);
+
+  // Notification feeds (ADR-0024): outbox hook + fan-out job on ticketing's queue and runner.
+  const notifications = composeNotifications({
+    mongo: opts.mongo,
+    logger,
+    queue: ticketing.queue,
+    runner: ticketing.runner,
+    clock: ticketing.clock,
+    workspaces,
+    ...(opts.notifications ? { limits: opts.notifications } : {}),
+  });
+  notifications.register(bind);
 
   // One job queue and one runner per process: KB ingestion shares ticketing's, so no runner
   // ever claims a job type it has no handler for. A test that injects its own KB queue gets a
@@ -606,6 +625,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     widget,
     integrations,
     demo,
+    notifications,
     storage,
     edgeUsage,
     retention,
@@ -621,6 +641,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
       await storage?.quota.ensureIndexes();
       await widget.ready();
       await integrations.ready();
+      await notifications.ready();
       await demo.ready();
     },
     start: () => {

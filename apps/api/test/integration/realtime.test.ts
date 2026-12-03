@@ -87,15 +87,20 @@ describe('SSE stream (ADR-0008)', () => {
     const created = s.events()[0];
     expect((created?.data['ticket'] as { id: string }).id).toBe(t.id);
     // Viewers lack channels.manage: they receive ticket events but never channel events.
-    await v.waitFor(() => typesOf(v).length >= 2);
+    // The viewer is also told about each new ticket in their own feed (ADR-0024); the owner
+    // created them and is never notified about their own action.
+    const ticketTypes = (x: SseStream) => typesOf(x).filter((t) => !t.startsWith('notification.'));
+    await v.waitFor(() => ticketTypes(v).length >= 2);
     await createTicket(inst, owner);
-    await v.waitFor(() => typesOf(v).length >= 4);
-    expect(typesOf(v)).toEqual([
+    await v.waitFor(() => ticketTypes(v).length >= 4);
+    expect(ticketTypes(v)).toEqual([
       'ticket.created',
       'message.created',
       'ticket.created',
       'message.created',
     ]);
+    await v.waitFor(() => typesOf(v).filter((t) => t === 'notification.created').length === 2);
+    expect(typesOf(s)).not.toContain('notification.created');
     const ids = s.frames.filter((f) => f.event !== 'ready').map((f) => Number(f.id));
     expect(ids).toEqual([...ids].sort((a, b) => a - b));
     await s.waitFor(() => s.comments.includes('hb'), 2_000);

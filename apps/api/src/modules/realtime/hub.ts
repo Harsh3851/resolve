@@ -1,9 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import type { ServerResponse } from 'node:http';
-import { hasPermission, SSE_EVENT_PERMISSIONS, type Role } from '@resolve/shared';
+import {
+  hasPermission,
+  SSE_EVENT_PERMISSIONS,
+  SSE_RECIPIENT_EVENT_TYPES,
+  type Role,
+} from '@resolve/shared';
 import type { Logger } from 'pino';
 import type { EventDoc } from '../../infra/mongo/outbox.js';
 import type { SystemEvent } from '../../infra/mongo/system-events.js';
+import { projectForRecipient } from './recipient-events.js';
 
 /*
  * Per-instance SSE fan-out (ADR-0008). Events arrive from the instance's single change stream on
@@ -155,16 +161,24 @@ export class Subscriber {
     });
   }
 
-  /** Sends an event once, in seq order, if the subscriber's role may see it; returns bytes sent. */
+  /**
+   * Sends an event once, in seq order, if the subscriber's role may see it; returns bytes sent.
+   * Events addressed to members (ADR-0024) go only to their recipients, each with its own part.
+   */
   deliver(event: EventDoc): number {
     if (this.closed || event.seq <= this.lastSeq) return 0;
     this.lastSeq = event.seq;
     const permission = SSE_EVENT_PERMISSIONS[event.type];
     if (!hasPermission(this.role, permission)) return 0;
+    let data = event.data;
+    if (SSE_RECIPIENT_EVENT_TYPES.has(event.type)) {
+      data = projectForRecipient(event.type, event.data, this.userId);
+      if (data === null) return 0;
+    }
     const frame = eventFrame(event.seq, event.type, {
       seq: event.seq,
       type: event.type,
-      data: event.data,
+      data,
       actor: event.actor,
       createdAt: new Date(event.createdAt).toISOString(),
     });

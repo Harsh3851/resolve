@@ -602,6 +602,50 @@ describe('containment cannot be routed around (release security RS-H1)', () => {
     expect(after - before).toBe(1); // the mixed-case request matched no route at all
   });
 
+  it('the notification centre works in a demo, and marking read spends no write budget', async () => {
+    const t = (await get(demo, '/tickets?limit=1')).body.tickets[0];
+    // Something the visitor did not cause (an SLA breach, a customer message) notifies them.
+    const fanned = await runInTenant({ workspaceId: toWorkspaceId(demo.workspaceId) }, () =>
+      inst.api.notifications.service.fanout(demo.workspaceId, {
+        kind: 'sla_breached',
+        ticketId: t.id,
+        seq: 990_001,
+        at: inst.clock.now().toISOString(),
+        actorType: 'system',
+        actorId: null,
+        preview: null,
+        slaKind: 'first_response',
+        handoverReason: null,
+        assigneeId: null,
+      }),
+    );
+    // The seeded teammates are members too; the visitor gets exactly one.
+    expect(fanned).toBeGreaterThanOrEqual(1);
+    const list = await get(demo, '/notifications');
+    expect(list.status).toBe(200);
+    expect(list.body.unreadCount).toBe(1);
+    const before = (await inst.api.demo.sys.byWorkspace(demo.workspaceId))?.writes ?? 0;
+    const id = String(list.body.notifications[0].id);
+    const one = await request(inst.app)
+      .post(`${wsPath(demo)}/notifications/${id}/read`)
+      .set(bearer(demo.accessToken));
+    expect(one.status).toBe(200);
+    const ticketRead = await request(inst.app)
+      .post(`${wsPath(demo)}/notifications/tickets/${String(t.id)}/read`)
+      .set(bearer(demo.accessToken));
+    expect(ticketRead.status).toBe(200);
+    const all = await request(inst.app)
+      .post(`${wsPath(demo)}/notifications/read-all`)
+      .set(bearer(demo.accessToken));
+    expect(all.status).toBe(200);
+    expect((await inst.api.demo.sys.byWorkspace(demo.workspaceId))?.writes ?? 0).toBe(before);
+    // Still only the visitor's own workspace.
+    const foreign = await request(inst.app)
+      .get(`${wsPath(real)}/notifications`)
+      .set(bearer(demo.accessToken));
+    expect(foreign.status).toBe(404);
+  });
+
   it('caps the size of each change', async () => {
     const t = (await get(demo, '/tickets?limit=1')).body.tickets[0];
     const big = await request(inst.app)
