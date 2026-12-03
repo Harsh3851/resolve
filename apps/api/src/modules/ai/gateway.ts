@@ -5,7 +5,7 @@ import type { Logger } from 'pino';
 import type * as z from 'zod';
 import type { Clock } from '../../infra/clock.js';
 import type { WorkspaceId } from '../../infra/tenancy/context.js';
-import type { ChainAttempt, ProviderChain } from './providers/chain.js';
+import type { ChainAttempt, ChainResult, ProviderChain } from './providers/chain.js';
 import type { AiRepository } from './repository.js';
 import { toObjectId } from './repository.js';
 import {
@@ -205,24 +205,33 @@ export class AiGateway {
       budgetMs,
       ...(purposeBudget.firstMs ? { firstMs: Math.min(purposeBudget.firstMs, budgetMs) } : {}),
     };
-    const result = await this.deps.chain.run(
-      req.settings.providers,
-      {
-        system: req.system,
-        messages: [{ role: 'user', content: req.user }],
-        json: true,
-        maxTokens: req.maxTokens,
-        temperature: req.temperature,
-      },
-      req.schema,
-      {
-        budgetMs: budget.budgetMs,
-        ...(budget.firstMs ? { firstProviderMaxMs: budget.firstMs } : {}),
-        ...(models ? { models } : {}),
-        workspaceId: ws,
-        slice,
-      },
-    );
+    let result: ChainResult<T>;
+    try {
+      result = await this.deps.chain.run(
+        req.settings.providers,
+        {
+          system: req.system,
+          messages: [{ role: 'user', content: req.user }],
+          json: true,
+          maxTokens: req.maxTokens,
+          temperature: req.temperature,
+        },
+        req.schema,
+        {
+          budgetMs: budget.budgetMs,
+          ...(budget.firstMs ? { firstProviderMaxMs: budget.firstMs } : {}),
+          ...(models ? { models } : {}),
+          workspaceId: ws,
+          slice,
+        },
+      );
+    } catch (err) {
+      // The operation did not happen (re-review 3): the reserved unit goes back before the error.
+      await this.deps.settings.refund(ws, day, metric).catch((refundErr: unknown) => {
+        this.deps.logger.warn({ err: refundErr, workspaceId: ws }, 'ai quota refund failed');
+      });
+      throw err;
+    }
     await this.account(ws, day, result.tokensIn, result.tokensOut);
 
     if (!result.ok) {

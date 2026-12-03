@@ -75,8 +75,17 @@ const EXTRA: readonly [RedactionType, RegExp, (m: string) => boolean][] = [
   // A card already masked at rest (infra/privacy/card-mask.ts) keeps its last four digits: it
   // still goes out as a placeholder, so the provider never sees even the tail. Grouped
   // (`•••• •••• •••• 1111`) or masked in place in HTML (`••••••••••••1111`, `••••&nbsp;...`
-  // read as text): at least eight mask characters, single separators allowed between them.
-  ['CARD', /(?<![•\d])•(?:[ \u00A0.-]?•){7,17}[ \u00A0.-]?\d{4}(?!\d)/g, () => true],
+  // read as text): at least eight mask characters.
+  // Separators as the masking accepts them (re-review 3): up to six blanks, dots or dashes, or a
+  // line break with a little indentation.
+  [
+    'CARD',
+    new RegExp(
+      String.raw`(?<![•\d])•(?:(?:[ \t\u00A0\u2007\u2009\u202F\u3000.\u2010-\u2015\u2212-]{0,6}|[ \t]{0,4}\r?\n[ \t]{0,4})•){7,17}(?:[ \t\u00A0\u2007\u2009\u202F\u3000.\u2010-\u2015\u2212-]{0,6}|[ \t]{0,4}\r?\n[ \t]{0,4})\d{4}(?!\d)`,
+      'g',
+    ),
+    () => true,
+  ],
   [
     'SECRET',
     /\b(?:password|passcode|pwd|otp|one[- ]time code|pin)\s*(?:is|:|=)\s*\S{3,64}/gi,

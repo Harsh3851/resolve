@@ -19,6 +19,7 @@ import {
 import { ControlledEmbeddings, HashEmbeddings } from '../helpers/kb-harness.js';
 import { startTicketingInstance, type TicketingInstance } from '../helpers/ticketing.js';
 import type { CustomerMessageEvent } from '../../src/modules/tickets/service.js';
+import { MemoryQuotaStore } from '../../src/infra/quota/quota-store.js';
 
 /**
  * Phase 7 chat widget: the public API from customers' sites (origin enforcement, visitor tokens,
@@ -1205,5 +1206,67 @@ describe('FC7-M2: slow mode shares slots fairly by network', () => {
       return readOutbox(slow.outbox).some((m) => m.to === u.email && /slow mode/i.test(m.subject));
     }, 5_000);
     expect(readOutbox(slow.outbox).filter((m) => /slow mode/i.test(m.subject))).toHaveLength(1);
+  });
+});
+
+describe('widget quota refunds (re-review 3)', () => {
+  // Reservations take a while and the conversation cap refuses: the message units already taken
+  // must go back to the window they were taken in, not the one the refund runs in.
+  const reserved = new Map<string, number | undefined>();
+  const refunds: { key: string; now: number | undefined; at: number }[] = [];
+  class Recording extends MemoryQuotaStore {
+    override async reserve(key: string, windowMs: number, limit: number, now?: number) {
+      reserved.set(key, now);
+      await new Promise((r) => setTimeout(r, 15));
+      if (key.startsWith('wconv:ws:')) return false;
+      return super.reserve(key, windowMs, limit, now);
+    }
+    override async refund(key: string, windowMs: number, now?: number) {
+      refunds.push({ key, now, at: Date.now() });
+      return super.refund(key, windowMs, now);
+    }
+  }
+  let rec: TicketingInstance;
+  let u: TestUser;
+  let pk = '';
+  beforeAll(async () => {
+    rec = startTicketingInstance(stores, {
+      trustProxy: true,
+      quotas: new Recording(),
+      ticketing: { onCustomerMessage: () => undefined },
+    });
+    await rec.api.init();
+    u = await createUser(rec);
+    pk = (
+      await request(rec.app)
+        .patch(settingsPath(u.workspaceId))
+        .set(bearer(u.accessToken))
+        .send({ enabled: true, allowedOrigins: [SHOP] })
+    ).body.publicKey as string;
+  }, 120_000);
+  afterAll(async () => {
+    await rec.api.stop();
+  });
+
+  it('give the units back with their reservation time', async () => {
+    const started = await request(rec.app)
+      .post(w('/sessions'))
+      .set('Origin', SHOP)
+      .set('X-Forwarded-For', '192.0.2.44')
+      .send({ key: pk });
+    expect(started.status).toBe(201);
+    const res = await request(rec.app)
+      .post(w('/messages'))
+      .set(asVisitor(started.body.token))
+      .set('X-Forwarded-For', '192.0.2.44')
+      .send({ text: 'hello' });
+    expect(res.status).toBe(429);
+    const given = refunds.filter((r) => r.key.startsWith('wmsg:'));
+    expect(given.length).toBeGreaterThan(0);
+    for (const r of given) {
+      expect(r.now).toBeDefined();
+      expect(r.now).toBe(reserved.get(r.key));
+      expect(r.at).toBeGreaterThan(r.now ?? Infinity);
+    }
   });
 });

@@ -208,6 +208,14 @@ const SANITIZE_OPTIONS: sanitizeHtml.IOptions = {
   disallowedTagsMode: 'discard',
   transformTags: {
     a: sanitizeHtml.simpleTransform('a', { rel: 'noopener noreferrer nofollow', target: '_blank' }),
+    // Block tags outside the allowlist stay blocks (re-review 3): discarding them glued a label
+    // to the number after it ("Card number4111...").
+    ...Object.fromEntries(
+      ['address', 'center', 'dd', 'dt', 'footer', 'header', 'label', 'section'].map((tag) => [
+        tag,
+        () => ({ tagName: 'div', attribs: {} }),
+      ]),
+    ),
   },
 };
 

@@ -412,8 +412,10 @@ export class KbRepository {
   ): Promise<boolean> {
     const day = now.toISOString().slice(0, 10);
     try {
+      // Rolls over only to a LATER day (re-review 3): a reservation dated before midnight that
+      // arrives after the roll-over must not move the counter back and wipe today's count.
       await this.m.state.updateOne(
-        { workspaceId: ws, embedDay: op({ $ne: day }) },
+        { workspaceId: ws, embedDay: op({ $not: { $gte: day } }) },
         {
           $set: { embedDay: day, embedCount: 0 },
           $setOnInsert: { generation: 0, updatedAt: new Date() },

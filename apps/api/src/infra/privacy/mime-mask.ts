@@ -14,26 +14,61 @@ import { applyMaskEdits, cardMaskEdits } from './card-mask.js';
  *   with soft breaks), so the message still parses on re-import.
  * - HTML parts are searched on their visible text (entities, tag splits; `a < b` is text).
  * - Attachments and other non-text parts are decoded from their transfer encoding and masked
- *   byte for byte (ASCII digits only): a card typed into a CSV or plain text attachment is
- *   masked, text inside compressed formats (PDF streams, DOCX) is not.
+ *   byte for byte (ASCII digits only; UTF-16 with a byte-order mark as UTF-16, in place): a card
+ *   typed into a CSV or plain text attachment is masked, text inside compressed formats (PDF
+ *   streams, DOCX) is not.
  * - Nested messages (`message/rfc822`) are walked like the outer one; multipart bodies are split
- *   on their boundary (quoted or not, trailing spaces ignored).
- * - Headers, including RFC 2047 encoded words (`=?UTF-8?Q?...?=`, adjacent words joined):
- *   a masked run of encoded words is written back as UTF-8 base64 encoded words.
+ *   on their exact delimiter lines (quoted boundary or not, trailing spaces ignored).
+ * - Headers, including RFC 2047 encoded words (`=?UTF-8?Q?...?=`, adjacent words joined): a
+ *   masked run of encoded words is written back as folded UTF-8 base64 encoded words. The
+ *   structural fields (Content-Type, Content-Disposition, Content-Transfer-Encoding) are never
+ *   masked: their parameters (boundary, charset, filename) are the message's structure.
  *
  * Bounded: 20 nesting levels, then the rest is masked as plain text; every pass is linear in the
- * message size (up to the poller's 15 MB cap).
+ * message size. A hard budget (re-review 3) caps the copy at 8 MB of parts and 10 s; past it,
+ * parts are left out or only the main headers are kept, and the copy says so in a header.
  */
 
 export interface RawMaskResult {
   raw: Buffer;
   cards: number;
   cvv: number;
+  /** Set when the copy is not the whole message (over the size cap or the time budget). */
+  note: string | null;
 }
+
+export interface RawMaskOptions {
+  /** Parts past this many bytes are left out of the copy (whole parts: no card is cut). */
+  maxBytes?: number;
+  /** Past this, no further part is started: the copy keeps only the masked main headers. */
+  budgetMs?: number;
+  now?: () => number;
+}
+
+/** Re-review 3: masking a 15 MB adversarial message took 25-33 s and blocked the poller. */
+export const MAX_MASK_BYTES = 8 * 1024 * 1024;
+export const MASK_BUDGET_MS = 10_000;
 
 interface Totals {
   cards: number;
   cvv: number;
+  deadline: number;
+  now: () => number;
+  /** Bytes the copy may still take; parts that do not fit are left out. */
+  bytesLeft: number;
+  truncated: boolean;
+}
+
+class OverBudget extends Error {}
+class TooLarge extends Error {}
+
+function checkBudget(totals: Totals): void {
+  if (totals.now() > totals.deadline) throw new OverBudget('card masking over budget');
+}
+
+function spend(totals: Totals, bytes: number): void {
+  if (bytes > totals.bytesLeft) throw new TooLarge('part over the masking cap');
+  totals.bytesLeft -= bytes;
 }
 
 const MAX_DEPTH = 20;
@@ -101,6 +136,19 @@ function decodeUtf8(bytes: string): { text: string; offsets: Int32Array } {
 }
 
 /**
+ * Each [start, end) byte pair of `edits` becomes one `*`: written into a buffer when every pair is
+ * one byte (ASCII digits: the common case, no string rebuilding), spliced otherwise.
+ */
+function replaceBytes(bytes: string, edits: Int32Array): string {
+  for (let e = 0; e < edits.length; e += 2) {
+    if ((edits[e + 1] ?? 0) - (edits[e] ?? 0) !== 1) return applyMaskEdits(bytes, edits, '*');
+  }
+  const buf = Buffer.from(bytes, 'latin1');
+  for (let e = 0; e < edits.length; e += 2) buf[edits[e] ?? 0] = 42;
+  return buf.toString('latin1');
+}
+
+/**
  * Masks the bytes (a latin1 string) of one text: decoded with `charset` (null: bytes as they
  * are, ASCII digits only), searched as text or HTML. Returns the masked bytes; `utf8` is set
  * when they had to be re-encoded as UTF-8 (a multi-byte charset other than UTF-8).
@@ -114,6 +162,8 @@ function maskBytes(
   // How code units map back to bytes: one to one, through offsets, or not at all (re-encode).
   let map: 'identity' | Int32Array | null = 'identity';
   if (charset === null) {
+    const bom = bytes.charCodeAt(0) * 256 + bytes.charCodeAt(1);
+    if (bom === 0xfffe || bom === 0xfeff) return maskUtf16(bytes, bom === 0xfffe);
     if (!/[0-9]{3}|&#/.test(bytes)) return { bytes, cards: 0, cvv: 0, utf8: false };
   } else if (UTF8_LABELS.has(charset)) {
     // Pure ASCII (most mail) needs no decoding.
@@ -135,16 +185,34 @@ function maskBytes(
   }
   const r = cardMaskEdits(text, html);
   if (r.edits.length === 0) return { bytes, cards: 0, cvv: 0, utf8: false };
-  if (map === 'identity') {
-    return { bytes: applyMaskEdits(bytes, r.edits, '*'), cards: r.cards, cvv: r.cvv, utf8: false };
-  }
   if (map) {
-    const offsets = map;
-    const mapped = r.edits.map((k) => offsets[k] ?? 0);
-    return { bytes: applyMaskEdits(bytes, mapped, '*'), cards: r.cards, cvv: r.cvv, utf8: false };
+    const edits = map === 'identity' ? r.edits : r.edits.map((k) => map[k] ?? 0);
+    return { bytes: replaceBytes(bytes, edits), cards: r.cards, cvv: r.cvv, utf8: false };
   }
   const masked = Buffer.from(applyMaskEdits(text, r.edits, '*'), 'utf8').toString('latin1');
   return { bytes: masked, cards: r.cards, cvv: r.cvv, utf8: true };
+}
+
+/**
+ * A UTF-16 attachment with a byte-order mark (Excel "Unicode text" exports): searched as text,
+ * each masked digit's two bytes become a UTF-16 `*`, so the file stays valid UTF-16.
+ */
+function maskUtf16(
+  bytes: string,
+  littleEndian: boolean,
+): { bytes: string; cards: number; cvv: number; utf8: boolean } {
+  const buf = Buffer.from(bytes, 'latin1');
+  const text = new TextDecoder(littleEndian ? 'utf-16le' : 'utf-16be').decode(buf.subarray(2));
+  const r = cardMaskEdits(text, false);
+  if (r.edits.length === 0) return { bytes, cards: 0, cvv: 0, utf8: false };
+  for (let e = 0; e < r.edits.length; e += 2) {
+    for (let u = r.edits[e] ?? 0; u < (r.edits[e + 1] ?? 0); u++) {
+      const at = 2 + 2 * u;
+      buf[at] = littleEndian ? 42 : 0;
+      buf[at + 1] = littleEndian ? 0 : 42;
+    }
+  }
+  return { bytes: buf.toString('latin1'), cards: r.cards, cvv: r.cvv, utf8: false };
 }
 
 function splitHead(part: string): { head: string; sep: string; body: string } {
@@ -156,15 +224,27 @@ function splitHead(part: string): { head: string; sep: string; body: string } {
   return { head: part.slice(0, m.index), sep: m[0], body: part.slice(m.index + m[0].length) };
 }
 
+/** Patterns built once per header or parameter name (one message may have 10^6 parts). */
+const patterns = new Map<string, RegExp>();
+const pattern = (key: string, source: string, flags: string) => {
+  let re = patterns.get(key);
+  if (!re) {
+    re = new RegExp(source, flags);
+    patterns.set(key, re);
+  }
+  return re;
+};
+
 /** A header's value, folded lines joined (first occurrence). */
 function headerValue(head: string, name: string): string | null {
-  const unfolded = head.replace(/\r?\n[ \t]+/g, ' ');
-  return new RegExp(`^${name}:[ \\t]*(.*)$`, 'im').exec(unfolded)?.[1] ?? null;
+  const m = pattern(`h:${name}`, `^${name}:[ \\t]*([^\\n]*(?:\\n[ \\t][^\\n]*)*)`, 'im').exec(head);
+  return m ? (m[1] ?? '').replace(/\r?\n[ \t]+/g, ' ').replace(/\r$/, '') : null;
 }
 
 /** A Content-Type parameter (quoted or not; surrounding spaces ignored). */
 function param(value: string, name: string): string | null {
-  const m = new RegExp(
+  const m = pattern(
+    `p:${name}`,
     `(?:^|;)\\s*${name}\\s*=\\s*(?:"([^"]{1,200})"|([^;\\s"]{1,200}))`,
     'i',
   ).exec(value);
@@ -275,15 +355,18 @@ function decodeWord(charset: string, encoding: string, payload: string): string 
   }
 }
 
-/** UTF-8 base64 encoded words, at most 30 code points each (well under 75 characters). */
-function encodeWords(text: string): string {
+/**
+ * UTF-8 base64 encoded words, at most 30 code points each (well under 75 characters), one per
+ * folded line, so a long masked header never exceeds the 998-character line limit.
+ */
+function encodeWords(text: string, eol: string): string {
   const points = Array.from(text);
   const words: string[] = [];
   for (let k = 0; k < points.length; k += 30) {
     const chunk = points.slice(k, k + 30).join('');
     words.push(`=?UTF-8?B?${Buffer.from(chunk, 'utf8').toString('base64')}?=`);
   }
-  return words.join(' ');
+  return words.join(`${eol} `);
 }
 
 /** Encoded words in a header block (runs separated only by whitespace are one text). */
@@ -307,7 +390,9 @@ function maskEncodedWords(head: string, totals: Totals): string {
     if (r.edits.length === 0) continue;
     totals.cards += r.cards;
     totals.cvv += r.cvv;
-    out.push(head.slice(at, run.start), encodeWords(applyMaskEdits(run.text, r.edits, '*')));
+    // The head's own line ends (CRLF unless it uses bare LF).
+    const eol = head.includes('\n') && !head.includes('\r\n') ? '\n' : '\r\n';
+    out.push(head.slice(at, run.start), encodeWords(applyMaskEdits(run.text, r.edits, '*'), eol));
     at = run.end;
   }
   if (at === 0) return head;
@@ -315,14 +400,84 @@ function maskEncodedWords(head: string, totals: Totals): string {
   return out.join('');
 }
 
-function maskHeaders(head: string, totals: Totals): string {
+function maskHeaderText(head: string, totals: Totals): string {
+  if (head === '') return head;
   const h = maskBytes(head, 'utf-8', false);
   totals.cards += h.cards;
   totals.cvv += h.cvv;
   return maskEncodedWords(h.bytes, totals);
 }
 
+/**
+ * Header fields whose parameters are the message's structure (boundary, charset, name,
+ * filename*): never masked (re-review 3: a Python-style boundary `===============<19 digits>==`
+ * was masked in the header but not on its delimiter lines, which broke the message). A card
+ * typed into an attachment's file name stays in this copy.
+ */
+const STRUCTURAL = /^(?:content-type|content-disposition|content-transfer-encoding)[ \t]*:/i;
+
+/** One header field (its folded lines included): [start, end) from `at`. */
+function fieldEnd(head: string, at: number): number {
+  let end = at;
+  do {
+    const nl = head.indexOf('\n', end);
+    end = nl === -1 ? head.length : nl + 1;
+  } while (end < head.length && (head[end] === ' ' || head[end] === '\t'));
+  return end;
+}
+
+function maskHeaders(head: string, totals: Totals): string {
+  const out: string[] = [];
+  let pending = 0; // start of the run of maskable fields
+  for (let at = 0; at < head.length;) {
+    const end = fieldEnd(head, at);
+    if (STRUCTURAL.test(head.slice(at, at + 40))) {
+      out.push(maskHeaderText(head.slice(pending, at), totals), head.slice(at, end));
+      pending = end;
+    }
+    at = end;
+  }
+  if (pending === 0) return maskHeaderText(head, totals);
+  out.push(maskHeaderText(head.slice(pending), totals));
+  return out.join('');
+}
+
+/** The part's own Content-Type field says charset=utf-8 (re-review 3: not the first charset=). */
+function setUtf8Charset(head: string): string {
+  const m = /^content-type[ \t]*:[^\n]*(?:\n[ \t][^\n]*)*/im.exec(head);
+  if (!m) return head;
+  const field = m[0];
+  const fixed = /;\s*charset\s*=/i.test(field)
+    ? field.replace(/(;\s*charset\s*=\s*)(?:"[^"]*"|[^;\s]+)/i, '$1utf-8')
+    : field.replace(/(\r?)$/, '; charset=utf-8$1');
+  return `${head.slice(0, m.index)}${fixed}${head.slice(m.index + field.length)}`;
+}
+
+/**
+ * A multipart body split on its delimiter lines only (like String#split): "--boundary" at a line
+ * start, then an optional "--", blanks and the line end. A boundary that is a prefix of another
+ * (`b1`, `b1-alt`) or the delimiter inside a line does not split (re-review 3).
+ */
+function splitParts(body: string, delimiter: string): string[] {
+  const pieces: string[] = [];
+  let from = 0;
+  for (let k = body.indexOf(delimiter); k !== -1; k = body.indexOf(delimiter, k + 1)) {
+    if (k > 0 && body.charCodeAt(k - 1) !== 10) continue;
+    let e = k + delimiter.length;
+    if (body.startsWith('--', e)) e += 2;
+    while (body[e] === ' ' || body[e] === '\t') e++;
+    if (e < body.length && body[e] !== '\n' && !(body[e] === '\r' && body[e + 1] === '\n'))
+      continue;
+    pieces.push(body.slice(from, k));
+    from = k + delimiter.length;
+  }
+  pieces.push(body.slice(from));
+  return pieces;
+}
+
 function maskPlain(text: string, totals: Totals): string {
+  checkBudget(totals);
+  spend(totals, text.length);
   const r = maskBytes(text, 'utf-8', false);
   totals.cards += r.cards;
   totals.cvv += r.cvv;
@@ -330,7 +485,9 @@ function maskPlain(text: string, totals: Totals): string {
 }
 
 function maskPart(part: string, depth: number, totals: Totals): string {
+  checkBudget(totals);
   const { head, sep, body } = splitHead(part);
+  spend(totals, head.length + sep.length);
   let h = maskHeaders(head, totals);
   if (!sep) return h;
   const type = headerValue(head, 'content-type') ?? '';
@@ -338,17 +495,35 @@ function maskPart(part: string, depth: number, totals: Totals): string {
   const boundary = param(type, 'boundary');
   if (media.startsWith('multipart/') && boundary && depth < MAX_DEPTH) {
     const delimiter = `--${boundary}`;
-    const pieces = body.split(delimiter);
+    const pieces = splitParts(body, delimiter);
     // pieces[0] is the preamble; each next piece starts with the rest of its delimiter line.
-    const out = pieces.map((piece, i) => {
-      // The preamble, and the closing delimiter with its epilogue, are plain text.
-      if (i === 0 || piece.startsWith('--')) return maskPlain(piece, totals);
-      const eol = /^[ \t]*\r?\n/.exec(piece);
-      if (!eol) return maskPlain(piece, totals);
-      return eol[0] + maskPart(piece.slice(eol[0].length), depth + 1, totals);
-    });
+    const out: string[] = [];
+    for (const [i, piece] of pieces.entries()) {
+      try {
+        // The preamble, and the closing delimiter with its epilogue, are plain text.
+        const eol = /^[ \t]*\r?\n/.exec(piece);
+        out.push(
+          i === 0 || piece.startsWith('--') || !eol
+            ? maskPlain(piece, totals)
+            : eol[0] + maskPart(piece.slice(eol[0].length), depth + 1, totals),
+        );
+      } catch (err) {
+        if (!(err instanceof TooLarge)) throw err;
+        // Over the cap: a preamble is dropped; from a part on, the multipart is closed here.
+        totals.truncated = true;
+        if (i === 0) {
+          out.push('');
+          continue;
+        }
+        totals.bytesLeft = 0;
+        out.push(`--${sep.startsWith('\r') ? '\r\n' : '\n'}`);
+        break;
+      }
+    }
     return `${h}${sep}${out.join(delimiter)}`;
   }
+  const nested = (media === 'message/rfc822' || media === 'message/global') && depth < MAX_DEPTH;
+  if (!nested) spend(totals, body.length);
   const encoding = (headerValue(head, 'content-transfer-encoding') ?? '').trim().toLowerCase();
   const bytes =
     encoding === 'base64'
@@ -358,7 +533,7 @@ function maskPart(part: string, depth: number, totals: Totals): string {
         : body;
   const found = totals.cards + totals.cvv;
   let masked: string;
-  if ((media === 'message/rfc822' || media === 'message/global') && depth < MAX_DEPTH) {
+  if (nested) {
     masked = maskPart(bytes, depth + 1, totals);
   } else {
     const text = media.startsWith('text/');
@@ -367,7 +542,7 @@ function maskPart(part: string, depth: number, totals: Totals): string {
     totals.cards += r.cards;
     totals.cvv += r.cvv;
     masked = r.bytes;
-    if (r.utf8) h = h.replace(/(charset\s*=\s*)(?:"[^"]*"|[^;\s]+)/i, '$1utf-8');
+    if (r.utf8) h = setUtf8Charset(h);
   }
   if (totals.cards + totals.cvv === found) return `${h}${sep}${body}`;
   const eol = sep.startsWith('\r') ? '\r\n' : '\n';
@@ -379,10 +554,65 @@ function maskPart(part: string, depth: number, totals: Totals): string {
   return `${h}${sep}${masked}`;
 }
 
-/** Masks card numbers and security codes in a raw RFC 5322 message. */
-export function maskRawMessage(raw: Buffer): RawMaskResult {
-  const totals = { cards: 0, cvv: 0 };
-  const masked = maskPart(raw.toString('latin1'), 0, totals);
-  if (totals.cards + totals.cvv === 0) return { raw, cards: 0, cvv: 0 };
-  return { raw: Buffer.from(masked, 'latin1'), ...totals };
+/** Main header fields kept when the body has to be dropped. */
+const KEPT_FIELDS =
+  /^(?:from|to|cc|reply-to|subject|date|message-id|in-reply-to|references|delivered-to|return-path)[ \t]*:/i;
+
+/**
+ * The copy when masking ran past its budget: the main header fields (masked, from the first
+ * 64 KB) and the note as a plain-text body. Bounded whatever the message.
+ */
+function budgetCopy(message: string, note: string, totals: Totals): string {
+  const { head } = splitHead(message.slice(0, 64 * 1024));
+  const kept: string[] = [];
+  for (let at = 0; at < head.length;) {
+    const end = fieldEnd(head, at);
+    const field = head.slice(at, end);
+    if (KEPT_FIELDS.test(field)) kept.push(field.endsWith('\n') ? field : `${field}\r\n`);
+    at = end;
+  }
+  totals.deadline = Infinity;
+  const fields = maskHeaderText(kept.join(''), totals);
+  return `X-Resolve-Quarantine-Note: ${note}\r\n${fields}MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${note}\r\n`;
+}
+
+/**
+ * Masks card numbers and security codes in a raw RFC 5322 message, within a hard budget
+ * (re-review 3): parts past `maxBytes` are left out (whole parts, a multipart is closed early),
+ * and once `budgetMs` has passed no further part is started; a message that cannot be masked
+ * within either keeps only its masked main headers. The copy then starts with an
+ * `X-Resolve-Quarantine-Note` header and `note` says why.
+ */
+export function maskRawMessage(raw: Buffer, options: RawMaskOptions = {}): RawMaskResult {
+  const maxBytes = options.maxBytes ?? MAX_MASK_BYTES;
+  const budgetMs = options.budgetMs ?? MASK_BUDGET_MS;
+  const now = options.now ?? (() => performance.now());
+  const totals: Totals = {
+    cards: 0,
+    cvv: 0,
+    now,
+    deadline: now() + budgetMs,
+    bytesLeft: maxBytes,
+    truncated: false,
+  };
+  const message = raw.toString('latin1');
+  let masked: string;
+  try {
+    masked = maskPart(message, 0, totals);
+  } catch (err) {
+    if (!(err instanceof OverBudget) && !(err instanceof TooLarge)) throw err;
+    const note =
+      err instanceof OverBudget
+        ? `body omitted from this copy: card masking ran past its ${String(budgetMs)} ms budget`
+        : `body omitted from this copy: over the ${String(maxBytes)}-byte card masking cap`;
+    const copy = budgetCopy(message, note, totals);
+    return { raw: Buffer.from(copy, 'latin1'), cards: totals.cards, cvv: totals.cvv, note };
+  }
+  if (totals.truncated) {
+    const note = `parts after the first ${String(maxBytes)} bytes left out of this copy (card masking cap)`;
+    const copy = `X-Resolve-Quarantine-Note: ${note}\r\n${masked}`;
+    return { raw: Buffer.from(copy, 'latin1'), cards: totals.cards, cvv: totals.cvv, note };
+  }
+  if (totals.cards + totals.cvv === 0) return { raw, cards: 0, cvv: 0, note: null };
+  return { raw: Buffer.from(masked, 'latin1'), cards: totals.cards, cvv: totals.cvv, note: null };
 }

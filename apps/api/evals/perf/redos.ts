@@ -65,12 +65,42 @@ async function main(): Promise<void> {
     ),
   );
   // 15 MB of solid card numbers (650 000 cards) is the adversarial worst case for the background
-  // poller: linear, a few seconds; the quadratic code needed hours at this size.
-  time('maskRawMessage: 15 MB HTML part of cards', 20_000, () =>
+  // poller: linear; the quadratic code needed hours at this size. Re-review 3: the reviewer's
+  // inputs took 25-33 s; masking now has a hard budget (8 MB of parts, no part started after
+  // 10 s), so every case stays under 15 s (the budget plus one part in flight).
+  const BUDGET_BOUND = 15_000;
+  time('maskRawMessage: 15 MB HTML part of cards', BUDGET_BOUND, () =>
     maskRawMessage(raw('Content-Type: text/html', '<p>4111111111111111</p>'.repeat(650_000))),
   );
-  time('maskRawMessage: 15 MB quoted-printable of "= "', 20_000, () =>
+  time('maskRawMessage: 15 MB quoted-printable of "= "', BUDGET_BOUND, () =>
     maskRawMessage(raw('Content-Transfer-Encoding: quoted-printable', '= '.repeat(7_500_000))),
+  );
+  // "4002" four times is Luhn-valid: every window is a card candidate.
+  const line = `${'4002-'.repeat(15)}\r\n`;
+  const lines = (bytes: number) => line.repeat(Math.floor(bytes / line.length));
+  time('maskPaymentCards: 1 000 000 chars of "4002-"', 2_000, () =>
+    maskPaymentCards('4002-'.repeat(200_000)),
+  );
+  time('maskRawMessage: 8 MB text part of "4002-" lines (the cap)', BUDGET_BOUND, () =>
+    maskRawMessage(raw('Content-Type: text/plain', lines(8 * 1024 * 1024 - 1_024))),
+  );
+  const parts = `--b\r\nContent-Type: text/plain\r\n\r\n${lines(1024 * 1024)}`.repeat(15);
+  time('maskRawMessage: 15 MB of "4002-" lines in 1 MB parts', BUDGET_BOUND, () =>
+    maskRawMessage(raw('Content-Type: multipart/mixed; boundary=b', `${parts}--b--\r\n`)),
+  );
+  time('maskRawMessage: 15 MB header line', BUDGET_BOUND, () =>
+    maskRawMessage(raw(`X-A: ${'4002 '.repeat(3_000_000)}`, 'hi')),
+  );
+  let nested = `Content-Type: text/plain\r\n\r\n${lines(15 * 1024 * 1024 - 400_000)}`;
+  for (let d = 0; d < 2_000; d++) {
+    nested = `Content-Type: multipart/mixed; boundary=b${String(d)}\r\n\r\n--b${String(d)}\r\n${nested}--b${String(d)}--\r\n`;
+  }
+  time('maskRawMessage: 2 000-level nested multipart, 15 MB of "4002-"', BUDGET_BOUND, () =>
+    maskRawMessage(Buffer.from(nested, 'latin1')),
+  );
+  const small = '--b\r\nContent-Type: text/plain\r\n\r\n4111 1111 1111 1111\r\n'.repeat(290_000);
+  time('maskRawMessage: 15 MB of 290 000 parts with a card', BUDGET_BOUND, () =>
+    maskRawMessage(raw('Content-Type: multipart/mixed; boundary=b', `${small}--b--\r\n`)),
   );
 
   // The sanitiser parses in a worker: the event loop must stay responsive meanwhile.

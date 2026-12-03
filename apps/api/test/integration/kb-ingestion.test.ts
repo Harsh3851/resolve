@@ -661,6 +661,24 @@ describe('a run that loses the flip never deletes live chunks (review M1) and th
     expect(await kbPlatformSystemRepository.usage(stores.mongo.connection, takenAt)).toBe(0);
   });
 
+  it('a reservation dated before midnight never resets the next day (re-review 3)', async () => {
+    const t = await createUser(inst);
+    const tws = toWorkspaceId(t.workspaceId);
+    const repo = inst.api.kb.repo;
+    const inTenant = <T>(fn: () => Promise<T>) => runInTenant({ workspaceId: tws }, fn);
+    const yesterday = new Date(Date.UTC(2097, 5, 9, 23, 59, 59));
+    const today = new Date(Date.UTC(2097, 5, 10, 0, 0, 5));
+    expect(await inTenant(() => repo.reserveEmbeddings(tws, 300, 500, today))).toBe(true);
+    // A job that took its time stamp before midnight reserves after the roll-over: refused, and
+    // today's count stays (the old roll-over moved the day back and reset it to 100).
+    expect(await inTenant(() => repo.reserveEmbeddings(tws, 100, 500, yesterday))).toBe(false);
+    expect(await inTenant(() => repo.embeddingUsage(tws, today))).toBe(300);
+    // So the quota holds: 300 + 500 would be 800 of 500.
+    expect(await inTenant(() => repo.reserveEmbeddings(tws, 500, 500, today))).toBe(false);
+    expect(await inTenant(() => repo.reserveEmbeddings(tws, 200, 500, today))).toBe(true);
+    expect(await inTenant(() => repo.embeddingUsage(tws, today))).toBe(500);
+  });
+
   it('two first reservations of the day never refuse each other (review L1)', async () => {
     let refused = 0;
     for (let i = 0; i < 40; i++) {

@@ -154,17 +154,22 @@ export class ImapPoller {
     err: unknown,
   ): Promise<void> {
     // Card data never sits in the quarantine (kept 30 days for re-import): the raw message is
-    // masked (headers, every part decoded and re-encoded, nested messages) before it is stored.
+    // masked (headers, every part decoded and re-encoded, nested messages) before it is stored,
+    // within a hard budget (a message over 8 MB or past 10 s is kept truncated, with a note).
     const masked = maskRawMessage(raw);
     const head = masked.raw.subarray(0, 64 * 1024).toString('latin1');
     const header = (name: string) =>
       new RegExp(`^${name}:[ \\t]*(.*)$`, 'im').exec(head)?.[1]?.trim().slice(0, 500) ?? null;
     const subject = header('subject');
-    const error = maskPaymentCards(
+    const reasonText = maskPaymentCards(
       err instanceof Error ? `${err.name}: ${err.message}` : String(err),
     ).text;
+    const error = masked.note ? `${reasonText} (${masked.note})` : reasonText;
     // Alertable: someone must look at quarantined mail (it is kept 30 days for re-import).
-    this.log.error({ uid, reason, error: error.slice(0, 300) }, 'inbound message quarantined');
+    this.log.error(
+      { uid, reason, error: reasonText.slice(0, 300), copy: masked.note },
+      'inbound message quarantined',
+    );
     await this.deps.quarantine.add({
       source: 'imap',
       reason,

@@ -117,28 +117,47 @@ describe('digit groups around a card never expose its digits (re-review 2)', () 
     );
   });
 
+  // Re-review 3: every scheme layout, including the shorter-scored ones (Amex 4-4-4-3, 19-digit
+  // 4-4-4-4-3), alone or right next to another card.
+  const LAYOUTS: readonly { prefix: () => string; len: number; shapes: number[][] }[] = [
+    { prefix: () => '4', len: 16, shapes: [[16], [4, 4, 4, 4]] },
+    { prefix: () => '4', len: 19, shapes: [[4, 4, 4, 4, 3]] },
+    { prefix: () => '62', len: 19, shapes: [[4, 4, 4, 4, 3]] },
+    { prefix: () => '5', len: 16, shapes: [[16], [4, 4, 4, 4]] },
+    { prefix: () => '37', len: 15, shapes: [[15], [4, 6, 5], [4, 4, 4, 3]] },
+    { prefix: () => '36', len: 14, shapes: [[14], [4, 6, 4]] },
+    { prefix: () => '6011', len: 16, shapes: [[4, 4, 4, 4]] },
+  ];
+  const makeCard = (rnd: () => number, pick: <T>(xs: readonly T[]) => T) => {
+    const brand = pick(LAYOUTS);
+    let body = brand.prefix();
+    if (body === '5') body += String(1 + Math.floor(rnd() * 5));
+    while (body.length < brand.len - 1) body += String(Math.floor(rnd() * 10));
+    const card = luhnComplete(body);
+    const shape = pick(brand.shapes);
+    const sep = pick([' ', '-', ' ', '  ']);
+    let at = 0;
+    return shape
+      .map((n) => {
+        const g = card.slice(at, at + n);
+        at += n;
+        return g;
+      })
+      .join(sep);
+  };
+  const visibleDigits = (out: string, at: number, printed: string) =>
+    out.slice(at, at + printed.length).replace(/\D/g, '').length;
+
   it('property: random Luhn-valid cards between random digit groups show at most 4 of their digits', () => {
     const rnd = prng(20261203);
     const digits = (n: number) =>
       Array.from({ length: n }, () => String(Math.floor(rnd() * 10))).join('');
     const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)] as T;
-    const seps = [' ', '\n', '-', '  ', ' ', ' - '];
+    const seps = [' ', '\n', '-', '  ', ' ', ' - '];
     let worst = 0;
     let example = '';
-    for (let n = 0; n < 3_000; n++) {
-      const kind = pick(['visa', 'mc', 'amex'] as const);
-      const card =
-        kind === 'visa'
-          ? luhnComplete(`4${digits(14)}`)
-          : kind === 'mc'
-            ? luhnComplete(`5${String(1 + Math.floor(rnd() * 5))}${digits(13)}`)
-            : luhnComplete(`3${pick(['4', '7'])}${digits(12)}`);
-      const printed =
-        rnd() < 0.3
-          ? card
-          : kind === 'amex'
-            ? `${card.slice(0, 4)} ${card.slice(4, 10)} ${card.slice(10)}`
-            : (card.match(/.{4}/g) ?? []).join(pick([' ', '-', ' ']));
+    for (let n = 0; n < 4_000; n++) {
+      const printed = makeCard(rnd, pick);
       const groups = (k: number) =>
         Array.from({ length: k }, () => digits(3 + Math.floor(rnd() * 8)));
       const before = groups(Math.floor(rnd() * 3));
@@ -147,13 +166,47 @@ describe('digit groups around a card never expose its digits (re-review 2)', () 
       const head = `${lead}${before.map((g) => `${g}${pick(seps)}`).join('')}`;
       const text = `${head}${printed}${after.map((g) => `${pick(seps)}${g}`).join('')}`;
       const out = maskDigitsInPlace(text).text;
-      const visible = out.slice(head.length, head.length + printed.length).replace(/\D/g, '');
-      if (visible.length > worst) {
-        worst = visible.length;
+      const visible = visibleDigits(out, head.length, printed);
+      if (visible > worst) {
+        worst = visible;
         example = `${JSON.stringify(text)} -> ${JSON.stringify(out)}`;
       }
     }
     expect(worst, example).toBeLessThanOrEqual(4);
+  });
+
+  it('property: two cards side by side each show at most 4 of their digits', () => {
+    const rnd = prng(31337);
+    const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)] as T;
+    let worst = 0;
+    let example = '';
+    for (let n = 0; n < 4_000; n++) {
+      const first = makeCard(rnd, pick);
+      const second = makeCard(rnd, pick);
+      const mid = pick([' ', '\n', ' - ', '  ', ', ', ' and ']);
+      const text = `cards ${first}${mid}${second} thanks`;
+      const out = maskDigitsInPlace(text).text;
+      const visible = Math.max(
+        visibleDigits(out, 6, first),
+        visibleDigits(out, 6 + first.length + mid.length, second),
+      );
+      if (visible > worst) {
+        worst = visible;
+        example = `${JSON.stringify(text)} -> ${JSON.stringify(out)}`;
+      }
+    }
+    expect(worst, example).toBeLessThanOrEqual(4);
+  });
+
+  it.each([
+    ['a JCB then an Amex 4-4-4-3', 'cards 3588 8826 4896 5395 - 3700 0955 9591 253 thanks'],
+    ['a Diners 4-6-4 then an Amex 4-4-4-3', 'cards 3004-245710-3923  3757-1196-7667-618 thanks'],
+    ['a card then a 19-digit 4-4-4-4-3', 'cards 3570 2253 3086 9063 - 4842 5391 6923 4917 502'],
+  ])('masks both cards: %s (re-review 3)', (_label, raw) => {
+    const out = maskDigitsInPlace(raw).text;
+    // Each card keeps its last four at most: no run of 5+ clear digits across a card remains.
+    expect(out.replace(/[^\d*]/g, '')).not.toMatch(/\d{5}/);
+    expect(maskDigitsInPlace(raw).cards).toBeGreaterThanOrEqual(1);
   });
 });
 
@@ -205,6 +258,71 @@ describe('separators and digit forms (review M4)', () => {
     expect(r.cards).toBe(1);
     expect(r.text).toContain('•••• •••• •••• 1111');
     expect(r.text.replace(/\D/g, '')).not.toMatch(/4111\d*1111\d*1111/);
+  });
+});
+
+describe('re-review 3: labels, glued words, separators and addresses', () => {
+  it.each([
+    ['after "account"', 'my account 4111111111111111 was charged twice'],
+    ['after "Account:"', 'Please update my payment method. Account: 4111111111111111'],
+    ['after "Customer ID"', 'Customer ID 4111111111111111'],
+    ['after "Ref:"', 'Ref: 4111111111111111 (the number on the front)'],
+    ['after "Payment ref"', 'Payment ref 5555555555554444, please refund'],
+    ['after "ticket"', 'ticket 4111111111111111'],
+    ['after "Order #"', 'Order #4111111111111111'],
+    ['an Amex after "ref"', 'ref 378282246310005'],
+    ['glued to "card no"', 'card no4111111111111111'],
+    ['glued to "cc"', 'cc4111111111111111'],
+    ['glued to a following "exp"', 'my visa is 4111 1111 1111 1111exp 12/27'],
+    ['glued to a following "cvv"', '4111 1111 1111 1111cvv 123'],
+    ['spaced by four spaces', 'card 4111    1111    1111    1111'],
+    ['spaced by em dashes', 'card 4111 \u2014 1111 \u2014 1111 \u2014 1111'],
+    ['spaced by minus signs', 'card 4111\u22121111\u22121111\u22121111'],
+    ['spaced by zero-width spaces', 'card 4111\u200B1111\u200B1111\u200B1111'],
+    ['spaced by soft hyphens', 'card 4111\u00AD1111\u00AD1111\u00AD1111'],
+    [
+      'in full-width digits and ideographic spaces',
+      'card \uFF14\uFF11\uFF11\uFF11\u3000\uFF11\uFF11\uFF11\uFF11\u3000\uFF11\uFF11\uFF11\uFF11\u3000\uFF11\uFF11\uFF11\uFF11',
+    ],
+    ['indented on new lines', 'card 4111\n    1111\n    1111\n    1111'],
+    ['before a mail address after a comma', 'card 4111 1111 1111 1111,asha@example.com'],
+    ['between comma-separated fields', 'Name:Asha,Card:4111111111111111,Email:asha@example.com'],
+    ['after a mail address and a comma', 'x@y.com,4111 1111 1111 1111'],
+  ])('masks a card %s', (_label, raw) => {
+    const r = maskPaymentCards(raw);
+    expect(r.cards).toBe(1);
+    expect(r.text).toContain('•••• •••• •••• 1111'.slice(0, 5));
+    expect(r.text.replace(/[^0-9\uFF10-\uFF19]/g, '').length).toBeLessThanOrEqual(
+      raw.replace(/[^0-9\uFF10-\uFF19]/g, '').length - 11,
+    );
+  });
+
+  it('masks the CVV glued after the card too', () => {
+    expect(maskPaymentCards('4111 1111 1111 1111cvv 123').text).toBe('•••• •••• •••• 1111cvv •••');
+  });
+
+  it.each([
+    ['the local part of a mail address', 'write to 4111111111111111@orders.example'],
+    ['a mail address domain', 'mail asha@4111111111111111.example'],
+    ['an identifier glued to other letters', 'casin4111111111111111'],
+  ])('leaves %s alone', (_label, raw) => {
+    expect(maskPaymentCards(raw).cards).toBe(0);
+  });
+
+  it.each([
+    [
+      'table cells on separate lines',
+      '<tr>\n  <td>4111</td>\n  <td>1111</td>\n  <td>1111</td>\n  <td>1111</td>\n</tr>',
+    ],
+    ['no-break space runs', '<p>4111&nbsp; &nbsp;1111&nbsp; &nbsp;1111&nbsp; &nbsp;1111</p>'],
+    [
+      'pretty-printed spans',
+      '<p>\n    <span>4111</span>\n    <span>1111</span>\n    <span>1111</span>\n    <span>1111</span>\n</p>',
+    ],
+  ])('masks HTML with %s', (_label, html) => {
+    const r = maskHtml(html);
+    expect(r.cards).toBe(1);
+    expect(r.text.replace(/<[^>]*>|&nbsp;/g, '').replace(/\D/g, '')).toBe('1111');
   });
 });
 
@@ -271,8 +389,9 @@ describe('false-positive guards', () => {
     ['digit pairs', 'codes 41 11 11 11 11 11 11 11'],
     ['a tracking number right after its label', 'Tracking no: 5105105105105100'],
     // Re-review 2: identifier labels right before one digit run, without card words nearby.
-    ['an order number right after its label', 'Order #4111111111111111 is late'],
-    ['an account number right after its label', 'account no 4111111111111111'],
+    // Re-review 3: an id label keeps only numbers that are no usual-length strong-scheme card.
+    ['a 19-digit order number right after its label', 'Order #4111111111111111110 is late'],
+    ['a Maestro-range account number right after its label', 'account no 5018000000000009'],
     ['a UTR', 'UTR 4519751685136081 for the refund'],
     ['an HDFC account number', 'A/c no 50100970744055'],
     ['an IMEI after its label', 'IMEI 4111111111111111'],
@@ -359,6 +478,16 @@ describe('model prompts', () => {
     expect(out).toContain('[CARD_2]');
     expect(r.restore('Old card [CARD_1].')).toBe('Old card [card ending 4242].');
     expect(r.restore('Amex [CARD_2].')).toBe('Amex [card ending 0005].');
+  });
+
+  it.each([
+    ['double spaces', '••••  ••••  ••••  1111'],
+    ['line breaks', '••••\n••••\n••••\n1111'],
+    ['indented lines', '••••\n    ••••\n    ••••\n    1111'],
+    ['four spaces', '••••    ••••    ••••    1111'],
+  ])('send a card masked in place with %s as a placeholder (re-review 3)', (_label, stored) => {
+    const out = new Redactor(true).redact(`card ${stored} thanks`, 10_000);
+    expect(out).toBe('card [CARD_1] thanks');
   });
 
   it('send a card masked in place in HTML as a placeholder too', () => {

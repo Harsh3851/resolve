@@ -73,6 +73,14 @@ describe('inbound email normalisation', () => {
     expect(sanitizeEmailHtml('<script>x</script>')).toBeNull();
   });
 
+  it('keeps block tags outside the allowlist as blocks (re-review 3)', () => {
+    expect(
+      sanitizeEmailHtml(
+        '<dl><dt>Card</dt><dd>1</dd></dl><section id="s">2</section><label for="x">3</label>',
+      ),
+    ).toBe('<div>Card</div><div>1</div><div>2</div><div>3</div>');
+  });
+
   it('derives text from HTML, caps attachments at 10 MB, synthesises missing Message-IDs', () => {
     const e = email({ text: null, html: '<p>Line &amp; one</p><p>two</p>', messageId: null });
     expect(e.text).toBe('Line & one\ntwo');
