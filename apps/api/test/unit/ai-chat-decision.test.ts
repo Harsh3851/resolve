@@ -10,6 +10,8 @@ import {
   type ChatVettedModels,
   unvettedChatPurposes,
 } from '../../src/modules/ai/chat.js';
+import { unvettedChatModels } from '../../src/modules/ai/compose.js';
+import { DEFAULT_AI_CONFIG } from '../../src/config/ai-config.js';
 import type { RetrievalResult } from '../../src/modules/ai/pipeline.js';
 import {
   CHAT_PROMPT_VERSION,
@@ -377,6 +379,45 @@ describe('model signals and checks', () => {
     expect(
       unvettedChatPurposes({ chat: ['groq:openai/gpt-oss-120b'], verify: ['groq:other'] }),
     ).toEqual(['verify']);
+  });
+
+  it('boot wiring: the draft ladder and GROQ_MODEL are checked as compose builds them', () => {
+    const cfg = (model: string, draft: string[] = []) => ({
+      ...DEFAULT_AI_CONFIG,
+      providers: { ...DEFAULT_AI_CONFIG.providers, groq: { apiKey: 'k', model } },
+      draftModels: { groq: draft },
+    });
+    // The shipped defaults: GROQ_DRAFT_MODEL vetted for chat, GROQ_MODEL for chat and verify.
+    expect(
+      unvettedChatModels(
+        cfg('openai/gpt-oss-20b', ['openai/gpt-oss-120b']),
+        undefined,
+        CHAT_VETTED_MODELS,
+      ),
+    ).toEqual([]);
+    // An operator moves GROQ_MODEL off the vetted list: verify has no model, chat still has one.
+    expect(
+      unvettedChatModels(
+        cfg('llama-3.3-70b', ['openai/gpt-oss-120b']),
+        undefined,
+        CHAT_VETTED_MODELS,
+      ),
+    ).toEqual(['verify']);
+    expect(unvettedChatModels(cfg('llama-3.3-70b'), undefined, CHAT_VETTED_MODELS)).toEqual([
+      'chat',
+      'verify',
+    ]);
+    // The compose override replaces the config ladder (which alone would pass).
+    expect(
+      unvettedChatModels(
+        cfg('openai/gpt-oss-20b', ['openai/gpt-oss-120b']),
+        { groq: ['x'] },
+        CHAT_VETTED_MODELS,
+      ),
+    ).toEqual(['chat']);
+    // No Groq, or replay (no vetted list): nothing to check.
+    expect(unvettedChatModels(DEFAULT_AI_CONFIG, undefined, CHAT_VETTED_MODELS)).toEqual([]);
+    expect(unvettedChatModels(cfg('llama-3.3-70b'), undefined, null)).toEqual([]);
   });
 
   it('provider failure and deadline hand over as ai_unavailable', async () => {
