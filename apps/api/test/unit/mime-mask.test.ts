@@ -229,3 +229,146 @@ describe('maskRawMessage: charsets, encodings and structure (re-review 2)', () =
     expect(performance.now() - t).toBeLessThan(3_000);
   });
 });
+
+describe('maskRawMessage: structure, charsets and budget (re-review 3)', () => {
+  // Python's email package: '=' * 15 + a 19-digit random number + '=='; this one is Luhn-valid.
+  const PY_BOUNDARY = '===============4000000000000000006==';
+  const python = (body: string) =>
+    [
+      'From: a@example.com',
+      'Subject: hello',
+      'MIME-Version: 1.0',
+      `Content-Type: multipart/alternative; boundary="${PY_BOUNDARY}"`,
+      '',
+      `--${PY_BOUNDARY}`,
+      'Content-Type: text/plain; charset="utf-8"',
+      '',
+      body,
+      `--${PY_BOUNDARY}`,
+      'Content-Type: text/html; charset="utf-8"',
+      '',
+      `<p>${body}</p>`,
+      `--${PY_BOUNDARY}--`,
+      '',
+    ].join('\r\n');
+
+  it('never masks a Luhn-valid Python boundary: the message is unchanged', () => {
+    const raw = Buffer.from(python('Hello, no card here.'), 'latin1');
+    expect(maskRawMessage(raw).raw).toBe(raw);
+  });
+
+  it('masks a card under a Luhn-valid Python boundary and keeps the structure', async () => {
+    const raw = Buffer.from(python('card 4111 1111 1111 1111'), 'latin1');
+    const before = await PostalMime.parse(raw);
+    const r = maskRawMessage(raw);
+    const after = await PostalMime.parse(r.raw);
+    expect(r.raw.toString('latin1')).toContain(`boundary="${PY_BOUNDARY}"`);
+    expect(after.text?.trim()).toBe('card **** **** **** 1111');
+    expect(after.html).toContain('card **** **** **** 1111');
+    expect(after.attachments.length).toBe(before.attachments.length);
+  });
+
+  it('splits only on exact delimiter lines (a boundary that prefixes another)', async () => {
+    const raw = [
+      'Content-Type: multipart/mixed; boundary="b1"',
+      '',
+      '--b1',
+      'Content-Type: multipart/alternative; boundary="b1-alt"',
+      '',
+      '--b1-alt',
+      'Content-Type: text/plain; charset=utf-8',
+      'Content-Transfer-Encoding: base64',
+      '',
+      b64('my card 4111 1111 1111 1111'),
+      '--b1-alt--',
+      '--b1--',
+      '',
+    ].join('\r\n');
+    const { r, p } = await masked(raw);
+    expect(r.cards).toBe(1);
+    expect(p.text.trim()).toBe('my card **** **** **** 1111');
+  });
+
+  it("rewrites the part's own Content-Type charset, not an earlier charset=", () => {
+    const raw = Buffer.concat([
+      Buffer.from(
+        'X-Note: charset=ignored\r\nContent-Type: text/plain; charset=ISO-2022-JP\r\nContent-Transfer-Encoding: 7bit\r\n\r\n',
+        'latin1',
+      ),
+      Buffer.from('\x1b$B$"\x1b(B card 4111 1111 1111 1111', 'latin1'),
+    ]);
+    const head = maskRawMessage(raw).raw.toString('latin1').split('\r\n\r\n')[0];
+    expect(head).toBe(
+      'X-Note: charset=ignored\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit',
+    );
+  });
+
+  it('masks a UTF-16 text attachment in place (the file stays UTF-16)', async () => {
+    const csv = Buffer.from('\uFEFFname,card\r\nA,4111111111111111\r\n', 'utf16le');
+    const raw = `Content-Type: multipart/mixed; boundary=zz\r\n\r\n--zz\r\n${part(
+      'Content-Type: application/vnd.ms-excel; name=a.csv\r\nContent-Disposition: attachment; filename=a.csv\r\nContent-Transfer-Encoding: base64',
+      csv.toString('base64'),
+    )}--zz--\r\n`;
+    const r = maskRawMessage(Buffer.from(raw, 'latin1'));
+    expect(r.cards).toBe(1);
+    const mail = await PostalMime.parse(r.raw);
+    const att = mail.attachments[0]?.content;
+    const bytes =
+      typeof att === 'string' ? Buffer.from(att) : Buffer.from(att ?? new ArrayBuffer(0));
+    expect(bytes.length).toBe(csv.length);
+    expect(bytes.subarray(2).toString('utf16le')).toBe('name,card\r\nA,************1111\r\n');
+  });
+
+  it('folds a long masked run of encoded words', () => {
+    const words = Array.from({ length: 60 }, () => '=?UTF-8?Q?card_4111_1111_1111_1111_?=').join(
+      ' ',
+    );
+    const r = maskRawMessage(Buffer.from(`Subject: ${words}\r\n\r\nx\r\n`, 'latin1'));
+    expect(r.cards).toBe(60);
+    const lines = r.raw.toString('latin1').split('\r\n');
+    expect(Math.max(...lines.map((l) => l.length))).toBeLessThanOrEqual(78);
+  });
+
+  it('leaves whole parts past the size cap out of the copy and says so', async () => {
+    const card = Array.from({ length: 100 }, () => 'card 4111 1111 1111 1111').join('\r\n');
+    const parts = Array.from(
+      { length: 5 },
+      () => `--P\r\n${part('Content-Type: text/plain', card)}`,
+    );
+    const raw = `Subject: big\r\nContent-Type: multipart/mixed; boundary=P\r\n\r\n${parts.join('')}--P--\r\n`;
+    const r = maskRawMessage(Buffer.from(raw, 'latin1'), { maxBytes: 6_000 });
+    expect(r.note).toMatch(/^parts after the first 6000 bytes left out/);
+    const text = r.raw.toString('latin1');
+    expect(text.startsWith('X-Resolve-Quarantine-Note: parts after')).toBe(true);
+    expect(text).not.toMatch(/4111 1111/);
+    expect(r.cards).toBe(200); // the two parts that fit, every card in them masked
+    const parsed = await parseMime(r.raw, 'imap');
+    expect(parsed.subject).toBe('big');
+    expect(parsed.text).toContain('card **** **** **** 1111');
+  });
+
+  it('keeps only the masked main headers of a single part over the size cap', async () => {
+    const body = Array.from({ length: 2_000 }, () => 'card 4111 1111 1111 1111').join('\r\n');
+    const raw = `Subject: card 5555 5555 5555 4444\r\nMessage-ID: <big@x>\r\nContent-Type: text/plain\r\n\r\n${body}\r\n`;
+    const r = maskRawMessage(Buffer.from(raw, 'latin1'), { maxBytes: 10_000 });
+    expect(r.note).toMatch(/^body omitted from this copy: over the 10000-byte/);
+    expect(r.raw.toString('latin1')).not.toMatch(/4111 1111|5555 5555/);
+    const parsed = await parseMime(r.raw, 'imap');
+    expect(parsed.subject).toBe('card **** **** **** 4444');
+    expect(parsed.messageId).toBe('big@x');
+  });
+
+  it('keeps only the masked main headers once the time budget has passed', async () => {
+    let clock = 0;
+    const raw = Buffer.from(multipart(), 'latin1');
+    // Every budget check advances the clock: the second part starts past the budget.
+    const r = maskRawMessage(raw, { budgetMs: 2, now: () => clock++ });
+    expect(r.note).toMatch(/^body omitted from this copy/);
+    const text = r.raw.toString('latin1');
+    expect(text).not.toMatch(/4111|5555/);
+    const parsed = await parseMime(r.raw, 'imap');
+    expect(parsed.subject).toBe('card **** **** **** 1111 refund');
+    expect(parsed.messageId).toBe('m1@example.com');
+    expect(parsed.text).toContain('body omitted');
+  });
+});
