@@ -3,9 +3,12 @@ import { demoStatusResponseSchema, DEMO_TTL_MINUTES } from '@resolve/shared';
 import { sql } from 'kysely';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { DEFAULT_AI_CONFIG } from '../../src/config/ai-config.js';
+import { createMongoQuotaStore } from '../../src/infra/mongo/quota-store.js';
 import { runAsSystem, runInTenant, toWorkspaceId } from '../../src/infra/tenancy/context.js';
+import { demoTokenKey } from '../../src/modules/demo/gate.js';
 import { RECORDED_LABEL } from '../../src/modules/demo/recorded.js';
-import { isTriage, result, triageJson } from '../helpers/ai-harness.js';
+import { enableAi, isTriage, result, triageJson } from '../helpers/ai-harness.js';
 import {
   API,
   bearer,
@@ -19,6 +22,7 @@ import {
   type Stores,
   type TestUser,
 } from '../helpers/api-harness.js';
+import { createTicket } from '../helpers/ticketing.js';
 import {
   createDemo,
   leftovers,
@@ -379,25 +383,58 @@ describe('restricted actions', () => {
 });
 
 describe('AI budget', () => {
-  it('spends the small live budget, then serves labelled recorded responses', async () => {
-    const demo = await createDemo(inst);
-    inst.groq.reset();
-    inst.groq.fallback = (req) => result(isTriage(req) ? triageJson() : '{}');
+  const DAY_MS = 86_400_000;
+  const quotas = () => createMongoQuotaStore(stores.mongo.connection);
+  /** The demo token pool today (the demo gate counts on the instance's manual clock). */
+  const pool = () => quotas().peek(demoTokenKey('groq'), DAY_MS, inst.clock.now().getTime());
+  /** Every AI token counter (`ai:tokens:*`: platform total, shares, slices, busy pool). */
+  const tokenCounters = async () =>
+    Object.fromEntries(
+      (
+        await mongoDb()
+          .collection('quota_counters')
+          .find({ _id: { $regex: '^ai:tokens:' } } as any)
+          .toArray()
+      ).map((q) => [String(q._id), Number(q['count'])]),
+    );
+  const triage = async (demo: DemoVisitor, ticketId: string) => {
+    const res = await request(inst.app)
+      .post(`${wsPath(demo)}/tickets/${ticketId}/ai/triage`)
+      .set(bearer(demo.accessToken));
+    expect(res.status).toBe(202);
+    await settle(inst);
+  };
+  /** Seeded tickets without a triage yet. */
+  const untriaged = async (demo: DemoVisitor) => {
     const tickets = (await get(demo, '/tickets?limit=100')).body.tickets as any[];
     const plain: any[] = [];
     for (const t of tickets) {
       const ai = await get(demo, `/tickets/${t.id}/ai`);
       if (!ai.body.triage) plain.push(t);
     }
+    return plain;
+  };
+
+  it('spends the small live budget, then serves labelled recorded responses', async () => {
+    const demo = await createDemo(inst);
+    await settle(inst);
+    inst.groq.reset();
+    inst.groq.fallback = (req) => result(isTriage(req) ? triageJson() : '{}');
+    const plain = await untriaged(demo);
     expect(inst.api.ai.chain.configured).toContain('groq');
-    for (const t of plain.slice(0, 4)) {
-      const res = await request(inst.app)
-        .post(`${wsPath(demo)}/tickets/${t.id}/ai/triage`)
-        .set(bearer(demo.accessToken));
-      expect(res.status).toBe(202);
-      await settle(inst);
-    }
+    const countersBefore = await tokenCounters();
+    const poolBefore = await pool();
+    for (const t of plain.slice(0, 2)) await triage(demo, t.id);
     expect(inst.groq.calls('triage')).toBe(2);
+    // Live demo calls draw on the demo token pool, settled to what the provider reported
+    // (120 + 40 tokens per scripted answer), and on no counter tenants are checked against (D-1).
+    const poolAfterLive = await pool();
+    expect(poolAfterLive - poolBefore).toBe(2 * 160);
+    for (const t of plain.slice(2, 4)) await triage(demo, t.id);
+    expect(inst.groq.calls('triage')).toBe(2);
+    // Recorded answers cost nothing: neither the pool nor any `ai:tokens:*` counter moved.
+    expect(await pool()).toBe(poolAfterLive);
+    expect(await tokenCounters()).toEqual(countersBefore);
     const summaries: string[] = [];
     for (const t of plain.slice(0, 4)) {
       const ai = await get(demo, `/tickets/${t.id}/ai`);
@@ -417,6 +454,59 @@ describe('AI budget', () => {
     expect(quotaIds.map((q) => String(q._id)).some((id) => id.includes(':busy'))).toBe(false);
     const exhausted = await get(demo, '/audit-logs?action=demo.ai_budget_exhausted');
     expect(exhausted.body.entries).toHaveLength(1);
+  });
+
+  it('an empty demo token pool serves recorded answers while tenant AI keeps working (D-1)', async () => {
+    const demo = await createDemo(inst);
+    const tenant = await createUser(inst, { workspaceName: 'Tenant With AI' });
+    await enableAi(inst, tenant);
+    await settle(inst);
+    inst.groq.reset();
+    inst.groq.fallback = (req) => result(isTriage(req) ? triageJson() : '{}');
+    const plain = await untriaged(demo);
+    const limit = Math.floor(
+      (DEFAULT_AI_CONFIG.dailyTokenBudgets?.groq ?? 0) * inst.api.demo.gate.limits.aiTokenShare,
+    );
+    expect(limit).toBe(18_000);
+    const at = () => inst.clock.now().getTime();
+    let filled = 0;
+    try {
+      // One live call fits the pool.
+      await triage(demo, plain[0].id);
+      expect(inst.groq.calls('triage')).toBe(1);
+      // The rest of today's pool is used by other demos: fewer tokens left than any triage needs.
+      filled = limit - (await pool()) - 10;
+      await quotas().add(demoTokenKey('groq'), DAY_MS, filled, at());
+      const full = await pool();
+      const countersBefore = await tokenCounters();
+      await triage(demo, plain[1].id);
+      // Refused by the pool: no provider call, a labelled recorded triage, nothing charged, and the
+      // demo's live call was given back (it may still be used once the pool has room).
+      expect(inst.groq.calls('triage')).toBe(1);
+      const ai = await get(demo, `/tickets/${plain[1].id}/ai`);
+      expect(ai.body.triage?.summary).toContain(RECORDED_LABEL);
+      expect(await pool()).toBe(full);
+      expect(await tokenCounters()).toEqual(countersBefore);
+      const status = await request(inst.app)
+        .get(`${API}/demo/session`)
+        .set(bearer(demo.accessToken));
+      expect(status.body.ai).toEqual({ liveCallsLeft: 1, recordedResponses: 1 });
+
+      // A tenant's ticket is still triaged live, on the tenants' token budget.
+      await createTicket(inst, tenant);
+      await settle(inst);
+      expect(inst.groq.calls('triage')).toBe(2);
+      const after = await tokenCounters();
+      const platform = Object.keys(after).find((k) => /^ai:tokens:groq@\d+$/.test(k)) ?? '';
+      expect(after[platform]).toBe((countersBefore[platform] ?? 0) + 160);
+      expect(
+        Object.keys(after).some((k) => k.startsWith(`ai:tokens:groq:${tenant.workspaceId}@`)),
+      ).toBe(true);
+      expect(await pool()).toBe(full);
+    } finally {
+      // Later suites start from the pool this test found.
+      await quotas().give(demoTokenKey('groq'), DAY_MS, filled, at());
+    }
   });
 });
 

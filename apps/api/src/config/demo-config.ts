@@ -19,6 +19,7 @@ export const demoEnvSchema = z.object({
   DEMO_DAILY_CREATIONS: z.coerce.number().int().positive().optional(),
   DEMO_AI_CALLS_PER_DEMO: z.coerce.number().int().min(0).max(100).optional(),
   DEMO_AI_CALLS_PER_DAY: z.coerce.number().int().min(0).optional(),
+  DEMO_AI_TOKEN_SHARE: z.coerce.number().min(0).max(1).optional(),
 });
 export type DemoEnv = z.infer<typeof demoEnvSchema>;
 
