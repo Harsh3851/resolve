@@ -39,10 +39,10 @@ const PHASE3_TAGS = new Set(['tickets', 'sla', 'channels', 'realtime', 'inbound'
 const contracts = (Object.values(CONTRACTS) as ApiContract[]).filter(
   (c) => c.path.includes(':workspaceId') && PHASE3_TAGS.has(c.tag),
 );
-const SECONDARY = /:(ticketId|messageId|channelId|priority|viewId|quarantineId)/g;
+const SECONDARY = /:(ticketId|messageId|attachmentId|channelId|priority|viewId|quarantineId)/g;
 const hasInput = (c: ApiContract) =>
   c.body !== undefined ||
-  /:(ticketId|messageId|channelId|priority|viewId|quarantineId)/.test(c.path) ||
+  /:(ticketId|messageId|attachmentId|channelId|priority|viewId|quarantineId)/.test(c.path) ||
   c.stream !== undefined;
 
 let stores: Stores;
@@ -52,7 +52,13 @@ let outsider: TestUser;
 const members: Partial<Record<Role, TestUser>> = {};
 let ownKey = '';
 let foreignKey = '';
-const foreign = { ticketId: '', messageId: '', channelId: '' };
+// attachmentId: a well-formed id (the real cross-tenant file case is in attachments.test.ts).
+const foreign = {
+  ticketId: '',
+  messageId: '',
+  channelId: '',
+  attachmentId: '0123456789abcdef01234567',
+};
 let ownTicketId = '';
 
 function probe(c: ApiContract, token: string, ids?: Record<string, string>, body?: object) {
@@ -107,7 +113,9 @@ afterAll(async () => {
 
 describe('Phase 3 authorisation matrix', () => {
   it('covers every workspace-scoped ticketing contract', () => {
-    expect(contracts.length).toBe(27);
+    // 27 Phase 3 routes + per-ticket delete, bulk delete, trash list, restore and purge, and the
+    // attachment download (T4).
+    expect(contracts.length).toBe(33);
     for (const c of contracts) expect(c.permission).toBeDefined();
   });
 
@@ -136,6 +144,7 @@ describe('Phase 3 authorisation matrix', () => {
     addTicketNote: { text: 'x' },
     assignTicket: { assigneeId: null },
     mergeTickets: { sourceTicketIds: ['000000000000000000000001'] },
+    purgeTicket: { confirmNumber: 1 },
   };
   it.each(contracts.filter((c) => /:(ticketId|channelId)/.test(c.path)))(
     '$operationId with a valid id from another workspace is 404 (IDOR)',

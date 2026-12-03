@@ -25,3 +25,4 @@ changed only by a new ADR that supersedes the old one (update the old one's stat
 | [0018](0018-outbound-mail-abuse-controls.md)         | Outbound-mail abuse controls for the shared free Gmail sender: partitions, per-tenant floors, fair shares, operator kill switch     |
 | [0019](0019-widget-ai-answers.md)                    | AI-first widget chat: autonomous answers only when every sentence is grounded and judged supported, otherwise human handover        |
 | [0020](0020-gmail-api-mail-transport.md)             | Outbound mail over the Gmail API (HTTPS, OAuth refresh token, gmail.send) because Render free blocks SMTP ports                     |
+| [0022](0022-attachment-content-in-gridfs.md)         | Attachment content in GridFS: PNG/JPEG/WebP/PDF up to 2 MB, magic-byte typed, quota-charged, sandboxed authenticated downloads      |

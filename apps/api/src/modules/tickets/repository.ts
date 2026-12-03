@@ -1,5 +1,11 @@
 import mongoose, { type ClientSession, type Connection, type UpdateQuery } from 'mongoose';
-import type { AiChatState, TicketAiFilter, TicketListQuery, TicketStatus } from '@resolve/shared';
+import type {
+  AiChatState,
+  TicketAiFilter,
+  TicketDeleteReason,
+  TicketListQuery,
+  TicketStatus,
+} from '@resolve/shared';
 import {
   AI_CHAT_SWEEP_FILTER,
   isMongoDuplicate,
@@ -95,12 +101,19 @@ export interface ListFilters extends TicketListQuery {
 export function ticketsRepository(connection: Connection, workspaceId: string) {
   const m: TicketingModels = ticketingModels(connection);
   const ws = { workspaceId };
+  /**
+   * Every normal ticket read and write matches only tickets that are not in the trash (missing
+   * field or null), so a deleted ticket leaves lists, search, counts, threading and jobs at once.
+   * The trash methods below are the only ones that see deleted tickets.
+   */
+  const live = { ...ws, deletedAt: null };
+  const trashed = { ...ws, deletedAt: op({ $type: 'date' }) };
 
   /** The list filters (without cursor and sort) as a tenant-scoped Mongo filter. */
   const matchFilter = (
     f: Omit<ListFilters, 'cursor' | 'sort' | 'order' | 'limit'>,
   ): Record<string, unknown> => {
-    const filter: Record<string, unknown> = { ...ws };
+    const filter: Record<string, unknown> = { ...live };
     if (f.status) filter['status'] = op({ $in: f.status });
     if (f.priority) filter['priority'] = op({ $in: f.priority });
     if (f.assignee === 'none') filter['assigneeId'] = null;
@@ -143,7 +156,7 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
 
     findTicket(id: string | ObjectId, session?: ClientSession): Promise<TicketDoc | null> {
       return m.tickets
-        .findOne({ ...ws, _id: typeof id === 'string' ? toObjectId(id) : id })
+        .findOne({ ...live, _id: typeof id === 'string' ? toObjectId(id) : id })
         .session(session ?? null)
         .lean<TicketDoc>()
         .exec();
@@ -151,7 +164,7 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
 
     findTickets(ids: readonly ObjectId[], session?: ClientSession): Promise<TicketDoc[]> {
       return m.tickets
-        .find({ ...ws, _id: op({ $in: [...ids] }) })
+        .find({ ...live, _id: op({ $in: [...ids] }) })
         .session(session ?? null)
         .lean<TicketDoc[]>()
         .exec();
@@ -159,14 +172,15 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
 
     findTicketByReplyToken(token: string): Promise<TicketDoc | null> {
       return m.tickets
-        .findOne({ ...ws, replyToken: token })
+        .findOne({ ...live, replyToken: token })
         .lean<TicketDoc>()
         .exec();
     },
 
     /**
      * Conditional update: applies only while `cond` still holds (AI chat state changes, so a
-     * stale job or a double click can never act twice). Null when it no longer holds.
+     * stale job or a double click can never act twice). Null when it no longer holds, or when
+     * the ticket is in the trash (AI jobs never act on a deleted chat).
      */
     updateTicketIf(
       id: ObjectId,
@@ -175,7 +189,7 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
       session?: ClientSession,
     ): Promise<TicketDoc | null> {
       return m.tickets
-        .findOneAndUpdate({ ...cond, ...ws, _id: id }, update, { new: true, ...opts(session) })
+        .findOneAndUpdate({ ...cond, ...live, _id: id }, update, { new: true, ...opts(session) })
         .lean<TicketDoc>()
         .exec();
     },
@@ -186,7 +200,7 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
       session?: ClientSession,
     ): Promise<TicketDoc | null> {
       return m.tickets
-        .findOneAndUpdate({ ...ws, _id: id }, update, { new: true, ...opts(session) })
+        .findOneAndUpdate({ ...live, _id: id }, update, { new: true, ...opts(session) })
         .lean<TicketDoc>()
         .exec();
     },
@@ -226,7 +240,7 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
     }): Promise<number> {
       return m.tickets
         .countDocuments({
-          ...ws,
+          ...live,
           status: op({ $in: [...f.status] }),
           assigneeId: f.assigneeId,
           ...NOT_AI_ACTIVE(),
@@ -240,11 +254,11 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
      */
     async countAi(): Promise<{ active: number; handedOver: number }> {
       const [active, handedOver] = await Promise.all([
-        // The sweep's predicate (not merged; open, pending or resolved): a merged or closed
-        // chat is never one the AI is answering, whatever its stored state.
+        // The sweep's predicate (not merged or deleted; open, pending or resolved): a merged,
+        // closed or deleted chat is never one the AI is answering, whatever its stored state.
         m.tickets
           .countDocuments({
-            ...ws,
+            ...live,
             'aiChat.state': AI_CHAT_SWEEP_FILTER['aiChat.state'],
             mergedIntoId: op({ ...AI_CHAT_SWEEP_FILTER.mergedIntoId }),
             status: op({ $in: [...AI_CHAT_SWEEP_FILTER.status.$in] }),
@@ -252,7 +266,7 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
           .exec(),
         m.tickets
           .countDocuments({
-            ...ws,
+            ...live,
             'aiChat.state': 'handed_over',
             ...NOT_PERSON_HANDLED(),
             status: op({ $in: ['open', 'pending'] }),
@@ -265,7 +279,7 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
     /** Ticket count per status (one index-backed aggregation; AI-active chats excluded). */
     async countByStatus(): Promise<Partial<Record<TicketStatus, number>>> {
       const rows = await m.tickets.aggregate<{ _id: TicketStatus; n: number }>([
-        { $match: { ...ws, 'aiChat.state': { $ne: 'ai_active' } } },
+        { $match: { ...live, 'aiChat.state': { $ne: 'ai_active' } } },
         { $group: { _id: '$status', n: { $sum: 1 } } },
       ]);
       return Object.fromEntries(rows.map((r) => [r._id, r.n]));
@@ -276,6 +290,106 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
       const raw = t[field];
       const value = raw instanceof Date ? raw.getTime() : typeof raw === 'number' ? raw : 0;
       return encodeCursor(value, String(t._id));
+    },
+
+    // ---------------------------------------------------------------- trash
+
+    /** Moves a live ticket to the trash; null when it is unknown or already deleted. */
+    softDeleteTicket(
+      id: ObjectId,
+      patch: { deletedAt: Date; deletedBy: string | null; deleteReason: TicketDeleteReason },
+      session?: ClientSession,
+    ): Promise<TicketDoc | null> {
+      return m.tickets
+        .findOneAndUpdate(
+          { ...live, _id: id },
+          { $set: { ...patch, purgeStartedAt: null } },
+          { new: true, ...opts(session) },
+        )
+        .lean<TicketDoc>()
+        .exec();
+    },
+
+    /** A ticket in the trash (null when it is live, unknown or already purged). */
+    findTrashedTicket(id: ObjectId, session?: ClientSession): Promise<TicketDoc | null> {
+      return m.tickets
+        .findOne({ ...trashed, _id: id })
+        .session(session ?? null)
+        .lean<TicketDoc>()
+        .exec();
+    },
+
+    /**
+     * Brings a deleted ticket back if it was deleted after `deletedAfter` (inside the restore
+     * window) and no purge has started; null otherwise.
+     */
+    restoreTicket(
+      id: ObjectId,
+      deletedAfter: Date,
+      now: Date,
+      session?: ClientSession,
+    ): Promise<TicketDoc | null> {
+      return m.tickets
+        .findOneAndUpdate(
+          {
+            ...ws,
+            _id: id,
+            deletedAt: op({ $type: 'date', $gt: deletedAfter }),
+            purgeStartedAt: null,
+          },
+          { $set: { deletedAt: null, deletedBy: null, deleteReason: null, updatedAt: now } },
+          { new: true, ...opts(session) },
+        )
+        .lean<TicketDoc>()
+        .exec();
+    },
+
+    /** Deleted tickets still inside the restore window, most recently deleted first. */
+    listTrash(
+      deletedAfter: Date,
+      cursor: { deletedAt: Date; id: ObjectId } | null,
+      limit: number,
+    ): Promise<TicketDoc[]> {
+      return m.tickets
+        .find({
+          ...ws,
+          deletedAt: op({ $type: 'date', $gt: deletedAfter }),
+          ...(cursor
+            ? {
+                $or: op([
+                  { deletedAt: op({ $lt: cursor.deletedAt }) },
+                  { deletedAt: cursor.deletedAt, _id: op({ $lt: cursor.id }) },
+                ]),
+              }
+            : {}),
+        })
+        .sort({ deletedAt: -1, _id: -1 })
+        .limit(limit)
+        .lean<TicketDoc[]>()
+        .exec();
+    },
+
+    /**
+     * Marks a deleted ticket as being purged; null when it is not in the trash or another purge
+     * holds it. One caller wins: the claim is taken only when no purge started, or when the last
+     * one started more than `leaseMs` ago (it crashed; the purge steps are idempotent).
+     */
+    claimPurge(id: ObjectId, now: Date, leaseMs: number): Promise<TicketDoc | null> {
+      return m.tickets
+        .findOneAndUpdate(
+          {
+            ...trashed,
+            _id: id,
+            $or: op([
+              { purgeStartedAt: null },
+              { purgeStartedAt: op({ $lt: new Date(now.getTime() - leaseMs) }) },
+            ]),
+          },
+          { $set: { purgeStartedAt: now } },
+          { new: true },
+        )
+        .lean<TicketDoc>()
+        .exec();
     },
 
     // ---------------------------------------------------------------- messages
@@ -289,12 +403,16 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
       const text = maskPaymentCards(doc.text);
       const html = maskOptionalHtml(doc.htmlSanitized);
       const subject = maskOptional(doc.email?.subject);
-      const cards = text.cards + html.cards + subject.cards;
-      const cvv = text.cvv + html.cvv + subject.cvv;
+      // File names are message text too (shown in the thread and the widget).
+      const names = doc.attachments.map((a) => maskPaymentCards(a.name));
+      const cards =
+        text.cards + html.cards + subject.cards + names.reduce((n, x) => n + x.cards, 0);
+      const cvv = text.cvv + html.cvv + subject.cvv + names.reduce((n, x) => n + x.cvv, 0);
       const masked = {
         ...doc,
         text: text.text,
         htmlSanitized: html.value,
+        attachments: doc.attachments.map((a, i) => ({ ...a, name: names[i]?.text ?? a.name })),
         ...(doc.email ? { email: { ...doc.email, subject: subject.value ?? null } } : {}),
         ...(cards + cvv > 0 ? { redactions: { cards, cvv } } : {}),
       };
@@ -378,7 +496,7 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
     claimDeferredTriage(ticketId: ObjectId, session?: ClientSession): Promise<TicketDoc | null> {
       return m.tickets
         .findOneAndUpdate(
-          { ...ws, _id: ticketId, triageDeferred: true },
+          { ...live, _id: ticketId, triageDeferred: true },
           { $set: { triageDeferred: false } },
           { new: true, ...opts(session) },
         )
@@ -423,6 +541,25 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
       return m.messages
         .findOneAndUpdate({ ...ws, _id: messageId }, update, { new: true, ...opts(session) })
         .lean<MessageDoc>()
+        .exec();
+    },
+
+    /** Replies of a ticket held as failed with `lastError` (the ticket was deleted unsent). */
+    heldReplies(
+      ticketId: ObjectId,
+      lastError: string,
+      session?: ClientSession,
+    ): Promise<MessageDoc[]> {
+      return m.messages
+        .find({
+          ...ws,
+          ticketId,
+          direction: 'out',
+          'delivery.status': 'failed',
+          'delivery.lastError': lastError,
+        })
+        .session(session ?? null)
+        .lean<MessageDoc[]>()
         .exec();
     },
 

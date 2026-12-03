@@ -10,12 +10,12 @@ import { reconcileStorage } from './reconcile.js';
 import {
   registerStorageQuota,
   StorageQuota,
-  type StorageLimits,
   type StorageProfile,
+  type StorageQuotaDeps,
 } from './storage-quota.js';
 
 export interface StorageGovernanceOptions {
-  limits?: Partial<StorageLimits>;
+  limits?: StorageQuotaDeps['limits'];
   platform?: Partial<PlatformStorageLimits>;
   /** Bytes measurement (tests); defaults to dbStats on the connection. */
   measure?: () => Promise<number>;

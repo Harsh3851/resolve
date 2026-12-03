@@ -29,6 +29,17 @@
           <rs-icon name="layers" [size]="14" /> Board
         </button>
       </div>
+      @if (canDelete()) {
+        <a
+          rsButton
+          variant="ghost"
+          size="sm"
+          routerLink="/inbox/deleted"
+          data-testid="inbox-trash-link"
+        >
+          <rs-icon name="trash" [size]="14" /> Deleted
+        </a>
+      }
       @if (canUpdate()) {
         <a rsButton variant="primary" size="sm" routerLink="/tickets/new">
           <rs-icon name="plus" /> New ticket
@@ -84,6 +95,32 @@
             {{ tagMode === 'add' ? 'Add' : 'Remove' }}
           </button>
         </form>
+      }
+      @if (canDelete()) {
+        <button
+          type="button"
+          rsButton
+          size="sm"
+          variant="secondary"
+          [loading]="deleting()"
+          [disabled]="deleting()"
+          (click)="deleteSelected('spam')"
+          data-testid="bulk-spam"
+        >
+          <rs-icon name="octagon-alert" /> Mark as spam
+        </button>
+        <button
+          type="button"
+          rsButton
+          size="sm"
+          variant="danger"
+          [loading]="deleting()"
+          [disabled]="deleting()"
+          (click)="deleteSelected('deleted')"
+          data-testid="bulk-delete"
+        >
+          <rs-icon name="trash" /> Delete
+        </button>
       }
       <button type="button" rsButton size="sm" variant="ghost" (click)="clearSelection()">
         Clear selection

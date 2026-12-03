@@ -33,6 +33,7 @@ import { applyServerErrors } from '../../ui/forms/server-errors';
 import { maxLength, minLength, required } from '../../ui/forms/validators';
 import { IconComponent } from '../../ui/icon/icon.component';
 import { PageHeaderComponent } from '../../ui/page-header/page-header.component';
+import { ProfileNameFormComponent } from './profile-name-form.component';
 import { SkeletonComponent } from '../../ui/skeleton/skeleton.component';
 import { ToastService } from '../../ui/toast/toast.service';
 
@@ -74,6 +75,7 @@ export function describeDevice(ua: string | null): string {
     ErrorStateComponent,
     IconComponent,
     PageHeaderComponent,
+    ProfileNameFormComponent,
     SkeletonComponent,
     TextFieldComponent,
   ],

@@ -84,6 +84,10 @@ export function registerAuthRoutes(bind: Bind, auth: AuthService, limits: AuthLi
     noStore(res).json(await auth.me(userContext(req, res)));
   });
 
+  bind(CONTRACTS.updateMe, limits.profile, async ({ body }, req, res) => {
+    noStore(res).json({ user: await auth.updateProfile(userContext(req, res), body) });
+  });
+
   bind(CONTRACTS.verifyEmail, limits.token, async ({ body }, req, res) => {
     await auth.verifyEmail(body.token, requestMeta(req));
     res.status(204).end();

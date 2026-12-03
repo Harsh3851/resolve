@@ -127,12 +127,83 @@ export const ticketSchema = z.object({
 });
 export type Ticket = z.infer<typeof ticketSchema>;
 
+/** Attachment content limits (ADR-0022): small files of four types, verified by their bytes. */
+export const ATTACHMENT_LIMITS = {
+  maxBytes: 2 * 1024 * 1024,
+  maxPerMessage: 5,
+  types: ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'],
+} as const;
+export type AttachmentContentType = (typeof ATTACHMENT_LIMITS.types)[number];
+
+/** File name extensions that match each stored type (the first is used when one is missing). */
+const ATTACHMENT_EXTENSIONS: Readonly<Record<AttachmentContentType, readonly string[]>> = {
+  'image/png': ['png'],
+  'image/jpeg': ['jpg', 'jpeg'],
+  'image/webp': ['webp'],
+  'application/pdf': ['pdf'],
+};
+
+/**
+ * A file name as stored and shown: the base name only (no folders), NFC, without control
+ * characters (`\p{Cc}`) or invisible format characters (`\p{Cf}`: bidi overrides such as U+202E
+ * that make `invoice\u202Efdp.exe` display as `invoiceexe.pdf`, zero-width characters), at most
+ * 255 characters; `fallback` when nothing is left.
+ */
+export function safeFileName(raw: string, fallback = 'attachment'): string {
+  const base = (raw.split(/[\\/]/).pop() ?? '')
+    .normalize('NFC')
+    .replace(/[\p{Cc}\p{Cf}]/gu, '')
+    .trim();
+  return base.slice(0, 255) || fallback;
+}
+
+/**
+ * The name a stored file is saved under: its extension always matches its verified type (from
+ * the bytes), so `receipt.html` holding a PNG downloads as `receipt.png` and can never be opened
+ * as a page. A name that already has a matching extension is kept.
+ */
+export function attachmentFileName(name: string, type: AttachmentContentType): string {
+  const clean = safeFileName(name);
+  const allowed = ATTACHMENT_EXTENSIONS[type];
+  const dot = clean.lastIndexOf('.');
+  const ext = dot > 0 ? clean.slice(dot + 1).toLowerCase() : '';
+  if (allowed.includes(ext)) return clean;
+  const stem = (dot > 0 ? clean.slice(0, dot) : clean).replace(/\.+$/, '') || 'attachment';
+  return `${stem.slice(0, 250)}.${allowed[0] ?? 'bin'}`;
+}
+
+/** True when `type` is one of the stored attachment types. */
+export const isAttachmentContentType = (type: string): type is AttachmentContentType =>
+  (ATTACHMENT_LIMITS.types as readonly string[]).includes(type);
+
+/**
+ * Why a file was kept as metadata only: not one of the allowed types (by its bytes), over the
+ * size limit, over the per-message count, over the workspace or owner storage quota, or not
+ * stored for another reason (content missing, the live demo, a mail released from quarantine).
+ */
+export const ATTACHMENT_NOTES = [
+  'unsupported_type',
+  'too_large',
+  'too_many',
+  'quota_exceeded',
+  'not_stored',
+] as const;
+export const attachmentNoteSchema = z.enum(ATTACHMENT_NOTES);
+export type AttachmentNote = z.infer<typeof attachmentNoteSchema>;
+
 export const attachmentSchema = z.object({
+  /** Download id when the content is stored, else null (metadata only). */
+  id: objectIdSchema.nullable(),
   name: z.string(),
   size: z.number().int().nonnegative(),
+  /** The verified type when stored; the sender's declared type otherwise. */
   contentType: z.string(),
-  /** Hex SHA-256 of the content (content storage is a later phase; metadata only). */
+  /** Hex SHA-256 of the content (null when the transport gave no content). */
   sha256: z.string().nullable(),
+  /** Why the content was not stored (null when stored, or for mail from before content storage). */
+  note: attachmentNoteSchema.nullable(),
+  /** A stored raster image: may be previewed (fetched with the token, shown via a blob: URL). */
+  previewable: z.boolean(),
 });
 export type Attachment = z.infer<typeof attachmentSchema>;
 
@@ -208,8 +279,13 @@ export const ticketMessageParamsSchema = z.object({
   ticketId: objectIdSchema,
   messageId: objectIdSchema,
 });
-
-// ------------------------------------------------------------------ list
+export const attachmentParamsSchema = ticketMessageParamsSchema.extend({
+  attachmentId: objectIdSchema,
+});
+export const attachmentDownloadQuerySchema = z.object({
+  /** `inline`: a raster image for an in-app preview (still never rendered as a page). */
+  disposition: z.enum(['attachment', 'inline']).default('attachment'),
+});
 
 const csvOf = <T extends string>(values: readonly [T, ...T[]]) =>
   z
@@ -472,6 +548,90 @@ export const bulkTicketsResponseSchema = z.object({
   ),
 });
 export type BulkTicketsResponse = z.infer<typeof bulkTicketsResponseSchema>;
+
+// ------------------------------------------------------------------ trash (delete, restore, purge)
+
+/** Days a deleted ticket stays restorable in the trash before it is purged for good. */
+export const TICKET_TRASH_DAYS = 30;
+
+/**
+ * Why a ticket was deleted: `deleted` (removed by an admin, e.g. an erasure request) or `spam`.
+ * Spam is a delete with that label; there is no sender block yet (inbound mail from the same
+ * address opens a new ticket).
+ */
+export const TICKET_DELETE_REASONS = ['deleted', 'spam'] as const;
+export const ticketDeleteReasonSchema = z.enum(TICKET_DELETE_REASONS);
+export type TicketDeleteReason = z.infer<typeof ticketDeleteReasonSchema>;
+
+export const ticketDeletionSchema = z.object({
+  deletedAt: isoDateTimeSchema,
+  /** Member who deleted it (null when the member was since removed or a system job did it). */
+  deletedBy: ulidSchema.nullable(),
+  reason: ticketDeleteReasonSchema,
+  /** The purge job removes the ticket and everything tied to it after this time. */
+  purgeAfter: isoDateTimeSchema,
+});
+export type TicketDeletion = z.infer<typeof ticketDeletionSchema>;
+
+/** A ticket in the trash: its last state plus who deleted it and when it is purged. */
+export const trashedTicketSchema = z.object({
+  ticket: ticketSchema,
+  deletion: ticketDeletionSchema,
+});
+export type TrashedTicket = z.infer<typeof trashedTicketSchema>;
+
+export const ticketTrashQuerySchema = z.object({
+  /** Opaque cursor from the previous page's `nextCursor`. */
+  cursor: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,512}$/)
+    .optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+});
+export type TicketTrashQuery = z.infer<typeof ticketTrashQuerySchema>;
+
+export const ticketTrashResponseSchema = z.object({
+  /** Most recently deleted first. */
+  tickets: z.array(trashedTicketSchema),
+  nextCursor: z.string().nullable(),
+});
+export type TicketTrashResponse = z.infer<typeof ticketTrashResponseSchema>;
+
+/** `DELETE /tickets/:ticketId?reason=spam` (default `deleted`). */
+export const deleteTicketQuerySchema = z.object({
+  reason: ticketDeleteReasonSchema.default('deleted'),
+});
+export type DeleteTicketQuery = z.infer<typeof deleteTicketQuerySchema>;
+
+export const bulkDeleteTicketsRequestSchema = z.object({
+  ticketIds: z
+    .array(objectIdSchema)
+    .min(1)
+    .max(100)
+    .refine((ids) => new Set(ids).size === ids.length, 'ids must be unique'),
+  reason: ticketDeleteReasonSchema.default('deleted'),
+});
+export type BulkDeleteTicketsRequest = z.infer<typeof bulkDeleteTicketsRequestSchema>;
+
+export const bulkDeleteTicketsResponseSchema = z.object({
+  results: z.array(
+    z.object({
+      id: objectIdSchema,
+      /** `not_found`: unknown, another workspace's, or already in the trash. */
+      outcome: z.enum(['deleted', 'not_found']),
+    }),
+  ),
+});
+export type BulkDeleteTicketsResponse = z.infer<typeof bulkDeleteTicketsResponseSchema>;
+
+/**
+ * "Delete permanently now" (erasure requests): the caller types the ticket number to confirm. Only
+ * a ticket already in the trash can be purged.
+ */
+export const purgeTicketRequestSchema = z.object({
+  confirmNumber: z.number().int().positive(),
+});
+export type PurgeTicketRequest = z.infer<typeof purgeTicketRequestSchema>;
 
 // ------------------------------------------------------------------ SLA policies
 

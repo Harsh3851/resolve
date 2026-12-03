@@ -1,4 +1,4 @@
-import { CONTRACTS, type ApiContract } from '@resolve/shared';
+import { CONTRACTS, WIDGET_ATTACHMENT_CAPTION_MAX_CHARS, type ApiContract } from '@resolve/shared';
 import express, {
   Router,
   type NextFunction,
@@ -12,9 +12,20 @@ import { tenantContext } from '../../http/middleware/auth.js';
 import { createRateLimiter } from '../../http/middleware/rate-limit.js';
 import { route, type RouteInput } from '../../http/middleware/validate.js';
 import { runInTenant } from '../../infra/tenancy/context.js';
-import type { VisitorContext, WidgetService } from './service.js';
+import type { UploadedFile } from '../kb/ingest/extract.js';
+import { kbUpload } from '../kb/upload.js';
+import type { UploadAdmission, VisitorContext, WidgetService } from './service.js';
 import { ipBuckets, workspaceOfKey } from './service.js';
+import { UploadSlots, type UploadSlotLimits } from './upload-slots.js';
 import type { WidgetStreams } from './stream.js';
+
+/** Visitor file uploads: one file part, at most the attachment limit (ADR-0022). */
+const UPLOAD = CONTRACTS.sendWidgetAttachment.upload;
+/** UTF-8 bytes of the caption field: up to 4 per character (Hindi, emoji). */
+const CAPTION_FIELD_BYTES = 4 * WIDGET_ATTACHMENT_CAPTION_MAX_CHARS + 16;
+/** A visitor's upload must keep arriving (10 s idle) and finish within a minute. */
+const UPLOAD_IDLE_MS = 10_000;
+const UPLOAD_DEADLINE_MS = 60_000;
 
 /** Dashboard routes (members with `channels.manage`; typing needs `messages.reply`). */
 export function registerWidgetAdminRoutes(bind: Bind, widget: WidgetService): void {
@@ -61,6 +72,8 @@ export interface WidgetRouterDeps {
   bound: Set<string>;
   /** Requests per IP per minute across the public widget API (coarse, in-process). */
   perIpPerMinute?: number;
+  /** In-flight visitor uploads (defaults: DEFAULT_UPLOAD_SLOT_LIMITS). */
+  uploadSlots?: UploadSlotLimits;
 }
 
 type Handler<C extends ApiContract> = (
@@ -144,6 +157,35 @@ export function widgetPublicRouter(deps: WidgetRouterDeps): Router {
       }).catch(next);
     };
   const visitorOf = (res: Response): VisitorContext => res.locals['visitor'] as VisitorContext;
+  const slots = new UploadSlots(deps.uploadSlots);
+  /**
+   * Before a visitor's file body is read (review M1): the file allowances (visitor, workspace,
+   * client prefix, the client's daily bytes; 429), then an upload slot of this site and client
+   * from the widget's own pool (503 with Retry-After), held until the response ends.
+   */
+  const uploadGate: RequestHandler = (req, res, next) => {
+    const v = visitorOf(res);
+    runInTenant({ workspaceId: v.workspaceId }, async () => {
+      const admission = await widget.admitUpload(
+        v,
+        Number(req.headers['content-length'] ?? NaN),
+        UPLOAD.maxBytes,
+      );
+      const release = slots.acquire(v.workspaceId, ipBuckets(v.ip).prefix);
+      if (!release) {
+        await admission.refund();
+        res.set('Retry-After', '5');
+        throw new AppError(
+          503,
+          'SERVICE_UNAVAILABLE',
+          'Too many uploads in progress for this site; retry shortly',
+        );
+      }
+      res.once('close', release);
+      res.locals['uploadAdmission'] = admission;
+      next();
+    }).catch(next);
+  };
   /** Runs the handler in the visitor's workspace scope (set by `visitor()`). */
   const scoped =
     <A extends unknown[]>(fn: (...args: A) => Promise<void>) =>
@@ -210,6 +252,39 @@ export function widgetPublicRouter(deps: WidgetRouterDeps): Router {
     scoped(async ({ body }, _req, res) => {
       const v = visitorOf(res);
       res.status(201).json(await widget.send(v, body.text));
+    }),
+  );
+
+  mount(
+    CONTRACTS.sendWidgetAttachment,
+    // Token and origin first, then the allowances and a slot: nobody gets a body parsed before.
+    [
+      visitor(),
+      uploadGate,
+      kbUpload(UPLOAD.field, UPLOAD.maxBytes, {
+        sharedSlots: false,
+        fieldBytes: CAPTION_FIELD_BYTES,
+        idleMs: UPLOAD_IDLE_MS,
+        deadlineMs: UPLOAD_DEADLINE_MS,
+      }),
+    ],
+    scoped(async ({ body }, _req, res) => {
+      const v = visitorOf(res);
+      const upload = res.locals['kbUpload'] as UploadedFile;
+      const caption = body.text ?? '';
+      const text = caption.length > 0 ? caption : `Attached ${upload.filename}`;
+      res.status(201).json(
+        await widget.send(v, text, {
+          file: {
+            name: upload.filename,
+            size: upload.bytes.length,
+            contentType: upload.mimeType,
+            sha256: null,
+            content: upload.bytes,
+          },
+          admission: res.locals['uploadAdmission'] as UploadAdmission,
+        }),
+      );
     }),
   );
 

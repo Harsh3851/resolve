@@ -32,6 +32,8 @@ export interface AuthLimits {
   perWorkspace: Window;
   /** Sensitive authenticated actions (resend verification, change password) per user. */
   sensitivePerUser: Window;
+  /** Profile edits (display name) per user: each one fans out to every workspace of the user. */
+  profilePerUser: Window;
 }
 
 const MIN = 60_000;
@@ -49,6 +51,7 @@ export const DEFAULT_AUTH_LIMITS: AuthLimits = {
   perPrincipal: { windowMs: MIN, limit: 600 },
   perWorkspace: { windowMs: MIN, limit: 3_000 },
   sensitivePerUser: { windowMs: 60 * MIN, limit: 10 },
+  profilePerUser: { windowMs: 60 * MIN, limit: 20 },
 };
 
 /**
@@ -91,6 +94,7 @@ export interface AuthLimiters {
   principal: RequestHandler;
   workspace: RequestHandler;
   sensitive: RequestHandler[];
+  profile: RequestHandler[];
 }
 
 /**
@@ -146,6 +150,9 @@ export function createAuthLimiters(
     workspace: createRateLimiter({ name: 'workspace', ...limits.perWorkspace, key: workspaceKey }),
     sensitive: [
       createRateLimiter({ name: 'sensitive-user', ...limits.sensitivePerUser, key: principalKey }),
+    ],
+    profile: [
+      createRateLimiter({ name: 'profile-user', ...limits.profilePerUser, key: principalKey }),
     ],
   };
 }

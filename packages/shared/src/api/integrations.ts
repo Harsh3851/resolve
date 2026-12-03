@@ -18,6 +18,8 @@ export const WEBHOOK_EVENT_TYPES = [
   'ticket.updated',
   'ticket.resolved',
   'ticket.replied',
+  'ticket.deleted',
+  'ticket.restored',
   'message.received',
   'sla.breached',
   'draft.approved',

@@ -110,6 +110,7 @@ const system = (kind: WidgetMessage['kind'], text: string): WidgetMessage => ({
   author: 'system',
   kind,
   text,
+  attachments: [],
   createdAt: now(),
 });
 
@@ -157,7 +158,7 @@ export function takeOver(state: MockState): void {
 
 /** An agent reply arrives (as after a take-over in the dashboard). */
 export function agentReply(state: MockState, text: string): void {
-  deliver(state, { id: oid(), author: 'agent', text, createdAt: now() });
+  deliver(state, { id: oid(), author: 'agent', text, attachments: [], createdAt: now() });
 }
 
 function aiTurn(state: MockState): void {
@@ -173,6 +174,7 @@ function aiTurn(state: MockState): void {
     id: oid(),
     author: 'ai',
     text: COPY.answer,
+    attachments: [],
     createdAt: now(),
     citations: [{ documentId: 'doc-reset', title: 'Resetting your password', anchor: null }],
     askFeedback: true,
@@ -263,7 +265,13 @@ export async function mockVisitorApi(page: Page, state: MockState): Promise<Live
         followUpEmail: null,
         followUpEmailChangesLeft: 3,
       };
-      const message: WidgetMessage = { id: oid(), author: 'visitor', text, createdAt: now() };
+      const message: WidgetMessage = {
+        id: oid(),
+        author: 'visitor',
+        text,
+        attachments: [],
+        createdAt: now(),
+      };
       deliver(state, message);
       const conversation = state.conversation;
       // The answer follows asynchronously (the next stream frame delivers it).

@@ -114,21 +114,6 @@
   }
 }
 
-.files {
-  display: grid;
-  gap: var(--rs-space-1);
-  margin: 0;
-  padding: 0;
-  font: var(--rs-text-body-sm);
-  list-style: none;
-
-  li {
-    display: flex;
-    align-items: center;
-    gap: var(--rs-space-1);
-  }
-}
-
 .delivery {
   display: flex;
   flex-wrap: wrap;

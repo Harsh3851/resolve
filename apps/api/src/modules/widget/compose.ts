@@ -13,7 +13,7 @@ import type { AuditService } from '../audit/service.js';
 import type { KbModule } from '../kb/compose.js';
 import type { TicketingModule } from '../tickets/compose.js';
 import type { WorkspacesService } from '../workspaces/service.js';
-import { widgetModels } from './repository.js';
+import { widgetModels, widgetRepository } from './repository.js';
 import { registerWidgetAdminRoutes, widgetPublicRouter } from './router.js';
 import { WidgetService, type WidgetLimits } from './service.js';
 import { DEFAULT_WIDGET_STREAM_LIMITS, WidgetStreams, type WidgetStreamLimits } from './stream.js';
@@ -79,6 +79,15 @@ export function composeWidget(deps: {
     { ...DEFAULT_WIDGET_STREAM_LIMITS, ...opts.streamLimits },
     logger,
   );
+  // Visitors of a deleted conversation are detached, so it can never be revived from the widget.
+  deps.ticketing.setOnTicketsDeleted(async (workspaceId, ticketIds) => {
+    await widgetRepository(deps.mongo, workspaceId).detachTickets(ticketIds);
+  });
+  // A restored conversation goes back to its visitor (if the session still exists and they have
+  // not started a new conversation meanwhile).
+  deps.ticketing.setOnTicketRestored(async (workspaceId, ticketId) => {
+    await widgetRepository(deps.mongo, workspaceId).reattachTicket(ticketId);
+  });
   deps.ticketing.tapEvents({
     onEvent: (e) => {
       streams.dispatch(e);

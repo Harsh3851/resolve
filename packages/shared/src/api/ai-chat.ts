@@ -35,6 +35,7 @@ export const AI_HANDOVER_REASONS = [
   'high_traffic',
   'ai_unavailable',
   'ai_off',
+  'attachment_sent',
   'agent_takeover',
 ] as const;
 export const aiHandoverReasonSchema = z.enum(AI_HANDOVER_REASONS);
@@ -56,6 +57,7 @@ export const AI_HANDOVER_REASON_LABELS: Readonly<Record<AiHandoverReason, string
   high_traffic: 'High traffic (AI paused for anonymous visitors)',
   ai_unavailable: 'AI unavailable or too slow',
   ai_off: 'AI answers are off',
+  attachment_sent: 'Customer sent a file',
   agent_takeover: 'A teammate took over',
 };
 

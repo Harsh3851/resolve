@@ -50,6 +50,11 @@ import { auditRecordHandler, mailSendHandler, replyToAddress, slaCheckHandler } 
 import { ulid } from '../../infra/ids.js';
 import type { MailThreading } from '../../infra/mail/mailer.js';
 import { registerTicketRoutes } from './router.js';
+import { AttachmentStore } from '../../infra/storage/attachment-store.js';
+import { storageQuotaFor } from '../../infra/storage/storage-quota.js';
+import { AttachmentService } from './attachments.js';
+import { registerTicketTrashRoutes } from './trash-router.js';
+import { TicketTrashService, type TicketTrashDeps } from './trash.js';
 import {
   AUDIT_RECORD_JOB,
   MAIL_SEND_JOB,
@@ -91,6 +96,8 @@ export interface TicketingComposeOptions {
   sseReconnectsPerMinute?: number;
   /** Runs inside the transaction storing a customer message (Phase 5 enqueues AI triage). */
   onCustomerMessage?: TicketsServiceDeps['onCustomerMessage'];
+  /** Restore window of deleted tickets in days (default 30). */
+  trashGraceDays?: number;
   /** AI-first widget chat (ADR-0019): answer job + watchdog per visitor message. */
   onAiChatMessage?: TicketsServiceDeps['onAiChatMessage'];
   /** AI-first widget chat: assumed-resolution check per AI answer. */
@@ -101,6 +108,14 @@ export interface TicketingComposeOptions {
 
 export interface TicketingModule {
   tickets: TicketsService;
+  /** Per-ticket delete, trash, restore and purge (T4). */
+  trash: TicketTrashService;
+  /** Attachment content (ADR-0022): the retention sweep removes orphaned files through it. */
+  attachments: AttachmentService;
+  /** Late-bound: the widget module detaches visitors from deleted conversations. */
+  setOnTicketsDeleted(fn: NonNullable<TicketTrashDeps['onTicketsDeleted']>): void;
+  /** Late-bound: the widget module re-links the visitor of a restored conversation. */
+  setOnTicketRestored(fn: NonNullable<TicketTrashDeps['onTicketRestored']>): void;
   channels: ChannelsService;
   sla: SlaService;
   hub: RealtimeHub;
@@ -172,6 +187,13 @@ export function composeTicketing(deps: {
     },
   });
   const runner = new JobRunner(queue, deps.logger, { concurrency: 4, ...opts.runnerOptions });
+  // Attachment content in GridFS (ADR-0022), charged to the storage ledger of this connection.
+  const attachmentStore = new AttachmentStore(deps.mongo);
+  const attachments = new AttachmentService({
+    store: attachmentStore,
+    quota: () => storageQuotaFor(deps.mongo),
+    logger,
+  });
   // Collections + indexes are ensured once before the first transaction (see ensureIndexes).
   let readyPromise: Promise<void> | undefined;
   const ready = (): Promise<void> => {
@@ -188,10 +210,12 @@ export function composeTicketing(deps: {
       eventModel(deps.mongo),
       counterModel(deps.mongo),
       queue.model,
-    ] as unknown as never[]).catch((err: unknown) => {
-      readyPromise = undefined;
-      throw err;
-    });
+    ] as unknown as never[])
+      .then(() => attachmentStore.ensureIndexes())
+      .catch((err: unknown) => {
+        readyPromise = undefined;
+        throw err;
+      });
     return readyPromise;
   };
   const publisher = new RealtimePublisher(deps.mongo, queue, clock, ready);
@@ -222,6 +246,21 @@ export function composeTicketing(deps: {
     ...(opts.onAiChatMessage ? { onAiChatMessage: opts.onAiChatMessage } : {}),
     ...(opts.onAiAnswer ? { onAiAnswer: opts.onAiAnswer } : {}),
     ...(opts.aiAssistantName ? { aiAssistantName: opts.aiAssistantName } : {}),
+    attachments,
+  });
+  let onTicketsDeleted: TicketTrashDeps['onTicketsDeleted'];
+  let onTicketRestored: TicketTrashDeps['onTicketRestored'];
+  const trash = new TicketTrashService({
+    connection: deps.mongo,
+    jobs: queue,
+    clock,
+    logger,
+    ready,
+    ...(opts.trashGraceDays ? { graceDays: opts.trashGraceDays } : {}),
+    onTicketsDeleted: (ws, ids) => onTicketsDeleted?.(ws, ids) ?? Promise.resolve(),
+    onTicketRestored: (ws, id) => onTicketRestored?.(ws, id) ?? Promise.resolve(),
+    mailMaxAttempts: config.mailMaxAttempts,
+    aiTakeover: (ws, list) => tickets.aiTakeoverStep(ws, list),
   });
   const quarantine = inboundQuarantine(deps.mongo, {
     logger,
@@ -376,6 +415,14 @@ export function composeTicketing(deps: {
   return {
     mailThreading,
     tickets,
+    trash,
+    attachments,
+    setOnTicketsDeleted: (fn) => {
+      onTicketsDeleted = fn;
+    },
+    setOnTicketRestored: (fn) => {
+      onTicketRestored = fn;
+    },
     channels,
     sla,
     hub,
@@ -410,6 +457,7 @@ export function composeTicketing(deps: {
     rawRoutes: [{ path: '/api/v1', router: rawRouter }],
     register: (bind) => {
       registerTicketRoutes(bind, tickets);
+      registerTicketTrashRoutes(bind, trash);
       registerSlaRoutes(bind, sla);
       registerChannelRoutes(bind, channels);
       registerQuarantineRoutes(bind, quarantineService);

@@ -134,6 +134,23 @@ export const ERROR_REASONS = [
   'DEMO_RESTRICTED',
   /** Widget: a visitor identity signature without `expires` (every signature must expire). */
   'IDENTITY_EXPIRY_REQUIRED',
+  /** Attachments (ADR-0022): not a PNG, JPEG, WebP or PDF by its bytes. */
+  'ATTACHMENT_TYPE_NOT_ALLOWED',
+  /** Attachments: over the per-file size limit (2 MB). */
+  'ATTACHMENT_TOO_LARGE',
+  /** Attachments: over the per-message file count. */
+  'ATTACHMENT_TOO_MANY',
+  /** Attachments: content storage is not available on this deployment. */
+  'ATTACHMENTS_DISABLED',
+  /**
+   * Attachments: the workspace's attachment allowance (a share of its storage, kept apart from
+   * messages and tickets) is used up, or storage is tight; send the message as text.
+   */
+  'ATTACHMENT_STORAGE_FULL',
+  /** Tickets: another permanent delete of this ticket is in progress. */
+  'PURGE_IN_PROGRESS',
+  /** Uploads: the body stalled or did not arrive in time (408). */
+  'UPLOAD_TIMEOUT',
 ] as const;
 
 export const errorReasonSchema = z.enum(ERROR_REASONS);

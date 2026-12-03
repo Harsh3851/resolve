@@ -47,6 +47,7 @@ const msg = (over: Partial<WidgetMessage>): WidgetMessage => ({
   id: (++seq).toString(16).padStart(24, '0'),
   author: 'visitor',
   text: 'hi',
+  attachments: [],
   createdAt: '2026-12-01T10:00:00.000Z',
   ...over,
 });

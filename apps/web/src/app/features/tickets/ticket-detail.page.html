@@ -5,6 +5,31 @@
     </a>
     <span class="spacer"></span>
     <rs-live-indicator />
+    @if (canDelete() && ticket() && !notFound()) {
+      <button
+        type="button"
+        rsButton
+        variant="ghost"
+        size="sm"
+        [disabled]="deleting()"
+        (click)="deleteTicket('spam')"
+        data-testid="ticket-spam"
+      >
+        <rs-icon name="octagon-alert" /> Spam
+      </button>
+      <button
+        type="button"
+        rsButton
+        variant="ghost"
+        size="sm"
+        [loading]="deleting()"
+        [disabled]="deleting()"
+        (click)="deleteTicket('deleted')"
+        data-testid="ticket-delete"
+      >
+        <rs-icon name="trash" /> Delete
+      </button>
+    }
   </nav>
 
   @let error = loadError();

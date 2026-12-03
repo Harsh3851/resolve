@@ -10,6 +10,8 @@ import {
   sessionListResponseSchema,
   sessionResponseSchema,
   signupRequestSchema,
+  updateProfileRequestSchema,
+  updateProfileResponseSchema,
   verifyEmailRequestSchema,
 } from '../auth/auth.schemas.js';
 import type { Permission } from '../auth/rbac.js';
@@ -104,8 +106,8 @@ export interface ApiContract {
   readonly responses: Readonly<Record<number, z.ZodType | null>>;
   /** Error statuses specific to this route, beyond the ones implied by auth/validation. */
   readonly errors?: readonly number[];
-  /** The 200 response is a stream of this media type (SSE, CSV) instead of JSON. */
-  readonly stream?: 'text/event-stream' | 'text/csv';
+  /** The 200 response is a stream of this media type (SSE, CSV, a file) instead of JSON. */
+  readonly stream?: 'text/event-stream' | 'text/csv' | 'application/octet-stream';
   /** The route reads the unparsed body itself (signed webhooks); accepted media types. */
   readonly rawBody?: readonly string[];
 }
@@ -177,6 +179,17 @@ export const CONTRACTS = {
     tag: 'auth',
     auth: 'bearer',
     responses: { 200: meResponseSchema },
+  }),
+  updateMe: contract({
+    operationId: 'updateMe',
+    method: 'patch',
+    path: `${V1}/auth/me`,
+    summary:
+      "Change the caller's display name (1-80 characters, at least one letter or digit). Members lists and open dashboards show the new name; the change is audited.",
+    tag: 'auth',
+    auth: 'bearer',
+    body: updateProfileRequestSchema,
+    responses: { 200: updateProfileResponseSchema },
   }),
   verifyEmail: contract({
     operationId: 'verifyEmail',

@@ -547,6 +547,105 @@
           }
         }
       },
+      "patch": {
+        "operationId": "updateMe",
+        "summary": "Change the caller's display name (1-80 characters, at least one letter or digit). Members lists and open dashboards show the new name; the change is audited.",
+        "tags": ["auth"],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "user": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+                          "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+                        },
+                        "email": {
+                          "type": "string"
+                        },
+                        "displayName": {
+                          "type": "string"
+                        },
+                        "emailVerified": {
+                          "type": "boolean"
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        }
+                      },
+                      "required": ["id", "email", "displayName", "emailVerified", "createdAt"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["user"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed (`VALIDATION_FAILED`, with field paths in `details`) or bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired, tampered or revoked credentials (`UNAUTHENTICATED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited (`RATE_LIMITED`); honour `Retry-After`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "displayName": {
+                    "type": "string"
+                  }
+                },
+                "required": ["displayName"]
+              }
+            }
+          }
+        }
+      },
       "delete": {
         "operationId": "deleteAccount",
         "summary": "Delete the caller’s account (typed email + password). Workspaces where the caller is the only member are deleted and purged after 30 days; a sole owner of a shared workspace must transfer ownership first (409 LAST_OWNER).",
@@ -3877,6 +3976,7 @@
                 "auth.password_reset",
                 "auth.password_changed",
                 "user.disabled",
+                "user.profile_updated",
                 "user.deleted",
                 "workspace.created",
                 "workspace.updated",
@@ -3906,6 +4006,9 @@
                 "ticket.updated",
                 "ticket.assigned",
                 "ticket.merged",
+                "ticket.deleted",
+                "ticket.restored",
+                "ticket.purged",
                 "ticket.bulk_updated",
                 "ticket.replied",
                 "ticket.note_added",
@@ -3990,6 +4093,7 @@
                               "auth.password_reset",
                               "auth.password_changed",
                               "user.disabled",
+                              "user.profile_updated",
                               "user.deleted",
                               "workspace.created",
                               "workspace.updated",
@@ -4019,6 +4123,9 @@
                               "ticket.updated",
                               "ticket.assigned",
                               "ticket.merged",
+                              "ticket.deleted",
+                              "ticket.restored",
+                              "ticket.purged",
                               "ticket.bulk_updated",
                               "ticket.replied",
                               "ticket.note_added",
@@ -10134,6 +10241,7 @@
                                           "high_traffic",
                                           "ai_unavailable",
                                           "ai_off",
+                                          "attachment_sent",
                                           "agent_takeover"
                                         ]
                                       },
@@ -10612,6 +10720,7 @@
                                     "high_traffic",
                                     "ai_unavailable",
                                     "ai_off",
+                                    "attachment_sent",
                                     "agent_takeover"
                                   ]
                                 },
@@ -11167,6 +11276,7 @@
                                         "high_traffic",
                                         "ai_unavailable",
                                         "ai_off",
+                                        "attachment_sent",
                                         "agent_takeover"
                                       ]
                                     },
@@ -11441,6 +11551,18 @@
                             "items": {
                               "type": "object",
                               "properties": {
+                                "id": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^[a-f0-9]{24}$",
+                                      "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "name": {
                                   "type": "string"
                                 },
@@ -11454,9 +11576,37 @@
                                 },
                                 "sha256": {
                                   "type": ["string", "null"]
+                                },
+                                "note": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "enum": [
+                                        "unsupported_type",
+                                        "too_large",
+                                        "too_many",
+                                        "quota_exceeded",
+                                        "not_stored"
+                                      ]
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "previewable": {
+                                  "type": "boolean"
                                 }
                               },
-                              "required": ["name", "size", "contentType", "sha256"],
+                              "required": [
+                                "id",
+                                "name",
+                                "size",
+                                "contentType",
+                                "sha256",
+                                "note",
+                                "previewable"
+                              ],
                               "additionalProperties": false
                             }
                           },
@@ -11882,6 +12032,7 @@
                                     "high_traffic",
                                     "ai_unavailable",
                                     "ai_off",
+                                    "attachment_sent",
                                     "agent_takeover"
                                   ]
                                 },
@@ -12172,6 +12323,544 @@
             }
           }
         }
+      },
+      "delete": {
+        "operationId": "deleteTicket",
+        "summary": "Move a ticket to the trash (`reason=spam` labels it spam). It leaves every list, search and count at once, can be restored for 30 days, and is then purged with its messages, notes and AI records. Emits `ticket.deleted`.",
+        "tags": ["tickets"],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspaceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+            }
+          },
+          {
+            "name": "ticketId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{24}$",
+              "example": "6748a1f2c3d4e5f6a7b8c9d0"
+            }
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "default": "deleted",
+              "type": "string",
+              "enum": ["deleted", "spam"]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ticket": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{24}$",
+                          "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                        },
+                        "number": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "subject": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": ["open", "pending", "resolved", "closed"]
+                        },
+                        "priority": {
+                          "type": "string",
+                          "enum": ["low", "normal", "high", "urgent"]
+                        },
+                        "category": {
+                          "type": ["string", "null"]
+                        },
+                        "sentiment": {
+                          "anyOf": [
+                            {
+                              "type": "number",
+                              "minimum": -1,
+                              "maximum": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "aiStatus": {
+                          "type": ["string", "null"]
+                        },
+                        "channel": {
+                          "type": "string",
+                          "enum": ["email", "widget", "api"]
+                        },
+                        "customer": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "pattern": "^[a-f0-9]{24}$",
+                              "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                            },
+                            "email": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": ["string", "null"]
+                            }
+                          },
+                          "required": ["id", "email", "name"],
+                          "additionalProperties": false
+                        },
+                        "assigneeId": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+                              "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "tags": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "sla": {
+                          "type": "object",
+                          "properties": {
+                            "firstResponseDueAt": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "format": "date-time",
+                                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "resolutionDueAt": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "format": "date-time",
+                                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "firstResponseBreachedAt": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "format": "date-time",
+                                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "resolutionBreachedAt": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "format": "date-time",
+                                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "nextDueAt": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "format": "date-time",
+                                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "breached": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "firstResponseDueAt",
+                            "resolutionDueAt",
+                            "firstResponseBreachedAt",
+                            "resolutionBreachedAt",
+                            "nextDueAt",
+                            "breached"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "slaStartedAt": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date-time",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "aiChat": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "state": {
+                                  "type": "string",
+                                  "enum": ["ai_active", "ai_resolved", "handed_over"]
+                                },
+                                "turns": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "handoverReason": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "enum": [
+                                        "customer_requested",
+                                        "not_resolved",
+                                        "sensitive_topic",
+                                        "no_kb_match",
+                                        "low_confidence",
+                                        "needs_account_data",
+                                        "grounding_failed",
+                                        "injection_suspected",
+                                        "negative_sentiment",
+                                        "max_turns",
+                                        "ai_budget",
+                                        "high_traffic",
+                                        "ai_unavailable",
+                                        "ai_off",
+                                        "attachment_sent",
+                                        "agent_takeover"
+                                      ]
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "handoverAt": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "format": "date-time",
+                                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "resolvedBy": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "enum": ["visitor_confirmed", "assumed_idle"]
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "state",
+                                "turns",
+                                "handoverReason",
+                                "handoverAt",
+                                "resolvedBy"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "firstResponseAt": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date-time",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "resolvedAt": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date-time",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "closedAt": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date-time",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "lastMessageAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        },
+                        "counts": {
+                          "type": "object",
+                          "properties": {
+                            "inbound": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "outbound": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "notes": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "ai": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": ["inbound", "outbound", "notes", "ai"],
+                          "additionalProperties": false
+                        },
+                        "unverifiedSender": {
+                          "type": "boolean"
+                        },
+                        "possibleDuplicateOfId": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[a-f0-9]{24}$",
+                              "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "mergedIntoId": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[a-f0-9]{24}$",
+                              "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "number",
+                        "subject",
+                        "status",
+                        "priority",
+                        "category",
+                        "sentiment",
+                        "aiStatus",
+                        "channel",
+                        "customer",
+                        "assigneeId",
+                        "tags",
+                        "sla",
+                        "slaStartedAt",
+                        "aiChat",
+                        "firstResponseAt",
+                        "resolvedAt",
+                        "closedAt",
+                        "lastMessageAt",
+                        "counts",
+                        "unverifiedSender",
+                        "possibleDuplicateOfId",
+                        "mergedIntoId",
+                        "createdAt",
+                        "updatedAt"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "deletion": {
+                      "type": "object",
+                      "properties": {
+                        "deletedAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        },
+                        "deletedBy": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+                              "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "reason": {
+                          "type": "string",
+                          "enum": ["deleted", "spam"]
+                        },
+                        "purgeAfter": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        }
+                      },
+                      "required": ["deletedAt", "deletedBy", "reason", "purgeAfter"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["ticket", "deletion"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed (`VALIDATION_FAILED`, with field paths in `details`) or bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired, tampered or revoked credentials (`UNAUTHENTICATED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated but not allowed (`FORBIDDEN`; see `reason`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or the workspace is not visible to the caller (never 403 for non-members)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited (`RATE_LIMITED`); honour `Retry-After`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A dependency (for example email delivery) is unavailable (`SERVICE_UNAVAILABLE`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": "tickets.delete"
       }
     },
     "/api/v1/workspaces/{workspaceId}/tickets/{ticketId}/replies": {
@@ -12308,6 +12997,18 @@
                           "items": {
                             "type": "object",
                             "properties": {
+                              "id": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{24}$",
+                                    "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
                               "name": {
                                 "type": "string"
                               },
@@ -12321,9 +13022,37 @@
                               },
                               "sha256": {
                                 "type": ["string", "null"]
+                              },
+                              "note": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "unsupported_type",
+                                      "too_large",
+                                      "too_many",
+                                      "quota_exceeded",
+                                      "not_stored"
+                                    ]
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "previewable": {
+                                "type": "boolean"
                               }
                             },
-                            "required": ["name", "size", "contentType", "sha256"],
+                            "required": [
+                              "id",
+                              "name",
+                              "size",
+                              "contentType",
+                              "sha256",
+                              "note",
+                              "previewable"
+                            ],
                             "additionalProperties": false
                           }
                         },
@@ -12646,6 +13375,7 @@
                                         "high_traffic",
                                         "ai_unavailable",
                                         "ai_off",
+                                        "attachment_sent",
                                         "agent_takeover"
                                       ]
                                     },
@@ -13068,6 +13798,18 @@
                           "items": {
                             "type": "object",
                             "properties": {
+                              "id": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{24}$",
+                                    "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
                               "name": {
                                 "type": "string"
                               },
@@ -13081,9 +13823,37 @@
                               },
                               "sha256": {
                                 "type": ["string", "null"]
+                              },
+                              "note": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "unsupported_type",
+                                      "too_large",
+                                      "too_many",
+                                      "quota_exceeded",
+                                      "not_stored"
+                                    ]
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "previewable": {
+                                "type": "boolean"
                               }
                             },
-                            "required": ["name", "size", "contentType", "sha256"],
+                            "required": [
+                              "id",
+                              "name",
+                              "size",
+                              "contentType",
+                              "sha256",
+                              "note",
+                              "previewable"
+                            ],
                             "additionalProperties": false
                           }
                         },
@@ -13406,6 +14176,7 @@
                                         "high_traffic",
                                         "ai_unavailable",
                                         "ai_off",
+                                        "attachment_sent",
                                         "agent_takeover"
                                       ]
                                     },
@@ -13916,6 +14687,7 @@
                                     "high_traffic",
                                     "ai_unavailable",
                                     "ai_off",
+                                    "attachment_sent",
                                     "agent_takeover"
                                   ]
                                 },
@@ -14430,6 +15202,7 @@
                                     "high_traffic",
                                     "ai_unavailable",
                                     "ai_off",
+                                    "attachment_sent",
                                     "agent_takeover"
                                   ]
                                 },
@@ -14961,6 +15734,7 @@
                                                   "high_traffic",
                                                   "ai_unavailable",
                                                   "ai_off",
+                                                  "attachment_sent",
                                                   "agent_takeover"
                                                 ]
                                               },
@@ -15506,6 +16280,18 @@
                             "items": {
                               "type": "object",
                               "properties": {
+                                "id": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^[a-f0-9]{24}$",
+                                      "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "name": {
                                   "type": "string"
                                 },
@@ -15519,9 +16305,37 @@
                                 },
                                 "sha256": {
                                   "type": ["string", "null"]
+                                },
+                                "note": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "enum": [
+                                        "unsupported_type",
+                                        "too_large",
+                                        "too_many",
+                                        "quota_exceeded",
+                                        "not_stored"
+                                      ]
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "previewable": {
+                                  "type": "boolean"
                                 }
                               },
-                              "required": ["name", "size", "contentType", "sha256"],
+                              "required": [
+                                "id",
+                                "name",
+                                "size",
+                                "contentType",
+                                "sha256",
+                                "note",
+                                "previewable"
+                              ],
                               "additionalProperties": false
                             }
                           },
@@ -15849,6 +16663,18 @@
                           "items": {
                             "type": "object",
                             "properties": {
+                              "id": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{24}$",
+                                    "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
                               "name": {
                                 "type": "string"
                               },
@@ -15862,9 +16688,37 @@
                               },
                               "sha256": {
                                 "type": ["string", "null"]
+                              },
+                              "note": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "unsupported_type",
+                                      "too_large",
+                                      "too_many",
+                                      "quota_exceeded",
+                                      "not_stored"
+                                    ]
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "previewable": {
+                                "type": "boolean"
                               }
                             },
-                            "required": ["name", "size", "contentType", "sha256"],
+                            "required": [
+                              "id",
+                              "name",
+                              "size",
+                              "contentType",
+                              "sha256",
+                              "note",
+                              "previewable"
+                            ],
                             "additionalProperties": false
                           }
                         },
@@ -15986,6 +16840,137 @@
                   },
                   "required": ["message"],
                   "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed (`VALIDATION_FAILED`, with field paths in `details`) or bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired, tampered or revoked credentials (`UNAUTHENTICATED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated but not allowed (`FORBIDDEN`; see `reason`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or the workspace is not visible to the caller (never 403 for non-members)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited (`RATE_LIMITED`); honour `Retry-After`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": "tickets.read"
+      }
+    },
+    "/api/v1/workspaces/{workspaceId}/tickets/{ticketId}/messages/{messageId}/attachments/{attachmentId}": {
+      "get": {
+        "operationId": "downloadAttachment",
+        "summary": "Download a stored attachment (PNG, JPEG, WebP or PDF, at most 2 MB; ADR-0022). Always sent with `nosniff`, a sandboxing CSP and `Cache-Control: private, no-store`; `disposition=inline` is honoured for raster images only, everything else is an attachment. 404 unless the ticket is live, the message is on it and the file is that message's.",
+        "tags": ["tickets"],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspaceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+            }
+          },
+          {
+            "name": "ticketId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{24}$",
+              "example": "6748a1f2c3d4e5f6a7b8c9d0"
+            }
+          },
+          {
+            "name": "messageId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{24}$",
+              "example": "6748a1f2c3d4e5f6a7b8c9d0"
+            }
+          },
+          {
+            "name": "attachmentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{24}$",
+              "example": "6748a1f2c3d4e5f6a7b8c9d0"
+            }
+          },
+          {
+            "name": "disposition",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "default": "attachment",
+              "type": "string",
+              "enum": ["attachment", "inline"]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "File content (the stored type is sent as Content-Type)",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
                 }
               }
             }
@@ -16971,6 +17956,18 @@
                           "items": {
                             "type": "object",
                             "properties": {
+                              "id": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{24}$",
+                                    "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
                               "name": {
                                 "type": "string"
                               },
@@ -16984,9 +17981,37 @@
                               },
                               "sha256": {
                                 "type": ["string", "null"]
+                              },
+                              "note": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "unsupported_type",
+                                      "too_large",
+                                      "too_many",
+                                      "quota_exceeded",
+                                      "not_stored"
+                                    ]
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "previewable": {
+                                "type": "boolean"
                               }
                             },
-                            "required": ["name", "size", "contentType", "sha256"],
+                            "required": [
+                              "id",
+                              "name",
+                              "size",
+                              "contentType",
+                              "sha256",
+                              "note",
+                              "previewable"
+                            ],
                             "additionalProperties": false
                           }
                         },
@@ -17309,6 +18334,7 @@
                                         "high_traffic",
                                         "ai_unavailable",
                                         "ai_off",
+                                        "attachment_sent",
                                         "agent_takeover"
                                       ]
                                     },
@@ -17569,6 +18595,1305 @@
           }
         },
         "x-permission": "messages.reply"
+      }
+    },
+    "/api/v1/workspaces/{workspaceId}/tickets/bulk-delete": {
+      "post": {
+        "operationId": "bulkDeleteTickets",
+        "summary": "Move up to 100 tickets to the trash at once (inbox multi-select \"Delete\" and \"Mark as spam\"). Unknown and already deleted ids are reported as `not_found`.",
+        "tags": ["tickets"],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspaceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "results": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[a-f0-9]{24}$",
+                            "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                          },
+                          "outcome": {
+                            "type": "string",
+                            "enum": ["deleted", "not_found"]
+                          }
+                        },
+                        "required": ["id", "outcome"],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": ["results"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed (`VALIDATION_FAILED`, with field paths in `details`) or bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired, tampered or revoked credentials (`UNAUTHENTICATED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated but not allowed (`FORBIDDEN`; see `reason`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or the workspace is not visible to the caller (never 403 for non-members)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited (`RATE_LIMITED`); honour `Retry-After`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A dependency (for example email delivery) is unavailable (`SERVICE_UNAVAILABLE`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": "tickets.delete",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "ticketIds": {
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{24}$",
+                      "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                    }
+                  },
+                  "reason": {
+                    "default": "deleted",
+                    "type": "string",
+                    "enum": ["deleted", "spam"]
+                  }
+                },
+                "required": ["ticketIds"]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/workspaces/{workspaceId}/ticket-trash": {
+      "get": {
+        "operationId": "listTicketTrash",
+        "summary": "Deleted tickets (most recently deleted first) with who deleted them and when they are purged.",
+        "tags": ["tickets"],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspaceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,512}$"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "default": 25,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "tickets": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "ticket": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[a-f0-9]{24}$",
+                                "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                              },
+                              "number": {
+                                "type": "integer",
+                                "exclusiveMinimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "subject": {
+                                "type": "string"
+                              },
+                              "status": {
+                                "type": "string",
+                                "enum": ["open", "pending", "resolved", "closed"]
+                              },
+                              "priority": {
+                                "type": "string",
+                                "enum": ["low", "normal", "high", "urgent"]
+                              },
+                              "category": {
+                                "type": ["string", "null"]
+                              },
+                              "sentiment": {
+                                "anyOf": [
+                                  {
+                                    "type": "number",
+                                    "minimum": -1,
+                                    "maximum": 1
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "aiStatus": {
+                                "type": ["string", "null"]
+                              },
+                              "channel": {
+                                "type": "string",
+                                "enum": ["email", "widget", "api"]
+                              },
+                              "customer": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{24}$",
+                                    "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                                  },
+                                  "email": {
+                                    "type": "string"
+                                  },
+                                  "name": {
+                                    "type": ["string", "null"]
+                                  }
+                                },
+                                "required": ["id", "email", "name"],
+                                "additionalProperties": false
+                              },
+                              "assigneeId": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+                                    "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "tags": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "sla": {
+                                "type": "object",
+                                "properties": {
+                                  "firstResponseDueAt": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "format": "date-time",
+                                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "resolutionDueAt": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "format": "date-time",
+                                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "firstResponseBreachedAt": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "format": "date-time",
+                                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "resolutionBreachedAt": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "format": "date-time",
+                                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "nextDueAt": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "format": "date-time",
+                                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "breached": {
+                                    "type": "boolean"
+                                  }
+                                },
+                                "required": [
+                                  "firstResponseDueAt",
+                                  "resolutionDueAt",
+                                  "firstResponseBreachedAt",
+                                  "resolutionBreachedAt",
+                                  "nextDueAt",
+                                  "breached"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "slaStartedAt": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "format": "date-time",
+                                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "aiChat": {
+                                "anyOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "state": {
+                                        "type": "string",
+                                        "enum": ["ai_active", "ai_resolved", "handed_over"]
+                                      },
+                                      "turns": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "handoverReason": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string",
+                                            "enum": [
+                                              "customer_requested",
+                                              "not_resolved",
+                                              "sensitive_topic",
+                                              "no_kb_match",
+                                              "low_confidence",
+                                              "needs_account_data",
+                                              "grounding_failed",
+                                              "injection_suspected",
+                                              "negative_sentiment",
+                                              "max_turns",
+                                              "ai_budget",
+                                              "high_traffic",
+                                              "ai_unavailable",
+                                              "ai_off",
+                                              "attachment_sent",
+                                              "agent_takeover"
+                                            ]
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "handoverAt": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string",
+                                            "format": "date-time",
+                                            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "resolvedBy": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string",
+                                            "enum": ["visitor_confirmed", "assumed_idle"]
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "state",
+                                      "turns",
+                                      "handoverReason",
+                                      "handoverAt",
+                                      "resolvedBy"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "firstResponseAt": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "format": "date-time",
+                                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "resolvedAt": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "format": "date-time",
+                                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "closedAt": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "format": "date-time",
+                                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "lastMessageAt": {
+                                "type": "string",
+                                "format": "date-time",
+                                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                              },
+                              "counts": {
+                                "type": "object",
+                                "properties": {
+                                  "inbound": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "outbound": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "notes": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "ai": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  }
+                                },
+                                "required": ["inbound", "outbound", "notes", "ai"],
+                                "additionalProperties": false
+                              },
+                              "unverifiedSender": {
+                                "type": "boolean"
+                              },
+                              "possibleDuplicateOfId": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{24}$",
+                                    "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "mergedIntoId": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{24}$",
+                                    "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "createdAt": {
+                                "type": "string",
+                                "format": "date-time",
+                                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                              },
+                              "updatedAt": {
+                                "type": "string",
+                                "format": "date-time",
+                                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "number",
+                              "subject",
+                              "status",
+                              "priority",
+                              "category",
+                              "sentiment",
+                              "aiStatus",
+                              "channel",
+                              "customer",
+                              "assigneeId",
+                              "tags",
+                              "sla",
+                              "slaStartedAt",
+                              "aiChat",
+                              "firstResponseAt",
+                              "resolvedAt",
+                              "closedAt",
+                              "lastMessageAt",
+                              "counts",
+                              "unverifiedSender",
+                              "possibleDuplicateOfId",
+                              "mergedIntoId",
+                              "createdAt",
+                              "updatedAt"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "deletion": {
+                            "type": "object",
+                            "properties": {
+                              "deletedAt": {
+                                "type": "string",
+                                "format": "date-time",
+                                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                              },
+                              "deletedBy": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+                                    "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "reason": {
+                                "type": "string",
+                                "enum": ["deleted", "spam"]
+                              },
+                              "purgeAfter": {
+                                "type": "string",
+                                "format": "date-time",
+                                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                              }
+                            },
+                            "required": ["deletedAt", "deletedBy", "reason", "purgeAfter"],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": ["ticket", "deletion"],
+                        "additionalProperties": false
+                      }
+                    },
+                    "nextCursor": {
+                      "type": ["string", "null"]
+                    }
+                  },
+                  "required": ["tickets", "nextCursor"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed (`VALIDATION_FAILED`, with field paths in `details`) or bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired, tampered or revoked credentials (`UNAUTHENTICATED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated but not allowed (`FORBIDDEN`; see `reason`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or the workspace is not visible to the caller (never 403 for non-members)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited (`RATE_LIMITED`); honour `Retry-After`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": "tickets.delete"
+      }
+    },
+    "/api/v1/workspaces/{workspaceId}/ticket-trash/{ticketId}/restore": {
+      "post": {
+        "operationId": "restoreTicket",
+        "summary": "Restore a deleted ticket as it was (SLA timers that are still running are re-armed). Replies that were still queued when it was deleted are sent. Its widget visitor gets the conversation back unless they started a new one meanwhile. Inbound mail that arrived while it was deleted opened new tickets and stays there. Emits `ticket.restored`.",
+        "tags": ["tickets"],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspaceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+            }
+          },
+          {
+            "name": "ticketId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{24}$",
+              "example": "6748a1f2c3d4e5f6a7b8c9d0"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{24}$",
+                      "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                    },
+                    "number": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "subject": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": ["open", "pending", "resolved", "closed"]
+                    },
+                    "priority": {
+                      "type": "string",
+                      "enum": ["low", "normal", "high", "urgent"]
+                    },
+                    "category": {
+                      "type": ["string", "null"]
+                    },
+                    "sentiment": {
+                      "anyOf": [
+                        {
+                          "type": "number",
+                          "minimum": -1,
+                          "maximum": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "aiStatus": {
+                      "type": ["string", "null"]
+                    },
+                    "channel": {
+                      "type": "string",
+                      "enum": ["email", "widget", "api"]
+                    },
+                    "customer": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{24}$",
+                          "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                        },
+                        "email": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": ["string", "null"]
+                        }
+                      },
+                      "required": ["id", "email", "name"],
+                      "additionalProperties": false
+                    },
+                    "assigneeId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+                          "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "tags": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "sla": {
+                      "type": "object",
+                      "properties": {
+                        "firstResponseDueAt": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date-time",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "resolutionDueAt": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date-time",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "firstResponseBreachedAt": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date-time",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "resolutionBreachedAt": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date-time",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "nextDueAt": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date-time",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "breached": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "firstResponseDueAt",
+                        "resolutionDueAt",
+                        "firstResponseBreachedAt",
+                        "resolutionBreachedAt",
+                        "nextDueAt",
+                        "breached"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "slaStartedAt": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "aiChat": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "state": {
+                              "type": "string",
+                              "enum": ["ai_active", "ai_resolved", "handed_over"]
+                            },
+                            "turns": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "handoverReason": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "customer_requested",
+                                    "not_resolved",
+                                    "sensitive_topic",
+                                    "no_kb_match",
+                                    "low_confidence",
+                                    "needs_account_data",
+                                    "grounding_failed",
+                                    "injection_suspected",
+                                    "negative_sentiment",
+                                    "max_turns",
+                                    "ai_budget",
+                                    "high_traffic",
+                                    "ai_unavailable",
+                                    "ai_off",
+                                    "attachment_sent",
+                                    "agent_takeover"
+                                  ]
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "handoverAt": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "format": "date-time",
+                                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "resolvedBy": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": ["visitor_confirmed", "assumed_idle"]
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "state",
+                            "turns",
+                            "handoverReason",
+                            "handoverAt",
+                            "resolvedBy"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "firstResponseAt": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "resolvedAt": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "closedAt": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "lastMessageAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                    },
+                    "counts": {
+                      "type": "object",
+                      "properties": {
+                        "inbound": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "outbound": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "notes": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "ai": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": ["inbound", "outbound", "notes", "ai"],
+                      "additionalProperties": false
+                    },
+                    "unverifiedSender": {
+                      "type": "boolean"
+                    },
+                    "possibleDuplicateOfId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{24}$",
+                          "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "mergedIntoId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{24}$",
+                          "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "createdAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                    },
+                    "updatedAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "number",
+                    "subject",
+                    "status",
+                    "priority",
+                    "category",
+                    "sentiment",
+                    "aiStatus",
+                    "channel",
+                    "customer",
+                    "assigneeId",
+                    "tags",
+                    "sla",
+                    "slaStartedAt",
+                    "aiChat",
+                    "firstResponseAt",
+                    "resolvedAt",
+                    "closedAt",
+                    "lastMessageAt",
+                    "counts",
+                    "unverifiedSender",
+                    "possibleDuplicateOfId",
+                    "mergedIntoId",
+                    "createdAt",
+                    "updatedAt"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed (`VALIDATION_FAILED`, with field paths in `details`) or bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired, tampered or revoked credentials (`UNAUTHENTICATED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated but not allowed (`FORBIDDEN`; see `reason`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or the workspace is not visible to the caller (never 403 for non-members)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited (`RATE_LIMITED`); honour `Retry-After`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A dependency (for example email delivery) is unavailable (`SERVICE_UNAVAILABLE`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": "tickets.delete"
+      }
+    },
+    "/api/v1/workspaces/{workspaceId}/ticket-trash/{ticketId}": {
+      "delete": {
+        "operationId": "purgeTicket",
+        "summary": "Delete a ticket in the trash permanently now (erasure requests): the ticket, messages, notes, AI records, attachments, webhook delivery copies and realtime history are removed. Type the ticket number to confirm.",
+        "tags": ["tickets"],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspaceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "example": "01JDZ8Q6V3C2M4X7Y9B0N1P2R3"
+            }
+          },
+          {
+            "name": "ticketId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{24}$",
+              "example": "6748a1f2c3d4e5f6a7b8c9d0"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success (no content)"
+          },
+          "400": {
+            "description": "Validation failed (`VALIDATION_FAILED`, with field paths in `details`) or bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired, tampered or revoked credentials (`UNAUTHENTICATED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated but not allowed (`FORBIDDEN`; see `reason`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or the workspace is not visible to the caller (never 403 for non-members)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict with current state (`CONFLICT`; see `reason`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited (`RATE_LIMITED`); honour `Retry-After`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": "tickets.delete",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "confirmNumber": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": ["confirmNumber"]
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/workspaces/{workspaceId}/sla-policies": {
@@ -21606,6 +23931,7 @@
                                     "high_traffic",
                                     "ai_unavailable",
                                     "ai_off",
+                                    "attachment_sent",
                                     "agent_takeover"
                                   ]
                                 },
@@ -21659,6 +23985,7 @@
                                         "high_traffic",
                                         "ai_unavailable",
                                         "ai_off",
+                                        "attachment_sent",
                                         "agent_takeover"
                                       ]
                                     },
@@ -21784,6 +24111,7 @@
                                           "high_traffic",
                                           "ai_unavailable",
                                           "ai_off",
+                                          "attachment_sent",
                                           "agent_takeover"
                                         ]
                                       },
@@ -22231,6 +24559,7 @@
                                     "high_traffic",
                                     "ai_unavailable",
                                     "ai_off",
+                                    "attachment_sent",
                                     "agent_takeover"
                                   ]
                                 },
@@ -23480,6 +25809,18 @@
                               "items": {
                                 "type": "object",
                                 "properties": {
+                                  "id": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "pattern": "^[a-f0-9]{24}$",
+                                        "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
                                   "name": {
                                     "type": "string"
                                   },
@@ -23493,9 +25834,37 @@
                                   },
                                   "sha256": {
                                     "type": ["string", "null"]
+                                  },
+                                  "note": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "enum": [
+                                          "unsupported_type",
+                                          "too_large",
+                                          "too_many",
+                                          "quota_exceeded",
+                                          "not_stored"
+                                        ]
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "previewable": {
+                                    "type": "boolean"
                                   }
                                 },
-                                "required": ["name", "size", "contentType", "sha256"],
+                                "required": [
+                                  "id",
+                                  "name",
+                                  "size",
+                                  "contentType",
+                                  "sha256",
+                                  "note",
+                                  "previewable"
+                                ],
                                 "additionalProperties": false
                               }
                             },
@@ -23818,6 +26187,7 @@
                                             "high_traffic",
                                             "ai_unavailable",
                                             "ai_off",
+                                            "attachment_sent",
                                             "agent_takeover"
                                           ]
                                         },
@@ -27558,6 +29928,7 @@
                                     "high_traffic",
                                     "ai_unavailable",
                                     "ai_off",
+                                    "attachment_sent",
                                     "agent_takeover"
                                   ]
                                 },
@@ -27608,6 +29979,24 @@
                           "text": {
                             "type": "string"
                           },
+                          "attachments": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "size": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": ["name", "size"],
+                              "additionalProperties": false
+                            }
+                          },
                           "createdAt": {
                             "type": "string",
                             "format": "date-time",
@@ -27641,7 +30030,7 @@
                             "enum": ["intro", "handover", "resolved", "takeover", "notice"]
                           }
                         },
-                        "required": ["id", "author", "text", "createdAt"],
+                        "required": ["id", "author", "text", "attachments", "createdAt"],
                         "additionalProperties": false
                       }
                     }
@@ -27732,6 +30121,24 @@
                           "text": {
                             "type": "string"
                           },
+                          "attachments": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "size": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": ["name", "size"],
+                              "additionalProperties": false
+                            }
+                          },
                           "createdAt": {
                             "type": "string",
                             "format": "date-time",
@@ -27765,7 +30172,7 @@
                             "enum": ["intro", "handover", "resolved", "takeover", "notice"]
                           }
                         },
-                        "required": ["id", "author", "text", "createdAt"],
+                        "required": ["id", "author", "text", "attachments", "createdAt"],
                         "additionalProperties": false
                       }
                     }
@@ -27876,6 +30283,7 @@
                                 "high_traffic",
                                 "ai_unavailable",
                                 "ai_off",
+                                "attachment_sent",
                                 "agent_takeover"
                               ]
                             },
@@ -27919,6 +30327,24 @@
                         "text": {
                           "type": "string"
                         },
+                        "attachments": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "type": "string"
+                              },
+                              "size": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": ["name", "size"],
+                            "additionalProperties": false
+                          }
+                        },
                         "createdAt": {
                           "type": "string",
                           "format": "date-time",
@@ -27952,7 +30378,7 @@
                           "enum": ["intro", "handover", "resolved", "takeover", "notice"]
                         }
                       },
-                      "required": ["id", "author", "text", "createdAt"],
+                      "required": ["id", "author", "text", "attachments", "createdAt"],
                       "additionalProperties": false
                     }
                   },
@@ -28025,6 +30451,264 @@
                   }
                 },
                 "required": ["text"]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/widget/attachments": {
+      "post": {
+        "operationId": "sendWidgetAttachment",
+        "summary": "Send one file as a visitor message (multipart/form-data, field `file`, optional caption `text`). PNG, JPEG, WebP or PDF up to 2 MB, verified by its bytes (415 / 413 with a reason otherwise); charged to the workspace storage quota (413). Rate limited per visitor and workspace; not available in the live demo. Opens the conversation when it is the first message.",
+        "tags": ["widget"],
+        "security": [
+          {
+            "widgetVisitor": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "conversation": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{24}$",
+                          "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": ["open", "pending", "resolved", "closed"]
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        },
+                        "mode": {
+                          "type": "string",
+                          "enum": ["ai", "human"]
+                        },
+                        "handoverReason": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "customer_requested",
+                                "not_resolved",
+                                "sensitive_topic",
+                                "no_kb_match",
+                                "low_confidence",
+                                "needs_account_data",
+                                "grounding_failed",
+                                "injection_suspected",
+                                "negative_sentiment",
+                                "max_turns",
+                                "ai_budget",
+                                "high_traffic",
+                                "ai_unavailable",
+                                "ai_off",
+                                "attachment_sent",
+                                "agent_takeover"
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "followUpEmail": {
+                          "type": ["string", "null"]
+                        },
+                        "followUpEmailChangesLeft": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "status",
+                        "createdAt",
+                        "mode",
+                        "handoverReason",
+                        "followUpEmail",
+                        "followUpEmailChangesLeft"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "message": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{24}$",
+                          "example": "6748a1f2c3d4e5f6a7b8c9d0"
+                        },
+                        "author": {
+                          "type": "string",
+                          "enum": ["visitor", "agent", "ai", "system"]
+                        },
+                        "text": {
+                          "type": "string"
+                        },
+                        "attachments": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "type": "string"
+                              },
+                              "size": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": ["name", "size"],
+                            "additionalProperties": false
+                          }
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        },
+                        "citations": {
+                          "maxItems": 3,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "documentId": {
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "anchor": {
+                                "type": ["string", "null"]
+                              }
+                            },
+                            "required": ["documentId", "title", "anchor"],
+                            "additionalProperties": false
+                          }
+                        },
+                        "askFeedback": {
+                          "type": "boolean"
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": ["intro", "handover", "resolved", "takeover", "notice"]
+                        }
+                      },
+                      "required": ["id", "author", "text", "attachments", "createdAt"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["conversation", "message"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed (`VALIDATION_FAILED`, with field paths in `details`) or bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired, tampered or revoked credentials (`UNAUTHENTICATED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated but not allowed (`FORBIDDEN`; see `reason`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict with current state (`CONFLICT`; see `reason`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Payload too large (`PAYLOAD_TOO_LARGE`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported media or file type (`UNSUPPORTED_MEDIA_TYPE`; see `reason`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited (`RATE_LIMITED`); honour `Retry-After`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  },
+                  "file": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "At most 2097152 bytes."
+                  }
+                },
+                "required": ["file"]
               }
             }
           }
@@ -28320,6 +31004,7 @@
                                 "high_traffic",
                                 "ai_unavailable",
                                 "ai_off",
+                                "attachment_sent",
                                 "agent_takeover"
                               ]
                             },
@@ -28498,6 +31183,7 @@
                                 "high_traffic",
                                 "ai_unavailable",
                                 "ai_off",
+                                "attachment_sent",
                                 "agent_takeover"
                               ]
                             },
@@ -28667,6 +31353,7 @@
                                 "high_traffic",
                                 "ai_unavailable",
                                 "ai_off",
+                                "attachment_sent",
                                 "agent_takeover"
                               ]
                             },
@@ -28941,6 +31628,8 @@
                                 "ticket.updated",
                                 "ticket.resolved",
                                 "ticket.replied",
+                                "ticket.deleted",
+                                "ticket.restored",
                                 "message.received",
                                 "sla.breached",
                                 "draft.approved",
@@ -29130,6 +31819,8 @@
                               "ticket.updated",
                               "ticket.resolved",
                               "ticket.replied",
+                              "ticket.deleted",
+                              "ticket.restored",
                               "message.received",
                               "sla.breached",
                               "draft.approved",
@@ -29305,7 +31996,7 @@
                   },
                   "events": {
                     "minItems": 1,
-                    "maxItems": 8,
+                    "maxItems": 10,
                     "type": "array",
                     "items": {
                       "type": "string",
@@ -29314,6 +32005,8 @@
                         "ticket.updated",
                         "ticket.resolved",
                         "ticket.replied",
+                        "ticket.deleted",
+                        "ticket.restored",
                         "message.received",
                         "sla.breached",
                         "draft.approved",
@@ -29389,6 +32082,8 @@
                           "ticket.updated",
                           "ticket.resolved",
                           "ticket.replied",
+                          "ticket.deleted",
+                          "ticket.restored",
                           "message.received",
                           "sla.breached",
                           "draft.approved",
@@ -29537,7 +32232,7 @@
                   },
                   "events": {
                     "minItems": 1,
-                    "maxItems": 8,
+                    "maxItems": 10,
                     "type": "array",
                     "items": {
                       "type": "string",
@@ -29546,6 +32241,8 @@
                         "ticket.updated",
                         "ticket.resolved",
                         "ticket.replied",
+                        "ticket.deleted",
+                        "ticket.restored",
                         "message.received",
                         "sla.breached",
                         "draft.approved",
@@ -29714,6 +32411,8 @@
                               "ticket.updated",
                               "ticket.resolved",
                               "ticket.replied",
+                              "ticket.deleted",
+                              "ticket.restored",
                               "message.received",
                               "sla.breached",
                               "draft.approved",
@@ -29929,6 +32628,8 @@
                                 "ticket.updated",
                                 "ticket.resolved",
                                 "ticket.replied",
+                                "ticket.deleted",
+                                "ticket.restored",
                                 "message.received",
                                 "sla.breached",
                                 "draft.approved",
@@ -30235,6 +32936,8 @@
                                   "ticket.updated",
                                   "ticket.resolved",
                                   "ticket.replied",
+                                  "ticket.deleted",
+                                  "ticket.restored",
                                   "message.received",
                                   "sla.breached",
                                   "draft.approved",
@@ -30449,6 +33152,8 @@
                                 "ticket.updated",
                                 "ticket.resolved",
                                 "ticket.replied",
+                                "ticket.deleted",
+                                "ticket.restored",
                                 "message.received",
                                 "sla.breached",
                                 "draft.approved",
@@ -30733,6 +33438,8 @@
                                 "ticket.updated",
                                 "ticket.resolved",
                                 "ticket.replied",
+                                "ticket.deleted",
+                                "ticket.restored",
                                 "message.received",
                                 "sla.breached",
                                 "draft.approved",
@@ -33220,7 +35927,14 @@
                   "AI_ANSWERS_UNAVAILABLE",
                   "AI_ANSWERS_CONFIRMATION_REQUIRED",
                   "DEMO_RESTRICTED",
-                  "IDENTITY_EXPIRY_REQUIRED"
+                  "IDENTITY_EXPIRY_REQUIRED",
+                  "ATTACHMENT_TYPE_NOT_ALLOWED",
+                  "ATTACHMENT_TOO_LARGE",
+                  "ATTACHMENT_TOO_MANY",
+                  "ATTACHMENTS_DISABLED",
+                  "ATTACHMENT_STORAGE_FULL",
+                  "PURGE_IN_PROGRESS",
+                  "UPLOAD_TIMEOUT"
                 ]
               },
               "requestId": {

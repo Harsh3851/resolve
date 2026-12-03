@@ -49,6 +49,7 @@ import { SlaClock } from './data/sla';
 import { domainOf, senderLabel, senderRisk } from './data/sender-risk';
 import { TicketApi } from './data/ticket-api';
 import { TicketCounts } from './data/ticket-counts';
+import { TicketTrashApi } from './data/trash-api';
 import { type LiveEvent, WorkspaceEvents } from './data/workspace-events';
 import { AiChatBadgeComponent } from './ai-chat-badge.component';
 import { AiHandoverNotifier } from './data/ai-handover-notifier';
@@ -128,6 +129,13 @@ export class TicketDetailPageComponent {
   });
   protected readonly canUpdate = computed(() => this.perms().update);
   protected readonly canAssign = computed(() => this.perms().assign);
+  /** Owners and admins can delete a ticket or mark it as spam (it moves to the trash). */
+  protected readonly canDelete = computed(() => {
+    this.auth.role();
+    return this.auth.can('tickets.delete');
+  });
+  private readonly trashApi = inject(TicketTrashApi);
+  protected readonly deleting = signal(false);
   /** Replies leave through the platform's address: the API requires a confirmed email (H2). */
   protected readonly replyNeedsVerification = computed(
     () => this.perms().reply && !this.auth.emailVerified(),
@@ -353,6 +361,54 @@ export class TicketDetailPageComponent {
     }
   }
 
+  /** Moves this ticket to the trash (or marks it as spam) and returns to the inbox. */
+  protected async deleteTicket(reason: 'deleted' | 'spam'): Promise<void> {
+    const ws = this.workspaceId();
+    const t = this.base();
+    if (!ws || !t || this.deleting()) return;
+    const ok = await this.confirm.ask({
+      title:
+        reason === 'spam'
+          ? `Mark ticket #${String(t.number)} as spam?`
+          : `Delete ticket #${String(t.number)}?`,
+      message:
+        'It moves to Deleted tickets and can be restored for 30 days, then it is erased with its messages and AI records.',
+      confirmLabel: reason === 'spam' ? 'Mark as spam' : 'Delete',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    this.deleting.set(true);
+    try {
+      await firstValueFrom(this.trashApi.delete(ws, t.id, reason));
+      this.ticketCounts.schedule();
+      this.toast.success(
+        reason === 'spam'
+          ? `Ticket #${String(t.number)} marked as spam`
+          : `Ticket #${String(t.number)} deleted`,
+        {
+          description: 'Find it under Deleted tickets for 30 days.',
+          action: {
+            label: 'Undo',
+            run: () => {
+              void firstValueFrom(this.trashApi.restore(ws, t.id)).then(
+                () => this.toast.success(`Ticket #${String(t.number)} restored`),
+                (err: unknown) =>
+                  this.toast.error('Could not restore the ticket', {
+                    description: toAppError(err).message,
+                  }),
+              );
+            },
+          },
+        },
+      );
+      await this.router.navigateByUrl('/inbox');
+    } catch (err: unknown) {
+      this.toast.error('Could not delete the ticket', { description: toAppError(err).message });
+    } finally {
+      this.deleting.set(false);
+    }
+  }
+
   // ------------------------------------------------------------------ live updates
 
   private onLiveEvent(event: LiveEvent): void {
@@ -362,6 +418,18 @@ export class TicketDetailPageComponent {
     const ws = this.workspaceId();
     if (event.kind === 'reset') {
       if (ws) void this.load(ws, this.id(), true);
+      return;
+    }
+    if (event.type === 'member.updated') {
+      this.directory.rename(event.data.userId, event.data.displayName);
+      return;
+    }
+    if (event.type === 'ticket.deleted' && current?.id === event.data.ticketId) {
+      // Someone (maybe in another tab) deleted it: the conversation is gone from this view.
+      if (!this.deleting()) {
+        this.notFound.set(true);
+        void this.announcer.announce(`Ticket #${String(event.data.number)} was deleted`, 'polite');
+      }
       return;
     }
     if (!current || !ws) return;

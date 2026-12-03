@@ -85,6 +85,33 @@ export const changePasswordRequestSchema = z.object({
 });
 export type ChangePasswordRequest = z.infer<typeof changePasswordRequestSchema>;
 
+/** Invisible marks that only change how a name reads: LRM, RLM, ALM, zero-width space and no-break, word joiner. */
+const INVISIBLE_MARKS = /[\u200B\u200E\u200F\u061C\u2060\uFEFF]/gu;
+/**
+ * Zero-width (non-)joiners shape Indic and Persian words, so they are kept between two letters
+ * (or a letter and its mark); anywhere else they only hide a name's edges.
+ */
+const STRAY_JOINERS = /(?<![\p{L}\p{M}])[\u200C\u200D]|[\u200C\u200D](?![\p{L}\p{M}])/gu;
+
+/**
+ * A display name a signed-in user sets for themselves (Settings > Account): invisible direction
+ * marks and zero-width characters removed (joiners inside a word are kept), trimmed, NFC, 1-80
+ * characters, no control or bidi-override characters, and at least one letter or digit in any
+ * script, so a name cannot be blank-looking (only spaces or zero-width characters).
+ */
+export const profileDisplayNameSchema = z
+  .string()
+  .transform((value) => value.replace(INVISIBLE_MARKS, '').replace(STRAY_JOINERS, ''))
+  .pipe(labelSchema(80))
+  .refine((value) => /[\p{L}\p{N}]/u.test(value), 'must contain a letter or digit');
+
+/** PATCH /auth/me. Only the display name can change here (email change is a separate flow). */
+export const updateProfileRequestSchema = z.object({ displayName: profileDisplayNameSchema });
+export type UpdateProfileRequest = z.infer<typeof updateProfileRequestSchema>;
+
+export const updateProfileResponseSchema = z.object({ user: userSchema });
+export type UpdateProfileResponse = z.infer<typeof updateProfileResponseSchema>;
+
 /**
  * Deleting one's own account (release security RS-M3) needs the typed email and the password.
  * Workspaces where the user is the only member are deleted with it (purged after 30 days).

@@ -6,6 +6,7 @@ import type {
   SessionListResponse,
   SessionResponse,
   SignupRequest,
+  UpdateProfileRequest,
   User,
 } from '@resolve/shared';
 import type { Kysely, Transaction } from 'kysely';
@@ -109,6 +110,11 @@ export interface AuthServiceDeps {
     meta: RequestMeta,
     now: Date,
   ) => Promise<{ deletedWorkspaces: string[]; leftWorkspaces: string[] }>;
+  /**
+   * A user changed their display name: tells the dashboards of every workspace they belong to
+   * (realtime `member.updated`). Best effort; it must not throw for a single workspace.
+   */
+  onProfileChanged?: (userId: string, displayName: string) => Promise<void>;
   /**
    * Account deletion, system side (release fixes): removes the counters keyed by the account
    * (KB embedding slices, the storage aggregate of an owner). Runs after the commit.
@@ -546,6 +552,44 @@ export class AuthService {
       workspaces,
       lastWorkspaceId: last && workspaces.some((w) => w.id === last) ? last : null,
     };
+  }
+
+  /**
+   * Changes the caller's display name (Settings > Account). The update and its audit entry commit
+   * together; then the identity caches are evicted cluster-wide (`user.changed`) and the
+   * dashboards of the user's workspaces rename them live. Setting the same name is a no-op.
+   */
+  async updateProfile(ctx: UserContext, input: UpdateProfileRequest): Promise<User> {
+    const user = await authRepository.findUserById(this.db, ctx.userId);
+    if (!user || user.disabled_at) throw sessionRevoked();
+    if (user.display_name === input.displayName) return toUser(user);
+    const now = new Date();
+    await withTransaction(this.db, async (trx) => {
+      await authRepository.updateUser(trx, ctx.userId, {
+        display_name: input.displayName,
+        updated_at: now,
+      });
+      await this.deps.audit.record(
+        {
+          action: 'user.profile_updated',
+          actor: { type: 'user', id: ctx.userId },
+          target: { type: 'user', id: ctx.userId },
+          // Field names only: the audit trail outlives the account and keeps no personal data.
+          meta: { fields: ['displayName'] },
+          request: ctx.meta,
+        },
+        trx,
+      );
+    });
+    await this.deps.events.publish({ type: 'user.changed', userId: ctx.userId });
+    if (this.deps.onProfileChanged) {
+      try {
+        await this.deps.onProfileChanged(ctx.userId, input.displayName);
+      } catch (err) {
+        this.deps.logger.warn({ err, userId: ctx.userId }, 'profile change not broadcast');
+      }
+    }
+    return toUser({ ...user, display_name: input.displayName, updated_at: now });
   }
 
   async setLastWorkspace(userId: string, workspaceId: string): Promise<void> {

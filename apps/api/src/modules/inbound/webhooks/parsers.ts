@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { ATTACHMENT_LIMITS } from '@resolve/shared';
 import busboy from 'busboy';
 import * as z from 'zod';
 import {
@@ -9,6 +10,7 @@ import {
   parseHeaderBlock,
   parseMessageIdList,
   parseMime,
+  storableContent,
   type InboundAttachment,
   type InboundEmail,
 } from '../email.js';
@@ -16,7 +18,8 @@ import {
 /*
  * Provider payload -> InboundEmail. Each parser receives the raw body (already size-capped and
  * read only after the route key / basic auth were verified) and rejects malformed input with
- * MalformedPayloadError (400). Attachment contents are hashed and measured, never stored.
+ * MalformedPayloadError (400). Attachment contents are hashed and measured; small ones keep their
+ * bytes for content storage (ADR-0022), larger ones are metadata only.
  */
 
 export class MalformedPayloadError extends Error {
@@ -63,11 +66,16 @@ export function parseForm(body: Buffer, contentType: string): Promise<FormData> 
     bb.on('file', (_field, stream, info) => {
       const hash = createHash('sha256');
       let size = 0;
+      let chunks: Buffer[] | null = [];
       stream.on('data', (chunk: Buffer) => {
         size += chunk.length;
         hash.update(chunk);
+        // Bytes are kept only while the file is small enough to be stored.
+        if (chunks && size <= ATTACHMENT_LIMITS.maxBytes) chunks.push(chunk);
+        else chunks = null;
       });
       stream.on('end', () => {
+        const content = chunks ? storableContent(Buffer.concat(chunks, size)) : undefined;
         files.push({
           name: (info.filename === undefined || info.filename === ''
             ? 'attachment'
@@ -76,6 +84,7 @@ export function parseForm(body: Buffer, contentType: string): Promise<FormData> 
           size,
           contentType: (info.mimeType || 'application/octet-stream').slice(0, 127),
           sha256: hash.digest('hex'),
+          ...(content ? { content } : {}),
         });
       });
     });
@@ -149,6 +158,7 @@ export function parsePostmark(body: Buffer): InboundEmail {
       size: a.Content ? content.length : (a.ContentLength ?? 0),
       contentType: a.ContentType.slice(0, 127),
       sha256: a.Content ? createHash('sha256').update(content).digest('hex') : null,
+      ...(a.Content && storableContent(content) ? { content } : {}),
     };
   });
   return buildInboundEmail({

@@ -5,10 +5,12 @@ import {
   type LoginRequest,
   type ResetPasswordRequest,
   type SignupRequest,
+  type UpdateProfileRequest,
   acceptedResponseSchema,
   meResponseSchema,
   sessionListResponseSchema,
   sessionResponseSchema,
+  updateProfileResponseSchema,
 } from '@resolve/shared';
 import { type Observable } from 'rxjs';
 import { ApiClient } from '../api/api-client';
@@ -41,6 +43,11 @@ export class AuthApi {
 
   me() {
     return this.api.get(endpoint('me'), meResponseSchema);
+  }
+
+  /** Changes the caller's display name. */
+  updateProfile(body: UpdateProfileRequest) {
+    return this.api.patch(endpoint('updateMe'), body, updateProfileResponseSchema);
   }
 
   verifyEmail(token: string): Observable<void> {

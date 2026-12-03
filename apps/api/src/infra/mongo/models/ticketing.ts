@@ -9,9 +9,11 @@ import type {
   DeliveryStatus,
   MessageDirection,
   TicketChannel,
+  TicketDeleteReason,
   TicketPriority,
   TicketStatus,
 } from '@resolve/shared';
+import { ATTACHMENT_NOTES } from '@resolve/shared';
 import { markSystemSchema } from '../tenancy-plugin.js';
 
 /*
@@ -104,17 +106,29 @@ export interface TicketDoc {
   csat?: { score: number; comment: string | null; at: Date } | null;
   /** The outstanding CSAT survey: its single-use nonce and expiry (Phase 6). */
   csatRequest?: { nonce: string; sentAt: Date; expiresAt: Date } | null;
+  /**
+   * Trash (per-ticket delete): set when an admin deletes the ticket. A deleted ticket is invisible
+   * to every normal read (repositories match `deletedAt: null`), restorable for
+   * TICKET_TRASH_DAYS, then purged with everything tied to it (infra/retention/ticket-purge.ts).
+   */
+  deletedAt?: Date | null;
+  deletedBy?: string | null;
+  deleteReason?: TicketDeleteReason | null;
+  /** Set when a purge starts, so a concurrent restore cannot bring back a half-purged ticket. */
+  purgeStartedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
 
 /**
  * AI-active chats the backstop sweep may act on (ai/system-repository.ts): not merged, not
- * closed. The partial index `ai_chat_sweep` uses the same expression, so the query can use it.
+ * closed, not in the trash (null also matches tickets stored before the trash existed). The
+ * partial index `ai_chat_sweep` uses the same expression, so the query can use it.
  */
 export const AI_CHAT_SWEEP_FILTER = {
   'aiChat.state': 'ai_active',
   mergedIntoId: { $type: 'null' },
+  deletedAt: null,
   status: { $in: ['open', 'pending', 'resolved'] },
 } as const;
 
@@ -241,6 +255,10 @@ const ticketSchema = new Schema<TicketDoc>(
       ),
       default: null,
     },
+    deletedAt: { type: Date, default: null },
+    deletedBy: { type: String, default: null },
+    deleteReason: { type: String, enum: ['deleted', 'spam'], default: null },
+    purgeStartedAt: { type: Date, default: null },
     createdAt: { type: Date, required: true },
     updatedAt: { type: Date, required: true },
   },
@@ -279,10 +297,18 @@ ticketSchema.index(
   { workspaceId: 1, slaDueAt: 1, _id: 1 },
   { partialFilterExpression: { status: { $in: ['open', 'pending'] } } },
 );
+// Trash view: a workspace's deleted tickets, most recently deleted first.
+ticketSchema.index(
+  { workspaceId: 1, deletedAt: -1, _id: -1 },
+  { partialFilterExpression: { deletedAt: { $type: 'date' } } },
+);
+// Purge sweep (system scope, every workspace): like a TTL index it never answers a tenant query,
+// and being partial it holds only deleted tickets.
+ticketSchema.index({ deletedAt: 1 }, { partialFilterExpression: { deletedAt: { $type: 'date' } } });
 // AI-first widget chats (ADR-0019): the inbox `ai` filter and the analytics rollup.
 ticketSchema.index({ workspaceId: 1, 'aiChat.state': 1, lastMessageAt: -1 });
 // Cross-tenant sweep of AI-active chats with no activity (ADR-0019 backstop, ai/sweep.ts).
-// Merged or closed chats are left out (no AI state survives a merge; re-review M1).
+// Merged, closed and deleted chats are left out (no AI state survives a merge or a delete).
 ticketSchema.index(
   { lastMessageAt: 1 },
   { name: 'ai_chat_sweep', partialFilterExpression: AI_CHAT_SWEEP_FILTER },
@@ -315,6 +341,10 @@ export interface AttachmentDoc {
   size: number;
   contentType: string;
   sha256: string | null;
+  /** GridFS file of the stored content (ADR-0022); null when kept as metadata only. */
+  fileId?: ObjectId | null;
+  /** Why the content was not stored (AttachmentNote); null when stored or from before storage. */
+  note?: string | null;
 }
 
 export interface MessageDoc {
@@ -397,6 +427,12 @@ const messageSchema = new Schema<MessageDoc>(
             size: { type: Number, required: true },
             contentType: { type: String, required: true },
             sha256: { type: String, default: null },
+            fileId: { type: Schema.Types.ObjectId, default: null },
+            note: {
+              type: String,
+              enum: [...ATTACHMENT_NOTES, null],
+              default: null,
+            },
           },
           { _id: false },
         ),

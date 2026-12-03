@@ -52,6 +52,11 @@ export interface WidgetVisitorDoc {
   tokenVersion: number;
   /** The visitor's conversation (ticket id); null until the first message. */
   ticketId: string | null;
+  /**
+   * The conversation this visitor was detached from when it was deleted (restoring it re-links
+   * the visitor); null otherwise.
+   */
+  detachedTicketId?: string | null;
   /** Verified email (identity verification) or null for anonymous visitors. */
   email: string | null;
   name: string | null;
@@ -95,6 +100,7 @@ const visitorSchema = new Schema<WidgetVisitorDoc>(
     keyVersion: { type: Number, required: true },
     tokenVersion: { type: Number, required: true },
     ticketId: { type: String, default: null },
+    detachedTicketId: { type: String, default: null },
     email: { type: String, default: null },
     name: { type: String, default: null },
     origin: { type: String, required: true },
@@ -179,7 +185,10 @@ export function widgetRepository(connection: Connection, workspaceId: string) {
     /** Claims the visitor's (single) conversation id; false when one is already set. */
     async claimTicket(id: string, ticketId: string): Promise<boolean> {
       const r = await m.visitors
-        .updateOne({ ...ws, _id: id, ticketId: null }, { $set: { ticketId } })
+        .updateOne(
+          { ...ws, _id: id, ticketId: null },
+          { $set: { ticketId, detachedTicketId: null } },
+        )
         .exec();
       return r.modifiedCount === 1;
     },
@@ -187,6 +196,32 @@ export function widgetRepository(connection: Connection, workspaceId: string) {
     /** Gives a claimed conversation id back (the ticket could not be created). */
     async releaseTicket(id: string, ticketId: string): Promise<void> {
       await m.visitors.updateOne({ ...ws, _id: id, ticketId }, { $set: { ticketId: null } }).exec();
+    },
+
+    /**
+     * Detaches visitors from deleted conversations (per-ticket delete): they no longer see the
+     * thread, and their next message opens a new conversation instead of reviving the old one.
+     */
+    async detachTickets(ticketIds: readonly string[]): Promise<number> {
+      let detached = 0;
+      for (const ticketId of ticketIds) {
+        const r = await m.visitors
+          .updateMany({ ...ws, ticketId }, { $set: { ticketId: null, detachedTicketId: ticketId } })
+          .exec();
+        detached += r.modifiedCount;
+      }
+      return detached;
+    },
+
+    /** Re-links visitors detached from `ticketId` that have not opened another conversation. */
+    async reattachTicket(ticketId: string): Promise<number> {
+      const r = await m.visitors
+        .updateMany(
+          { ...ws, ticketId: null, detachedTicketId: ticketId },
+          { $set: { ticketId, detachedTicketId: null } },
+        )
+        .exec();
+      return r.modifiedCount;
     },
   };
 }

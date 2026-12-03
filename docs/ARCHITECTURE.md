@@ -213,7 +213,9 @@ Cross-store rules: MySQL is authoritative for "does this workspace/user/membersh
 Workspace deletion is a soft delete in MySQL; after a 30-day grace period the daily retention
 sweep (`infra/retention/sweeper.ts`, release security RS-M3) purges every Mongo document with the
 workspace's id (collections discovered at run time), its quarantined mail and storage ledger,
-and every MySQL tenant row except the append-only audit log, then the workspace row. Writes that must be atomic with an event (ticket change + `events` insert,
+and every MySQL tenant row except the append-only audit log, then the workspace row. Single
+tickets follow the same pattern: a deleted ticket stays in the trash for 30 days and is then
+purged with everything tied to it (section 7.10). Writes that must be atomic with an event (ticket change + `events` insert,
 job enqueue) use a Mongo transaction (outbox pattern), which is why Mongo is always a
 replica set (ADR-0004).
 
@@ -365,6 +367,14 @@ the same, so both cookies below are first-party; cross-site cookies are never us
 | Logout                                               | Revokes the family, clears both cookies. "Sign out everywhere" revokes all families. Sessions are listed (`GET /auth/sessions`, one per family) and revocable one by one; changing the password revokes every other family, a reset revokes all.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | Lockout                                              | The per-account limiter (20 failures / hour) counts failures for every submitted email, registered or not, so a locked response never reveals existence. It does not apply on networks (IPv4 /24, IPv6 /56) the account signed in from before (60-day durable marker), so failures sprayed from elsewhere cannot lock the owner out of their usual network (review M3); the per IP+email limit (10 / 15 min) still applies everywhere.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
+**Display name (T4, 01-12-2026).** `PATCH /auth/me` changes the caller's display name only
+(1-80 characters after trimming and NFC, no control or bidi-override characters, at least one
+letter or digit in any script; email change is a separate, later flow). It is limited to 20 per
+user per hour, audited as `user.profile_updated` (field names only, no personal data), evicts the
+identity caches cluster-wide (`user.changed`) and publishes realtime `member.updated
+{userId, displayName}` to each workspace of the user, so members lists, assignee pickers and open
+dashboards rename them in place.
+
 ## 6. Authorization (RBAC)
 
 Roles: **Owner, Admin, Agent, Viewer** (per workspace). End customers (email/widget) are
@@ -449,8 +459,8 @@ happens **before** the untrusted body is parsed.
   a duplicate returns 200 without side effects.
 - Threading: `In-Reply-To`/`References` matched against `messages.email.messageId`, then a
   reply token in the Reply-To plus-address; otherwise a new ticket.
-- HTML is sanitised (allowlist) before storage; text part preferred for AI. Attachments are
-  size-capped (10 MB total) and stored by key (object storage adapter; local disk in dev).
+- HTML is sanitised (allowlist) before storage; text part preferred for AI. Attachment metadata
+  is size-capped (10 MB total); small allowlisted files are stored in GridFS (7.11, ADR-0022).
 - Handler persists ticket+message+event in one Mongo transaction, enqueues `ticket.triage`,
   responds 200 within 1 s. Failures before persistence return 5xx so the provider retries.
 
@@ -542,8 +552,8 @@ These refine 7.1, 7.4 and 8 as built in Phase 3; code paths are in docs/LEARNING
   every instance enqueues the same key and one claims it; the next slot is scheduled before the
   poll runs, so failures never stop the schedule. The mailbox is opened read-only (EXAMINE); the
   checkpoint (`imap_checkpoints`, system collection) advances per processed message. Messages over
-  15 MB are imported as headers plus a note. Attachments are metadata only (name, size, type,
-  SHA-256); content storage needs an object store and is a later phase.
+  15 MB are imported as headers plus a note. Attachments keep their metadata (name, size, type,
+  SHA-256); small PNG/JPEG/WebP/PDF files also keep their content since T4 (7.11, ADR-0022).
 - **Outbound mail** is a `mail.send` job per reply (idempotency key `mail:<messageId>`), retried
   with equal jitter (30 s base, 30 min cap) up to `MAIL_SEND_MAX_ATTEMPTS`; the last failure marks
   the message `failed` (the dead letter), which an agent can re-queue (`.../retry`). Delivery is
@@ -799,6 +809,97 @@ cross-origin by nature. Code: `apps/widget` (embed) and `apps/api/src/modules/wi
   submit only on an explicit click, because mail scanners open links and run scripts. Request
   logs redact `/api/v1/csat/<token>`. Links verify with the current and the previous access-token
   secret during a rotation.
+
+### 7.10 Per-ticket delete, trash and purge (T4, 01-12-2026)
+
+Owners and admins (`tickets.delete`; agents, viewers and API keys are refused) can delete a
+ticket, mark it as spam (a delete labelled `spam`; there is no sender block yet, so new mail from
+the address opens a new ticket), or do either from the inbox multi-select (`bulkDeleteTickets`,
+up to 100).
+
+- **Soft delete.** `tickets.deletedAt/deletedBy/deleteReason` are set. The tickets repository
+  matches `deletedAt: null` in every normal read and write (lists, search, counts, saved-view
+  badges, get/update/reply/note/assign/merge/bulk, threading lookups, SLA and AI jobs, CSAT
+  links, analytics rollups and exports), so a deleted ticket disappears everywhere at once;
+  `getTicketMessage` also checks the ticket. Realtime `ticket.deleted` (ids and labels only)
+  drops it from open lists, and the webhook event `ticket.deleted` tells receivers.
+- **Trash view.** `GET /ticket-trash` lists tickets deleted in the last 30 days (index
+  `{workspaceId, deletedAt:-1, _id:-1}`, partial on deleted tickets) with who deleted them and
+  when they are purged; it shows metadata, never the conversation.
+- **Restore** within 30 days puts the ticket back unchanged and re-arms its running SLA checks
+  (realtime and webhook `ticket.restored`, with the ticket). A reply still queued when the ticket
+  was deleted is held as failed by its `mail.send` job ("Not sent: the ticket was deleted before
+  sending", retryable) and the restore queues it again. The widget visitor gets the conversation
+  back unless they started a new one meanwhile (`widget_visitors.detachedTicketId`). Inbound mail
+  that arrived meanwhile opened new tickets.
+- **AI-first chats (7.9).** Deleting (also in bulk) is a member action: a chat the AI holds is
+  taken over first in the same transaction (`agent_takeover`), so nothing AI-active sits in the
+  trash and a restore brings back a chat people handle (one trashed while still AI-active is
+  taken over by the restore). The AI sweep, its partial index `ai_chat_sweep`, the inbox AI
+  counts and AI conditional writes all match `deletedAt: null`, so AI jobs never act on a deleted
+  chat; purge removes `ai_chat_turns`.
+- **Threading never resurrects.** Inbound mail whose headers or reply token point at a deleted
+  ticket does not see it, so it opens a new ticket. Widget visitors are detached from a deleted
+  conversation (while it is deleted their next message opens a new one and the old thread is not
+  readable).
+- **Purge.** The daily retention sweep (`RetentionSweeper`, `purgeTrashedTickets`) purges tickets
+  deleted more than 30 days ago, through a system-only partial index `{deletedAt: 1}` (like a TTL
+  index it never answers a tenant query). Owners/admins can purge a trashed ticket at once by
+  typing its number (erasure requests). `infra/retention/ticket-purge.ts` removes messages and
+  notes, AI triage/drafts/actions/call logs, demo mail copies, webhook delivery copies quoting the
+  ticket, realtime replay events, pending jobs, released quarantine copies, attachment content
+  (GridFS) and any other tenant collection with a `ticketId` field (discovered at run time); it
+  unlinks inbound receipts (kept for Message-ID dedupe) and widget visitors, deletes the customer
+  record with its last ticket, gives the bytes back to the storage ledger and deletes the ticket
+  last (an interrupted purge is finished by the next run). `purgeStartedAt` is a 15-minute lease:
+  it stops a concurrent restore and a second purge (409 `PURGE_IN_PROGRESS`), and a purge that
+  crashed is taken over after it; only the run that deletes the ticket document releases bytes. The audit log (ids only) and analytics rollups of past days (aggregates) are kept;
+  `ai_cache` entries expire within 7 days. Delete, restore and purge are audited
+  (`ticket.deleted`, `ticket.restored`, `ticket.purged`).
+
+### 7.11 Attachment content (T4, 02-12-2026, ADR-0022)
+
+- **What is stored.** PNG, JPEG, WebP and PDF files of at most 2 MB, at most 5 per message, from
+  inbound mail (IMAP, Postmark, SendGrid, Mailgun) and the chat widget. The type is decided by the
+  file's magic bytes (`sniffAttachmentType`; image signatures followed by markup are refused),
+  never by the declared type or name; a stored file's `contentType` is the verified one and its
+  name ends in a matching extension (`attachmentFileName`); every name is a base name without
+  control or bidi characters (`safeFileName`). Parsers keep the bytes of small files only; quarantine copies
+  never hold file bytes. Anything else is kept as metadata with a `note`
+  (`unsupported_type`, `too_large`, `too_many`, `quota_exceeded`, `not_stored`), shown in the thread.
+- **Where.** GridFS bucket `attachments` on the main cluster (`infra/storage/attachment-store.ts`,
+  raw driver, every lookup by `metadata.workspaceId` + id). `messages.attachments[]` gains `fileId`
+  and `note`; the API exposes `id` (download id or null), `note` and `previewable` (stored raster
+  image).
+- **Write path.** `AttachmentService.storeAll` runs before the message transaction with
+  pre-assigned message/ticket ids: each file takes the workspace's attachment budget
+  (`attachment_usage`, `STORAGE_ATTACHMENT_PERCENT` of the tier) and is reserved against the tier
+  and owner quotas as attachment bytes (never the last `STORAGE_CORE_RESERVE_PERCENT`, nothing
+  under platform pressure), then written. Mail is lenient (a refusal becomes a note and the
+  ticket is still created); the widget is strict (`POST /widget/attachments`, one file, optional
+  caption: 415 `ATTACHMENT_TYPE_NOT_ALLOWED`, 413 `ATTACHMENT_TOO_LARGE` or
+  `ATTACHMENT_STORAGE_FULL`, 429 past 5 files per visitor per 10 minutes, 200 per workspace per
+  day, or 5 per 10 minutes / 20 and 8 MiB a day per client prefix (taken before the body is read),
+  503 when the widget's own upload slots are taken (2 per site, 1 per client, 6 per process; KB
+  uploads have their own pool), 408 `UPLOAD_TIMEOUT` for a body idle 10 s or longer than a minute;
+  403 `DEMO_RESTRICTED` in the live demo, which stores no file content). When the transaction does
+  not commit the files are deleted and their bytes given back; a mail refused for its files' bytes
+  is written again with them as `quota_exceeded` notes.
+- **Download.** `GET /workspaces/:ws/tickets/:t/messages/:m/attachments/:id` (`tickets.read`, so
+  viewers and agents too; read-only in the demo): 404 unless the ticket is live, the message is on
+  it, the file is listed on the message and its metadata names the workspace and message. Always
+  `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox; default-src 'none'`,
+  `Cache-Control: private, no-store`, `Cross-Origin-Resource-Policy: same-origin` and
+  `Content-Disposition: attachment` (RFC 6266 names); `?disposition=inline` is honoured for raster
+  images only. The dashboard fetches files with the bearer token: thumbnails through a `blob:` URL
+  in an `<img>` (at most 5 per message), downloads saved through a temporary `blob:` link.
+- **Lifecycle.** A merge re-points the files of the moved messages to the target ticket in the
+  same transaction. Ticket purge removes files by the messages still on the ticket (before the
+  messages), chunks included, and gives the bytes back once (only the run that removes the ticket
+  document releases; parallel purges get 409 `PURGE_IN_PROGRESS`); workspace purge removes all of
+  a workspace's files first; reconciliation adds GridFS lengths per workspace to the storage
+  ledger and rewrites the attachment budget; the daily retention run removes orphans (uploaded 49
+  to 1 hours ago and not listed on their message), paging through the whole window.
 
 ## 8. Background jobs
 

@@ -40,6 +40,15 @@ export class MembersDirectory {
     return this.inflight;
   }
 
+  /** A member renamed themselves (realtime `member.updated`, or the signed-in user's own edit). */
+  rename(userId: string, displayName: string): void {
+    this._members.update((list) =>
+      list.some((m) => m.userId === userId && m.displayName !== displayName)
+        ? list.map((m) => (m.userId === userId ? { ...m, displayName } : m))
+        : list,
+    );
+  }
+
   /** The member's display name, or null when the id is not a current member. */
   find(userId: string | null): string | null {
     return userId ? (this.byId().get(userId)?.displayName ?? null) : null;

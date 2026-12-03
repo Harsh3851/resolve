@@ -79,6 +79,9 @@ export async function computeDay(
   const { start, end } = localDayRange(day, timezone);
   const tickets = ticketingModels(connection).tickets;
   const ai = aiModels(connection);
+  // Tickets in the trash (deleted, often spam) no longer count; days already rolled up keep
+  // their aggregate numbers (only today and yesterday are recomputed).
+  const live = { workspaceId, deletedAt: null };
   const ws = { workspaceId };
   const range = op({ $gte: start, $lt: end });
   const fields = {
@@ -96,7 +99,7 @@ export async function computeDay(
   };
   const find = (filter: Record<string, unknown>) =>
     tickets
-      .find({ ...ws, ...filter })
+      .find({ ...live, ...filter })
       .select(fields)
       .lean<TicketRow[]>()
       .exec();
@@ -150,7 +153,7 @@ export async function computeDay(
     .aggregate<{ _id: string; n: number }>([
       {
         $match: {
-          ...ws,
+          ...live,
           createdAt: { $lt: end },
           $and: [
             { $or: [{ resolvedAt: null }, { resolvedAt: { $gte: end } }] },

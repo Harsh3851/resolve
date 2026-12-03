@@ -257,6 +257,7 @@ test('race: a handover pushed before a slow POST response keeps the chat with th
       id: 'e'.repeat(24),
       author: 'visitor' as const,
       text,
+      attachments: [],
       createdAt: new Date().toISOString(),
     };
     state.messages.push(message);
