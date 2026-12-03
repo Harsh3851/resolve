@@ -185,6 +185,7 @@ export class DemoService {
         writes: 0,
         kbWrites: 0,
         aiExhaustedAt: null,
+        blockedOps: [],
         seedMs: null,
         purgeLockedUntil: null,
         purgedAt: null,

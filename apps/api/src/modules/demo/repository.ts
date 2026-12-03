@@ -8,6 +8,7 @@ import { counterModel } from '../../infra/mongo/outbox.js';
 import { TENANT_KEY } from '../../infra/mongo/tenancy-plugin.js';
 import type { Database, MysqlDb } from '../../infra/mysql/db.js';
 import { TABLE_SCOPES } from '../../infra/mysql/tenant-guard.js';
+import { AttachmentStore } from '../../infra/storage/attachment-store.js';
 import { runInTenant, toWorkspaceId } from '../../infra/tenancy/context.js';
 import { aiModels } from '../ai/repository.js';
 import { kbModels } from '../kb/repository.js';
@@ -226,8 +227,14 @@ export class DemoRepository {
 
   // ---------------------------------------------------------------- purge
 
-  /** Deletes the workspace from every tenant collection (registered models with workspaceId). */
+  /**
+   * Deletes the workspace from every tenant collection (registered models with workspaceId),
+   * after its attachment files (raw GridFS, not a model) and their ledger, like the workspace
+   * purge (infra/retention/purge.ts): files first, so an interrupted purge never leaves chunks
+   * that nothing references (D-3).
+   */
   async purgeMongo(workspaceId: string): Promise<void> {
+    await new AttachmentStore(this.connection).deleteWorkspace(workspaceId);
     const models = this.connection
       .modelNames()
       .map((name) => this.connection.model(name))

@@ -3,9 +3,14 @@ import { demoStatusResponseSchema, DEMO_TTL_MINUTES } from '@resolve/shared';
 import { sql } from 'kysely';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { DEFAULT_AI_CONFIG } from '../../src/config/ai-config.js';
+import { createMongoQuotaStore } from '../../src/infra/mongo/quota-store.js';
+import { AttachmentStore, ATTACHMENT_BUCKET } from '../../src/infra/storage/attachment-store.js';
+import { registerStorageQuota, StorageQuota } from '../../src/infra/storage/storage-quota.js';
 import { runAsSystem, runInTenant, toWorkspaceId } from '../../src/infra/tenancy/context.js';
+import { demoTokenKey } from '../../src/modules/demo/gate.js';
 import { RECORDED_LABEL } from '../../src/modules/demo/recorded.js';
-import { isTriage, result, triageJson } from '../helpers/ai-harness.js';
+import { enableAi, isTriage, result, triageJson } from '../helpers/ai-harness.js';
 import {
   API,
   bearer,
@@ -19,6 +24,7 @@ import {
   type Stores,
   type TestUser,
 } from '../helpers/api-harness.js';
+import { createTicket } from '../helpers/ticketing.js';
 import {
   createDemo,
   leftovers,
@@ -356,6 +362,40 @@ describe('restricted actions', () => {
     expect(invite.status).toBe(201);
   });
 
+  it('audits a refused operation once per demo, however often it is retried (D-2)', async () => {
+    const fresh = await createDemo(inst);
+    const createKey = () =>
+      request(inst.app)
+        .post(`${wsPath(fresh)}/api-keys`)
+        .set(bearer(fresh.accessToken))
+        .send({ name: 'k', scopes: ['tickets.read'] });
+    // Parallel retries race for the first-seen marker; sequential ones find it set.
+    for (const res of await Promise.all([createKey(), createKey(), createKey()])) {
+      expectRestricted(res);
+    }
+    for (let i = 0; i < 5; i++) expectRestricted(await createKey());
+    const blocked = async () => {
+      await settle(inst);
+      const res = await get(fresh, '/audit-logs?action=demo.action_blocked&limit=100');
+      expect(res.status).toBe(200);
+      return (res.body.entries as any[]).map((e) => e.targetId as string);
+    };
+    expect(await blocked()).toEqual(['createApiKey']);
+    // Another refused operation gets its own (single) row.
+    for (let i = 0; i < 3; i++) {
+      expectRestricted(
+        await request(inst.app)
+          .post(`${wsPath(fresh)}/invites`)
+          .set(bearer(fresh.accessToken))
+          .send({ email: 'friend@example.com', role: 'agent' }),
+      );
+    }
+    expect((await blocked()).sort()).toEqual(['createApiKey', 'createInvite']);
+    // The markers live on the demo's session record, which is deleted with the demo.
+    const session = await inst.api.demo.sys.byWorkspace(fresh.workspaceId);
+    expect(session?.blockedOps.sort()).toEqual(['createApiKey', 'createInvite']);
+  });
+
   it('outbound HTTP is refused inside a demo scope and allowed elsewhere', async () => {
     const calls: string[] = [];
     const inner = {
@@ -379,25 +419,58 @@ describe('restricted actions', () => {
 });
 
 describe('AI budget', () => {
-  it('spends the small live budget, then serves labelled recorded responses', async () => {
-    const demo = await createDemo(inst);
-    inst.groq.reset();
-    inst.groq.fallback = (req) => result(isTriage(req) ? triageJson() : '{}');
+  const DAY_MS = 86_400_000;
+  const quotas = () => createMongoQuotaStore(stores.mongo.connection);
+  /** The demo token pool today (the demo gate counts on the instance's manual clock). */
+  const pool = () => quotas().peek(demoTokenKey('groq'), DAY_MS, inst.clock.now().getTime());
+  /** Every AI token counter (`ai:tokens:*`: platform total, shares, slices, busy pool). */
+  const tokenCounters = async () =>
+    Object.fromEntries(
+      (
+        await mongoDb()
+          .collection('quota_counters')
+          .find({ _id: { $regex: '^ai:tokens:' } } as any)
+          .toArray()
+      ).map((q) => [String(q._id), Number(q['count'])]),
+    );
+  const triage = async (demo: DemoVisitor, ticketId: string) => {
+    const res = await request(inst.app)
+      .post(`${wsPath(demo)}/tickets/${ticketId}/ai/triage`)
+      .set(bearer(demo.accessToken));
+    expect(res.status).toBe(202);
+    await settle(inst);
+  };
+  /** Seeded tickets without a triage yet. */
+  const untriaged = async (demo: DemoVisitor) => {
     const tickets = (await get(demo, '/tickets?limit=100')).body.tickets as any[];
     const plain: any[] = [];
     for (const t of tickets) {
       const ai = await get(demo, `/tickets/${t.id}/ai`);
       if (!ai.body.triage) plain.push(t);
     }
+    return plain;
+  };
+
+  it('spends the small live budget, then serves labelled recorded responses', async () => {
+    const demo = await createDemo(inst);
+    await settle(inst);
+    inst.groq.reset();
+    inst.groq.fallback = (req) => result(isTriage(req) ? triageJson() : '{}');
+    const plain = await untriaged(demo);
     expect(inst.api.ai.chain.configured).toContain('groq');
-    for (const t of plain.slice(0, 4)) {
-      const res = await request(inst.app)
-        .post(`${wsPath(demo)}/tickets/${t.id}/ai/triage`)
-        .set(bearer(demo.accessToken));
-      expect(res.status).toBe(202);
-      await settle(inst);
-    }
+    const countersBefore = await tokenCounters();
+    const poolBefore = await pool();
+    for (const t of plain.slice(0, 2)) await triage(demo, t.id);
     expect(inst.groq.calls('triage')).toBe(2);
+    // Live demo calls draw on the demo token pool, settled to what the provider reported
+    // (120 + 40 tokens per scripted answer), and on no counter tenants are checked against (D-1).
+    const poolAfterLive = await pool();
+    expect(poolAfterLive - poolBefore).toBe(2 * 160);
+    for (const t of plain.slice(2, 4)) await triage(demo, t.id);
+    expect(inst.groq.calls('triage')).toBe(2);
+    // Recorded answers cost nothing: neither the pool nor any `ai:tokens:*` counter moved.
+    expect(await pool()).toBe(poolAfterLive);
+    expect(await tokenCounters()).toEqual(countersBefore);
     const summaries: string[] = [];
     for (const t of plain.slice(0, 4)) {
       const ai = await get(demo, `/tickets/${t.id}/ai`);
@@ -417,6 +490,59 @@ describe('AI budget', () => {
     expect(quotaIds.map((q) => String(q._id)).some((id) => id.includes(':busy'))).toBe(false);
     const exhausted = await get(demo, '/audit-logs?action=demo.ai_budget_exhausted');
     expect(exhausted.body.entries).toHaveLength(1);
+  });
+
+  it('an empty demo token pool serves recorded answers while tenant AI keeps working (D-1)', async () => {
+    const demo = await createDemo(inst);
+    const tenant = await createUser(inst, { workspaceName: 'Tenant With AI' });
+    await enableAi(inst, tenant);
+    await settle(inst);
+    inst.groq.reset();
+    inst.groq.fallback = (req) => result(isTriage(req) ? triageJson() : '{}');
+    const plain = await untriaged(demo);
+    const limit = Math.floor(
+      (DEFAULT_AI_CONFIG.dailyTokenBudgets?.groq ?? 0) * inst.api.demo.gate.limits.aiTokenShare,
+    );
+    expect(limit).toBe(18_000);
+    const at = () => inst.clock.now().getTime();
+    let filled = 0;
+    try {
+      // One live call fits the pool.
+      await triage(demo, plain[0].id);
+      expect(inst.groq.calls('triage')).toBe(1);
+      // The rest of today's pool is used by other demos: fewer tokens left than any triage needs.
+      filled = limit - (await pool()) - 10;
+      await quotas().add(demoTokenKey('groq'), DAY_MS, filled, at());
+      const full = await pool();
+      const countersBefore = await tokenCounters();
+      await triage(demo, plain[1].id);
+      // Refused by the pool: no provider call, a labelled recorded triage, nothing charged, and the
+      // demo's live call was given back (it may still be used once the pool has room).
+      expect(inst.groq.calls('triage')).toBe(1);
+      const ai = await get(demo, `/tickets/${plain[1].id}/ai`);
+      expect(ai.body.triage?.summary).toContain(RECORDED_LABEL);
+      expect(await pool()).toBe(full);
+      expect(await tokenCounters()).toEqual(countersBefore);
+      const status = await request(inst.app)
+        .get(`${API}/demo/session`)
+        .set(bearer(demo.accessToken));
+      expect(status.body.ai).toEqual({ liveCallsLeft: 1, recordedResponses: 1 });
+
+      // A tenant's ticket is still triaged live, on the tenants' token budget.
+      await createTicket(inst, tenant);
+      await settle(inst);
+      expect(inst.groq.calls('triage')).toBe(2);
+      const after = await tokenCounters();
+      const platform = Object.keys(after).find((k) => /^ai:tokens:groq@\d+$/.test(k)) ?? '';
+      expect(after[platform]).toBe((countersBefore[platform] ?? 0) + 160);
+      expect(
+        Object.keys(after).some((k) => k.startsWith(`ai:tokens:groq:${tenant.workspaceId}@`)),
+      ).toBe(true);
+      expect(await pool()).toBe(full);
+    } finally {
+      // Later suites start from the pool this test found.
+      await quotas().give(demoTokenKey('groq'), DAY_MS, filled, at());
+    }
   });
 });
 
@@ -571,6 +697,61 @@ describe('expiry', () => {
       .send({ title: 'Gift cards', body: 'Gift cards never expire.', status: 'published' });
     expect(article.status).toBe(201);
     await get(demo, '/kb/search?q=gift%20cards');
+    // A widget attachment from a visitor of the demo's widget (enabled for the app origin),
+    // stored and charged through the real upload path (D-3). The demo storage tier refuses file
+    // content; a storage quota that does not know the demo plan stands in for any way a file
+    // could still get there, so the file, its chunks and both ledgers must go with the purge.
+    const visitor = await request(inst.app)
+      .post(`${API}/widget/sessions`)
+      .set('Origin', ORIGIN)
+      .send({ key: (await get(demo, '/widget')).body.publicKey });
+    expect(visitor.status).toBe(201);
+    const original = inst.api.storage?.quota ?? null;
+    registerStorageQuota(
+      stores.mongo.connection,
+      new StorageQuota({
+        connection: stores.mongo.connection,
+        profile: () =>
+          Promise.resolve({
+            plan: 'free',
+            verifiedOwner: true,
+            ownerUserId: session?.ownerUserId ?? null,
+          }),
+      }),
+    );
+    const png = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.alloc(1_500, 0x41),
+    ]);
+    let upload: request.Response;
+    try {
+      upload = await request(inst.app)
+        .post(`${API}/widget/attachments`)
+        .set('Authorization', `Bearer ${String(visitor.body.token)}`)
+        .set('Origin', ORIGIN)
+        .attach('file', png, { filename: 'error.png', contentType: 'image/png' });
+    } finally {
+      registerStorageQuota(stores.mongo.connection, original);
+    }
+    expect(upload.status, upload.text).toBe(201);
+    const files = await mongoDb()
+      .collection(`${ATTACHMENT_BUCKET}.files`)
+      .find({ 'metadata.workspaceId': demo.workspaceId })
+      .toArray();
+    expect(files).toHaveLength(1);
+    const chunks = () =>
+      mongoDb()
+        .collection(`${ATTACHMENT_BUCKET}.chunks`)
+        .countDocuments({ files_id: { $in: files.map((f) => f._id) } });
+    expect(await chunks()).toBeGreaterThan(0);
+    expect(await new AttachmentStore(stores.mongo.connection).budgetUsed(demo.workspaceId)).toBe(
+      png.length,
+    );
+    expect(
+      await mongoDb()
+        .collection('storage_usage')
+        .countDocuments({ _id: demo.workspaceId } as any),
+    ).toBe(1);
     await settle(inst);
     expect(inst.api.kb.index.has(demo.workspaceId)).toBe(true);
     const before = await leftovers(stores, { workspaceId: demo.workspaceId, userIds });
@@ -594,6 +775,8 @@ describe('expiry', () => {
     // append-only audit log is the documented exception and is checked separately.
     expect(Object.keys(after.mongo).filter((c) => c !== 'system_events')).toEqual([]);
     expect(Object.keys(after.mysql).filter((t) => t !== 'audit_logs')).toEqual([]);
+    // The scan above finds the file and both ledgers by the workspace id; chunks name their file.
+    expect(await chunks()).toBe(0);
     expect(inst.api.kb.index.has(demo.workspaceId)).toBe(false);
     const trail = await runAsSystem('test', () =>
       sql<{

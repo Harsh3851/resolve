@@ -6,7 +6,7 @@ import { counterModel } from '../../infra/mongo/outbox.js';
 import { markSystemSchema } from '../../infra/mongo/tenancy-plugin.js';
 import { op } from '../../infra/mongo/trusted.js';
 import type { MysqlDb } from '../../infra/mysql/db.js';
-import { storageOwnerUsageModel } from '../../infra/storage/storage-quota.js';
+import { storageOwnerUsageModel, storageUsageModel } from '../../infra/storage/storage-quota.js';
 import { runAsSystem } from '../../infra/tenancy/context.js';
 import { kbPlatformSystemRepository } from '../kb/system-repository.js';
 import { DEMO_EMAIL_DOMAIN } from './config.js';
@@ -47,6 +47,12 @@ export interface DemoSessionDoc {
   writes: number;
   kbWrites: number;
   aiExhaustedAt: Date | null;
+  /**
+   * Operations already audited as refused for this demo (D-2: one `demo.action_blocked` row per
+   * session and operation, however often it is retried). Bounded by the contract list; deleted
+   * with the session.
+   */
+  blockedOps: string[];
   seedMs: number | null;
   purgeLockedUntil: Date | null;
   purgedAt: Date | null;
@@ -79,6 +85,7 @@ const sessionSchema = markSystemSchema(
       writes: { type: Number, default: 0 },
       kbWrites: { type: Number, default: 0 },
       aiExhaustedAt: { type: Date, default: null },
+      blockedOps: { type: [String], default: [] },
       seedMs: { type: Number, default: null },
       purgeLockedUntil: { type: Date, default: null },
       purgedAt: { type: Date, default: null },
@@ -297,6 +304,20 @@ export class DemoSystemRepository {
   }
 
   /**
+   * Records that `operation` was refused for this demo; true only the first time (atomic: the
+   * filter excludes sessions that already list it, so concurrent refusals see one winner).
+   */
+  async firstRefusal(id: string, operation: string): Promise<boolean> {
+    const res = await this.sessions
+      .updateOne(
+        { _id: id, blockedOps: op({ $ne: operation }) },
+        { $push: { blockedOps: operation } },
+      )
+      .exec();
+    return res.modifiedCount === 1;
+  }
+
+  /**
    * Claims a purge (expiry job and sweeper may race): the session moves to `deleting` with a
    * lease. Returns the session, or null when another purge holds the lease or, with
    * `finalPassDueBefore`, when the first pass is done (`purgedAt` set) but the final pass is not
@@ -431,7 +452,9 @@ export class DemoSystemRepository {
   /**
    * Deletes the workspace's entries in system collections keyed by it: sequence counters
    * (`<ws>:events`, `<ws>:tickets`), durable quota counters whose key names it (AI shares,
-   * widget and mail caps) and quarantined inbound mail routed to it. The workspace id is a ULID, so it is safe inside a regex.
+   * widget and mail caps), its storage ledger (`storage_usage`; demo bytes are charged to no
+   * account, so there is nothing to give back) and quarantined inbound mail routed to it. The
+   * workspace id is a ULID, so it is safe inside a regex.
    */
   async deleteWorkspaceKeys(workspaceId: string): Promise<void> {
     if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(workspaceId)) throw new Error('not a workspace id');
@@ -441,6 +464,7 @@ export class DemoSystemRepository {
         .exec();
       const quotas = this.connection.models['QuotaCounter'] as Model<{ _id: string }> | undefined;
       await quotas?.deleteMany({ _id: op({ $regex: workspaceId }) }).exec();
+      await storageUsageModel(this.connection).deleteOne({ _id: workspaceId }).exec();
       // Held inbound mail routed to the workspace (a demo has no channel, but stay complete).
       await ticketingModels(this.connection)
         .quarantine.deleteMany({ routedWorkspaceId: workspaceId })

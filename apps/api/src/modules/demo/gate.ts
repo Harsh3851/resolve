@@ -9,7 +9,13 @@ import type { Mailer, MailMessage } from '../../infra/mail/mailer.js';
 import type { QuotaStore } from '../../infra/quota/quota-store.js';
 import { currentScope } from '../../infra/tenancy/context.js';
 import { TtlCache } from '../../infra/ttl-cache.js';
-import type { LlmProvider, LlmRequest, LlmResult } from '../ai/providers/types.js';
+import { estimateTokens } from '../ai/providers/chain.js';
+import {
+  ProviderError,
+  type LlmProvider,
+  type LlmRequest,
+  type LlmResult,
+} from '../ai/providers/types.js';
 import type { AuditService } from '../audit/service.js';
 import type { Principal, TenantContext } from '../context.js';
 import { isDemoAddress, type DemoLimits } from './config.js';
@@ -32,9 +38,10 @@ import type { DemoSessionDoc, DemoSystemRepository } from './system-repository.j
  *   a demo account is never handed to SMTP; it is recorded and marked on the ticket instead.
  *   Mail to a demo account address is dropped.
  * - Outbound HTTP (webhooks, agent tools): refused inside a demo workspace's scope.
- * - AI: provider calls in a demo scope spend the demo's live budget (per demo and per day, plus
- *   the platform's provider budget), never a tenant's share; past it, a labelled recorded
- *   response is served without any network call or budget.
+ * - AI: provider calls in a demo scope spend the demo's live budget (per demo and per day, the
+ *   demo token pool, plus the platform's provider request budget), never a tenant's share or the
+ *   token counters tenants are checked against; past it, a labelled recorded response is served
+ *   without any network call or budget.
  */
 
 /**
@@ -170,6 +177,18 @@ export interface DemoGateDeps {
   logger: Logger;
   /** Platform daily request budget per provider (AI config): live demo calls count against it. */
   providerBudgets: Readonly<Record<AiProvider, number>>;
+  /**
+   * Platform daily token budget per provider (AI config): live demo calls draw on their own pool,
+   * `limits.aiTokenShare` of it, and never on the counter tenants are checked against.
+   */
+  providerTokenBudgets: Readonly<Partial<Record<AiProvider, number>>>;
+}
+
+/** Tokens one live demo call holds in the demo pool, settled once the call ran. */
+interface LiveGrant {
+  settle(tokens: number): Promise<void>;
+  /** What the call reserved (its estimate). */
+  estimate: number;
 }
 
 /** The account behind a user id (set once the auth service exists). */
@@ -352,6 +371,10 @@ export class DemoGate {
     }
   }
 
+  /**
+   * Audits a refused operation once per demo session and operation (D-2): retries of the same
+   * refused route only answer 403, so a loop cannot fill the shared audit log.
+   */
   private async blocked(
     session: DemoSessionDoc,
     userId: string,
@@ -359,6 +382,7 @@ export class DemoGate {
     req: Request,
   ): Promise<void> {
     try {
+      if (!(await this.deps.repo.firstRefusal(session._id, op))) return;
       await this.deps.audit.record({
         action: 'demo.action_blocked',
         workspaceId: session.demoWorkspaceId,
@@ -443,14 +467,15 @@ export class DemoGate {
 
   /**
    * Budget for the provider chain: inside a demo scope the platform's and the tenants' keys are
-   * not touched here (the demo provider wrapper accounts for live calls itself), so a demo never
-   * uses a tenant's fair share or the shared busy pool, and a recorded response costs nothing.
+   * not touched here (the demo provider wrapper accounts for live calls itself, in the demo's own
+   * counters), so a demo never uses a tenant's fair share, the shared busy pool or the platform
+   * token total tenants are checked against, and a recorded response costs nothing (D-1).
    */
   wrapAiQuotas(inner: QuotaStore): QuotaStore {
-    // Request keys, and the per-workspace and busy-pool token keys (`ai:tokens:<p>:...`); the
-    // platform token total (`ai:tokens:<p>`) still counts live demo calls.
+    // Every request key (`ai:provider:...`) and every token key (`ai:tokens:...`: the platform
+    // total, the per-workspace shares, the widget slices and the busy pool).
     const isDemoKey = async (key: string) =>
-      (key.startsWith('ai:provider:') || /^ai:tokens:[^:]+:/.test(key)) &&
+      (key.startsWith('ai:provider:') || key.startsWith('ai:tokens:')) &&
       (await this.demoInScope()) !== null;
     return {
       reserve: async (key, windowMs, limit, now) =>
@@ -459,7 +484,6 @@ export class DemoGate {
         if (!(await isDemoKey(key))) await inner.refund(key, windowMs, now);
       },
       hit: (key, windowMs, now) => inner.hit(key, windowMs, now),
-      // Live demo calls use real provider tokens: they count against the platform token budget.
       add: async (key, windowMs, n, now) =>
         (await isDemoKey(key)) ? 0 : inner.add(key, windowMs, n, now),
       take: async (key, windowMs, n, limit, now) =>
@@ -490,13 +514,25 @@ export class DemoGate {
         const session = await this.demoInScope();
         if (!session) return p.complete(req, signal);
         if (!live) return recordedResponse(req, p.id);
-        if (await this.reserveLive(session, p.id)) {
+        const grant = await this.reserveLive(session, p.id, req);
+        if (grant) {
+          let res: LlmResult;
           try {
-            return await p.complete(req, signal);
+            res = await p.complete(req, signal);
           } catch (err) {
             await this.deps.repo.give(session._id, 'liveAiCalls');
+            // Like the chain: a refused key or request costs nothing, any other failure (timeout,
+            // 5xx, 429, dropped connection) may have been processed, so the prompt stays charged.
+            const refused =
+              err instanceof ProviderError &&
+              (err.kind === 'auth_error' || err.kind === 'bad_request');
+            await grant.settle(refused ? 0 : Math.max(0, grant.estimate - req.maxTokens));
             throw err;
           }
+          // A response without usage keeps its estimate, never zero.
+          const used = res.tokensIn + res.tokensOut;
+          await grant.settle(used > 0 ? used : grant.estimate);
+          return res;
         }
         if (await this.deps.repo.countRecorded(session._id, this.deps.clock.now())) {
           try {
@@ -515,23 +551,68 @@ export class DemoGate {
     }));
   }
 
-  /** One live call: the demo's own budget, the daily demo pool and the platform budget. */
-  private async reserveLive(session: DemoSessionDoc, provider: AiProvider): Promise<boolean> {
+  /**
+   * One live call: the demo's own call budget, the daily demo call pool, the demo token pool
+   * (the call's estimate, settled to its real cost) and the platform request budget. Null when
+   * any of them refuses; nothing stays taken then.
+   */
+  private async reserveLive(
+    session: DemoSessionDoc,
+    provider: AiProvider,
+    req: LlmRequest,
+  ): Promise<LiveGrant | null> {
     const { quotas, limits } = this.deps;
     const now = this.deps.clock.now().getTime();
     if (!(await this.deps.repo.take(session._id, 'liveAiCalls', limits.aiCallsPerDemo))) {
-      return false;
+      return null;
     }
     if (!(await quotas.reserve('demo:ai:day', DAY_MS, limits.aiCallsPerDay, now))) {
       await this.deps.repo.give(session._id, 'liveAiCalls');
-      return false;
+      return null;
+    }
+    const estimate = estimateTokens(req);
+    const tokenBudget = this.deps.providerTokenBudgets[provider];
+    const poolKey = demoTokenKey(provider);
+    const pooled = tokenBudget !== undefined;
+    if (
+      pooled &&
+      !(await quotas.take(
+        poolKey,
+        DAY_MS,
+        estimate,
+        Math.floor(tokenBudget * limits.aiTokenShare),
+        now,
+      ))
+    ) {
+      await quotas.refund('demo:ai:day', DAY_MS, now);
+      await this.deps.repo.give(session._id, 'liveAiCalls');
+      return null;
     }
     const platform = `ai:provider:${provider}`;
     if (!(await quotas.reserve(platform, DAY_MS, this.deps.providerBudgets[provider], now))) {
+      if (pooled) await quotas.give(poolKey, DAY_MS, estimate, now);
       await quotas.refund('demo:ai:day', DAY_MS, now);
       await this.deps.repo.give(session._id, 'liveAiCalls');
-      return false;
+      return null;
     }
-    return true;
+    let settled = false;
+    return {
+      estimate,
+      settle: async (tokens: number) => {
+        if (!pooled || settled) return;
+        settled = true;
+        const delta = Math.max(0, Math.round(tokens)) - estimate;
+        try {
+          if (delta > 0) await quotas.add(poolKey, DAY_MS, delta, now);
+          else if (delta < 0) await quotas.give(poolKey, DAY_MS, -delta, now);
+        } catch (err) {
+          // A failed counter write only leaves the estimate charged for the day.
+          this.deps.logger.warn({ err }, 'demo: AI token pool not settled');
+        }
+      },
+    };
   }
 }
+
+/** The daily token pool all live demo calls share, per provider (not an `ai:` key: D-1). */
+export const demoTokenKey = (provider: AiProvider): string => `demo:ai:tokens:${provider}`;

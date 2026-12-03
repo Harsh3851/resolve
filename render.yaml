@@ -141,6 +141,10 @@ services:
         value: '8'
       - key: DEMO_AI_CALLS_PER_DAY
         value: '90'
+      # Daily token pool of all live demo calls: this share of AI_DAILY_TOKEN_BUDGET_GROQ, kept
+      # apart from the tenants' token budget (recorded demo answers cost nothing).
+      - key: DEMO_AI_TOKEN_SHARE
+        value: '0.1'
       - key: AI_PROVIDER_TIMEOUT_MS
         value: '12000'
       # Operator switch for tenant AI (RS-M6): stays 'false' until docs/legal/subprocessors.md has

@@ -61,10 +61,32 @@ When on, the defaults are sized for the free plan: 20 concurrent demos (`DEMO_MA
 live demos per prefix and 4 per network (1 and 2 once half the slots are taken); 200 changes of
 at most 16 KB per demo, inside the demo storage tier (`STORAGE_QUOTA_DEMO_MB`, 2 MB), so 20 demos
 stay under about 45 MB (under 9 % of Atlas M0); 8 live AI calls per demo and 90 a day for all
-demos (`DEMO_AI_CALLS_PER_*`), never from a tenant's share. Demos never send mail or call external URLs; everything but the audit
-trail is deleted at expiry (job + 5-minute sweeper). Turning it on: set `DEMO_ENABLED=true` on
-Render, then the web flag `DEMO_ENABLED_BY_DEFAULT`; check `POST /api/v1/demo/sessions` (with
-the app's Origin) answers 201, and 404 again after switching it off.
+demos (`DEMO_AI_CALLS_PER_*`), within a daily demo token pool of 10 % of
+`AI_DAILY_TOKEN_BUDGET_GROQ` (`DEMO_AI_TOKEN_SHARE`), never from a tenant's share. Demos never
+send mail or call external URLs; everything but the audit trail (attachment files and storage
+ledgers included) is deleted at expiry (job + 5-minute sweeper). Turning it on: set
+`DEMO_ENABLED=true` on Render, then the web flag `DEMO_ENABLED_BY_DEFAULT`; check with
+`node scripts/smoke-prod.mjs --base ... --demo on` (expects 201 from `POST /api/v1/demo/sessions`
+with the app's Origin), and `--demo off` (expects 404) after switching it off (section 4).
+
+_Demo token pool (decision, release re-check D-1)._ Every live AI call made from a demo workspace
+reserves its estimated tokens from one shared counter for all demos, `demo:ai:tokens:<provider>`,
+capped at `DEMO_AI_TOKEN_SHARE` (default 0.1) of the provider's daily token budget, and is settled
+to the tokens the provider reports. Demo calls never touch the `ai:tokens:*` counters that tenants'
+triage, drafts and AI chat are checked against, and recorded demo answers (served when the demo
+budget is spent, or always while tenant AI is off) cost no tokens at all. When the pool is empty a
+demo gets recorded answers until 00:00 UTC, while tenants keep their whole budget. The pool comes
+on top of the tenants' budget, so the provider's real daily use can reach
+`AI_DAILY_TOKEN_BUDGET_GROQ × (1 + DEMO_AI_TOKEN_SHARE)`: the defaults, 180 000 + 18 000, stay
+under Groq's free tier of about 200 000; lower the share (0 serves only recorded answers) if the
+budget is raised.
+
+_Refused-action audit (decision, release re-check D-2)._ A demo visitor who calls a refused
+operation gets 403 every time, but the `demo.action_blocked` audit row is written only the first
+time per demo session and operation. The demo session record keeps the list of operations already
+audited (one atomic update, so parallel retries still write one row) and is deleted with the demo.
+The audit log is shared by every tenant and kept for 400 days, so a retry loop must not be able to
+grow it; one row per session and operation still shows what a visitor tried.
 
 Pages variables: `NODE_VERSION=22`, `API_ORIGIN` (https Render URL), `PROXY_SHARED_SECRET`
 (encrypted, same value as on Render; **Production only**, never Preview), optional
@@ -110,6 +132,7 @@ before it listens.
 node scripts/smoke-prod.mjs --base https://resolve.pages.dev --api https://resolve-api.onrender.com
 # with a test account: add --email ... --password ...   (cookies + SSE through the proxy)
 # with a widget key:   add --widget-key rs_pk_... --widget-origin https://allowed.example
+# live demo switch:    add --demo off  (expects 404)  or  --demo on  (expects 201)
 ```
 
 The smoke script checks:
@@ -127,9 +150,12 @@ The smoke script checks:
 - SSE first frame through the proxy (not buffered);
 - widget origin rules;
 - the operator API through the proxy: 404 without a token; with `OPERATOR_TOKEN=<token>` in the
-  environment (never as an argument), 200 with it and 404 with a wrong one (RS-M2).
+  environment (never as an argument), 200 with it and 404 with a wrong one (RS-M2);
+- with `--demo off|on`, the live demo switch: `POST /api/v1/demo/sessions` with the app's Origin
+  answers 404 while `DEMO_ENABLED=false`, and 201 with a demo session while it is on (a 429 or 503
+  fails the check and names the error code: the demo is on but rate limited or full; retry later).
 
-It is read-only unless `--signup`.
+It is read-only unless `--signup` or `--demo on` (one demo, deleted at its expiry like any other).
 
 Then a short manual pass in a browser: sign up (verification mail arrives), create a channel,
 send a mail to `resolve.support.demo+<key>@gmail.com` (ticket appears live within ~60 s),
