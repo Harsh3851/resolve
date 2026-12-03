@@ -1,20 +1,34 @@
-import { CONTRACTS, type AiProvider, type ApiContract, type ContractName } from '@resolve/shared';
-import type { Request, RequestHandler, Response } from 'express';
-import type { Logger } from 'pino';
-import { AppError } from '../../http/errors.js';
-import { requestMeta } from '../../http/middleware/auth.js';
-import type { Clock } from '../../infra/clock.js';
-import type { SafeHttpClient } from '../../infra/http/safe-http-client.js';
-import type { Mailer, MailMessage } from '../../infra/mail/mailer.js';
-import type { QuotaStore } from '../../infra/quota/quota-store.js';
-import { currentScope } from '../../infra/tenancy/context.js';
-import { TtlCache } from '../../infra/ttl-cache.js';
-import type { LlmProvider, LlmRequest, LlmResult } from '../ai/providers/types.js';
-import type { AuditService } from '../audit/service.js';
-import type { Principal, TenantContext } from '../context.js';
-import { isDemoAddress, type DemoLimits } from './config.js';
-import { recordedResponse } from './recorded.js';
-import type { DemoSessionDoc, DemoSystemRepository } from './system-repository.js';
+import {
+  CONTRACTS,
+  type AiProvider,
+  type ApiContract,
+  type ContractName,
+} from "@resolve/shared";
+import type { Request, RequestHandler, Response } from "express";
+import type { Logger } from "pino";
+import { AppError } from "../../http/errors.js";
+import { requestMeta } from "../../http/middleware/auth.js";
+import type { Clock } from "../../infra/clock.js";
+import type { SafeHttpClient } from "../../infra/http/safe-http-client.js";
+import type { Mailer, MailMessage } from "../../infra/mail/mailer.js";
+import type { QuotaStore } from "../../infra/quota/quota-store.js";
+import { currentScope } from "../../infra/tenancy/context.js";
+import { TtlCache } from "../../infra/ttl-cache.js";
+import { estimateTokens } from "../ai/providers/chain.js";
+import {
+  ProviderError,
+  type LlmProvider,
+  type LlmRequest,
+  type LlmResult,
+} from "../ai/providers/types.js";
+import type { AuditService } from "../audit/service.js";
+import type { Principal, TenantContext } from "../context.js";
+import { isDemoAddress, type DemoLimits } from "./config.js";
+import { recordedResponse } from "./recorded.js";
+import type {
+  DemoSessionDoc,
+  DemoSystemRepository,
+} from "./system-repository.js";
 
 /*
  * The demo gate: every control that keeps a demo workspace harmless, wired around the existing
@@ -32,9 +46,10 @@ import type { DemoSessionDoc, DemoSystemRepository } from './system-repository.j
  *   a demo account is never handed to SMTP; it is recorded and marked on the ticket instead.
  *   Mail to a demo account address is dropped.
  * - Outbound HTTP (webhooks, agent tools): refused inside a demo workspace's scope.
- * - AI: provider calls in a demo scope spend the demo's live budget (per demo and per day, plus
- *   the platform's provider budget), never a tenant's share; past it, a labelled recorded
- *   response is served without any network call or budget.
+ * - AI: provider calls in a demo scope spend the demo's live budget (per demo and per day, the
+ *   demo token pool, plus the platform's provider request budget), never a tenant's share or the
+ *   token counters tenants are checked against; past it, a labelled recorded response is served
+ *   without any network call or budget.
  */
 
 /**
@@ -45,120 +60,127 @@ import type { DemoSessionDoc, DemoSystemRepository } from './system-repository.j
  */
 export const DEMO_ALLOWED: ReadonlySet<ContractName> = new Set<ContractName>([
   // account
-  'me',
-  'logoutAll',
-  'listSessions',
-  'revokeSession',
-  'getDemoSession',
+  "me",
+  "logoutAll",
+  "listSessions",
+  "revokeSession",
+  "getDemoSession",
   // workspace (reads)
-  'listWorkspaces',
-  'getWorkspace',
-  'switchWorkspace',
-  'listMembers',
-  'listInvites',
-  'listApiKeys',
-  'listAuditLogs',
+  "listWorkspaces",
+  "getWorkspace",
+  "switchWorkspace",
+  "listMembers",
+  "listInvites",
+  "listApiKeys",
+  "listAuditLogs",
   // tickets, SLA, realtime
-  'listTickets',
-  'createTicket',
-  'getTicket',
-  'updateTicket',
-  'replyToTicket',
-  'addTicketNote',
-  'assignTicket',
-  'mergeTickets',
-  'bulkUpdateTickets',
-  'listTicketMessages',
-  'getTicketMessage',
-  'downloadAttachment',
-  'countTickets',
-  'listSavedViews',
-  'createSavedView',
-  'updateSavedView',
-  'deleteSavedView',
-  'retryMessageDelivery',
-  'sendTicketTyping',
-  'streamEvents',
-  'listSlaPolicies',
-  'upsertSlaPolicy',
-  'deleteSlaPolicy',
-  'listChannels',
-  'listInboundQuarantine',
+  "listTickets",
+  "createTicket",
+  "getTicket",
+  "updateTicket",
+  "replyToTicket",
+  "addTicketNote",
+  "assignTicket",
+  "mergeTickets",
+  "bulkUpdateTickets",
+  "listTicketMessages",
+  "getTicketMessage",
+  "downloadAttachment",
+  "countTickets",
+  "listSavedViews",
+  "createSavedView",
+  "updateSavedView",
+  "deleteSavedView",
+  "retryMessageDelivery",
+  "sendTicketTyping",
+  "streamEvents",
+  "listSlaPolicies",
+  "upsertSlaPolicy",
+  "deleteSlaPolicy",
+  "listChannels",
+  "listInboundQuarantine",
   // AI review
-  'getTicketAi',
-  'takeOverAiChat',
-  'runTicketTriage',
-  'overrideTicketTriage',
-  'generateDraft',
-  'approveDraft',
-  'rejectDraft',
-  'approveAction',
-  'rejectAction',
-  'getAiSettings',
-  'listAiTools',
-  'listAiCalls',
-  'listAiVerifiedDocuments',
-  'verifyAiDocument',
-  'unverifyAiDocument',
+  "getTicketAi",
+  "takeOverAiChat",
+  "runTicketTriage",
+  "overrideTicketTriage",
+  "generateDraft",
+  "approveDraft",
+  "rejectDraft",
+  "approveAction",
+  "rejectAction",
+  "getAiSettings",
+  "listAiTools",
+  "listAiCalls",
+  "listAiVerifiedDocuments",
+  "verifyAiDocument",
+  "unverifyAiDocument",
   // knowledge base (no uploads, no full re-index)
-  'listKbCollections',
-  'createKbCollection',
-  'updateKbCollection',
-  'deleteKbCollection',
-  'listKbDocuments',
-  'createKbArticle',
-  'previewKbMarkdown',
-  'getKbDocument',
-  'updateKbDocument',
-  'deleteKbDocument',
-  'publishKbDocument',
-  'unpublishKbDocument',
-  'listKbDocumentVersions',
-  'getKbDocumentVersion',
-  'listKbDocumentChunks',
-  'reindexKbDocument',
-  'getKbStatus',
-  'searchKb',
-  'debugKbSearch',
+  "listKbCollections",
+  "createKbCollection",
+  "updateKbCollection",
+  "deleteKbCollection",
+  "listKbDocuments",
+  "createKbArticle",
+  "previewKbMarkdown",
+  "getKbDocument",
+  "updateKbDocument",
+  "deleteKbDocument",
+  "publishKbDocument",
+  "unpublishKbDocument",
+  "listKbDocumentVersions",
+  "getKbDocumentVersion",
+  "listKbDocumentChunks",
+  "reindexKbDocument",
+  "getKbStatus",
+  "searchKb",
+  "debugKbSearch",
   // widget (look and feel only: origins and identity are refused below) and integrations reads
-  'getWidgetSettings',
-  'updateWidgetSettings',
-  'listWebhookEndpoints',
-  'listWebhookDeliveries',
-  'getWebhookDelivery',
-  'getAnalyticsSettings',
-  'listAnalyticsDays',
-  'getAnalyticsSummary',
-  'exportAnalyticsDays',
-  'exportCsatResponses',
+  "getWidgetSettings",
+  "updateWidgetSettings",
+  "listWebhookEndpoints",
+  "listWebhookDeliveries",
+  "getWebhookDelivery",
+  "getAnalyticsSettings",
+  "listAnalyticsDays",
+  "getAnalyticsSummary",
+  "exportAnalyticsDays",
+  "exportCsatResponses",
 ]);
 
 /** Writes that re-embed KB content (Workers AI quota): their own, smaller budget. */
 const KB_WRITES: ReadonlySet<ContractName> = new Set<ContractName>([
-  'createKbArticle',
-  'updateKbDocument',
-  'publishKbDocument',
-  'reindexKbDocument',
+  "createKbArticle",
+  "updateKbDocument",
+  "publishKbDocument",
+  "reindexKbDocument",
 ]);
 
 /** Frequent, storage-free writes that do not count against the demo's write budget. */
 const WRITE_EXEMPT: ReadonlySet<ContractName> = new Set<ContractName>([
-  'sendTicketTyping',
-  'switchWorkspace',
+  "sendTicketTyping",
+  "switchWorkspace",
 ]);
 
 /**
  * Widget fields that would put a demo's widget on other sites, or let AI answer visitors
  * without review (ADR-0019: AI answers are refused in demos; the seed shows them instead).
  */
-const WIDGET_LOCKED_FIELDS = ['allowedOrigins', 'identityMode', 'aiAnswers'] as const;
+const WIDGET_LOCKED_FIELDS = [
+  "allowedOrigins",
+  "identityMode",
+  "aiAnswers",
+] as const;
 
 /** Contract key by operationId (the binder passes contracts). */
 const NAME_OF: ReadonlyMap<string, ContractName> = new Map(
-  (Object.keys(CONTRACTS) as ContractName[]).map((name) => [CONTRACTS[name].operationId, name]),
+  (Object.keys(CONTRACTS) as ContractName[]).map((name) => [
+    CONTRACTS[name].operationId,
+    name,
+  ]),
 );
 
-const WRITE_METHODS = new Set(['post', 'put', 'patch', 'delete']);
+const WRITE_METHODS = new Set(["post", "put", "patch", "delete"]);
 const DAY_MS = 86_400_000;
 
 export interface DemoGateDeps {
@@ -170,20 +192,37 @@ export interface DemoGateDeps {
   logger: Logger;
   /** Platform daily request budget per provider (AI config): live demo calls count against it. */
   providerBudgets: Readonly<Record<AiProvider, number>>;
+  /**
+   * Platform daily token budget per provider (AI config): live demo calls draw on their own pool,
+   * `limits.aiTokenShare` of it, and never on the counter tenants are checked against.
+   */
+  providerTokenBudgets: Readonly<Partial<Record<AiProvider, number>>>;
+}
+
+/** Tokens one live demo call holds in the demo pool, settled once the call ran. */
+interface LiveGrant {
+  settle(tokens: number): Promise<void>;
+  /** What the call reserved (its estimate). */
+  estimate: number;
 }
 
 /** The account behind a user id (set once the auth service exists). */
-export type AccountLookup = (userId: string) => Promise<{ email: string } | undefined>;
+export type AccountLookup = (
+  userId: string,
+) => Promise<{ email: string } | undefined>;
 
 /** Called for every mail a demo workspace would have sent (set by the demo service). */
-export type SimulatedMailHandler = (session: DemoSessionDoc, message: MailMessage) => Promise<void>;
+export type SimulatedMailHandler = (
+  session: DemoSessionDoc,
+  message: MailMessage,
+) => Promise<void>;
 
 const restricted = () =>
   AppError.withReason(
     403,
-    'FORBIDDEN',
-    'DEMO_RESTRICTED',
-    'This is not available in the live demo; create your own workspace to use it',
+    "FORBIDDEN",
+    "DEMO_RESTRICTED",
+    "This is not available in the live demo; create your own workspace to use it",
   );
 
 export class DemoGate {
@@ -211,7 +250,8 @@ export class DemoGate {
   async isDemoAccount(userId: string): Promise<boolean> {
     const hit = this.accounts.get(userId);
     if (hit !== undefined) return hit;
-    if (!this.accountLookup) throw new Error('demo gate: account lookup not wired');
+    if (!this.accountLookup)
+      throw new Error("demo gate: account lookup not wired");
     const account = await this.accountLookup(userId);
     const demo = account !== undefined && isDemoAddress(account.email);
     this.accounts.set(userId, demo);
@@ -227,7 +267,9 @@ export class DemoGate {
   }
 
   /** The demo session owning `workspaceId`, or null for every real workspace (cached). */
-  async sessionOfWorkspace(workspaceId: string): Promise<DemoSessionDoc | null> {
+  async sessionOfWorkspace(
+    workspaceId: string,
+  ): Promise<DemoSessionDoc | null> {
     const hit = this.byWorkspace.get(workspaceId);
     if (hit !== undefined) return hit;
     const session = await this.deps.repo.byWorkspace(workspaceId);
@@ -244,8 +286,9 @@ export class DemoGate {
   }
 
   /** Drops cached lookups (a demo was created, activated or purged on this instance). */
-  forget(session: Pick<DemoSessionDoc, 'demoWorkspaceId' | 'userIds'>): void {
-    if (session.demoWorkspaceId) this.byWorkspace.delete(session.demoWorkspaceId);
+  forget(session: Pick<DemoSessionDoc, "demoWorkspaceId" | "userIds">): void {
+    if (session.demoWorkspaceId)
+      this.byWorkspace.delete(session.demoWorkspaceId);
     for (const u of session.userIds) {
       this.byUser.delete(u);
       this.accounts.delete(u);
@@ -254,13 +297,14 @@ export class DemoGate {
 
   private live(session: DemoSessionDoc): boolean {
     return (
-      session.status === 'active' && session.expiresAt.getTime() > this.deps.clock.now().getTime()
+      session.status === "active" &&
+      session.expiresAt.getTime() > this.deps.clock.now().getTime()
     );
   }
 
   private async demoInScope(): Promise<DemoSessionDoc | null> {
     const scope = currentScope();
-    if (scope?.kind !== 'tenant') return null;
+    if (scope?.kind !== "tenant") return null;
     return this.sessionOfWorkspace(scope.workspaceId);
   }
 
@@ -272,9 +316,11 @@ export class DemoGate {
    * cookie, widget) get none.
    */
   contractGuard(contract: ApiContract): RequestHandler | undefined {
-    if (contract.auth !== 'bearer' && contract.auth !== 'bearerOrApiKey') return undefined;
+    if (contract.auth !== "bearer" && contract.auth !== "bearerOrApiKey")
+      return undefined;
     const name = NAME_OF.get(contract.operationId);
-    if (!name) throw new Error(`demo gate: unknown contract ${contract.operationId}`);
+    if (!name)
+      throw new Error(`demo gate: unknown contract ${contract.operationId}`);
     return (req, res, next) => {
       this.check(name, contract, req, res).then(
         () => {
@@ -293,31 +339,45 @@ export class DemoGate {
     req: Request,
     res: Response,
   ): Promise<void> {
-    const locals = res.locals as { principal?: Principal; tenant?: TenantContext };
+    const locals = res.locals as {
+      principal?: Principal;
+      tenant?: TenantContext;
+    };
     const principal = locals.principal;
     if (!principal) return;
     const tenant = locals.tenant;
     const demoAccount =
-      principal.kind === 'user' ? await this.isDemoAccount(principal.userId) : false;
-    const scoped = tenant ? await this.sessionOfWorkspace(tenant.workspaceId) : null;
+      principal.kind === "user"
+        ? await this.isDemoAccount(principal.userId)
+        : false;
+    const scoped = tenant
+      ? await this.sessionOfWorkspace(tenant.workspaceId)
+      : null;
     const keyed =
-      principal.kind === 'apiKey' ? await this.sessionOfWorkspace(principal.workspaceId) : null;
+      principal.kind === "apiKey"
+        ? await this.sessionOfWorkspace(principal.workspaceId)
+        : null;
     if (!demoAccount && !scoped && !keyed) return; // a real account in a real workspace
 
     // API keys never act in a demo (none can be created; refuse any that exist anyway).
-    if (principal.kind === 'apiKey') throw restricted();
+    if (principal.kind === "apiKey") throw restricted();
     const session = (await this.sessionOfUser(principal.userId)) ?? scoped;
     const userId = principal.userId;
     // A demo account without a live demo has nothing left to reach.
     if (!session || !this.live(session) || !session.userIds.includes(userId)) {
       throw AppError.notFound();
     }
-    if (tenant && tenant.workspaceId !== session.demoWorkspaceId) throw AppError.notFound();
+    if (tenant && tenant.workspaceId !== session.demoWorkspaceId)
+      throw AppError.notFound();
     if (!DEMO_ALLOWED.has(name)) {
       await this.blocked(session, userId, name, req);
       throw restricted();
     }
-    if (name === 'updateWidgetSettings' && req.body && typeof req.body === 'object') {
+    if (
+      name === "updateWidgetSettings" &&
+      req.body &&
+      typeof req.body === "object"
+    ) {
       const body = req.body as Record<string, unknown>;
       if (WIDGET_LOCKED_FIELDS.some((f) => f in body)) {
         await this.blocked(session, userId, name, req);
@@ -329,24 +389,36 @@ export class DemoGate {
     if (bytes > this.deps.limits.maxBodyBytes) {
       throw new AppError(
         413,
-        'PAYLOAD_TOO_LARGE',
+        "PAYLOAD_TOO_LARGE",
         `The live demo accepts at most ${String(Math.floor(this.deps.limits.maxBodyBytes / 1024))} KB per change`,
       );
     }
-    if (!(await this.deps.repo.take(session._id, 'writes', this.deps.limits.writesPerDemo))) {
+    if (
+      !(await this.deps.repo.take(
+        session._id,
+        "writes",
+        this.deps.limits.writesPerDemo,
+      ))
+    ) {
       throw new AppError(
         429,
-        'RATE_LIMITED',
-        'This demo reached its change limit; start a new demo or create your own workspace',
+        "RATE_LIMITED",
+        "This demo reached its change limit; start a new demo or create your own workspace",
       );
     }
     if (KB_WRITES.has(name)) {
-      if (!(await this.deps.repo.take(session._id, 'kbWrites', this.deps.limits.kbWritesPerDemo))) {
-        await this.deps.repo.give(session._id, 'writes');
+      if (
+        !(await this.deps.repo.take(
+          session._id,
+          "kbWrites",
+          this.deps.limits.kbWritesPerDemo,
+        ))
+      ) {
+        await this.deps.repo.give(session._id, "writes");
         throw new AppError(
           429,
-          'RATE_LIMITED',
-          'This demo reached its knowledge base change limit; existing articles stay searchable',
+          "RATE_LIMITED",
+          "This demo reached its knowledge base change limit; existing articles stay searchable",
         );
       }
     }
@@ -360,15 +432,15 @@ export class DemoGate {
   ): Promise<void> {
     try {
       await this.deps.audit.record({
-        action: 'demo.action_blocked',
+        action: "demo.action_blocked",
         workspaceId: session.demoWorkspaceId,
-        actor: { type: 'user', id: userId },
-        target: { type: 'operation', id: op },
+        actor: { type: "user", id: userId },
+        target: { type: "operation", id: op },
         meta: { sessionId: session._id },
         request: requestMeta(req),
       });
     } catch (err) {
-      this.deps.logger.warn({ err }, 'demo: blocked action not audited');
+      this.deps.logger.warn({ err }, "demo: blocked action not audited");
     }
   }
 
@@ -383,21 +455,27 @@ export class DemoGate {
     return {
       send: async (message) => {
         if (isDemoAddress(message.to)) {
-          this.deps.logger.info({ tag: message.tag }, 'demo: mail to a demo account dropped');
+          this.deps.logger.info(
+            { tag: message.tag },
+            "demo: mail to a demo account dropped",
+          );
           return;
         }
         const scope = currentScope();
-        const scopeWs = scope?.kind === 'tenant' ? scope.workspaceId : null;
-        const scopeUser = scope?.kind === 'tenant' ? (scope.userId ?? null) : null;
+        const scopeWs = scope?.kind === "tenant" ? scope.workspaceId : null;
+        const scopeUser =
+          scope?.kind === "tenant" ? (scope.userId ?? null) : null;
         // Attributed to a demo by the message's workspace, the scope it is sent from (request
         // or job), or the account that triggered it: invites and notices carry no workspace id.
         const session =
-          (message.workspaceId ? await this.sessionOfWorkspace(message.workspaceId) : null) ??
+          (message.workspaceId
+            ? await this.sessionOfWorkspace(message.workspaceId)
+            : null) ??
           (scopeWs ? await this.sessionOfWorkspace(scopeWs) : null);
         const byDemoAccount = (
           await Promise.all(
             [scopeUser, message.senderUserId ?? null, message.accountId ?? null]
-              .filter((u): u is string => typeof u === 'string')
+              .filter((u): u is string => typeof u === "string")
               .map((u) => this.isDemoAccount(u)),
           )
         ).some(Boolean);
@@ -406,7 +484,10 @@ export class DemoGate {
           await this.simulated(session, message);
           return;
         }
-        this.deps.logger.warn({ tag: message.tag }, 'demo: mail from a demo account dropped');
+        this.deps.logger.warn(
+          { tag: message.tag },
+          "demo: mail from a demo account dropped",
+        );
       },
     };
   }
@@ -417,19 +498,21 @@ export class DemoGate {
   guardHttp(inner: SafeHttpClient): SafeHttpClient {
     const refuse = async () => {
       if (await this.demoInScope()) {
-        throw new Error('demo workspaces never call external URLs');
+        throw new Error("demo workspaces never call external URLs");
       }
     };
     return new Proxy(inner, {
       get: (target, prop, receiver) => {
-        if (prop === 'request') {
-          return async (...args: Parameters<SafeHttpClient['request']>) => {
+        if (prop === "request") {
+          return async (...args: Parameters<SafeHttpClient["request"]>) => {
             await refuse();
             return target.request(...args);
           };
         }
-        if (prop === 'assertPublic') {
-          return async (...args: Parameters<SafeHttpClient['assertPublic']>) => {
+        if (prop === "assertPublic") {
+          return async (
+            ...args: Parameters<SafeHttpClient["assertPublic"]>
+          ) => {
             await refuse();
             return target.assertPublic(...args);
           };
@@ -443,27 +526,31 @@ export class DemoGate {
 
   /**
    * Budget for the provider chain: inside a demo scope the platform's and the tenants' keys are
-   * not touched here (the demo provider wrapper accounts for live calls itself), so a demo never
-   * uses a tenant's fair share or the shared busy pool, and a recorded response costs nothing.
+   * not touched here (the demo provider wrapper accounts for live calls itself, in the demo's own
+   * counters), so a demo never uses a tenant's fair share, the shared busy pool or the platform
+   * token total tenants are checked against, and a recorded response costs nothing (D-1).
    */
   wrapAiQuotas(inner: QuotaStore): QuotaStore {
-    // Request keys, and the per-workspace and busy-pool token keys (`ai:tokens:<p>:...`); the
-    // platform token total (`ai:tokens:<p>`) still counts live demo calls.
+    // Every request key (`ai:provider:...`) and every token key (`ai:tokens:...`: the platform
+    // total, the per-workspace shares, the widget slices and the busy pool).
     const isDemoKey = async (key: string) =>
-      (key.startsWith('ai:provider:') || /^ai:tokens:[^:]+:/.test(key)) &&
+      (key.startsWith("ai:provider:") || key.startsWith("ai:tokens:")) &&
       (await this.demoInScope()) !== null;
     return {
       reserve: async (key, windowMs, limit, now) =>
-        (await isDemoKey(key)) ? true : inner.reserve(key, windowMs, limit, now),
+        (await isDemoKey(key))
+          ? true
+          : inner.reserve(key, windowMs, limit, now),
       refund: async (key, windowMs, now) => {
         if (!(await isDemoKey(key))) await inner.refund(key, windowMs, now);
       },
       hit: (key, windowMs, now) => inner.hit(key, windowMs, now),
-      // Live demo calls use real provider tokens: they count against the platform token budget.
       add: async (key, windowMs, n, now) =>
         (await isDemoKey(key)) ? 0 : inner.add(key, windowMs, n, now),
       take: async (key, windowMs, n, limit, now) =>
-        (await isDemoKey(key)) ? true : inner.take(key, windowMs, n, limit, now),
+        (await isDemoKey(key))
+          ? true
+          : inner.take(key, windowMs, n, limit, now),
       give: async (key, windowMs, n, now) => {
         if (!(await isDemoKey(key))) await inner.give(key, windowMs, n, now);
       },
@@ -486,28 +573,50 @@ export class DemoGate {
     return providers.map((p) => ({
       id: p.id,
       model: p.model,
-      complete: async (req: LlmRequest, signal: AbortSignal): Promise<LlmResult> => {
+      complete: async (
+        req: LlmRequest,
+        signal: AbortSignal,
+      ): Promise<LlmResult> => {
         const session = await this.demoInScope();
         if (!session) return p.complete(req, signal);
         if (!live) return recordedResponse(req, p.id);
-        if (await this.reserveLive(session, p.id)) {
+        const grant = await this.reserveLive(session, p.id, req);
+        if (grant) {
+          let res: LlmResult;
           try {
-            return await p.complete(req, signal);
+            res = await p.complete(req, signal);
           } catch (err) {
-            await this.deps.repo.give(session._id, 'liveAiCalls');
+            await this.deps.repo.give(session._id, "liveAiCalls");
+            // Like the chain: a refused key or request costs nothing, any other failure (timeout,
+            // 5xx, 429, dropped connection) may have been processed, so the prompt stays charged.
+            const refused =
+              err instanceof ProviderError &&
+              (err.kind === "auth_error" || err.kind === "bad_request");
+            await grant.settle(
+              refused ? 0 : Math.max(0, grant.estimate - req.maxTokens),
+            );
             throw err;
           }
+          // A response without usage keeps its estimate, never zero.
+          const used = res.tokensIn + res.tokensOut;
+          await grant.settle(used > 0 ? used : grant.estimate);
+          return res;
         }
-        if (await this.deps.repo.countRecorded(session._id, this.deps.clock.now())) {
+        if (
+          await this.deps.repo.countRecorded(session._id, this.deps.clock.now())
+        ) {
           try {
             await this.deps.audit.record({
-              action: 'demo.ai_budget_exhausted',
+              action: "demo.ai_budget_exhausted",
               workspaceId: session.demoWorkspaceId,
-              actor: { type: 'system' },
+              actor: { type: "system" },
               meta: { sessionId: session._id, liveCalls: session.liveAiCalls },
             });
           } catch (err) {
-            this.deps.logger.warn({ err }, 'demo: AI budget exhaustion not audited');
+            this.deps.logger.warn(
+              { err },
+              "demo: AI budget exhaustion not audited",
+            );
           }
         }
         return recordedResponse(req, p.id);
@@ -515,23 +624,84 @@ export class DemoGate {
     }));
   }
 
-  /** One live call: the demo's own budget, the daily demo pool and the platform budget. */
-  private async reserveLive(session: DemoSessionDoc, provider: AiProvider): Promise<boolean> {
+  /**
+   * One live call: the demo's own call budget, the daily demo call pool, the demo token pool
+   * (the call's estimate, settled to its real cost) and the platform request budget. Null when
+   * any of them refuses; nothing stays taken then.
+   */
+  private async reserveLive(
+    session: DemoSessionDoc,
+    provider: AiProvider,
+    req: LlmRequest,
+  ): Promise<LiveGrant | null> {
     const { quotas, limits } = this.deps;
     const now = this.deps.clock.now().getTime();
-    if (!(await this.deps.repo.take(session._id, 'liveAiCalls', limits.aiCallsPerDemo))) {
-      return false;
+    if (
+      !(await this.deps.repo.take(
+        session._id,
+        "liveAiCalls",
+        limits.aiCallsPerDemo,
+      ))
+    ) {
+      return null;
     }
-    if (!(await quotas.reserve('demo:ai:day', DAY_MS, limits.aiCallsPerDay, now))) {
-      await this.deps.repo.give(session._id, 'liveAiCalls');
-      return false;
+    if (
+      !(await quotas.reserve("demo:ai:day", DAY_MS, limits.aiCallsPerDay, now))
+    ) {
+      await this.deps.repo.give(session._id, "liveAiCalls");
+      return null;
+    }
+    const estimate = estimateTokens(req);
+    const tokenBudget = this.deps.providerTokenBudgets[provider];
+    const poolKey = demoTokenKey(provider);
+    const pooled = tokenBudget !== undefined;
+    if (
+      pooled &&
+      !(await quotas.take(
+        poolKey,
+        DAY_MS,
+        estimate,
+        Math.floor(tokenBudget * limits.aiTokenShare),
+        now,
+      ))
+    ) {
+      await quotas.refund("demo:ai:day", DAY_MS, now);
+      await this.deps.repo.give(session._id, "liveAiCalls");
+      return null;
     }
     const platform = `ai:provider:${provider}`;
-    if (!(await quotas.reserve(platform, DAY_MS, this.deps.providerBudgets[provider], now))) {
-      await quotas.refund('demo:ai:day', DAY_MS, now);
-      await this.deps.repo.give(session._id, 'liveAiCalls');
-      return false;
+    if (
+      !(await quotas.reserve(
+        platform,
+        DAY_MS,
+        this.deps.providerBudgets[provider],
+        now,
+      ))
+    ) {
+      if (pooled) await quotas.give(poolKey, DAY_MS, estimate, now);
+      await quotas.refund("demo:ai:day", DAY_MS, now);
+      await this.deps.repo.give(session._id, "liveAiCalls");
+      return null;
     }
-    return true;
+    let settled = false;
+    return {
+      estimate,
+      settle: async (tokens: number) => {
+        if (!pooled || settled) return;
+        settled = true;
+        const delta = Math.max(0, Math.round(tokens)) - estimate;
+        try {
+          if (delta > 0) await quotas.add(poolKey, DAY_MS, delta, now);
+          else if (delta < 0) await quotas.give(poolKey, DAY_MS, -delta, now);
+        } catch (err) {
+          // A failed counter write only leaves the estimate charged for the day.
+          this.deps.logger.warn({ err }, "demo: AI token pool not settled");
+        }
+      },
+    };
   }
 }
+
+/** The daily token pool all live demo calls share, per provider (not an `ai:` key: D-1). */
+export const demoTokenKey = (provider: AiProvider): string =>
+  `demo:ai:tokens:${provider}`;
