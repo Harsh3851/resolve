@@ -1414,3 +1414,97 @@ docs/PERFORMANCE.md holds the numbers and how to reproduce them.
   `releaseLease`, final-pass window measured after the wipe, a `createTable` name guard, TiDB DDL
   job note) are a follow-up on the same branch. Merged with T1a: typecheck, lint, format, API unit
   571/571, and mysql/startup/demo/mail integration 39/39 on a fresh schema.
+
+## Production audit fix cycle: quotas, AI governance and card masking (03-12-2026, T1b)
+
+- **Card masking at rest (H1, four review rounds):** card numbers are found next to other digits,
+  in any common spacing (Unicode spaces, en/em dash, minus, soft hyphen, one line break),
+  full-width digits and HTML (masked in place, markup kept). Every overlapping card-like window
+  is decided together, so a PIN code, phone number or second card next to a card can no longer
+  expose its digits; randomised property tests cover 4-4-4-4, Amex 4-6-5 / 4-4-4-3, Diners
+  4-6-4, 19-digit 4-4-4-4-3, two adjacent cards and glued words. Links, mail-address local parts,
+  ULIDs and labelled order/account/UTR numbers stay readable (soft labels guard only lengths a
+  card never has). The masker is linear: a 200 000-character mail went from 54 s to ~0.1 s.
+- **Quarantine (raw MIME):** text parts are decoded (charset, base64, quoted-printable, RFC 2047
+  encoded words, nested message/rfc822) before masking and re-encoded after; structural headers
+  are never touched except the `name` / `filename` / `filename*` parameters, which are masked.
+  Hard budget of 8 MiB of whole parts and 10 s; over budget the copy is headers only with an
+  `X-Resolve-Quarantine-Note`, and the original stays in the mailbox.
+- **AI token fair share (H2):** atomic per-workspace share of the platform Groq budget (25 %),
+  a widget sub-limit of half the share (22 500 tokens, about 10-13 AI chat answers a day), and a
+  busy pool. Calls without usage are charged the estimate; failed calls the prompt estimate.
+  Every reservation rolls back if a quota call throws, refunds go to the window the units were
+  taken in, and a failing budget store is logged once per provider per minute.
+- **Storage:** purge returns bytes to the charged owner; soft-deleted workspaces stay charged and
+  count toward the 3-workspace cap until purge; `availableBytes` no longer leaks the owner's
+  total; KB ingestion refunds embedding units on failure and the embedding day rolls only forward.
+- **Widget identity:** an unsigned identity without `expires` is anonymous in optional mode and
+  401 in required mode, with ±5 min clock skew.
+- **Review:** CHANGES REQUIRED three times (round 2: quadratic maskHtml DoS and a card-prefix
+  leak; round 3: a lower-scored card dropped and Python boundaries broken), then APPROVE WITH
+  NITS. Every finding has a test that fails on the code before its fix (47 on round 3 alone).
+  API unit 795/795, ReDoS eval 32/32, card-masking, imap, ai, storage, KB, widget, abuse, demo and
+  retention integration suites pass.
+
+## Production audit fix cycle: frontend launch fixes (03-12-2026, T2)
+
+- Analytics CSAT toggle reverts on a refused save; SLA empty state, approximate-medians note,
+  per-week table name; the volume chart, KPI cards and bar rows are child components, so the page
+  style is 3.6 kB (budget 4 kB, not raised; screenshots pixel-identical at 375/768/1280).
+- Webhook event labels are keyed by string, so new contract events (`ticket.deleted`,
+  `ticket.restored`) show with their meaning; the picker is driven by `WEBHOOK_EVENT_TYPES`.
+- Landing deleted-account banner uses `rs-callout`; the demo CTA follows the demo flag.
+- **Review:** CHANGES REQUIRED, fixed (`6b6dba7`, `53b0a8e`, `ab3c85b`).
+
+## Production audit fix cycle: AI-first widget chat (03-12-2026, T3-core and T3-client)
+
+- **Backend:** merges and member edits (subject, category, tags, status, priority, assignee,
+  bulk actions; only real changes) take over AI-held chats, keeping the AI tags right; the sweep
+  and its `ai_chat_sweep` partial index cover only open, unmerged, live AI-active chats; the
+  watchdog skips answered messages; "AI handovers" leaves out chats a person already has
+  (takeover, human first response or assignee); the triage unit is refunded on a stale commit;
+  boot warns when no chat model is vetted. ADR-0019 documents the 0.80 floor knife edge and the
+  re-tune procedure.
+- **Client:** Settings > AI shows "AI answers in chat: On/Off (configure in Chat widget)" with the
+  stopped and unknown states explained and a Retry; turning AI or masking off warns that chat
+  answers stop. The AI panel reloads only when the ticket changes and refreshes the card in place
+  when the AI chat state changes. The Analytics page shows an AI chat answers card (confirmed vs
+  assumed resolutions, handovers by reason, a dash with "No data yet" for empty rates).
+- **Review:** T3-core REQUEST CHANGES twice, then APPROVE WITH NITS (fixed in `da93676`,
+  `c21dccf`, mutation-checked); T3-client REQUEST CHANGES, then APPROVE WITH NITS (fixed in
+  `acb0d15`, `41d286a`, `8bceb4d`). Widget Playwright 22/22, web Karma green.
+
+## Production audit fix cycle: display name, ticket trash and attachments (03-12-2026, T4)
+
+- Display-name edit; per-ticket delete with a 30-day trash, restore and purge (exactly one
+  `ticket.purged` audit entry per purge, also under concurrent purges and the retention sweep);
+  small, safe attachments (type and size checks, per-client and process-wide upload slots,
+  owner and workspace storage reserve, card-masked file names).
+- **With the AI chat (integration merge `0e93aa0` + fixes `cb45a7a`):** delete takes over only
+  AI-active chats (resolved and closed chats restore unchanged); restore never brings a chat back
+  AI-active; the AI sweep, its index, AI counts, AI writes and the AI chat rollup skip trashed
+  tickets; purge removes `ai_chat_turns`; a visitor file hands an AI chat over (new reason
+  `attachment_sent`) or opens a classic chat.
+- **Fixes from the integration review:** upload slots are released when a client disconnects
+  early (widget and KB; one aborted request used to lock a client out for good); restore
+  requeues SLA checks that ran while the ticket was in the trash; a write that commits but
+  reports failure keeps its message, files, quota units and ticket claim.
+- **Review:** REQUEST CHANGES (audit entry, then the integration review's H1 and three Mediums),
+  all fixed with mutation-checked tests.
+
+## Integration of the fix cycle (03-12-2026)
+
+- Branches merged in order on `integ/dec03`: T1b, T2, T3-core, T3-client, T4, plus each team's
+  review follow-ups. Conflicts resolved by keeping both sides (masking imports, gateway budget
+  plus refund-on-throw, widget triage with reservation time, Settings > AI operator state plus
+  the chat answers line); web fixtures gained the new `aiChat` and `ai` count fields.
+- Verified on the merged tree: typecheck, lint (with the header check), format, shared unit 28,
+  API unit 887, web Karma 332, widget 74, production build (widget.js 49.6 kB of 51.2 kB) and the
+  full integration suite on a fresh schema: 55 files, 1 273 tests passed (5 skipped: tools such
+  as `mongodump` not installed locally; CI runs them).
+- Follow-ups (Low, recorded, not blocking): T3's handover triage refund has no reservation time;
+  a transient DB error that breaks both a widget write and its committed check keeps the ticket
+  claim; the committed check is a read right after the failure (narrower window, not closed); an
+  AI turn can still race a purge between the guard and the insert; a 19-digit card glued to a word
+  with no shorter card window stays whole; quarantine budget is wall-clock (a work-count budget
+  would be deterministic).
