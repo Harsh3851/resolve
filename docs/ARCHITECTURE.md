@@ -1163,7 +1163,7 @@ As built in Phase 8 (`apps/api/evals/ci`, `npm run eval:ci -w @resolve/api`):
 - **AI-first chat suite** (ADR-0019, `npm run eval:chat -w @resolve/api`): `ai/chat.jsonl` (tune)
   and `ai/chat-heldout.jsonl` run the real `decideChatTurn` over the retrieval KB with recorded
   responses (`ai/cassettes/chat__groq.json`) and recorded retrieval (`ai/cassettes/
-  chat__retrieval.json`: top sections and real similarities per query, from the local embedding
+chat__retrieval.json`: top sections and real similarities per query, from the local embedding
   model, plus a KB hash). Replay uses the recorded ranking because the q8 model's numbers differ
   slightly between CPUs (int8 kernels with and without AVX512-VNNI), which reordered near ties and
   made the prompts, and so the cassette hits, depend on the CI runner; live retrieval still runs
