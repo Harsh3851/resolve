@@ -1,5 +1,5 @@
 /**
- * Adversarial-input timing (review C2, H3, H4), kept out of the unit suite because timings
+ * Adversarial-input timing (review C2, H3, H4; card masking: re-review 2), kept out of the unit suite because timings
  * depend on the machine. Each case runs the reviewer's worst inputs at the size caps and fails
  * (exit 1) when a bound is missed. For the markdown sanitiser, which runs in a worker, the bound
  * is on the API's event-loop lag while it works, not on its own duration.
@@ -7,6 +7,8 @@
  *   npm run perf:kb -w @resolve/api
  */
 import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
+import { maskHtml, maskPaymentCards } from '../../src/infra/privacy/card-mask.js';
+import { maskRawMessage } from '../../src/infra/privacy/mime-mask.js';
 import { minimisePii } from '../../src/infra/privacy/pii.js';
 import { chunkDocument } from '../../src/modules/kb/ingest/chunker.js';
 import { htmlToMarkdown, normaliseText } from '../../src/modules/kb/ingest/normalise.js';
@@ -43,6 +45,31 @@ async function main(): Promise<void> {
   );
   time('minimisePii: 100 000 letters without @', 500, () => minimisePii('a'.repeat(100_000)));
   time('minimisePii: 100 000 chars of dotted labels', 500, () => minimisePii('a.'.repeat(50_000)));
+
+  // Card masking (re-review 2: 54 s for one mail): an inbound mail's HTML at its 200 000-character
+  // cap (masked twice per mail), text at 1 000 000 characters, and the IMAP quarantine's raw
+  // message at the poller's 15 MB cap.
+  time('maskHtml: 200 000 chars of cards', 1_000, () =>
+    maskHtml('<p>4111111111111111</p>'.repeat(8_700)),
+  );
+  time('maskHtml: 440 000 chars of unclosed tags', 1_000, () =>
+    maskHtml('<a title="1'.repeat(40_000)),
+  );
+  time('maskPaymentCards: 1 000 000 chars of cards and codes', 2_000, () =>
+    maskPaymentCards('4111111111111111 cvv 123 '.repeat(40_000)),
+  );
+  const raw = (head: string, body: string) => Buffer.from(`${head}\r\n\r\n${body}`, 'latin1');
+  time('maskRawMessage: base64 body after 1 000 000 spaces', 1_000, () =>
+    maskRawMessage(
+      raw('Content-Transfer-Encoding: base64', `${' '.repeat(N * 2)}NDExMSAxMTExIDExMTEgMTExMQ==`),
+    ),
+  );
+  time('maskRawMessage: 15 MB HTML part of cards', 10_000, () =>
+    maskRawMessage(raw('Content-Type: text/html', '<p>4111111111111111</p>'.repeat(650_000))),
+  );
+  time('maskRawMessage: 15 MB quoted-printable of "= "', 10_000, () =>
+    maskRawMessage(raw('Content-Transfer-Encoding: quoted-printable', '= '.repeat(7_500_000))),
+  );
 
   // The sanitiser parses in a worker: the event loop must stay responsive meanwhile.
   const sanitiser = new MarkdownSanitiser({ timeoutMs: 30_000 });

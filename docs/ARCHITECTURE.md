@@ -1058,28 +1058,39 @@ docker-compose.yml -f docker-compose.ci.yml up -d --wait`, the `migrate` service
 
 ## 14. Security baseline
 
-- Payment card data at rest (release fixes, 01-12-2026; review fixes 02-12-2026): every message
-  (API, mail, widget, replies, notes) passes `TicketsRepository.insertMessage`, which masks card
-  numbers to `•••• •••• •••• 1111` and security codes to `•••` in the text, the sanitised HTML
-  and the mail subject, and records `redactions: { cards, cvv }` on the message
-  (`infra/privacy/card-mask.ts`). Card numbers: the text is cut into digit groups (ASCII or
-  full-width) joined by card-style separators (spaces, tabs, no-break spaces, dash or dot, one
-  line break); the longest 13-19 digit window that passes Luhn and a real issuer prefix and
-  length is masked, whatever digits follow (an expiry, a CVV). Left alone: a single run over 19
-  digits, `+`-prefixed numbers and a number right after a shipment or product identifier label
-  (tracking, AWB, IMEI, serial, ISBN) without card words nearby; order, reference, phone and
-  account labels do not protect a valid card. HTML is searched on its visible text (entities
-  decoded, inline tags zero-width) and the digits replaced in place. Security codes: after a
-  label (CVV, CVC, CVN, "security code", "3 digit code"; CID and CSC only with ":", "=" or
-  "is"), also "the CVV on the back is 123" and "123 is my CVV", never inside a URL parameter or
-  a mail content id. Ticket subjects (create and edit) and quarantined mail payloads are masked
-  the same way; the IMAP poison quarantine masks the raw message in place
-  (`infra/privacy/mime-mask.ts`: headers and every part, base64 parts decoded and re-encoded,
-  digits become `*`) and its subject. Model prompts redact security codes (`SECRET`) and turn
-  card numbers in the same layouts, and stored masks, into `[CARD_n]` placeholders. Not covered:
-  attachments, RFC 2047 encoded-word headers and quoted-printable soft line breaks inside a
-  number in quarantined raw mail, and messages stored before this change (no migration; they
-  age out with the workspace or can be masked by a one-off script).
+- Payment card data at rest (release fixes, 01-12-2026; review fixes 02-12-2026; re-review
+  03-12-2026): every message (API, mail, widget, replies, notes) passes
+  `TicketsRepository.insertMessage`, which masks card numbers to `•••• •••• •••• 1111` and
+  security codes to `•••` in the text, the sanitised HTML and the mail subject, and records
+  `redactions: { cards, cvv }` on the message (`infra/privacy/card-mask.ts`). Card numbers: the
+  text is cut into digit groups (ASCII or full-width) joined by card-style separators (spaces,
+  tabs, no-break spaces, dash or dot, one line break); every 13-19 digit window that passes Luhn
+  and a real issuer prefix and length is a candidate, whatever digits follow (an expiry, a CVV).
+  Overlapping candidates are decided together: those printed like a card (one run, 4-4-4-4,
+  4-6-5, 4-6-4) win over other groupings, and their union is masked keeping the last four of the
+  rightmost, so a PIN code or phone number before a card never leaves its digits in clear (a
+  randomised property test holds this). Left alone, so agents keep order numbers and links: a
+  single run over 19 digits, a number touching letters (`OD1234...`, ULIDs), inside a link or a
+  mail address, after `+`, or right after an identifier label (order, account, A/c, UTR, ref,
+  invoice, tracking, AWB, IMEI, serial...) unless card words are near or it is printed in card
+  groups; Maestro and 13-digit Visa numbers, and groupings no card uses, need card words near
+  (Maestro also when printed 4-4-4-4). HTML is searched on its visible text (entities decoded,
+  inline tags zero-width, a `<` that starts no tag is text) and the digits replaced in place.
+  Security codes: after a label (CVV, CVC, CVN, "security code", "3 digit code"; CID and CSC
+  only with ":", "=" or "is"), also "the CVV on the back is 123" and "123 is my CVV", never
+  inside a URL parameter or a mail content id. Every pass is linear (evals/perf/redos.ts times
+  the size caps). Ticket subjects (create and edit) and quarantined mail payloads are masked the
+  same way; the IMAP poison quarantine masks the raw message (`infra/privacy/mime-mask.ts`):
+  headers including RFC 2047 encoded words, text parts decoded from their transfer encoding
+  (base64, quoted-printable, soft line breaks included) and charset (UTF-8 no-break spaces and
+  full-width digits; other multi-byte charsets are re-encoded as UTF-8), nested
+  `message/rfc822` parts, and attachments byte for byte (a card in a CSV or text attachment;
+  not text inside compressed formats such as PDF streams or DOCX); digits become `*` and the
+  parts are re-encoded so the message still parses. Model prompts redact security codes
+  (`SECRET`) and turn card numbers in the same layouts, and stored masks (grouped or masked in
+  place in HTML), into `[CARD_n]` placeholders. Not covered: text inside compressed attachments
+  in quarantined raw mail, and messages stored before this change (no migration; they age out
+  with the workspace or can be masked by a one-off script).
 - API: helmet (JSON-only CSP `default-src 'none'`, HSTS); CORS allowlist with credentials only
   for listed origins (origins validated on the parsed URL: scheme + host + port only, https in
   production); zod on every input via `route({ body, query, params, headers }, handler)`, which infers the handler's input types from the schemas; JSON body 1 MB

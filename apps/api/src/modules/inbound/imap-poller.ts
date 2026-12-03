@@ -154,7 +154,7 @@ export class ImapPoller {
     err: unknown,
   ): Promise<void> {
     // Card data never sits in the quarantine (kept 30 days for re-import): the raw message is
-    // masked in place (headers, every part, base64 decoded and re-encoded) before it is stored.
+    // masked (headers, every part decoded and re-encoded, nested messages) before it is stored.
     const masked = maskRawMessage(raw);
     const head = masked.raw.subarray(0, 64 * 1024).toString('latin1');
     const header = (name: string) =>
