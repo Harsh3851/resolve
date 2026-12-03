@@ -283,6 +283,15 @@ const AI_OPEN_STATES: AiChatState[] = ['ai_active', 'ai_resolved'];
 const aiHeld = (t: Pick<TicketDoc, 'aiChat'> | null | undefined): boolean =>
   t?.aiChat?.state === 'ai_active' || t?.aiChat?.state === 'ai_resolved';
 
+/** Tags per ticket (the shared tag-list schema's cap). */
+const TICKET_TAGS_MAX = 20;
+/** A handover's tag swap: `ai-resolved` goes, `ai-handover` joins while under the cap. */
+const handoverTags = (tags: readonly string[]): string[] => {
+  const out = tags.filter((tag) => tag !== AI_RESOLVED_TAG);
+  if (!out.includes(AI_HANDOVER_TAG) && out.length < TICKET_TAGS_MAX) out.push(AI_HANDOVER_TAG);
+  return out;
+};
+
 class DuplicateInbound extends Error {}
 
 const replyToken = () => randomBytes(12).toString('hex');
@@ -730,8 +739,11 @@ export class TicketsService {
         set.category = input.category;
         changes.push('category');
       }
-      if (input.tags !== undefined && JSON.stringify(input.tags) !== JSON.stringify(t.tags)) {
-        set.tags = input.tags;
+      // A takeover swaps the AI tags; the client sent its full list from before, so the same
+      // swap applies to it or the edit would put `ai-resolved` back and drop `ai-handover`.
+      const tags = input.tags && tookOver ? handoverTags(input.tags) : input.tags;
+      if (tags !== undefined && JSON.stringify(tags) !== JSON.stringify(t.tags)) {
+        set.tags = tags;
         changes.push('tags');
       }
       let sla = t.sla;
@@ -1218,7 +1230,7 @@ export class TicketsService {
         case 'assign':
           return action.assigneeId !== null;
         case 'addTags':
-          return action.tags.some((x) => !t.tags.includes(x));
+          return t.tags.length < TICKET_TAGS_MAX && action.tags.some((x) => !t.tags.includes(x));
         case 'removeTags':
           return action.tags.some((x) => t.tags.includes(x));
       }
@@ -1305,7 +1317,7 @@ export class TicketsService {
             changes = ['assigneeId'];
             break;
           case 'addTags': {
-            const tags = [...new Set([...t.tags, ...action.tags])].slice(0, 20);
+            const tags = [...new Set([...t.tags, ...action.tags])].slice(0, TICKET_TAGS_MAX);
             if (tags.length === t.tags.length) break;
             update = { $set: { tags, updatedAt: now } };
             changes = ['tags'];
@@ -2300,8 +2312,7 @@ export class TicketsService {
       createdAt: t.createdAt,
       slaStartedAt: now,
     };
-    const tags = t.tags.filter((tag) => tag !== AI_RESOLVED_TAG);
-    if (!tags.includes(AI_HANDOVER_TAG) && tags.length < 20) tags.push(AI_HANDOVER_TAG);
+    const tags = handoverTags(t.tags);
     const updated = await r.updateTicketIf(
       t._id,
       { 'aiChat.state': op({ $in: AI_OPEN_STATES }) },
