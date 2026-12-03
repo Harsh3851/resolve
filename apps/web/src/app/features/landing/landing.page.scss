@@ -221,3 +221,13 @@ h1 {
     padding-block: var(--rs-space-10);
   }
 }
+
+.deleted {
+  margin-top: var(--rs-space-6);
+}
+
+.dismiss {
+  display: flex;
+  width: fit-content;
+  margin-top: var(--rs-space-2);
+}

@@ -32,6 +32,7 @@ import { IconComponent } from '../../ui/icon/icon.component';
 import { PageHeaderComponent } from '../../ui/page-header/page-header.component';
 import { SkeletonComponent } from '../../ui/skeleton/skeleton.component';
 import { ToastService } from '../../ui/toast/toast.service';
+import { WidgetAiAnswersComponent } from './widget-ai-answers.component';
 
 /** WCAG relative luminance of #rrggbb. */
 function luminance(hex: string): number {
@@ -47,6 +48,18 @@ function luminance(hex: string): number {
 /** Contrast of white text on the accent colour (the widget's launcher and buttons). */
 export function contrastOnAccent(hex: string): number {
   return 1.05 / (luminance(hex) + 0.05);
+}
+
+/** The server's appearance values (the Appearance form resets only when these change). */
+export function appearanceKey(s: WidgetSettings): string {
+  return JSON.stringify([
+    s.title,
+    s.greeting,
+    s.accentColor,
+    s.position,
+    s.locale,
+    s.kbSuggestions,
+  ]);
 }
 
 /** Mirrors the API's origin rule (https, or http for localhost; no path, query or wildcard). */
@@ -80,6 +93,7 @@ export function normaliseOrigin(raw: string): string | null {
     IconComponent,
     PageHeaderComponent,
     SkeletonComponent,
+    WidgetAiAnswersComponent,
   ],
   templateUrl: './widget.page.html',
   styleUrls: ['./settings.shared.scss', './widget.page.scss'],
@@ -156,15 +170,27 @@ const signature = crypto
     }
   }
 
+  /** Settings saved by a child section (AI answers). */
+  protected applySaved(s: WidgetSettings): void {
+    this.apply(s);
+  }
+
+  /**
+   * Takes the server copy. Each form section resets only when its own server values changed,
+   * so saving one section (AI answers, origins, the switch) keeps unsaved edits in another.
+   */
   private apply(s: WidgetSettings): void {
+    const prev = this.settings();
     this.settings.set(s);
-    this.title.set(s.title);
-    this.greeting.set(s.greeting);
-    this.accent.set(s.accentColor);
-    this.position.set(s.position);
-    this.locale.set(s.locale);
-    this.kbSuggestions.set(s.kbSuggestions);
-    this.identityMode.set(s.identity.mode);
+    if (!prev || appearanceKey(prev) !== appearanceKey(s)) {
+      this.title.set(s.title);
+      this.greeting.set(s.greeting);
+      this.accent.set(s.accentColor);
+      this.position.set(s.position);
+      this.locale.set(s.locale);
+      this.kbSuggestions.set(s.kbSuggestions);
+    }
+    if (prev?.identity.mode !== s.identity.mode) this.identityMode.set(s.identity.mode);
   }
 
   private async patch(

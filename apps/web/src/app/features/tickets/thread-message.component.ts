@@ -11,7 +11,8 @@ import {
   viewChild,
 } from '@angular/core';
 import { DomSanitizer } from '@angular/platform-browser';
-import { type Message } from '@resolve/shared';
+import { RouterLink } from '@angular/router';
+import { AI_ANSWERS_DEFAULT_ASSISTANT_NAME, type Message } from '@resolve/shared';
 import { formatDateTime, formatRelative } from '../../core/format/date';
 import { AvatarComponent } from '../../ui/avatar/avatar.component';
 import { BadgeComponent } from '../../ui/badge/badge.component';
@@ -33,82 +34,116 @@ import { MessageAttachmentsComponent } from './message-attachments.component';
     ButtonDirective,
     IconComponent,
     MessageAttachmentsComponent,
+    RouterLink,
   ],
   template: `
     @let m = message();
-    <article
-      class="msg"
-      [attr.data-direction]="m.direction"
-      [attr.aria-label]="label()"
-      data-testid="thread-message"
-    >
-      <header class="head">
-        <rs-avatar [name]="author()" [size]="28" />
-        <span class="who">
-          <span class="name">{{ author() }}</span>
-          <span class="kind">{{ kindLabel() }}</span>
-        </span>
-        @if (warning(); as warn) {
-          <rs-badge tone="danger" icon="triangle-alert" size="sm">{{ warn }}</rs-badge>
-        }
-        @if (unverified()) {
-          <rs-badge tone="warning" icon="triangle-alert" size="sm">Unverified sender</rs-badge>
-        }
+    @if (eventLine()) {
+      <!-- A fixed line written by code in an AI-first chat (handover, resolved, ...). -->
+      <p class="event" [attr.data-kind]="m.chat?.kind" data-testid="thread-event">
+        <span class="rs-visually-hidden">Chat event: </span>
+        <span class="event-text">{{ m.text }}</span>
         <time class="time" [attr.datetime]="m.createdAt" [attr.title]="formatDateTime(m.createdAt)">
           {{ formatRelative(m.createdAt, now()) }}
         </time>
-      </header>
-      @if (safeHtml(); as html) {
-        <div #body class="body mail-html" tabindex="0" [innerHTML]="html"></div>
-      } @else {
-        <div class="body text">{{ m.text }}</div>
-      }
-      @if (m.attachments.length || m.attachmentsOmitted) {
-        <rs-message-attachments
-          [ticketId]="m.ticketId"
-          [messageId]="m.id"
-          [attachments]="m.attachments"
-          [omitted]="m.attachmentsOmitted"
-        />
-      }
-      @if (m.delivery; as d) {
-        <footer class="delivery" data-testid="delivery">
-          @switch (d.status) {
-            @case ('queued') {
-              <rs-badge tone="neutral" icon="clock" size="sm">Queued</rs-badge>
-              <span class="muted">Sending{{ d.attempts > 0 ? ' (retrying)' : '' }}…</span>
-            }
-            @case ('sent') {
-              <rs-badge tone="success" icon="check" size="sm">Sent</rs-badge>
-              @if (d.sentAt) {
-                <span class="muted">{{ formatDateTime(d.sentAt) }}</span>
-              }
-            }
-            @case ('failed') {
-              <rs-badge tone="danger" icon="circle-alert" size="sm">Not delivered</rs-badge>
-              <span class="muted">
-                {{ d.attempts }} {{ d.attempts === 1 ? 'attempt' : 'attempts' }}
-                @if (d.lastError) {
-                  · {{ d.lastError }}
-                }
-              </span>
-              @if (canRetry()) {
-                <button
-                  type="button"
-                  rsButton
-                  size="sm"
-                  variant="secondary"
-                  [loading]="retrying()"
-                  (click)="retry.emit(m)"
-                >
-                  <rs-icon name="refresh-cw" /> Retry sending
-                </button>
-              }
-            }
+      </p>
+    } @else {
+      <article
+        class="msg"
+        [attr.data-direction]="m.direction"
+        [attr.aria-label]="label()"
+        data-testid="thread-message"
+      >
+        <header class="head">
+          <rs-avatar [name]="displayName()" [size]="28" />
+          <span class="who">
+            <span class="name">{{ displayName() }}</span>
+            <span class="kind">{{ kindLabel() }}</span>
+          </span>
+          @if (aiAnswer()) {
+            <rs-badge tone="accent" icon="sparkles" size="sm" data-testid="ai-answer-chip"
+              >AI</rs-badge
+            >
           }
-        </footer>
-      }
-    </article>
+          @if (warning(); as warn) {
+            <rs-badge tone="danger" icon="triangle-alert" size="sm">{{ warn }}</rs-badge>
+          }
+          @if (unverified()) {
+            <rs-badge tone="warning" icon="triangle-alert" size="sm">Unverified sender</rs-badge>
+          }
+          <time
+            class="time"
+            [attr.datetime]="m.createdAt"
+            [attr.title]="formatDateTime(m.createdAt)"
+          >
+            {{ formatRelative(m.createdAt, now()) }}
+          </time>
+        </header>
+        @if (safeHtml(); as html) {
+          <div #body class="body mail-html" tabindex="0" [innerHTML]="html"></div>
+        } @else {
+          <div class="body text">{{ m.text }}</div>
+        }
+        @if (aiAnswer() && m.chat?.citations?.length) {
+          <div class="sources">
+            <span class="muted">Articles shown to the customer:</span>
+            <ul role="list">
+              @for (c of m.chat?.citations ?? []; track c.documentId) {
+                <li>
+                  <rs-icon name="book-open" [size]="14" />
+                  <a [routerLink]="['/knowledge', c.documentId]">{{ c.title }}</a>
+                </li>
+              }
+            </ul>
+          </div>
+        }
+        @if (m.attachments.length || m.attachmentsOmitted) {
+          <rs-message-attachments
+            [ticketId]="m.ticketId"
+            [messageId]="m.id"
+            [attachments]="m.attachments"
+            [omitted]="m.attachmentsOmitted"
+          />
+        }
+        @if (m.delivery; as d) {
+          <footer class="delivery" data-testid="delivery">
+            @switch (d.status) {
+              @case ('queued') {
+                <rs-badge tone="neutral" icon="clock" size="sm">Queued</rs-badge>
+                <span class="muted">Sending{{ d.attempts > 0 ? ' (retrying)' : '' }}…</span>
+              }
+              @case ('sent') {
+                <rs-badge tone="success" icon="check" size="sm">Sent</rs-badge>
+                @if (d.sentAt) {
+                  <span class="muted">{{ formatDateTime(d.sentAt) }}</span>
+                }
+              }
+              @case ('failed') {
+                <rs-badge tone="danger" icon="circle-alert" size="sm">Not delivered</rs-badge>
+                <span class="muted">
+                  {{ d.attempts }} {{ d.attempts === 1 ? 'attempt' : 'attempts' }}
+                  @if (d.lastError) {
+                    · {{ d.lastError }}
+                  }
+                </span>
+                @if (canRetry()) {
+                  <button
+                    type="button"
+                    rsButton
+                    size="sm"
+                    variant="secondary"
+                    [loading]="retrying()"
+                    (click)="retry.emit(m)"
+                  >
+                    <rs-icon name="refresh-cw" /> Retry sending
+                  </button>
+                }
+              }
+            }
+          </footer>
+        }
+      </article>
+    }
   `,
   styleUrl: './thread-message.component.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -130,8 +165,28 @@ export class ThreadMessageComponent {
   protected readonly formatDateTime = formatDateTime;
   protected readonly formatRelative = formatRelative;
 
+  /** An AI answer sent automatically in an AI-first widget chat (ADR-0019). */
+  protected readonly aiAnswer = computed(() => this.message().chat?.kind === 'answer');
+  /** Fixed system lines of an AI-first chat render as centred event lines. */
+  protected readonly eventLine = computed(() => {
+    const chat = this.message().chat;
+    return !!chat && chat.kind !== 'answer';
+  });
+  /** The assistant name the visitor saw (stored per message; older messages have none). */
+  private readonly assistantName = computed(() => {
+    const name = this.message().chat?.assistantName?.trim() ?? '';
+    return name.length > 0 ? name : AI_ANSWERS_DEFAULT_ASSISTANT_NAME;
+  });
+  /** "Asha (AI)"; the default name already says it is the AI assistant. */
+  protected readonly displayName = computed(() => {
+    if (!this.aiAnswer()) return this.author();
+    const name = this.assistantName();
+    return name === AI_ANSWERS_DEFAULT_ASSISTANT_NAME ? name : `${name} (AI)`;
+  });
+
   protected readonly kindLabel = computed(() => {
     const m = this.message();
+    if (m.chat?.kind === 'answer') return 'AI answer (sent automatically)';
     if (m.direction === 'internal') return 'Internal note';
     if (m.direction === 'in') return m.authorType === 'customer' ? 'Customer' : 'Inbound';
     return m.authorType === 'ai' ? 'AI reply' : 'Reply';
@@ -144,7 +199,8 @@ export class ThreadMessageComponent {
   });
 
   protected readonly label = computed(
-    () => `${this.kindLabel()} from ${this.author()}, ${formatDateTime(this.message().createdAt)}`,
+    () =>
+      `${this.kindLabel()} from ${this.displayName()}, ${formatDateTime(this.message().createdAt)}`,
   );
 
   protected readonly safeHtml = computed(() => {

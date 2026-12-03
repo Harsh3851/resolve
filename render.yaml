@@ -125,6 +125,9 @@ services:
       # Groq free tier counts tokens too (~200 000/day per organisation): stay below it.
       - key: AI_DAILY_TOKEN_BUDGET_GROQ
         value: '180000'
+      # AI-first widget chat may use half of it (ADR-0019); drafts and triage keep the rest.
+      - key: AI_CHAT_TOKEN_SHARE
+        value: '0.5'
       # Live demo (modules/demo): OFF until the release security sweep says GO (RS-M1).
       - key: DEMO_ENABLED
         value: 'false'

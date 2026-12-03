@@ -120,3 +120,39 @@
   align-items: center;
   gap: var(--rs-space-2);
 }
+
+.event {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--rs-space-1) var(--rs-space-2);
+  margin: 0;
+  padding: var(--rs-space-1) var(--rs-space-4);
+  color: var(--rs-text-muted);
+  font: var(--rs-text-caption);
+  text-align: center;
+
+  .event-text {
+    max-width: 46rem;
+    overflow-wrap: anywhere;
+  }
+}
+
+.sources {
+  display: grid;
+  gap: var(--rs-space-1);
+
+  ul {
+    display: grid;
+    gap: var(--rs-space-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  li {
+    display: flex;
+    align-items: center;
+    gap: var(--rs-space-1);
+  }
+}

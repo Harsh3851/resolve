@@ -37,9 +37,14 @@
 
 .form-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
   gap: var(--rs-space-4);
   align-items: start;
+
+  // Long option labels (name, email and role) must not widen the page at 375 px.
+  > * {
+    min-width: 0;
+  }
 }
 
 .form-actions {
@@ -99,7 +104,9 @@
 
 .row-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  min-width: 0;
   gap: var(--rs-space-1-5);
   margin-inline-start: auto;
 }

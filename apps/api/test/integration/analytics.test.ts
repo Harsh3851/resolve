@@ -72,6 +72,10 @@ interface Seed {
   outbound?: number;
   csat?: { score: number; comment?: string; at: string };
   subject?: string;
+  /** AI-first chat (ADR-0019): when the team's clock started (handover). */
+  slaStartedAt?: string;
+  /** Resolved by the AI (state ai_resolved) at this time. */
+  aiResolvedAt?: string;
 }
 
 /** Inserts fixture tickets directly (tenant scope), bypassing the services. */
@@ -114,6 +118,15 @@ async function seedTickets(workspaceId: string, seeds: Seed[]): Promise<mongoose
       unverifiedSender: false,
       csat: s.csat
         ? { score: s.csat.score, comment: s.csat.comment ?? null, at: at(s.csat.at) }
+        : null,
+      ...(s.slaStartedAt ? { slaStartedAt: at(s.slaStartedAt) } : {}),
+      aiChat: s.aiResolvedAt
+        ? {
+            state: 'ai_resolved',
+            turns: 1,
+            startedAt: at(s.createdAt),
+            resolution: { by: 'visitor_confirmed', at: at(s.aiResolvedAt) },
+          }
         : null,
       createdAt: at(s.createdAt),
       updatedAt: at(s.createdAt),
@@ -332,6 +345,39 @@ describe('rollups against a seeded fixture (Asia/Kolkata)', () => {
     );
     expect(page2.days.map((d) => d.day)).toEqual(['2026-11-11']);
     expect(page2.nextCursor).toBeNull();
+  });
+
+  it('team times start at the handover; chats the AI resolved are not team resolutions', async () => {
+    const owner = await createUser(inst);
+    await setTimezone(owner, 'Asia/Kolkata');
+    await seedTickets(owner.workspaceId, [
+      // AI-first chat handed over after an hour: the team answered 10 min and resolved 60 min later.
+      {
+        createdAt: '2026-06-10T04:00:00Z',
+        channel: 'widget',
+        slaStartedAt: '2026-06-10T05:00:00Z',
+        firstResponseAt: '2026-06-10T05:10:00Z',
+        resolvedAt: '2026-06-10T06:00:00Z',
+      },
+      // Resolved by the AI: not a team resolution (reported under aiChat).
+      {
+        createdAt: '2026-06-10T04:00:00Z',
+        channel: 'widget',
+        resolvedAt: '2026-06-10T04:05:00Z',
+        aiResolvedAt: '2026-06-10T04:05:00Z',
+      },
+      // Classic email ticket: from creation.
+      {
+        createdAt: '2026-06-10T04:00:00Z',
+        firstResponseAt: '2026-06-10T04:30:00Z',
+        resolvedAt: '2026-06-10T05:00:00Z',
+      },
+    ]);
+    await rollup(owner.workspaceId, '2026-06-10', '2026-06-10');
+    const [day] = await days(owner, '2026-06-10', '2026-06-10');
+    expect(day?.firstResponse).toMatchObject({ count: 2, meanSec: 1_200 });
+    expect(day?.resolution).toMatchObject({ count: 2, meanSec: 3_600, medianSec: 3_600 });
+    expect(day?.ai.resolved).toBe(2);
   });
 
   it('counts DST days as 23 and 25 local hours (America/New_York)', async () => {

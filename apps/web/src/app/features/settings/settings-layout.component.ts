@@ -116,6 +116,7 @@ export class SettingsLayoutComponent {
     { path: 'sla', label: 'SLA policies', icon: 'timer', permission: 'workspace.read' },
     { path: 'ai', label: 'AI', icon: 'sparkles', permission: 'ai.configure' },
     { path: 'api-keys', label: 'API keys', icon: 'key-round', permission: 'apiKeys.manage' },
+    { path: 'webhooks', label: 'Webhooks', icon: 'webhook', permission: 'webhooks.manage' },
     { path: 'audit', label: 'Audit log', icon: 'list-checks', permission: 'audit.read' },
     { path: 'ai-calls', label: 'AI call log', icon: 'bot', permission: 'audit.read' },
     { path: 'danger', label: 'Leave or delete', icon: 'triangle-alert' },

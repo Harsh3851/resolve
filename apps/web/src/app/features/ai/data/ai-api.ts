@@ -15,6 +15,7 @@ import {
   listAiVerifiedDocumentsResponseSchema,
   approveDraftResponseSchema,
   ticketAiResponseSchema,
+  ticketSchema,
   upsertOrderStatusToolResponseSchema,
 } from '@resolve/shared';
 import * as z from 'zod';
@@ -50,6 +51,11 @@ export class AiApi {
 
   ticket(workspaceId: string, ticketId: string) {
     return this.api.get(endpoint('getTicketAi', { workspaceId, ticketId }), ticketAiResponseSchema);
+  }
+
+  /** Takes an AI-first widget chat from the AI (409 AI_CHAT_NOT_ACTIVE when it no longer has it). */
+  takeOverChat(workspaceId: string, ticketId: string) {
+    return this.api.post(endpoint('takeOverAiChat', { workspaceId, ticketId }), {}, ticketSchema);
   }
 
   triage(workspaceId: string, ticketId: string) {

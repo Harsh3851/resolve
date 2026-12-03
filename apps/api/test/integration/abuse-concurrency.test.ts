@@ -101,6 +101,24 @@ describe('RH2: every abuse cap is atomic under concurrent bursts', () => {
     expect(await store.reserve(key, 60_000, 7)).toBe(false);
   });
 
+  it('weighted take() never passes the limit under a parallel burst; give() floors at zero', async () => {
+    const store = createMongoQuotaStore(stores.mongo.connection);
+    const key = `tokens:${uniqueEmail()}`;
+    // 40 parallel takes of 300 against 3 000, on a fresh window (first upserts race too).
+    const results = await Promise.all(
+      Array.from({ length: 40 }, () => store.take(key, 60_000, 300, 3_000)),
+    );
+    expect(results.filter(Boolean)).toHaveLength(10);
+    expect(await store.peek(key, 60_000)).toBe(3_000);
+    expect(await store.take(key, 60_000, 1, 3_000)).toBe(false);
+    await store.give(key, 60_000, 500);
+    expect(await store.peek(key, 60_000)).toBe(2_500);
+    expect(await store.take(key, 60_000, 500, 3_000)).toBe(true);
+    await store.give(key, 60_000, 99_999);
+    expect(await store.peek(key, 60_000)).toBe(0);
+    expect(await store.take(key, 60_000, 3_001, 3_000)).toBe(false);
+  });
+
   it('per-recipient cap: 30 parallel mails to one address deliver exactly the cap', async () => {
     let delivered = 0;
     const mailer = new GuardedMailer(

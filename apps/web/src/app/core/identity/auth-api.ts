@@ -1,6 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import {
   type ChangePasswordRequest,
+  type DeleteAccountRequest,
   type LoginRequest,
   type ResetPasswordRequest,
   type SignupRequest,
@@ -67,6 +68,11 @@ export class AuthApi {
 
   changePassword(body: ChangePasswordRequest): Observable<void> {
     return this.api.send('post', endpoint('changePassword'), body);
+  }
+
+  /** Deletes the caller's account (typed email + password); 409 LAST_OWNER, 403 wrong password. */
+  deleteAccount(body: DeleteAccountRequest): Observable<void> {
+    return this.api.send('delete', endpoint('deleteAccount'), body);
   }
 
   listSessions() {

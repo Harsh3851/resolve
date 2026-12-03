@@ -71,6 +71,9 @@ account can hold across its workspaces.
    all of its files first. Files whose message never committed (a crash between upload and
    transaction) are swept by the daily retention run: files uploaded between 49 hours and one hour
    ago that their message does not list.
+6. **AI-first chats (ADR-0019).** The AI assistant never reads files. A visitor file on a chat
+   the AI holds hands it to the team first (reason `attachment_sent`), and a conversation opened
+   with a file is a classic human chat. File names are masked for card numbers like message text.
 
 ## Consequences
 

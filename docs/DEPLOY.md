@@ -217,10 +217,20 @@ node scripts/smoke-prod.mjs --base http://127.0.0.1:8788 --api http://127.0.0.1:
     `CLOUDFLARE_API_TOKEN`) and redeploy; tickets meanwhile show "AI unavailable".
   - _AI provider groq: 80 % of the daily token budget used_ / _daily token budget used up_:
     Groq is counted in tokens as well as requests (`AI_DAILY_TOKEN_BUDGET_GROQ`, 180 000, below
-    the free tier's ~200 000 tokens/day). When a call would not fit, Groq is skipped like an open
-    circuit and AI work degrades to "AI unavailable" until 00:00 UTC (retry jobs pick it up).
-    Check `ai_calls` for the workspaces using the most tokens; lower `AI_WORKSPACE_BUDGET_SHARE`
-    if one tenant dominates.
+    the free tier's ~200 000 tokens/day). Tokens have the same fair share as requests: one
+    workspace gets at most `AI_WORKSPACE_BUDGET_SHARE` of the day (25 %: 45 000 tokens, about 12
+    drafts of ~3 500 tokens), its widget traffic at most half of that share (22 500 tokens, about
+    13 AI chat answers of ~1 700 tokens with their verification, about 10 with long threads;
+    widget tokens count toward the share, so a tenant never exceeds it), and busy workspaces
+    together at most 80 %, so a reserve stays for quiet ones. Each call takes its estimate up
+    front and is settled to the reported usage (no usage reported: the estimate; a timeout, 5xx
+    or 429: the prompt). When a call would not fit, Groq is skipped like an open circuit and AI
+    work degrades to "AI unavailable" until 00:00 UTC (retry jobs pick it up); only the platform
+    total alerts. Check `ai_calls` for the workspaces using the most tokens; lower
+    `AI_WORKSPACE_BUDGET_SHARE` if one tenant dominates. Counters: `ai:tokens:groq` (platform
+    total, read by other features for headroom), `ai:tokens:groq:<workspace>` (all its calls),
+    `ai:tokens:groq:<workspace>:widget` (widget calls, also counted in the former),
+    `ai:tokens:groq:busy`.
   - _Outbound mail: daily send budget exhausted_: a shared pool is empty, so customer replies
     wait until the next UTC day.
     1. Render logs: search `workspace reply volume high` and `mail refused` to find which
@@ -238,6 +248,14 @@ node scripts/smoke-prod.mjs --base http://127.0.0.1:8788 --api http://127.0.0.1:
     its `label:sha256`. Append the pair to `OPERATOR_TOKENS` on Render
     (`harsh:<hash>,alice:<hash>`) and keep the token in your password manager. To revoke or
     rotate, remove or replace the pair (saving restarts the service).
+
+- **AI chat models** (ADR-0019). Widget AI chat sends an answer only if it was written by
+  `groq:openai/gpt-oss-120b` and judged by `groq:openai/gpt-oss-20b` (`CHAT_VETTED_MODELS`, the
+  models the chat eval measures). Changing `GROQ_DRAFT_MODEL` or `GROQ_MODEL` to anything else
+  makes every widget AI chat hand over to the team; the API logs `AI chat: no vetted model
+configured` at boot when that happens. To move models: add them to `CHAT_VETTED_MODELS`, record
+  the chat eval cassettes for them (`npm run eval:chat -w @resolve/api -- --record`), re-tune the
+  floor (ADR-0019) and ship that change first.
 
 - **Tenant AI switch** (RS-M6). `AI_TENANT_ENABLE_ALLOWED` stays `false` (render.yaml) until
   `docs/legal/subprocessors.md` has passed legal review. While it is false no workspace can turn
@@ -259,9 +277,25 @@ node scripts/smoke-prod.mjs --base http://127.0.0.1:8788 --api http://127.0.0.1:
     instead of 250 MB. Over it: 413 `STORAGE_OWNER_QUOTA_EXCEEDED`. The aggregate
     (`storage_owner_usage`) is charged with the workspace ledger and recounted by the same daily
     reconciliation; after an ownership change the old account keeps the bytes until that recount.
+    A soft-deleted workspace keeps its data for the 30-day grace period, so it stays charged to
+    the account recorded on its ledger and counts towards `MAX_OWNED_WORKSPACES` until the purge,
+    which gives its bytes back (deleting and recreating does not lift either limit). Account
+    deletion and a demo purge remove the account's aggregate and its daily KB embedding slice
+    counters (`kb_platform_usage`, `embed:<day>:owner:<id>`); the recount drops the aggregate of
+    an account that owns nothing.
+  - Rollout of the owner cap and the 3-workspace limit: nothing is deleted or migrated. The first
+    daily recount after the deploy writes each account's aggregate from its workspaces' real
+    bytes; an account already above 50 MB keeps all its content and reads, but every new charged
+    write in any of its workspaces gets 413 `STORAGE_OWNER_QUOTA_EXCEEDED` until it deletes
+    content (or an operator raises `STORAGE_QUOTA_OWNER_MB`). An account that already owns more
+    than 3 workspaces keeps them; it just cannot create another. (No production accounts existed
+    at release, so no one is affected today.)
   - `GET /api/v1/workspaces/:id/storage` (owners and admins) shows a workspace its usage, the
-    owner aggregate (to that owner only) and the coarse platform state (`normal`, `restricted`,
-    `read_only`); no platform byte counts are exposed.
+    owner aggregate (to that owner only, with the number of workspaces holding content charged
+    to the account) and the coarse platform state (`normal`, `restricted`, `read_only`); no
+    platform byte counts are exposed. `availableBytes` includes the owner's remaining aggregate
+    only for that owner; for an admin or co-owner it is the workspace's own remainder, so the
+    owner's usage elsewhere cannot be worked out from it.
   - The platform guard reads `dbStats` every 5 minutes. From 80 % of `STORAGE_PLATFORM_LIMIT_MB`
     (_Platform storage admission control_ alert): only verified workspaces may store content;
     sign-ups, new workspaces and demos are refused (503 `STORAGE_PLATFORM_FULL`). From 95 %
@@ -296,16 +330,20 @@ node scripts/smoke-prod.mjs --base http://127.0.0.1:8788 --api http://127.0.0.1:
   | Email verification and reset tokens          | 7 days after use or expiry                | daily sweep                            |
   | Dead jobs / finished jobs                    | 30 days / 1 day                           | daily sweep / TTL                      |
   | AI call logs / AI cache                      | 90 days / 7 days                          | TTL                                    |
+  | AI chat turn log (`ai_chat_turns`)           | 90 days                                   | TTL                                    |
   | Quarantined inbound mail                     | 7 days                                    | TTL                                    |
   | Webhook delivery log / inbound receipts      | 30 days                                   | TTL                                    |
   | Outbox events                                | 24 hours                                  | TTL                                    |
   | Demo workspaces                              | their lifetime (60 minutes by default)    | demo sweeper                           |
-  | Audit log                                    | 400 days                                  | monthly, as the migration user (below) |
+  | Audit log                                    | 400 days (up to ~430: monthly, by hand)   | monthly, as the migration user (below) |
 
   The audit log is append-only for the API user, so its retention runs from a laptop with the
   migration user once a month: `ENV_FILE=$PWD/.env.production npm run db:migrate -- retention`
-  (`AUDIT_RETENTION_DAYS`, default 400). The audit trail keeps user ids, never emails, after an
-  account is deleted. Tickets themselves follow the workspace (there is no per-ticket delete yet).
+  (`AUDIT_RETENTION_DAYS`, default 400), so an entry can live up to about 430 days. Entries are
+  never changed on account or workspace deletion, so they keep what they recorded: the actor's
+  user id, IP address and user agent on every entry, and the invitee email in `meta` for
+  `invite.created` / `invite.revoked`. The privacy notice states this. Tickets themselves follow
+  the workspace (there is no per-ticket delete yet).
 
 - **Secret rotation**:
   - Access-token secret: put the old value in `ACCESS_TOKEN_PREVIOUS_SECRET`, set a new

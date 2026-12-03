@@ -404,8 +404,13 @@ export class KbRepository {
    * Reserves `n` chunk embeddings against today's per-workspace quota; false when it would be
    * exceeded. Atomic: the day roll-over and the conditional increment are single updates.
    */
-  async reserveEmbeddings(ws: WorkspaceId, n: number, quota: number): Promise<boolean> {
-    const day = new Date().toISOString().slice(0, 10);
+  async reserveEmbeddings(
+    ws: WorkspaceId,
+    n: number,
+    quota: number,
+    now = new Date(),
+  ): Promise<boolean> {
+    const day = now.toISOString().slice(0, 10);
     try {
       await this.m.state.updateOne(
         { workspaceId: ws, embedDay: op({ $ne: day }) },
@@ -425,17 +430,20 @@ export class KbRepository {
     return r.modifiedCount === 1;
   }
 
-  /** Gives back units taken by reserveEmbeddings today (the platform cap refused the batch). */
-  async refundEmbeddings(ws: WorkspaceId, n: number): Promise<void> {
-    const day = new Date().toISOString().slice(0, 10);
+  /**
+   * Gives back units taken by reserveEmbeddings (the attempt failed): `now` is the reservation's
+   * time, so units taken before midnight go back to that day.
+   */
+  async refundEmbeddings(ws: WorkspaceId, n: number, now = new Date()): Promise<void> {
+    const day = now.toISOString().slice(0, 10);
     await this.m.state.updateOne(
       { workspaceId: ws, embedDay: day, embedCount: op({ $gte: n }) },
       { $inc: { embedCount: -n } },
     );
   }
 
-  async embeddingUsage(ws: WorkspaceId): Promise<number> {
-    const day = new Date().toISOString().slice(0, 10);
+  async embeddingUsage(ws: WorkspaceId, now = new Date()): Promise<number> {
+    const day = now.toISOString().slice(0, 10);
     const doc = await this.m.state
       .findOne({ workspaceId: ws }, { embedDay: 1, embedCount: 1 })
       .lean();

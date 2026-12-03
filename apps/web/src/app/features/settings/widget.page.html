@@ -207,6 +207,13 @@
     </div>
   </section>
 
+  <rs-widget-ai-answers
+    [settings]="s"
+    [accent]="accent()"
+    [title]="title()"
+    (saved)="applySaved($event)"
+  />
+
   <section class="section" aria-labelledby="w-install" data-testid="widget-install">
     <div class="section-head">
       <div>

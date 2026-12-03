@@ -115,6 +115,11 @@ export interface AuthServiceDeps {
    * (realtime `member.updated`). Best effort; it must not throw for a single workspace.
    */
   onProfileChanged?: (userId: string, displayName: string) => Promise<void>;
+  /**
+   * Account deletion, system side (release fixes): removes the counters keyed by the account
+   * (KB embedding slices, the storage aggregate of an owner). Runs after the commit.
+   */
+  forgetAccountCounters?: (userId: string) => Promise<void>;
 }
 
 export function toUser(row: UserRow): User {
@@ -891,6 +896,11 @@ export class AuthService {
       type: 'sessions.revoked',
       userId: ctx.userId,
       familyIds: 'all',
+    });
+    // The account is gone; a failure here only delays the cleanup (the counters expire within
+    // two days and the daily storage recount drops an aggregate whose account owns nothing).
+    await this.deps.forgetAccountCounters?.(ctx.userId).catch((err: unknown) => {
+      this.deps.logger.warn({ err }, 'account counters not removed after deletion');
     });
     for (const ws of outcome.deletedWorkspaces) {
       await this.deps.events.publish({ type: 'workspace.deleted', workspaceId: ws });

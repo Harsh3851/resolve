@@ -71,6 +71,8 @@ export class RetentionSweeper {
       purgeTrashedTickets?: (deletedBefore: Date) => Promise<number>;
       /** Removes attachment files whose message never committed (ADR-0022); returns how many. */
       sweepAttachmentOrphans?: (now: Date) => Promise<number>;
+      /** Storage ledger of a purged workspace, bytes back to its owner (purgeWorkspace). */
+      forgetStorage?: (workspaceId: string) => Promise<void>;
       now?: () => Date;
     },
     policy: Partial<RetentionPolicy> = {},
@@ -97,7 +99,9 @@ export class RetentionSweeper {
       p.purgeBatch,
     )) {
       try {
-        await purgeWorkspace(connection, db, ws, logger);
+        await purgeWorkspace(connection, db, ws, logger, {
+          ...(this.deps.forgetStorage ? { forgetStorage: this.deps.forgetStorage } : {}),
+        });
         result.purgedWorkspaces.push(ws);
         this.deps.onPurged?.(ws);
       } catch (err) {

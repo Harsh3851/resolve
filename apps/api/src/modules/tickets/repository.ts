@@ -1,6 +1,13 @@
 import mongoose, { type ClientSession, type Connection, type UpdateQuery } from 'mongoose';
-import type { TicketDeleteReason, TicketListQuery, TicketStatus } from '@resolve/shared';
+import type {
+  AiChatState,
+  TicketAiFilter,
+  TicketDeleteReason,
+  TicketListQuery,
+  TicketStatus,
+} from '@resolve/shared';
 import {
+  AI_CHAT_SWEEP_FILTER,
   isMongoDuplicate,
   ticketingModels,
   type CustomerDoc,
@@ -11,7 +18,7 @@ import {
 } from '../../infra/mongo/models/ticketing.js';
 import { allocateSequence } from '../../infra/mongo/outbox.js';
 import { op } from '../../infra/mongo/trusted.js';
-import { maskOptional, maskPaymentCards } from '../../infra/privacy/card-mask.js';
+import { maskOptional, maskOptionalHtml, maskPaymentCards } from '../../infra/privacy/card-mask.js';
 
 /*
  * Tenant-bound access to tickets, messages, customers and inbound receipts (ADR-0007). A
@@ -57,6 +64,35 @@ export function decodeCursor(cursor: string): { value: CursorValue; id: string }
   return null;
 }
 
+const AI_FILTER_STATE: Readonly<Record<TicketAiFilter, AiChatState | null>> = {
+  active: 'ai_active',
+  handed_over: 'handed_over',
+  resolved: 'ai_resolved',
+  none: null,
+};
+
+/** `ai` filter values as `aiChat.state` values (null matches tickets without AI chat state). */
+export const aiStates = (values: readonly TicketAiFilter[]): (AiChatState | null)[] => [
+  ...new Set(values.map((v) => AI_FILTER_STATE[v])),
+];
+
+/**
+ * "AI handovers" means "needs a person": a handed-over chat leaves that view once a teammate has
+ * it: taken over (`agent_takeover`), answered (a human first response) or assigned.
+ */
+const PERSON_HAS_IT = () => [
+  { 'aiChat.handover.reason': 'agent_takeover' },
+  { firstResponseAt: op({ $ne: null }) },
+  { assigneeId: op({ $ne: null }) },
+];
+/** List filter: drops handed-over chats a person already has (other `ai` values unaffected). */
+const NOT_PERSON_HANDLED = () => ({
+  $nor: op([{ 'aiChat.state': 'handed_over', $or: PERSON_HAS_IT() }]),
+});
+
+/** Default inbox scope: everything except conversations the AI is still answering. */
+const NOT_AI_ACTIVE = () => ({ 'aiChat.state': op({ $ne: 'ai_active' }) });
+
 export interface ListFilters extends TicketListQuery {
   /** Resolved value of `assignee=me`. */
   meUserId?: string;
@@ -87,6 +123,11 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
     if (f.channel) filter['channel'] = f.channel;
     if (f.customerEmail) filter['customer.email'] = f.customerEmail;
     if (f.breached) filter['slaBreached'] = f.breached === 'true';
+    // AI-first widget chats (ADR-0019): without an `ai` filter, conversations the AI is still
+    // answering are hidden (not actionable). `none` matches tickets without AI chat state.
+    filter['aiChat.state'] = f.ai ? op({ $in: aiStates(f.ai) }) : op({ $ne: 'ai_active' });
+    // "AI handovers" means "needs a person" (a chat a teammate has is theirs, not a handover).
+    if (f.ai?.includes('handed_over')) Object.assign(filter, NOT_PERSON_HANDLED());
     if (f.q) {
       const number = /^#?(\d{1,9})$/.exec(f.q)?.[1];
       if (number) filter['number'] = Number(number);
@@ -136,6 +177,23 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
         .exec();
     },
 
+    /**
+     * Conditional update: applies only while `cond` still holds (AI chat state changes, so a
+     * stale job or a double click can never act twice). Null when it no longer holds, or when
+     * the ticket is in the trash (AI jobs never act on a deleted chat).
+     */
+    updateTicketIf(
+      id: ObjectId,
+      cond: Record<string, unknown>,
+      update: UpdateQuery<TicketDoc>,
+      session?: ClientSession,
+    ): Promise<TicketDoc | null> {
+      return m.tickets
+        .findOneAndUpdate({ ...cond, ...live, _id: id }, update, { new: true, ...opts(session) })
+        .lean<TicketDoc>()
+        .exec();
+    },
+
     updateTicket(
       id: ObjectId,
       update: UpdateQuery<TicketDoc>,
@@ -181,14 +239,47 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
       assigneeId: string | null;
     }): Promise<number> {
       return m.tickets
-        .countDocuments({ ...live, status: op({ $in: [...f.status] }), assigneeId: f.assigneeId })
+        .countDocuments({
+          ...live,
+          status: op({ $in: [...f.status] }),
+          assigneeId: f.assigneeId,
+          ...NOT_AI_ACTIVE(),
+        })
         .exec();
     },
 
-    /** Ticket count per status (one index-backed aggregation). */
+    /**
+     * AI-first chats the AI is answering, and open + pending AI handovers no person has yet (not
+     * taken over, answered or assigned; inbox chips).
+     */
+    async countAi(): Promise<{ active: number; handedOver: number }> {
+      const [active, handedOver] = await Promise.all([
+        // The sweep's predicate (not merged or deleted; open, pending or resolved): a merged,
+        // closed or deleted chat is never one the AI is answering, whatever its stored state.
+        m.tickets
+          .countDocuments({
+            ...live,
+            'aiChat.state': AI_CHAT_SWEEP_FILTER['aiChat.state'],
+            mergedIntoId: op({ ...AI_CHAT_SWEEP_FILTER.mergedIntoId }),
+            status: op({ $in: [...AI_CHAT_SWEEP_FILTER.status.$in] }),
+          })
+          .exec(),
+        m.tickets
+          .countDocuments({
+            ...live,
+            'aiChat.state': 'handed_over',
+            ...NOT_PERSON_HANDLED(),
+            status: op({ $in: ['open', 'pending'] }),
+          })
+          .exec(),
+      ]);
+      return { active, handedOver };
+    },
+
+    /** Ticket count per status (one index-backed aggregation; AI-active chats excluded). */
     async countByStatus(): Promise<Partial<Record<TicketStatus, number>>> {
       const rows = await m.tickets.aggregate<{ _id: TicketStatus; n: number }>([
-        { $match: { ...live } },
+        { $match: { ...live, 'aiChat.state': { $ne: 'ai_active' } } },
         { $group: { _id: '$status', n: { $sum: 1 } } },
       ]);
       return Object.fromEntries(rows.map((r) => [r._id, r.n]));
@@ -310,14 +401,18 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
       // Every channel (API, mail, widget, replies, notes) stores messages through here: full card
       // numbers and security codes are masked before the write, and the message is flagged.
       const text = maskPaymentCards(doc.text);
-      const html = maskOptional(doc.htmlSanitized);
+      const html = maskOptionalHtml(doc.htmlSanitized);
       const subject = maskOptional(doc.email?.subject);
-      const cards = text.cards + html.cards + subject.cards;
-      const cvv = text.cvv + html.cvv + subject.cvv;
+      // File names are message text too (shown in the thread and the widget).
+      const names = doc.attachments.map((a) => maskPaymentCards(a.name));
+      const cards =
+        text.cards + html.cards + subject.cards + names.reduce((n, x) => n + x.cards, 0);
+      const cvv = text.cvv + html.cvv + subject.cvv + names.reduce((n, x) => n + x.cvv, 0);
       const masked = {
         ...doc,
         text: text.text,
         htmlSanitized: html.value,
+        attachments: doc.attachments.map((a, i) => ({ ...a, name: names[i]?.text ?? a.name })),
         ...(doc.email ? { email: { ...doc.email, subject: subject.value ?? null } } : {}),
         ...(cards + cvv > 0 ? { redactions: { cards, cvv } } : {}),
       };

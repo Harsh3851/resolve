@@ -639,6 +639,19 @@ describe('chat widget attachments', () => {
     expect(second.body.message.text).toBe('Attached invoice.pdf');
   });
 
+  it('masks card numbers in file names (thread, widget and the stored file)', async () => {
+    const token = await session();
+    const res = await upload(token, 'card 4111 1111 1111 1111.png', file('png', 200), 'image/png');
+    expect(res.status, res.text).toBe(201);
+    const shown = res.body.message.attachments[0].name as string;
+    expect(shown).not.toMatch(/4111 1111 1111 1111/);
+    expect(shown).toMatch(/1111\.png$/);
+    const { message } = await latest(owner);
+    expect(message.attachments[0]?.name).toBe(shown);
+    const files = await filesOf(owner.workspaceId);
+    expect(files.some((f) => String(f['filename']).includes('4111 1111 1111 1111'))).toBe(false);
+  });
+
   it('refuses spoofed types (415), oversized files (413) and missing tokens (401), storing nothing', async () => {
     const token = await session();
     const before = (await filesOf(owner.workspaceId)).length;
@@ -765,24 +778,45 @@ describe('chat widget attachments', () => {
     const { server, base } = await listen(inst);
     const url = new URL(`${base}${w('/attachments')}`);
     const boundary = 'stall0';
-    const stalled = httpRequest({
-      host: url.hostname,
-      port: url.port,
-      method: 'POST',
-      path: url.pathname,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Origin: SHOP,
-        'X-Forwarded-For': ip,
-        'Content-Type': `multipart/form-data; boundary=${boundary}`,
-      },
-    });
-    stalled.on('error', () => undefined);
-
-    try {
-      stalled.write(
+    // A slow sender: the file part starts and then nothing more arrives. It may be refused (503)
+    // while an earlier upload's slot is still being released; it then tries again.
+    const open = () => {
+      const req = httpRequest({
+        host: url.hostname,
+        port: url.port,
+        method: 'POST',
+        path: url.pathname,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Origin: SHOP,
+          'X-Forwarded-For': ip,
+          'Content-Type': `multipart/form-data; boundary=${boundary}`,
+        },
+      });
+      req.on('error', () => undefined);
+      req.write(
         `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.png"\r\nContent-Type: image/png\r\n\r\n`,
       );
+      return req;
+    };
+    const holding = async (req: ReturnType<typeof httpRequest>) =>
+      new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => {
+          resolve(true);
+        }, 1_000);
+        req.once('response', (r) => {
+          clearTimeout(timer);
+          r.resume();
+          resolve(false);
+        });
+      });
+    let stalled = open();
+    for (let i = 0; i < 10 && !(await holding(stalled)); i++) {
+      stalled.destroy();
+      stalled = open();
+    }
+
+    try {
       // Wait until the stalled upload holds its slot. The probe is refused by its bytes (415)
       // while the slot is free, which gives its file allowance back, so probing costs nothing.
       await expect

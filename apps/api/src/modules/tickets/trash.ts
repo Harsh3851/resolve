@@ -78,9 +78,18 @@ export interface TicketTrashDeps {
   onTicketRestored?: (workspaceId: WorkspaceId, ticketId: string) => Promise<void>;
   /** Attempts of a re-queued reply (same as a new reply). */
   mailMaxAttempts?: number;
+  /**
+   * AI-first chats (ADR-0019, tickets service): takes over the AI-held chats among `tickets`
+   * (read before the transaction) inside the delete or restore transaction; returns the tickets
+   * it took over. Without it AI state is left as it is.
+   */
+  aiTakeover?: (
+    workspaceId: WorkspaceId,
+    tickets: readonly TicketDoc[],
+  ) => Promise<(tx: OutboxTx, actor: Actor) => Promise<Map<string, TicketDoc>>>;
 }
 
-interface Actor {
+export interface Actor {
   sse: SseActor;
   audit: AuditRecord['actor'];
   userId: string | null;
@@ -184,8 +193,12 @@ export class TicketTrashService {
   ): Promise<TicketDoc[]> {
     const ws = ctx.workspaceId;
     const actor = actorOf(ctx);
+    // An AI-held chat is taken over first: the AI stops answering a deleted conversation, and a
+    // restore brings back a chat people handle.
+    const takeOver = await this.deps.aiTakeover?.(ws, await this.repo(ws).findTickets(ids));
     const deleted = await this.tx(async (tx) => {
       const r = this.repo(ws);
+      await takeOver?.(tx, actor);
       const now = this.now();
       const out: TicketDoc[] = [];
       for (const id of ids) {
@@ -275,15 +288,19 @@ export class TicketTrashService {
     const ws = ctx.workspaceId;
     const actor = actorOf(ctx);
     const id = this.parseId(ticketId);
+    // Deletion takes AI chats over; one deleted before that comes back with people too.
+    const trashed = await this.repo(ws).findTrashedTicket(id);
+    const takeOver = trashed ? await this.deps.aiTakeover?.(ws, [trashed]) : undefined;
     const restored = await this.tx(async (tx) => {
       const now = this.now();
-      const t = await this.repo(ws).restoreTicket(
+      const back = await this.repo(ws).restoreTicket(
         id,
         new Date(now.getTime() - this.graceMs),
         now,
         tx.session,
       );
-      if (!t) return null;
+      if (!back) return null;
+      const t = (await takeOver?.(tx, actor))?.get(String(id)) ?? back;
       const ticket = toTicket(t);
       tx.emit('ticket.restored', { ticket }, actor.sse);
       this.audit(tx, ws, actor, 'ticket.restored', ticketId, { number: t.number });

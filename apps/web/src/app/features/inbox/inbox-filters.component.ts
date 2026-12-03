@@ -12,8 +12,10 @@ import {
   viewChild,
 } from '@angular/core';
 import {
+  TICKET_AI_FILTERS,
   TICKET_CHANNELS,
   type Member,
+  type TicketAiFilter,
   type TicketChannel,
   type TicketPriority,
   type TicketStatus,
@@ -29,6 +31,7 @@ import {
   TICKET_STATUSES,
 } from '../../ui/badge/ticket-states';
 import {
+  AI_FILTER_LABELS,
   type TicketFilter,
   type TicketSort,
   type TicketView,
@@ -82,6 +85,8 @@ export class InboxFiltersComponent {
   protected readonly statuses = TICKET_STATUSES;
   protected readonly priorities = TICKET_PRIORITIES;
   protected readonly channels = TICKET_CHANNELS;
+  protected readonly aiValues = TICKET_AI_FILTERS;
+  protected readonly aiLabels = AI_FILTER_LABELS;
   protected readonly statusStyles = STATUS_STYLES;
   protected readonly priorityStyles = PRIORITY_STYLES;
   protected readonly channelLabels = CHANNEL_LABELS;
@@ -149,6 +154,13 @@ export class InboxFiltersComponent {
         clear: { channel: null },
       });
     }
+    if (f.ai.length) {
+      chips.push({
+        key: 'ai',
+        label: `AI chat: ${f.ai.map((a) => AI_FILTER_LABELS[a]).join(', ')}`,
+        clear: { ai: [] },
+      });
+    }
     if (f.sla) {
       chips.push({
         key: 'sla',
@@ -204,6 +216,11 @@ export class InboxFiltersComponent {
     });
   }
 
+  protected toggleAi(value: TicketAiFilter, checked: boolean): void {
+    const current = this.filter().ai;
+    this.emit({ ai: checked ? [...current, value] : current.filter((a) => a !== value) });
+  }
+
   protected setAssignee(value: string): void {
     this.emit({ assignee: value || null });
   }
@@ -251,7 +268,7 @@ export class InboxFiltersComponent {
   }
 
   protected clearAll(): void {
-    this.emit({ priorities: [], assignee: null, tag: null, channel: null, sla: null });
+    this.emit({ priorities: [], assignee: null, tag: null, channel: null, sla: null, ai: [] });
   }
 
   protected selectView(view: TicketView): void {

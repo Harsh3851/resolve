@@ -6,6 +6,9 @@ import { ensureIndexes } from '../../infra/mongo/indexes.js';
 import type { Mailer } from '../../infra/mail/mailer.js';
 import type { QuotaStore } from '../../infra/quota/quota-store.js';
 import { SecretBox, type EncryptionKey } from '../../infra/security/encryption.js';
+import type { ChatAnswerService } from '../ai/chat.js';
+import type { AiGateway } from '../ai/gateway.js';
+import type { AiSettingsService } from '../ai/settings.js';
 import type { AuditService } from '../audit/service.js';
 import type { KbModule } from '../kb/compose.js';
 import type { TicketingModule } from '../tickets/compose.js';
@@ -51,6 +54,8 @@ export function composeWidget(deps: {
   /** Access-token secrets (current first); visitor-token keys are derived from them. */
   tokenSecrets: readonly string[];
   bound: Set<string>;
+  /** AI-first chat (ADR-0019); without it AI answers are unavailable. */
+  ai?: { settings: AiSettingsService; gateway: AiGateway; chat: ChatAnswerService };
   options?: WidgetComposeOptions;
 }): WidgetModule {
   const opts = deps.options ?? {};
@@ -68,6 +73,7 @@ export function composeWidget(deps: {
     clock: deps.ticketing.clock,
     logger,
     ...(opts.limits ? { limits: opts.limits } : {}),
+    ...(deps.ai ? { ai: deps.ai } : {}),
   });
   const streams = new WidgetStreams(
     { ...DEFAULT_WIDGET_STREAM_LIMITS, ...opts.streamLimits },

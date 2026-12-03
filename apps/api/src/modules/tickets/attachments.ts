@@ -21,6 +21,7 @@ import {
   type StorageQuota,
 } from '../../infra/storage/storage-quota.js';
 import type { AttachmentDoc } from '../../infra/mongo/models/ticketing.js';
+import { maskPaymentCards } from '../../infra/privacy/card-mask.js';
 import type { WorkspaceId } from '../../infra/tenancy/context.js';
 
 /*
@@ -75,7 +76,7 @@ export const attachmentStorageFull = () =>
   );
 
 const metadataOnly = (f: OfferedFile, note: AttachmentNote | null): AttachmentDoc => ({
-  name: safeFileName(f.name),
+  name: maskPaymentCards(safeFileName(f.name)).text,
   size: f.size,
   contentType: f.contentType,
   sha256: f.sha256,
@@ -195,8 +196,8 @@ export class AttachmentService {
       return refuse('quota_exceeded', attachmentStorageFull);
     }
     const sha256 = sha256Of(content);
-    // Saved under an extension that matches the verified type (review M2).
-    const name = attachmentFileName(f.name, type);
+    // Saved under an extension that matches the verified type (review M2), card numbers masked.
+    const name = attachmentFileName(maskPaymentCards(safeFileName(f.name)).text, type);
     let id: ObjectId;
     try {
       id = await this.deps.store.put(

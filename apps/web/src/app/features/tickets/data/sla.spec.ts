@@ -63,4 +63,26 @@ describe('SLA timers', () => {
     expect(slaSummary(makeTicket(), T0)).toBeNull();
     expect(slaTimers(makeTicket(), T0)).toEqual([]);
   });
+
+  it('measures the window from the AI handover, not from the chat start (ADR-0019)', () => {
+    // Chat started at T0; the AI handed over at T0 + 50 min with a 60 min first-response target.
+    const handover = T0 + 50 * MIN;
+    const t = makeTicket({
+      createdAt: created,
+      slaStartedAt: iso(handover),
+      sla: {
+        firstResponseDueAt: iso(handover + 60 * MIN),
+        resolutionDueAt: null,
+        firstResponseBreachedAt: null,
+        resolutionBreachedAt: null,
+        nextDueAt: iso(handover + 60 * MIN),
+        breached: false,
+      },
+    });
+    expect(slaTimers(t, handover + 20 * MIN)[0]?.state).toBe('on_track');
+    // 20 min left of a 60 min window (one third) is on track measured from the handover; from
+    // creation (110 min window, quarter = 27.5 min) it would already be at risk.
+    expect(slaTimers(t, handover + 40 * MIN)[0]?.state).toBe('on_track');
+    expect(slaTimers({ ...t, slaStartedAt: null }, handover + 40 * MIN)[0]?.state).toBe('at_risk');
+  });
 });

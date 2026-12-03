@@ -1,6 +1,7 @@
 import mongoose, { Schema, type Connection, type Model } from 'mongoose';
 import type { Logger } from 'pino';
 import { AppError } from '../../http/errors.js';
+import { ensureIndexes } from '../mongo/indexes.js';
 import { markSystemSchema } from '../mongo/tenancy-plugin.js';
 import { TtlCache } from '../ttl-cache.js';
 import type { PlatformStorageGuard } from './platform-guard.js';
@@ -73,6 +74,7 @@ export const CHARGED_COLLECTIONS: ReadonlySet<string> = new Set([
   'ai_drafts',
   'ai_triage',
   'ai_calls',
+  'ai_chat_turns',
   'agent_actions',
   'webhook_deliveries',
   'widget_visitors',
@@ -150,14 +152,28 @@ interface UsageDoc {
   bytes: number;
   updatedAt: Date;
   reconciledAt: Date | null;
+  /**
+   * Workspace ledger only: the account its bytes are charged to (set on every charged write and
+   * by the recount). A soft-deleted workspace keeps its data until purge and stays charged to
+   * this account until then (review M3); the purge gives the bytes back to it (review M2).
+   */
+  ownerUserId?: string | null;
 }
 
 const usageSchema = markSystemSchema(
   new Schema<UsageDoc>(
-    { _id: String, bytes: Number, updatedAt: Date, reconciledAt: Date },
+    {
+      _id: String,
+      bytes: Number,
+      updatedAt: Date,
+      reconciledAt: Date,
+      ownerUserId: String,
+    },
     { collection: 'storage_usage', versionKey: false },
   ),
 );
+// chargedWorkspaceCount (the usage endpoint and workspace creation) counts by owner.
+usageSchema.index({ ownerUserId: 1 }, { sparse: true });
 
 export function storageUsageModel(connection: Connection): Model<UsageDoc> {
   return (
@@ -244,13 +260,20 @@ export class StorageQuota {
     const cached = this.charges.get(workspaceId);
     if (cached) return cached;
     const p = await this.deps.profile(workspaceId);
+    if (!p) {
+      // Soft-deleted (or gone): its data stays until purge, charged to the recorded account.
+      const doc = await this.model.findById(workspaceId, { ownerUserId: 1 }).lean<UsageDoc>();
+      const gone: Charge = { tier: 'unverified', owner: doc?.ownerUserId ?? null };
+      this.charges.set(workspaceId, gone);
+      return gone;
+    }
     const tier: StorageTier =
-      p?.plan === (this.deps.demoPlan ?? 'demo')
+      p.plan === (this.deps.demoPlan ?? 'demo')
         ? 'demo'
-        : p?.verifiedOwner
+        : p.verifiedOwner
           ? 'verified'
           : 'unverified';
-    const charge: Charge = { tier, owner: tier === 'demo' ? null : (p?.ownerUserId ?? null) };
+    const charge: Charge = { tier, owner: tier === 'demo' ? null : (p.ownerUserId ?? null) };
     this.charges.set(workspaceId, charge);
     return charge;
   }
@@ -310,14 +333,15 @@ export class StorageQuota {
     const reserveOf = (n: number) => Math.ceil(n * this.limits.attachments.coreReserve);
     const tierLimit = this.limits.tiers[tier];
     const limit = opts.attachment ? tierLimit - reserveOf(tierLimit) : tierLimit;
-    if (!(await this.take(this.model, workspaceId, bytes, limit))) {
+    const owner = await this.ownerOf(workspaceId);
+    // The workspace ledger records the account charged (soft delete and purge use it).
+    if (!(await this.take(this.model, workspaceId, bytes, limit, { ownerUserId: owner }))) {
       this.deps.logger?.warn({ workspaceId, kind, bytes, tier, limit }, 'storage quota reached');
       throw new StorageQuotaError(limit);
     }
     // Then the owner's aggregate. Both increments are atomic and conditional; a refusal here
     // gives the workspace's bytes back, so neither ledger can pass its limit under concurrency
     // (a racing writer may at worst be refused while the compensation is in flight).
-    const owner = await this.ownerOf(workspaceId);
     const ownerLimit = opts.attachment
       ? this.limits.owner - reserveOf(this.limits.owner)
       : this.limits.owner;
@@ -386,13 +410,31 @@ export class StorageQuota {
     };
   }
 
-  /** Sets the recounted total (reconciliation). */
-  async setUsage(workspaceId: string, bytes: number, at = new Date()): Promise<void> {
+  /** Sets the recounted total and the account charged for it (reconciliation). */
+  async setUsage(
+    workspaceId: string,
+    bytes: number,
+    at = new Date(),
+    ownerUserId: string | null = null,
+  ): Promise<void> {
     await this.model.updateOne(
       { _id: workspaceId },
-      { $set: { bytes: Math.max(0, bytes), updatedAt: at, reconciledAt: at } },
+      { $set: { bytes: Math.max(0, bytes), updatedAt: at, reconciledAt: at, ownerUserId } },
       { upsert: true },
     );
+  }
+
+  /** Workspaces whose bytes are charged to the account, soft-deleted ones until purge. */
+  /** Creates the ledger collections and the owner index (production runs without autoIndex). */
+  ensureIndexes(): Promise<void> {
+    return ensureIndexes(this.deps.connection, [
+      this.model as unknown as Model<never>,
+      this.ownerModel as unknown as Model<never>,
+    ]);
+  }
+
+  async chargedWorkspaceCount(ownerUserId: string): Promise<number> {
+    return this.model.countDocuments({ ownerUserId });
   }
 
   /** Sets an owner's recounted aggregate (reconciliation). */
@@ -405,15 +447,23 @@ export class StorageQuota {
   }
 
   /**
-   * Drops the ledger of a purged workspace and gives its bytes back to its owner's aggregate
-   * (the owner is read before the cache entry is dropped; a deleted workspace may no longer
-   * resolve to one, and the next reconciliation corrects the aggregate then).
+   * Drops the ledger of a purged workspace and gives its bytes back to the account they were
+   * charged to (recorded on the ledger; the current owner lookup only for older entries).
+   * Called by the retention purge (review M2).
    */
   async forget(workspaceId: string): Promise<void> {
-    const owner = await this.ownerOf(workspaceId).catch(() => null);
-    this.charges.delete(workspaceId);
     const doc = await this.model.findOneAndDelete({ _id: workspaceId }).lean<UsageDoc>();
+    const owner = doc?.ownerUserId ?? (await this.ownerOf(workspaceId).catch(() => null));
+    this.charges.delete(workspaceId);
     if (owner && doc && doc.bytes > 0) await this.decrement(this.ownerModel, owner, doc.bytes);
+  }
+
+  /**
+   * Removes an account's aggregate (account deletion, demo purge, or reconciliation once it owns
+   * nothing): a missing document counts as zero, so nothing naming the account is kept.
+   */
+  async dropOwner(ownerUserId: string): Promise<void> {
+    await this.ownerModel.deleteOne({ _id: ownerUserId });
   }
 
   /** Every workspace with a ledger entry (reconciliation). */
@@ -439,13 +489,14 @@ export class StorageQuota {
     id: string,
     bytes: number,
     limit: number,
+    set: Partial<UsageDoc> = {},
   ): Promise<boolean> {
     if (bytes > limit) return false;
     const now = new Date();
     try {
       await model.findOneAndUpdate(
         { _id: id, bytes: atMost(limit - bytes) },
-        { $inc: { bytes }, $set: { updatedAt: now }, $setOnInsert: { reconciledAt: null } },
+        { $inc: { bytes }, $set: { ...set, updatedAt: now }, $setOnInsert: { reconciledAt: null } },
         { upsert: true },
       );
       return true;
@@ -453,7 +504,7 @@ export class StorageQuota {
       if (!isDuplicate(err)) throw err;
       const r = await model.updateOne(
         { _id: id, bytes: atMost(limit - bytes) },
-        { $inc: { bytes }, $set: { updatedAt: now } },
+        { $inc: { bytes }, $set: { ...set, updatedAt: now } },
       );
       return r.modifiedCount === 1;
     }

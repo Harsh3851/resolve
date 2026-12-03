@@ -267,6 +267,18 @@ export class AuthService {
     this.signedOut(reason);
   }
 
+  /**
+   * After DELETE /auth/me: the server already revoked every session and cleared the cookies.
+   * Ends the session here and in other tabs, then shows the landing page with a confirmation.
+   */
+  async accountDeleted(): Promise<void> {
+    this.store.remove(LOGOUT_PENDING_KEY);
+    this.clearLogoutRetry();
+    this.clear();
+    this.channel?.postMessage('signed-out');
+    await this.router.navigate(['/'], { queryParams: { account: 'deleted' } });
+  }
+
   async logoutEverywhere(): Promise<void> {
     await firstValueFrom(this.api.logoutAll());
     try {

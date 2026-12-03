@@ -1,0 +1,266 @@
+<rs-page-header
+  heading="Webhooks"
+  description="Send signed workspace events, such as new tickets and resolutions, to your own systems over HTTPS."
+/>
+
+@if (secret(); as s) {
+  <section
+    class="section secret-panel"
+    aria-labelledby="webhook-secret-title"
+    data-testid="webhook-secret"
+  >
+    <div class="section-head">
+      <div>
+        <h2 id="webhook-secret-title" tabindex="-1">
+          {{ s.rotated ? 'Copy the new signing secret now' : 'Copy the signing secret now' }}
+        </h2>
+        <p>
+          For <code class="url-inline">{{ s.url }}</code>. This is the only time it is shown. Store
+          it with your receiver and use it to check the <code>X-Resolve-Signature</code> header.
+          @if (s.rotated) {
+            The old secret keeps signing as well for 24 hours.
+          }
+        </p>
+      </div>
+    </div>
+    <div class="section-body">
+      <code class="secret" data-testid="webhook-secret-value">{{ s.secret }}</code>
+      <div class="form-actions">
+        <button type="button" rsButton variant="primary" (click)="copy('secret')">
+          <rs-icon [name]="copied() === 'secret' ? 'check' : 'copy'" />
+          {{ copied() === 'secret' ? 'Copied' : 'Copy secret' }}
+        </button>
+        <button type="button" rsButton variant="ghost" (click)="dismissSecret()">
+          I have stored it
+        </button>
+        <span class="rs-visually-hidden" role="status">{{
+          copied() === 'secret' ? 'Secret copied to the clipboard' : ''
+        }}</span>
+      </div>
+    </div>
+  </section>
+}
+
+<section class="section" aria-labelledby="endpoints-title" data-testid="webhook-endpoints">
+  @let list = endpoints();
+  <div class="section-head">
+    <div>
+      <h2 id="endpoints-title">Endpoints</h2>
+      <p>
+        Each endpoint gets the events it subscribes to, retried with backoff for about a day. At
+        most {{ max }} per workspace.
+      </p>
+    </div>
+    @if (list && !showCreate()) {
+      <button
+        type="button"
+        rsButton
+        variant="primary"
+        size="sm"
+        [disabled]="list.length >= max"
+        (click)="openCreate()"
+        data-testid="webhook-add"
+      >
+        <rs-icon name="plus" /> Add endpoint
+      </button>
+    }
+  </div>
+
+  @if (showCreate() && list) {
+    <div class="section-body create" data-testid="webhook-create">
+      <h3 class="sub-title">New endpoint</h3>
+      @if (list.length >= max) {
+        <rs-callout tone="neutral">
+          This workspace has {{ max }} endpoints, the most allowed. Delete one to add another.
+        </rs-callout>
+      } @else {
+        <rs-webhook-form
+          #createForm
+          testId="webhook-create-form"
+          submitLabel="Add endpoint"
+          [busy]="creating()"
+          [cancellable]="list.length > 0"
+          (saved)="create($event)"
+          (cancelled)="showCreate.set(false)"
+        />
+      }
+    </div>
+  }
+
+  @if (loadError(); as error) {
+    <rs-error-state [error]="error" heading="Could not load webhook endpoints" (retry)="load()" />
+  } @else if (!list) {
+    <div class="state" aria-busy="true">
+      <rs-skeleton [lines]="3" />
+      <span class="rs-visually-hidden" role="status">Loading endpoints</span>
+    </div>
+  } @else if (list.length === 0) {
+    <rs-empty-state
+      size="sm"
+      icon="webhook"
+      heading="No endpoints yet"
+      description="Add the URL of your receiver above. Nothing is sent until an endpoint exists."
+    />
+  } @else {
+    <ul class="rows" role="list">
+      @for (e of list; track e.id) {
+        @let st = state(e);
+        <li class="endpoint" data-testid="webhook-row" [attr.data-url]="e.url">
+          <div class="row">
+            <rs-icon class="device" name="webhook" [size]="18" />
+            <div class="row-main">
+              <span class="row-title url" [title]="e.url">{{ e.url }}</span>
+              <span class="row-sub">
+                @if (e.description) {
+                  {{ e.description }} ·
+                }
+                {{ e.events.length }} {{ e.events.length === 1 ? 'event' : 'events' }}
+                @if (e.consecutiveFailures > 0) {
+                  · {{ e.consecutiveFailures }} failed in a row
+                }
+              </span>
+            </div>
+            <div class="row-actions">
+              <rs-badge size="sm" [tone]="st.tone" [dot]="true" data-testid="webhook-state">{{
+                st.label
+              }}</rs-badge>
+              <button
+                type="button"
+                rsButton
+                size="sm"
+                variant="secondary"
+                [loading]="isBusy(e, 'test')"
+                [disabled]="!e.enabled"
+                [attr.aria-label]="'Send test to ' + e.url"
+                (click)="test(e)"
+                data-testid="webhook-test"
+              >
+                Send test
+              </button>
+              <button
+                type="button"
+                rsButton
+                size="sm"
+                variant="ghost"
+                [attr.aria-expanded]="openLog() === e.id"
+                [attr.aria-label]="'Deliveries of ' + e.url"
+                (click)="toggleLog(e)"
+                data-testid="webhook-log-toggle"
+              >
+                Deliveries
+              </button>
+              <rs-menu
+                variant="ghost"
+                size="sm"
+                icon="ellipsis"
+                [iconOnly]="true"
+                align="before"
+                [ariaLabel]="'More actions for ' + e.url"
+                [disabled]="isBusy(e, 'enable') || isBusy(e, 'rotate') || isBusy(e, 'delete')"
+                [items]="menuItems(e)"
+                [triggerTestId]="'webhook-menu'"
+                (selected)="onAction(e, $event)"
+              />
+            </div>
+          </div>
+          <div class="chips" aria-label="Subscribed events" role="group">
+            @for (ev of e.events; track ev) {
+              <code class="chip">{{ ev }}</code>
+            }
+          </div>
+          @if (!e.enabled && e.disabledReason !== 'manual') {
+            <rs-callout class="inline" tone="danger" data-testid="webhook-disabled">
+              {{ disabledSentence(e) }} Fix the receiver, then choose Enable in the menu.
+            </rs-callout>
+          }
+          @if (previousActive(e) && e.previousSecretExpiresAt) {
+            <p class="inline muted" data-testid="webhook-previous-secret">
+              The previous secret also signs requests until
+              {{ formatDateTime(e.previousSecretExpiresAt) }}.
+            </p>
+          }
+          @if (testResult(e); as r) {
+            <rs-callout
+              class="inline"
+              [tone]="r.status === 'succeeded' ? 'success' : 'warning'"
+              [live]="true"
+              data-testid="webhook-test-result"
+            >
+              Test ping {{ r.status === 'succeeded' ? 'delivered' : 'failed' }}:
+              {{ resultText(r) }}.
+              @if (r.status !== 'succeeded') {
+                Check that the URL is reachable from the internet and answers with a 2xx status
+                within 10 seconds.
+              }
+            </rs-callout>
+          }
+          @if (editing() === e.id) {
+            <div class="edit" [attr.data-edit]="e.id">
+              <h3 class="sub-title">Edit endpoint</h3>
+              <rs-webhook-form
+                #editForm
+                [testId]="'webhook-edit-' + e.id"
+                submitLabel="Save changes"
+                [initial]="{ url: e.url, description: e.description ?? '', events: e.events }"
+                [busy]="saving() === e.id"
+                [cancellable]="true"
+                (saved)="save(e, $event)"
+                (cancelled)="editing.set(null)"
+              />
+            </div>
+          }
+          @if (openLog() === e.id) {
+            <rs-webhook-deliveries [workspaceId]="workspaceId()" [endpointId]="e.id" />
+          }
+        </li>
+      }
+    </ul>
+  }
+</section>
+
+<section class="section" aria-labelledby="verify-title" data-testid="webhook-docs">
+  <div class="section-head">
+    <div>
+      <h2 id="verify-title">Verifying requests</h2>
+      <p>
+        Every request carries
+        <code>X-Resolve-Signature: t=&lt;unix seconds&gt;,v1=&lt;hex&gt;</code>, an HMAC-SHA256 of
+        <code>t + "." + rawBody</code> with the endpoint's secret.
+      </p>
+    </div>
+  </div>
+  <div class="section-body docs">
+    <ul>
+      <li>
+        Verify against the <strong>raw body</strong> before parsing JSON, reject timestamps older
+        than 5 minutes, and compare in constant time.
+      </li>
+      <li>
+        Delivery is at least once: dedupe on the <code>X-Resolve-Event-Id</code> header (the same
+        event always has the same id, also when redelivered).
+      </li>
+      <li>
+        Answer with any 2xx within 10 seconds. 408, 429, 5xx and network errors are retried for
+        about a day; other 4xx are not. 410 Gone disables the endpoint, and so do 20 deliveries in a
+        row that give up.
+      </li>
+      <li>
+        After a secret rotation, requests carry two <code>v1=</code> values for 24 hours. Accept the
+        request if any of them matches.
+      </li>
+    </ul>
+    <details class="snippet">
+      <summary>Reference verifier (Node.js, TypeScript)</summary>
+      <pre class="code" tabindex="0" aria-label="Reference verifier code">{{ snippet }}</pre>
+      <div class="form-actions">
+        <button type="button" rsButton size="sm" variant="secondary" (click)="copy('snippet')">
+          <rs-icon [name]="copied() === 'snippet' ? 'check' : 'copy'" />
+          {{ copied() === 'snippet' ? 'Copied' : 'Copy code' }}
+        </button>
+        <span class="rs-visually-hidden" role="status">{{
+          copied() === 'snippet' ? 'Code copied to the clipboard' : ''
+        }}</span>
+      </div>
+    </details>
+  </div>
+</section>

@@ -2,6 +2,8 @@
 
 Status: Accepted; amended 28-11-2026 (Phase 0 review H5, L12; Phase 0 re-review N1) and
 30-11-2026 (Phase 5 implementation notes and quality round below) and 01-12-2026 (review fixes).
+Amended by [ADR-0019](0019-widget-ai-answers.md) (widget AI answers): grounded, judged AI answers in
+the chat widget are the one outbound reply sent without human approval.
 
 **Context.** We rely on free tiers (Groq gpt-oss models, Gemini Flash-Lite, Cloudflare Workers
 AI) whose limits are unverified and change without notice. AI must never block ticket intake.
@@ -140,3 +142,24 @@ provider for the run instead of retrying its second model with the same key. Gem
 set the thinking level per model family (Gemini 3 Flash/Flash-Lite `minimal`, Pro `low`,
 Gemini 2.5 Flash/Flash-Lite `thinkingBudget: 0`), so the fallback answers inside the triage
 budget.
+
+**Review fixes (02-12-2026).** The token budget was one platform pool, so one busy workspace
+could spend it and leave every tenant without AI until midnight UTC. Tokens now follow the
+request fair share: a call atomically takes its estimate from the platform total, the
+workspace's share (widget slice apart) and, past a light allowance, the busy pool capped at
+80 %, and the grant is settled to the real cost afterwards. A response without usage is charged
+its estimate, and a timeout, 5xx, 429 or dropped connection at least its prompt, since the
+provider may have processed it; a rejected key or request costs nothing. Gemini's 400
+`API_KEY_INVALID` counts as a rejected key.
+
+**Re-review (03-12-2026).** The widget token slice was a separate key at a fifth of the
+workspace share: 180 000 x 0.25 x 0.2 = 9 000 Groq tokens, two or three answers of the AI-first
+widget chat (ADR-0019) a day. It is now a sub-limit inside the share: widget calls take from
+`ai:tokens:groq:<ws>` (45 000) AND `ai:tokens:groq:<ws>:widget` (half of the share, 22 500).
+One chat answer is a chat call (~1 040 prompt + ~120 completion tokens in the chat eval
+cassettes, estimate ~1 450 with the 350-token cap) and a verification (~450 + ~60, estimate
+~800): about 1 700 tokens, so 22 500 tokens are about 13 answers (about 10 with four
+500-character thread messages). A tenant still gets at most its 25 % in total, and agents keep at
+least the other half of the share for drafts. Widget requests keep their own key (`:widget`, a
+fifth of the request share: 45 of 900, about 22 answers). A counter call that throws midway now
+gives back every unit the call had taken.

@@ -840,8 +840,13 @@ describe('review fixes (docs/reviews/phase-7.md)', () => {
     expect(
       (await start({ email, expires: nowSec + 3_600, signature: sig(nowSec + 3_600) })).status,
     ).toBe(201);
+    // Five minutes of clock difference with the site's server are tolerated on both bounds.
+    for (const e of [nowSec - 60, nowSec + 86_400 + 240]) {
+      expect((await start({ email, expires: e, signature: sig(e) })).status).toBe(201);
+    }
     for (const bad of [
-      { email, expires: nowSec - 10, signature: sig(nowSec - 10) },
+      { email, expires: nowSec - 400, signature: sig(nowSec - 400) },
+      { email, expires: nowSec + 86_400 + 400, signature: sig(nowSec + 86_400 + 400) },
       { email, expires: nowSec + 3 * 86_400, signature: sig(nowSec + 3 * 86_400) },
       // The plain signature does not cover an expiry the visitor added.
       {
@@ -862,6 +867,25 @@ describe('review fixes (docs/reviews/phase-7.md)', () => {
     expect(plain.status).toBe(401);
     expect(plain.body.error.reason).toBe('IDENTITY_EXPIRY_REQUIRED');
     expect(plain.body.error.message).toMatch(/expires/);
+
+    // In optional mode the same old-style signature identifies no one: an anonymous session,
+    // so an embed keeps working while the site migrates (review L3).
+    await request(inst.app)
+      .patch(settingsPath(ws.workspaceId))
+      .set(bearer(ws.accessToken))
+      .send({ identityMode: 'optional' });
+    const anonymous = await start({
+      email,
+      signature: createHmac('sha256', secret).update(email).digest('hex'),
+    });
+    expect(anonymous.status).toBe(201);
+    expect(anonymous.body.identity?.email ?? null).toBeNull();
+    // A signed identity with an expiry still verifies in optional mode; a forged one is refused.
+    const signed = await start({ email, expires: nowSec + 3_600, signature: sig(nowSec + 3_600) });
+    expect(signed.body.identity).toEqual({ email, verified: true });
+    const forged = await start({ email, expires: nowSec + 3_600, signature: sig(nowSec + 60) });
+    expect(forged.status).toBe(401);
+    expect(forged.body.error.reason).toBe('IDENTITY_INVALID');
   });
 
   it('M3: repeated suggestion queries reuse one embedding (normalised query cache)', async () => {

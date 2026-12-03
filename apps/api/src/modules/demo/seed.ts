@@ -1,19 +1,29 @@
 import { createHash } from 'node:crypto';
-import type { TicketPriority } from '@resolve/shared';
+import {
+  AI_ANSWERS_DEFAULT_ASSISTANT_NAME,
+  AI_ANSWERS_DEFAULT_TIMEZONE,
+  AI_HANDOVER_TAG,
+  AI_RESOLVED_TAG,
+  type TicketPriority,
+} from '@resolve/shared';
 import type { Types } from 'mongoose';
 import type { JobSpec } from '../../infra/jobs/queue.js';
 import type { AnalyticsDayDoc } from '../../infra/mongo/models/integrations.js';
 import type {
   CustomerDoc,
   MessageDoc,
+  TicketAiChatDoc,
   TicketDoc,
   TicketSlaDoc,
 } from '../../infra/mongo/models/ticketing.js';
 import { checkGrounding, type DraftSentence } from '../ai/grounding.js';
+import { CHAT_PROMPT_VERSION } from '../ai/prompts/chat.js';
 import { DRAFT_PROMPT_VERSION } from '../ai/prompts/draft.js';
+import { matchHumanRequest } from '../ai/rules.js';
 import { SENTIMENT_SCORE, TRIAGE_PROMPT_VERSION } from '../ai/prompts/triage.js';
 import type {
   AgentActionDoc,
+  AiChatTurnDoc,
   AiDraftDoc,
   AiTriageDoc,
   AiVerifiedDocumentDoc,
@@ -27,11 +37,17 @@ import type {
 } from '../kb/repository.js';
 import { chunkDocument, type Chunk } from '../kb/ingest/chunker.js';
 import { initialSla, slaJobs, slaSummary, type SlaTargets } from '../tickets/sla-timers.js';
+import { handoverText, introText, RESOLVED_TEXT } from '../widget/ai-copy.js';
 import { DEMO_EMAIL_DOMAIN } from './config.js';
 import { historyDays } from './fixtures/analytics.js';
 import { DEMO_ARTICLES } from './fixtures/kb.js';
 import { DEMO_TICKETS } from './fixtures/tickets.js';
-import type { FixtureArticle, FixtureMember, FixtureTicket } from './fixtures/types.js';
+import type {
+  FixtureArticle,
+  FixtureDraftSentence,
+  FixtureMember,
+  FixtureTicket,
+} from './fixtures/types.js';
 import { seededObjectId, seededToken } from './ids.js';
 import { renderFixtureMarkdown } from './markdown.js';
 
@@ -61,6 +77,8 @@ export const FIXTURE_MODEL = 'demo-fixture';
 export const DEMO_INBOX = `support@${DEMO_EMAIL_DOMAIN}`;
 
 const MINUTE = 60_000;
+/** The demo shop as the widget's AI disclosure names it. */
+const DEMO_COMPANY = 'Kettle & Co.';
 
 export interface SeedMembers {
   owner: string;
@@ -85,6 +103,8 @@ export interface SeedDocs {
   triage: AiTriageDoc[];
   drafts: AiDraftDoc[];
   actions: AgentActionDoc[];
+  /** AI-first widget chat turn log (ADR-0019). */
+  chatTurns: AiChatTurnDoc[];
   verified: AiVerifiedDocumentDoc[];
   kbCollections: KbCollectionDoc[];
   kbDocuments: KbDocumentDoc[];
@@ -276,14 +296,15 @@ function buildKb(input: SeedInput) {
 const isActive = (t: FixtureTicket) => t.status === 'open' || t.status === 'pending';
 
 /** Deadlines from the policy; a deadline that passed unmet is recorded as breached at it. */
+/** `start`: when the SLA clock started (creation; the handover for AI chats; null: never). */
 function slaOf(
   t: FixtureTicket,
-  createdAt: Date,
+  start: Date | null,
   firstResponseAt: Date | null,
   resolvedAt: Date | null,
   now: Date,
 ): TicketSlaDoc {
-  const sla = initialSla(DEMO_SLA[t.priority], createdAt);
+  const sla = start ? initialSla(DEMO_SLA[t.priority], start) : initialSla(null, now);
   const frDue = sla.firstResponseDueAt;
   if (frDue) {
     const answeredLate = firstResponseAt !== null && firstResponseAt > frDue;
@@ -298,6 +319,296 @@ function slaOf(
   return sla;
 }
 
+// ------------------------------------------------------------------ AI-first chat (ADR-0019)
+
+interface ChatTurnLog {
+  id: Types.ObjectId;
+  source: MessageDoc;
+  answer: MessageDoc | null;
+  sources: AiChatTurnDoc['sources'];
+  /** Sentences of the answer (each cited and judged supported). */
+  sentences: number;
+}
+
+/** What the message loop learns about a ticket's AI chat. */
+interface ChatLog {
+  turns: ChatTurnLog[];
+  /** The visitor message the AI has not decided on yet. */
+  pending: MessageDoc | null;
+  handoverAt: Date | null;
+  resolvedAt: Date | null;
+}
+
+/** The widget's default AI hours ("always"): handover copy never uses the offline line. */
+const ALWAYS = { mode: 'always' as const, timezone: AI_ANSWERS_DEFAULT_TIMEZONE, windows: [] };
+
+/** Passages an AI answer cites: the best chunk of each cited article per sentence, deduplicated. */
+function answerSources(
+  t: FixtureTicket,
+  sentences: readonly FixtureDraftSentence[],
+): { article: PreparedArticle; chunk: Chunk }[] {
+  const articles = new Map(preparedArticles().map((a) => [a.fixture.key, a]));
+  const out: { article: PreparedArticle; chunk: Chunk }[] = [];
+  for (const s of sentences) {
+    if (s.sources.length === 0)
+      throw new Error(`demo AI answer in ${t.key} has an uncited sentence`);
+    for (const key of s.sources) {
+      const article = articles.get(key);
+      if (!article) throw new Error(`demo AI answer cites unknown article ${key}`);
+      const chunk = bestChunk(article, s.text);
+      if (!out.some((o) => o.chunk.hash === chunk.hash)) out.push({ article, chunk });
+    }
+  }
+  return out;
+}
+
+/** One AI answer or fixed widget line, recording the turn it belongs to in `log`. */
+function aiChatLine(p: {
+  sessionId: string;
+  ws: string;
+  ticketId: Types.ObjectId;
+  t: FixtureTicket;
+  chat: NonNullable<FixtureTicket['aiChat']>;
+  log: ChatLog;
+  messageId: Types.ObjectId;
+  at: Date;
+  chunkIds: ReadonlyMap<string, { id: Types.ObjectId; docId: Types.ObjectId }>;
+  line: Extract<FixtureTicket['messages'][number], { from: 'ai' | 'system' }>;
+}): MessageDoc {
+  const { t, log, at } = p;
+  const base = {
+    _id: p.messageId,
+    workspaceId: p.ws,
+    ticketId: p.ticketId,
+    direction: 'out' as const,
+    authorId: null,
+    htmlSanitized: null,
+    email: null,
+    attachments: [],
+    attachmentsOmitted: 0,
+    delivery: { status: 'sent' as const, attempts: 0, lastError: null, sentAt: at },
+    createdAt: at,
+  };
+  if (p.line.from === 'ai') {
+    const source = log.pending;
+    if (!source || log.handoverAt || log.resolvedAt) {
+      throw new Error(`demo ticket ${t.key}: an AI answer needs an open visitor turn`);
+    }
+    const chunkIds = p.chunkIds;
+    const offered = answerSources(t, p.line.sentences);
+    const turnId = seededObjectId(
+      p.sessionId,
+      'ai_chat_turn',
+      `${t.key}:${String(log.turns.length + 1)}`,
+      at,
+    );
+    const sources = offered.map(({ article, chunk }, i) => {
+      const ids = chunkIds.get(chunk.hash);
+      if (!ids) throw new Error('demo AI answer cites a chunk that was not seeded');
+      return {
+        documentId: String(ids.docId),
+        docVersion: 1,
+        chunkId: String(ids.id),
+        title: article.fixture.title,
+        anchor: chunk.anchor,
+        // Plausible retrieval scores above the 0.7 floor, best first.
+        similarity: Math.round((0.86 - 0.04 * i) * 100) / 100,
+        verified: article.fixture.verifiedPolicy === true,
+      };
+    });
+    const message: MessageDoc = {
+      ...base,
+      authorType: 'ai',
+      text: p.line.sentences.map((s) => s.text).join(' '),
+      ai: {
+        turnId,
+        kind: 'answer',
+        citations: sources.slice(0, 3).map((s) => ({
+          documentId: s.documentId,
+          docVersion: s.docVersion,
+          title: s.title,
+          anchor: s.anchor,
+        })),
+      },
+    };
+    log.turns.push({
+      id: turnId,
+      source,
+      answer: message,
+      sources,
+      sentences: p.line.sentences.length,
+    });
+    log.pending = null;
+    return message;
+  }
+  let text: string;
+  if (p.line.line === 'intro') {
+    text = introText(AI_ANSWERS_DEFAULT_ASSISTANT_NAME, DEMO_COMPANY);
+  } else if (p.line.line === 'resolved') {
+    if (p.chat.outcome !== 'resolved' || !log.turns.at(-1)?.answer || log.pending) {
+      throw new Error(`demo ticket ${t.key}: a resolved line needs an answered last turn`);
+    }
+    log.resolvedAt = at;
+    text = RESOLVED_TEXT;
+  } else {
+    const source = log.pending;
+    if (p.chat.outcome !== 'handed_over' || !source) {
+      throw new Error(`demo ticket ${t.key}: a handover line needs a handover outcome and turn`);
+    }
+    log.turns.push({
+      id: seededObjectId(
+        p.sessionId,
+        'ai_chat_turn',
+        `${t.key}:${String(log.turns.length + 1)}`,
+        at,
+      ),
+      source,
+      answer: null,
+      sources: [],
+      sentences: 0,
+    });
+    log.pending = null;
+    log.handoverAt = at;
+    text = handoverText(
+      { handoverMessage: null, offlineMessage: null, hours: ALWAYS },
+      { reason: p.chat.reason, now: at, firstResponseMins: DEMO_SLA.normal.firstResponseMins },
+    );
+  }
+  return {
+    ...base,
+    authorType: 'system',
+    text,
+    ai: { turnId: null, kind: p.line.line, citations: [] },
+  };
+}
+
+/** The ticket's `aiChat` state after the fixture conversation. */
+function aiChatState(
+  t: FixtureTicket,
+  chat: NonNullable<FixtureTicket['aiChat']>,
+  log: ChatLog,
+  createdAt: Date,
+): TicketAiChatDoc {
+  if (log.pending) throw new Error(`demo ticket ${t.key}: unanswered AI turn`);
+  const answers = log.turns.filter((x) => x.answer);
+  const lastAnswer = answers.at(-1)?.answer ?? null;
+  const lastTurn = log.turns.at(-1);
+  if (!lastTurn) throw new Error(`demo ticket ${t.key}: an AI chat needs a visitor message`);
+  if (chat.outcome === 'resolved' && !log.resolvedAt) {
+    throw new Error(`demo ticket ${t.key}: a resolved AI chat needs the resolved line`);
+  }
+  if (chat.outcome === 'handed_over' && !log.handoverAt) {
+    throw new Error(`demo ticket ${t.key}: a handed-over AI chat needs the handover line`);
+  }
+  const handover =
+    chat.outcome === 'handed_over' && log.handoverAt
+      ? {
+          reason: chat.reason,
+          at: log.handoverAt,
+          gate: chat.gate,
+          matched:
+            chat.reason === 'customer_requested' ? matchHumanRequest(lastTurn.source.text) : null,
+        }
+      : null;
+  return {
+    state: chat.outcome === 'resolved' ? 'ai_resolved' : 'handed_over',
+    turns: answers.length,
+    startedAt: createdAt,
+    lastTurnAt: lastAnswer?.createdAt ?? null,
+    lastInboundId: lastTurn.source._id,
+    lastAnswerId: lastAnswer?._id ?? null,
+    handover,
+    summary:
+      chat.outcome === 'resolved'
+        ? { intent: chat.summary.intent, sentiment: chat.summary.sentiment, topic: null }
+        : null,
+    resolution:
+      chat.outcome === 'resolved' && log.resolvedAt
+        ? { by: 'visitor_confirmed', at: log.resolvedAt }
+        : null,
+    reopenCount: 0,
+    lastReopenedAt: null,
+    followUpEmail: null,
+    followUpEmailChanges: 0,
+    visitorVerified: false,
+  };
+}
+
+/** The `ai_chat_turns` log of the fixture conversation (recorded, no AI spend). */
+function chatTurnDocs(
+  ws: string,
+  ticketId: Types.ObjectId,
+  chat: NonNullable<FixtureTicket['aiChat']>,
+  log: ChatLog,
+): AiChatTurnDoc[] {
+  return log.turns.map((turn, i) => {
+    const common = {
+      _id: turn.id,
+      workspaceId: ws,
+      ticketId,
+      sourceMessageId: turn.source._id,
+      turn: i + 1,
+      heldBack: [],
+      callIds: [],
+      tokensIn: 0,
+      tokensOut: 0,
+      cached: false,
+    };
+    if (turn.answer) {
+      const sentences = turn.sentences;
+      const last = i === log.turns.length - 1;
+      return {
+        ...common,
+        decision: 'answered' as const,
+        reason: null,
+        gate: 'checks' as const,
+        matched: null,
+        sources: turn.sources,
+        answerMessageId: turn.answer._id,
+        sentences,
+        verdicts: Array.from({ length: sentences }, () => 'supported' as const),
+        judge: 'supported' as const,
+        signals: {
+          needsHuman: false,
+          humanRequested: false,
+          needsAccountData: false,
+          topic: null,
+          sentiment: chat.outcome === 'resolved' ? chat.summary.sentiment : null,
+          confidence: 0.86,
+          intent: chat.outcome === 'resolved' ? chat.summary.intent : null,
+        },
+        provider: 'groq' as const,
+        model: FIXTURE_MODEL,
+        promptVersion: CHAT_PROMPT_VERSION,
+        latencyMs: 2_400,
+        feedback: chat.outcome === 'resolved' && last ? ('helpful' as const) : null,
+        createdAt: turn.answer.createdAt,
+      };
+    }
+    if (chat.outcome !== 'handed_over')
+      throw new Error('demo AI chat: handover turn without handover');
+    return {
+      ...common,
+      decision: 'handover' as const,
+      reason: chat.reason,
+      gate: chat.gate,
+      matched: chat.reason === 'customer_requested' ? matchHumanRequest(turn.source.text) : null,
+      sources: [],
+      answerMessageId: null,
+      sentences: 0,
+      verdicts: [],
+      judge: 'skipped' as const,
+      signals: null,
+      provider: null,
+      model: null,
+      promptVersion: null,
+      latencyMs: chat.gate === 'rules' ? 5 : 180,
+      feedback: null,
+      createdAt: new Date(turn.source.createdAt.getTime() + 1_000),
+    };
+  });
+}
+
 export function buildSeed(input: SeedInput): SeedDocs {
   const { sessionId, workspaceId: ws, now } = input;
   const kb = buildKb(input);
@@ -310,6 +621,7 @@ export function buildSeed(input: SeedInput): SeedDocs {
     triage: [],
     drafts: [],
     actions: [],
+    chatTurns: [],
     verified: kb.verified,
     kbCollections: kb.collections,
     kbDocuments: kb.documents,
@@ -356,15 +668,39 @@ export function buildSeed(input: SeedInput): SeedDocs {
     const references: string[] = [];
     let firstResponseAt: Date | null = null;
     let lastCustomerMessage: MessageDoc | null = null;
+    const chat = t.aiChat;
+    if (chat && viaEmail) throw new Error(`demo ticket ${t.key}: AI chat is widget-only`);
+    const chatLog: ChatLog = { turns: [], pending: null, handoverAt: null, resolvedAt: null };
+    let aiAnswers = 0;
     t.messages.forEach((m, i) => {
       const at = ago(now, m.ago);
+      const messageId = seededObjectId(sessionId, 'message', `${t.key}:${String(i)}`, at);
+      if (m.from === 'ai' || m.from === 'system') {
+        if (!chat) throw new Error(`demo ticket ${t.key} has AI lines but no aiChat`);
+        if (m.from === 'ai') aiAnswers++;
+        docs.messages.push(
+          aiChatLine({
+            sessionId,
+            ws,
+            ticketId,
+            t,
+            chat,
+            log: chatLog,
+            messageId,
+            at,
+            chunkIds: kb.chunkIds,
+            line: m,
+          }),
+        );
+        return;
+      }
       const author = m.by ?? 'agent';
       const mailId =
         viaEmail && m.from !== 'note'
           ? `${seededToken(sessionId, 'mail', `${t.key}:${String(i)}`)}@${DEMO_EMAIL_DOMAIN}`
           : null;
       const message: MessageDoc = {
-        _id: seededObjectId(sessionId, 'message', `${t.key}:${String(i)}`, at),
+        _id: messageId,
         workspaceId: ws,
         ticketId,
         direction: m.from === 'customer' ? 'in' : m.from === 'agent' ? 'out' : 'internal',
@@ -398,6 +734,11 @@ export function buildSeed(input: SeedInput): SeedDocs {
       if (m.from === 'customer') {
         counts.inbound++;
         lastCustomerMessage = message;
+        // A visitor message before the AI's outcome is an AI turn (answered or handed over).
+        if (chat && !chatLog.handoverAt && !chatLog.resolvedAt) {
+          if (chatLog.pending) throw new Error(`demo ticket ${t.key}: unanswered AI turn`);
+          chatLog.pending = message;
+        }
         if (at > customer.lastSeenAt) customer.lastSeenAt = at;
       } else if (m.from === 'agent') {
         counts.outbound++;
@@ -410,8 +751,17 @@ export function buildSeed(input: SeedInput): SeedDocs {
 
     const resolvedAt =
       t.status === 'resolved' || t.status === 'closed' ? ago(now, t.resolvedAgo ?? last.ago) : null;
-    const sla = slaOf(t, createdAt, firstResponseAt, resolvedAt, now);
-    const state = { sla, status: t.status, firstResponseAt, createdAt };
+    const aiChat = chat ? aiChatState(t, chat, chatLog, createdAt) : null;
+    // AI-first chats start the SLA clock at the handover; one the AI resolved never starts it.
+    const slaStartedAt = chat ? chatLog.handoverAt : createdAt;
+    const sla = slaOf(t, slaStartedAt, firstResponseAt, resolvedAt, now);
+    const state = {
+      sla,
+      status: t.status,
+      firstResponseAt,
+      createdAt,
+      ...(chat ? { slaStartedAt } : {}),
+    };
     const summary = slaSummary(state);
     const triage = t.ai?.triage;
     docs.tickets.push({
@@ -428,7 +778,10 @@ export function buildSeed(input: SeedInput): SeedDocs {
       channelId: null,
       customer: { id: customer._id, email, name: t.customer.name },
       assigneeId: t.assignee ? member(t.assignee) : null,
-      tags: [...t.tags],
+      tags: [
+        ...t.tags,
+        ...(chat ? [chat.outcome === 'resolved' ? AI_RESOLVED_TAG : AI_HANDOVER_TAG] : []),
+      ],
       sla,
       slaDueAt: summary.slaDueAt,
       slaBreached: summary.slaBreached,
@@ -436,7 +789,8 @@ export function buildSeed(input: SeedInput): SeedDocs {
       resolvedAt,
       closedAt: t.status === 'closed' ? resolvedAt : null,
       lastMessageAt: ago(now, last.ago),
-      counts,
+      counts: chat ? { ...counts, ai: aiAnswers } : counts,
+      ...(aiChat ? { slaStartedAt, aiChat } : {}),
       mergedIntoId: null,
       replyToken: seededToken(sessionId, 'reply', t.key),
       unverifiedSender: false,
@@ -455,6 +809,7 @@ export function buildSeed(input: SeedInput): SeedDocs {
       updatedAt: ago(now, last.ago),
     });
     docs.slaJobs.push(...slaJobs(ws, String(ticketId), state));
+    if (chat) docs.chatTurns.push(...chatTurnDocs(ws, ticketId, chat, chatLog));
 
     if (triage) {
       const triagedAt = new Date(createdAt.getTime() + MINUTE);
@@ -519,7 +874,7 @@ export function buildSeed(input: SeedInput): SeedDocs {
       );
       const customerText = [
         t.subject,
-        ...t.messages.filter((m) => m.from === 'customer').map((m) => m.text),
+        ...t.messages.flatMap((m) => (m.from === 'customer' ? [m.text] : [])),
       ].join('\n');
       const grounding = checkGrounding(
         sentences,

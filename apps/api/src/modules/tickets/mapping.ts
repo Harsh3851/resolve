@@ -1,5 +1,6 @@
 import {
   ATTACHMENT_NOTES,
+  type AiChatSummary,
   type AttachmentNote,
   type Message,
   type MessageSummary,
@@ -13,6 +14,19 @@ const isAttachmentNote = (v: unknown): v is AttachmentNote =>
   typeof v === 'string' && (ATTACHMENT_NOTES as readonly string[]).includes(v);
 
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
+
+/** Compact AI chat state for the ticket DTO (null: not an AI-first conversation). */
+export function toAiChatSummary(t: TicketDoc): AiChatSummary | null {
+  const c = t.aiChat;
+  if (!c) return null;
+  return {
+    state: c.state,
+    turns: c.turns,
+    handoverReason: c.handover?.reason ?? null,
+    handoverAt: iso(c.handover?.at),
+    resolvedBy: c.state === 'ai_resolved' ? (c.resolution?.by ?? null) : null,
+  };
+}
 
 export function toTicket(t: TicketDoc): Ticket {
   return {
@@ -36,11 +50,18 @@ export function toTicket(t: TicketDoc): Ticket {
       nextDueAt: iso(t.slaDueAt),
       breached: t.slaBreached,
     },
+    slaStartedAt: t.slaStartedAt === undefined ? t.createdAt.toISOString() : iso(t.slaStartedAt),
+    aiChat: toAiChatSummary(t),
     firstResponseAt: iso(t.firstResponseAt),
     resolvedAt: iso(t.resolvedAt),
     closedAt: iso(t.closedAt),
     lastMessageAt: t.lastMessageAt.toISOString(),
-    counts: { inbound: t.counts.inbound, outbound: t.counts.outbound, notes: t.counts.notes },
+    counts: {
+      inbound: t.counts.inbound,
+      outbound: t.counts.outbound,
+      notes: t.counts.notes,
+      ai: t.counts.ai ?? 0,
+    },
     unverifiedSender: t.unverifiedSender,
     possibleDuplicateOfId: t.possibleDuplicateOfId ? String(t.possibleDuplicateOfId) : null,
     mergedIntoId: t.mergedIntoId ? String(t.mergedIntoId) : null,
@@ -86,6 +107,17 @@ export function toMessage(m: MessageDoc): Message {
           attempts: m.delivery.attempts,
           lastError: m.delivery.lastError,
           sentAt: iso(m.delivery.sentAt),
+        }
+      : null,
+    chat: m.ai
+      ? {
+          kind: m.ai.kind,
+          citations: m.ai.citations.slice(0, 3).map((c) => ({
+            documentId: c.documentId,
+            title: c.title,
+            anchor: c.anchor,
+          })),
+          ...(m.ai.assistantName ? { assistantName: m.ai.assistantName.slice(0, 40) } : {}),
         }
       : null,
     createdAt: m.createdAt.toISOString(),

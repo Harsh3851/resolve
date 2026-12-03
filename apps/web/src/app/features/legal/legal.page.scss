@@ -1,0 +1,234 @@
+// Shared by the privacy notice and the terms of service.
+:host {
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+  background: var(--rs-surface-base);
+  color: var(--rs-text);
+}
+
+.wrap {
+  width: min(100% - 2rem, 72rem);
+  margin-inline: auto;
+}
+
+main {
+  flex: 1;
+  padding-block: var(--rs-space-10) var(--rs-space-12);
+  outline: none;
+}
+
+.legal {
+  display: grid;
+  grid-template-columns: minmax(0, 15rem) minmax(0, 1fr);
+  gap: var(--rs-space-10);
+  align-items: start;
+}
+
+.toc {
+  position: sticky;
+  top: 5rem;
+  font: var(--rs-text-body-sm);
+
+  summary {
+    display: none;
+  }
+
+  ol {
+    display: grid;
+    gap: var(--rs-space-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  a {
+    display: block;
+    padding: var(--rs-space-1) var(--rs-space-2);
+    border-radius: var(--rs-radius-md);
+    color: var(--rs-text-muted);
+    text-decoration: none;
+
+    &:hover {
+      background: var(--rs-surface-hover);
+      color: var(--rs-text);
+    }
+  }
+}
+
+.toc-title {
+  margin: 0 0 var(--rs-space-2);
+  padding-inline: var(--rs-space-2);
+  color: var(--rs-text-subtle);
+  font: var(--rs-text-overline);
+  letter-spacing: var(--rs-tracking-overline);
+  text-transform: uppercase;
+}
+
+article {
+  max-width: 46rem;
+  min-width: 0;
+  font-size: 0.975rem;
+  line-height: 1.65;
+}
+
+.eyebrow {
+  margin: 0 0 var(--rs-space-2);
+  color: var(--rs-accent-text);
+  font: var(--rs-text-overline);
+  letter-spacing: var(--rs-tracking-overline);
+  text-transform: uppercase;
+}
+
+h1 {
+  margin: 0;
+  font: var(--rs-text-display);
+  font-size: clamp(1.9rem, 1.5rem + 1.6vw, 2.6rem);
+  line-height: 1.1;
+  letter-spacing: var(--rs-tracking-display);
+}
+
+.meta {
+  margin: var(--rs-space-3) 0 0;
+  color: var(--rs-text-muted);
+  font: var(--rs-text-body-sm);
+}
+
+.summary {
+  margin: var(--rs-space-6) 0 0;
+  padding: var(--rs-space-4) var(--rs-space-5);
+  border: 1px solid var(--rs-accent-border);
+  border-radius: var(--rs-radius-lg);
+  background: var(--rs-accent-soft);
+
+  h2 {
+    margin: 0 0 var(--rs-space-2);
+    font: var(--rs-text-title-sm);
+  }
+
+  ul {
+    margin: 0;
+    padding-left: 1.2rem;
+  }
+}
+
+section {
+  margin-top: var(--rs-space-10);
+  scroll-margin-top: 5rem;
+  outline: none;
+}
+
+h2 {
+  margin: 0 0 var(--rs-space-3);
+  font: var(--rs-text-title);
+}
+
+h3 {
+  margin: var(--rs-space-5) 0 var(--rs-space-2);
+  font: var(--rs-text-title-sm);
+}
+
+p,
+ul,
+ol {
+  margin: 0 0 var(--rs-space-3);
+}
+
+li + li {
+  margin-top: var(--rs-space-1);
+}
+
+a {
+  color: var(--rs-accent-text);
+  text-underline-offset: 2px;
+}
+
+a:focus-visible,
+summary:focus-visible,
+.table-wrap:focus-visible {
+  outline: 2px solid var(--rs-focus-ring);
+  outline-offset: 2px;
+}
+
+code {
+  font-family: var(--rs-font-mono, monospace);
+  font-size: 0.85em;
+}
+
+.table-wrap {
+  margin: var(--rs-space-3) 0 var(--rs-space-4);
+  overflow-x: auto;
+  border: 1px solid var(--rs-border);
+  border-radius: var(--rs-radius-lg);
+  background: var(--rs-surface-raised);
+}
+
+table {
+  width: 100%;
+  min-width: 34rem;
+  border-collapse: collapse;
+  font: var(--rs-text-body-sm);
+  line-height: 1.5;
+
+  th,
+  td {
+    padding: var(--rs-space-2-5) var(--rs-space-3);
+    text-align: left;
+    vertical-align: top;
+  }
+
+  thead th {
+    border-bottom: 1px solid var(--rs-border);
+    background: var(--rs-surface-sunken);
+    font-weight: 600;
+  }
+
+  tbody tr + tr > * {
+    border-top: 1px solid var(--rs-border);
+  }
+
+  tbody th {
+    font-weight: 600;
+  }
+}
+
+.note {
+  padding: var(--rs-space-3) var(--rs-space-4);
+  border-left: 3px solid var(--rs-warning-solid);
+  border-radius: var(--rs-radius-sm);
+  background: var(--rs-warning-bg);
+}
+
+@media (max-width: 900px) {
+  .legal {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--rs-space-6);
+  }
+
+  .toc {
+    position: static;
+    padding: var(--rs-space-2) var(--rs-space-3);
+    border: 1px solid var(--rs-border);
+    border-radius: var(--rs-radius-lg);
+    background: var(--rs-surface-raised);
+
+    summary {
+      display: list-item;
+      padding: var(--rs-space-1);
+      cursor: pointer;
+      font: var(--rs-text-body-strong);
+    }
+
+    .toc-title {
+      display: none;
+    }
+
+    ol {
+      margin-top: var(--rs-space-2);
+    }
+  }
+
+  main {
+    padding-block: var(--rs-space-6) var(--rs-space-10);
+  }
+}

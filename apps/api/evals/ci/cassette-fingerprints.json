@@ -1,10 +1,13 @@
 {
-  "fingerprint": "5c79139605cfc63af8b034dcd5c13c2eff5f05327c891704a9b6c538aa1d71b3",
+  "fingerprint": "8854d44e92e2cca0ac9803283627dc18f771894dfd95383f4494c00ad49105e0",
   "promptVersions": {
     "triage": "triage-v3",
-    "draft": "draft-v3"
+    "draft": "draft-v3",
+    "chat": "chat-v2",
+    "judge": "judge-v1"
   },
   "cassettes": {
-    "cassettes/groq__openai_gpt-oss-20b.json": "e5915e7ff13b525988e116bb3c3384adf693e3bbd569fa1326f42ae44e0536a1"
+    "cassettes/groq__openai_gpt-oss-20b.json": "e5915e7ff13b525988e116bb3c3384adf693e3bbd569fa1326f42ae44e0536a1",
+    "cassettes/chat__groq.json": "ef810b9e489798cd8d6b94c9807d02ae9127a3d7a0928a0312b9893ed0b3a374"
   }
 }

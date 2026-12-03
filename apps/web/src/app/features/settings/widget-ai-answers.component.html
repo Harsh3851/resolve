@@ -1,0 +1,456 @@
+@let a = ai();
+<section class="section" aria-labelledby="w-ai" data-testid="widget-ai">
+  <div class="section-head">
+    <div>
+      <h2 id="w-ai">
+        AI answers
+        <rs-badge
+          [tone]="a.enabled ? 'success' : 'neutral'"
+          [dot]="true"
+          data-testid="ai-answers-state"
+          >{{ a.enabled ? 'On' : 'Off' }}</rs-badge
+        >
+      </h2>
+      <p>
+        Let the AI assistant answer first. It answers only from your published, public help
+        articles, and every sentence is checked against its source before it is sent. Anything else
+        goes to your team with the full conversation.
+      </p>
+      @if (a.enabled && a.enabledAt) {
+        <p class="muted" data-testid="ai-answers-enabled-at">
+          Turned on {{ formatDateTime(a.enabledAt) }}.
+        </p>
+      }
+    </div>
+    <button
+      type="button"
+      rsButton
+      [variant]="a.enabled ? 'secondary' : 'primary'"
+      [loading]="saving() === 'toggle'"
+      [disabled]="toggleDisabled()"
+      [attr.aria-describedby]="
+        !canConfigure() ? 'w-ai-perm' : !availability().available ? 'w-ai-blocked' : null
+      "
+      (click)="setEnabled(!a.enabled)"
+      data-testid="ai-answers-toggle"
+    >
+      {{ a.enabled ? 'Turn off AI answers' : 'Turn on AI answers' }}
+    </button>
+  </div>
+
+  <div class="section-body ai-body">
+    @if (!availability().available) {
+      <rs-callout
+        tone="warning"
+        icon="triangle-alert"
+        [heading]="a.enabled ? 'AI answers have stopped' : 'AI answers are not available yet'"
+        id="w-ai-blocked"
+        data-testid="ai-answers-blocked"
+      >
+        @if (a.enabled) {
+          New chats go straight to your team until this is fixed.
+        }
+        <ul class="blockers" role="list">
+          @for (b of blockers(); track b.text) {
+            <li>
+              {{ b.text }}
+              @if (b.link; as link) {
+                <a [routerLink]="link.route" [fragment]="link.fragment">{{ link.label }}</a>
+              }
+            </li>
+          }
+        </ul>
+      </rs-callout>
+    }
+    @if (!canConfigure()) {
+      <p class="muted" id="w-ai-perm">
+        Only members who can change AI settings (owners and admins) can turn AI answers on or off.
+      </p>
+    }
+
+    <div class="ai-grid">
+      <form class="ai-form" (submit)="save($event)" data-testid="ai-answers-form" novalidate>
+        <fieldset class="group">
+          <legend>Who gets AI answers</legend>
+          <label class="rs-check">
+            <input
+              type="radio"
+              name="ai-audience"
+              value="everyone"
+              [checked]="audience() === 'everyone'"
+              (change)="audience.set('everyone')"
+            />
+            Everyone
+          </label>
+          <label class="rs-check">
+            <input
+              type="radio"
+              name="ai-audience"
+              value="verified"
+              [checked]="audience() === 'verified'"
+              [disabled]="identityOff()"
+              [attr.aria-describedby]="identityOff() ? 'ai-audience-hint' : null"
+              (change)="audience.set('verified')"
+            />
+            Only signed-in (verified) visitors
+          </label>
+          @if (identityOff()) {
+            <p class="hint" id="ai-audience-hint">
+              Turn on identity verification below to limit AI answers to signed-in visitors.
+            </p>
+          }
+        </fieldset>
+
+        <div class="fields">
+          <label class="field">
+            <span>Max AI replies per conversation</span>
+            <select
+              data-local-state
+              class="rs-input"
+              (change)="maxTurns.set(+$any($event.target).value)"
+              data-testid="ai-max-turns"
+            >
+              @for (n of turnOptions; track n) {
+                <option [value]="n" [selected]="maxTurns() === n">{{ n }}</option>
+              }
+            </select>
+          </label>
+          <label class="field">
+            <span>Assistant name</span>
+            <input
+              class="rs-input"
+              maxlength="40"
+              [placeholder]="defaultName"
+              [value]="assistantName()"
+              (input)="assistantName.set($any($event.target).value)"
+              aria-describedby="ai-name-hint"
+              data-testid="ai-assistant-name"
+            />
+            <span class="hint" id="ai-name-hint"
+              >Visitors always see "(AI)" and an AI label next to it.</span
+            >
+          </label>
+        </div>
+
+        <fieldset class="group">
+          <legend>Sources</legend>
+          <label class="rs-check">
+            <input
+              type="radio"
+              name="ai-sources"
+              [checked]="sourcesMode() === 'published'"
+              (change)="sourcesMode.set('published')"
+            />
+            Published public articles
+          </label>
+          <label class="rs-check">
+            <input
+              type="radio"
+              name="ai-sources"
+              [checked]="sourcesMode() === 'verified_only'"
+              (change)="sourcesMode.set('verified_only')"
+            />
+            Only articles verified in
+            <a routerLink="/settings/ai">Settings > AI</a>
+          </label>
+        </fieldset>
+
+        <fieldset class="group" data-testid="ai-topics">
+          <legend>Sensitive topics ({{ topics().length }} of {{ maxTopics }})</legend>
+          <p class="hint">
+            A message with one of these keywords goes straight to your team. Requests for a person,
+            repeated questions and suspected abuse always go to your team.
+          </p>
+          <ul class="topics" role="list">
+            @for (topic of topics(); track topic.id) {
+              <li class="topic" [attr.data-topic]="topic.id">
+                <div class="topic-head">
+                  <label class="rs-check">
+                    <input
+                      type="checkbox"
+                      [checked]="topic.enabled"
+                      (change)="toggleTopic(topic.id, $any($event.target).checked)"
+                    />
+                    <strong>{{ topic.label }}</strong>
+                  </label>
+                  @if (!defaultTopicIds.includes(topic.id)) {
+                    <button
+                      type="button"
+                      rsButton
+                      size="sm"
+                      variant="ghost"
+                      [attr.aria-label]="'Remove topic ' + topic.label"
+                      (click)="removeTopic(topic.id)"
+                    >
+                      <rs-icon name="x" />
+                    </button>
+                  }
+                </div>
+                <ul class="keywords" role="list" [attr.aria-label]="'Keywords for ' + topic.label">
+                  @for (k of topic.keywords; track k) {
+                    <li class="keyword">
+                      {{ k }}
+                      <button
+                        type="button"
+                        [attr.aria-label]="'Remove keyword ' + k + ' from ' + topic.label"
+                        (click)="removeKeyword(topic.id, k)"
+                      >
+                        <rs-icon name="x" [size]="12" />
+                      </button>
+                    </li>
+                  } @empty {
+                    <li class="hint">No keywords yet.</li>
+                  }
+                </ul>
+                <span class="inline">
+                  <label class="rs-visually-hidden" [attr.for]="'kw-' + topic.id"
+                    >New keyword for {{ topic.label }}</label
+                  >
+                  <input
+                    [id]="'kw-' + topic.id"
+                    class="rs-input rs-input--sm"
+                    maxlength="60"
+                    placeholder="Add a keyword"
+                    [value]="keywordDrafts()[topic.id] ?? ''"
+                    (input)="setKeywordDraft(topic.id, $any($event.target).value)"
+                    (keydown.enter)="addKeyword($event, topic.id)"
+                  />
+                  <button type="button" rsButton size="sm" (click)="addKeyword($event, topic.id)">
+                    Add
+                  </button>
+                </span>
+              </li>
+            }
+          </ul>
+          <span class="inline">
+            <label class="rs-visually-hidden" for="ai-new-topic">New topic name</label>
+            <input
+              id="ai-new-topic"
+              class="rs-input rs-input--sm"
+              maxlength="40"
+              placeholder="New topic, e.g. Warranty claims"
+              [disabled]="topicsFull()"
+              [value]="newTopic()"
+              (input)="newTopic.set($any($event.target).value)"
+              (keydown.enter)="addTopic($event)"
+              data-testid="ai-new-topic"
+            />
+            <button
+              type="button"
+              rsButton
+              size="sm"
+              [disabled]="topicsFull()"
+              (click)="addTopic($event)"
+            >
+              <rs-icon name="plus" /> Add topic
+            </button>
+          </span>
+          @if (topicError(); as e) {
+            <p class="error" role="alert">{{ e }}</p>
+          }
+        </fieldset>
+
+        <div class="fields">
+          <label class="field wide">
+            <span>Handover message (optional)</span>
+            <textarea
+              class="rs-input"
+              rows="2"
+              maxlength="280"
+              [placeholder]="defaultHandover"
+              [value]="handoverMessage()"
+              (input)="handoverMessage.set($any($event.target).value)"
+              data-testid="ai-handover-message"
+            ></textarea>
+            <span class="hint">{{ handoverMessage().length }} of 280. Empty uses the default.</span>
+          </label>
+          <label class="field wide">
+            <span>Offline message (optional)</span>
+            <textarea
+              class="rs-input"
+              rows="2"
+              maxlength="280"
+              [placeholder]="defaultOffline"
+              [value]="offlineMessage()"
+              (input)="offlineMessage.set($any($event.target).value)"
+            ></textarea>
+            <span class="hint">{{ offlineMessage().length }} of 280. Empty uses the default.</span>
+          </label>
+        </div>
+
+        @let hrs = hours();
+        <fieldset class="group" data-testid="ai-hours">
+          <legend>Team hours</legend>
+          <p class="hint">Used for the handover wording only: online or "we're back at ...".</p>
+          <label class="rs-check">
+            <input
+              type="radio"
+              name="ai-hours"
+              [checked]="hrs.mode === 'always'"
+              (change)="setHoursMode('always')"
+            />
+            Always available
+          </label>
+          <label class="rs-check">
+            <input
+              type="radio"
+              name="ai-hours"
+              [checked]="hrs.mode === 'schedule'"
+              (change)="setHoursMode('schedule')"
+            />
+            Schedule
+          </label>
+          @if (hrs.mode === 'schedule') {
+            <label class="field">
+              <span>Time zone</span>
+              <input
+                class="rs-input"
+                maxlength="64"
+                [value]="hrs.timezone"
+                (change)="setTimezone($any($event.target).value)"
+              />
+            </label>
+            <ul class="windows" role="list">
+              @for (w of hrs.windows; track $index; let i = $index) {
+                <li class="window">
+                  <label class="rs-visually-hidden" [attr.for]="'ai-day-' + i">Day</label>
+                  <select
+                    data-local-state
+                    class="rs-input rs-input--sm"
+                    [id]="'ai-day-' + i"
+                    (change)="setWindow(i, 'day', $any($event.target).value)"
+                  >
+                    @for (d of dayLabels; track d; let n = $index) {
+                      <option [value]="n" [selected]="w.day === n">{{ d }}</option>
+                    }
+                  </select>
+                  <label class="rs-visually-hidden" [attr.for]="'ai-start-' + i"
+                    >Start on {{ dayLabels[w.day] }}</label
+                  >
+                  <input
+                    type="time"
+                    class="rs-input rs-input--sm"
+                    [id]="'ai-start-' + i"
+                    [value]="w.start"
+                    (change)="setWindow(i, 'start', $any($event.target).value)"
+                  />
+                  <span aria-hidden="true">to</span>
+                  <label class="rs-visually-hidden" [attr.for]="'ai-end-' + i"
+                    >End on {{ dayLabels[w.day] }}</label
+                  >
+                  <input
+                    type="time"
+                    class="rs-input rs-input--sm"
+                    [id]="'ai-end-' + i"
+                    [value]="w.end"
+                    (change)="setWindow(i, 'end', $any($event.target).value)"
+                  />
+                  <button
+                    type="button"
+                    rsButton
+                    size="sm"
+                    variant="ghost"
+                    [attr.aria-label]="'Remove hours on ' + dayLabels[w.day]"
+                    (click)="removeWindow(i)"
+                  >
+                    <rs-icon name="x" />
+                  </button>
+                </li>
+              }
+            </ul>
+            <button
+              type="button"
+              rsButton
+              size="sm"
+              variant="ghost"
+              [disabled]="hrs.windows.length >= 14"
+              (click)="addWindow()"
+            >
+              <rs-icon name="plus" /> Add hours
+            </button>
+          }
+        </fieldset>
+
+        @if (formError(); as e) {
+          <rs-callout tone="danger" [live]="true" data-testid="ai-answers-error">{{
+            e
+          }}</rs-callout>
+        }
+        <div class="form-actions">
+          <button
+            type="submit"
+            rsButton
+            variant="primary"
+            [loading]="saving() === 'form'"
+            data-testid="ai-answers-save"
+          >
+            Save AI answers
+          </button>
+        </div>
+      </form>
+
+      <div class="ai-preview">
+        <div class="pv-tabs" role="group" aria-label="Preview state">
+          <button
+            type="button"
+            [attr.aria-pressed]="preview() === 'answer'"
+            (click)="preview.set('answer')"
+          >
+            AI answer
+          </button>
+          <button
+            type="button"
+            [attr.aria-pressed]="preview() === 'handover'"
+            (click)="preview.set('handover')"
+          >
+            Handover
+          </button>
+          <button
+            type="button"
+            [attr.aria-pressed]="preview() === 'offline'"
+            (click)="preview.set('offline')"
+          >
+            Offline
+          </button>
+        </div>
+        <div
+          class="pv-panel"
+          role="img"
+          [attr.aria-label]="'Preview of the widget, ' + preview() + ' state'"
+          data-testid="ai-preview"
+        >
+          <div class="pv-head" [style.background]="accent()">
+            <span class="pv-title">{{ title() || 'Support' }}</span>
+            <span class="pv-sub">{{
+              preview() === 'answer'
+                ? previewName() + ' (AI) · You can ask for a person any time'
+                : 'Support team'
+            }}</span>
+            @if (preview() === 'answer') {
+              <span class="pv-talk">Talk to a person</span>
+            }
+          </div>
+          <div class="pv-body">
+            <p class="pv-visitor">How do I reset my password?</p>
+            @if (preview() === 'answer') {
+              <div class="pv-ai">
+                <span class="pv-ai-head"><span class="pv-chip">AI</span> {{ previewName() }}</span>
+                <p>Open Settings, choose Security and select Reset password.</p>
+                <span class="pv-source">From our help centre: Resetting your password</span>
+                <span class="pv-feedback">Did this answer your question?</span>
+                <span class="pv-buttons"
+                  ><span>Yes, thanks</span><span>No, talk to a person</span></span
+                >
+              </div>
+            } @else if (preview() === 'handover') {
+              <p class="pv-sys">{{ handoverMessage().trim() || defaultHandover }}</p>
+            } @else {
+              <p class="pv-sys">{{ offlineMessage().trim() || defaultOffline }}</p>
+              <p class="pv-sys"><strong>Want a reply by email too? (optional)</strong></p>
+            }
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

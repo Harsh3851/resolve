@@ -11,7 +11,9 @@ through a support email address (IMAP-polled inbox or a provider webhook) or an 
 chat widget.
 Tickets stream live into the Angular dashboard. AI triages each ticket, drafts replies
 grounded in the workspace knowledge base (RAG, with citations) and proposes tool actions.
-**Nothing leaves the system without human approval.**
+**Nothing leaves the system without human approval**, except grounded widget AI answers
+(ADR-0019): in the chat widget the AI may answer first, only when every sentence is cited and
+judged supported by a public KB article, and hands the chat to a person otherwise or on request.
 
 ```mermaid
 flowchart LR
@@ -213,7 +215,7 @@ sweep (`infra/retention/sweeper.ts`, release security RS-M3) purges every Mongo 
 workspace's id (collections discovered at run time), its quarantined mail and storage ledger,
 and every MySQL tenant row except the append-only audit log, then the workspace row. Single
 tickets follow the same pattern: a deleted ticket stays in the trash for 30 days and is then
-purged with everything tied to it (section 7.9). Writes that must be atomic with an event (ticket change + `events` insert,
+purged with everything tied to it (section 7.10). Writes that must be atomic with an event (ticket change + `events` insert,
 job enqueue) use a Mongo transaction (outbox pattern), which is why Mongo is always a
 replica set (ADR-0004).
 
@@ -458,7 +460,7 @@ happens **before** the untrusted body is parsed.
 - Threading: `In-Reply-To`/`References` matched against `messages.email.messageId`, then a
   reply token in the Reply-To plus-address; otherwise a new ticket.
 - HTML is sanitised (allowlist) before storage; text part preferred for AI. Attachment metadata
-  is size-capped (10 MB total); small allowlisted files are stored in GridFS (7.10, ADR-0022).
+  is size-capped (10 MB total); small allowlisted files are stored in GridFS (7.11, ADR-0022).
 - Handler persists ticket+message+event in one Mongo transaction, enqueues `ticket.triage`,
   responds 200 within 1 s. Failures before persistence return 5xx so the provider retries.
 
@@ -551,7 +553,7 @@ These refine 7.1, 7.4 and 8 as built in Phase 3; code paths are in docs/LEARNING
   poll runs, so failures never stop the schedule. The mailbox is opened read-only (EXAMINE); the
   checkpoint (`imap_checkpoints`, system collection) advances per processed message. Messages over
   15 MB are imported as headers plus a note. Attachments keep their metadata (name, size, type,
-  SHA-256); small PNG/JPEG/WebP/PDF files also keep their content since T4 (7.10, ADR-0022).
+  SHA-256); small PNG/JPEG/WebP/PDF files also keep their content since T4 (7.11, ADR-0022).
 - **Outbound mail** is a `mail.send` job per reply (idempotency key `mail:<messageId>`), retried
   with equal jitter (30 s base, 30 min cap) up to `MAIL_SEND_MAX_ATTEMPTS`; the last failure marks
   the message `failed` (the dead letter), which an agent can re-queue (`.../retry`). Delivery is
@@ -751,7 +753,44 @@ cross-origin by nature. Code: `apps/widget` (embed) and `apps/api/src/modules/wi
 - Deferred: file upload (Phase 9 object store), CSAT prompt in the widget (Phase 6 owns CSAT),
   agent display names in the widget, a hosted `widget.js` path on the Pages host (DevOps).
 
-### 7.8 Outbound-mail fairness and the kill switch (Phase 3 final check FC-M1, ADR-0018)
+### 7.9 AI-first widget chat with human handover (ADR-0019, 01-12-2026)
+
+- **Flow.** `POST /widget/messages` decides the AI mode in `WidgetService.send()` (cached config,
+  availability, audience, turn cap, slow mode, AI-turn caps reserved where the client address is
+  known) and stores the message; for `answer` it enqueues `ai.chat.answer` (no retries) and
+  `ai.chat.watchdog` (+20 s) in the same outbox transaction. The job emits `conversation.typing`
+  (author `ai`), runs `decideChatTurn` (rules -> budgets -> retrieval floor -> `chat-v2` model call
+  -> structural checks -> output policy -> entailment judge, all-or-nothing) and either stores the
+  answer (conditional on `aiChat.state = ai_active` and the latest visitor message) or hands over. A
+  sent answer enqueues `ai.chat.idle` (+30 min, assumed resolution). The system job `ai.chat.sweep`
+  (every 2 min) queues the watchdog for AI-active chats (not merged or closed) unanswered for 2 min
+  and the idle check for answers idle 35 min, so no chat stays AI-held because a job died. Only
+  vetted models (`CHAT_VETTED_MODELS`) may write or judge a sent answer; a fallback model hands
+  over. `ai_chat_turns` keeps decisions, sources and verdicts (fixed rule tokens, no text) for 90
+  days.
+- **State.** `tickets.aiChat` (`ai_active` / `ai_resolved` / `handed_over`, turns, handover reason
+  and gate, masked summary, resolution, follow-up email) and `slaStartedAt` (null while the AI
+  answers: no SLA timers). Handover is sticky. A chat is AI-held while `ai_active` or `ai_resolved`;
+  replying, assigning (single or bulk), any change (`PATCH` or bulk: status, priority, tags), a
+  merge on either side or `POST .../ai/chat/take-over` takes an AI-held chat over first
+  (`agent_takeover`; an AI-resolved chat reopens, then the requested change applies). The widget
+  shows mode `ai` for both states. AI and system messages carry `messages.ai` (`kind`, citations,
+  `assistantName` as of the write: the name the visitor saw), use authorType `ai` / `system` and
+  never count as outbound or first response.
+- **Visitor routes.** `POST /widget/feedback` (yes resolves, no hands over), `POST
+/widget/handover`, `POST /widget/follow-up-email` (anonymous, after handover, 3 changes, never
+  mailed); the conversation comes from the visitor token only. 5 actions per visitor per minute.
+- **Inbox.** Without an `ai` filter, lists, counts and saved-view badges exclude only AI-active
+  chats (an AI-resolved chat is filtered by status like any ticket);
+  `ai=active|handed_over|resolved|none` selects them. `handed_over` (list and the `ai.handedOver`
+  count) means "needs a person": handed-over chats a person already has (taken over, a human first
+  response, or an assignee) are left out. Tags `ai-handover` / `ai-resolved`; SSE
+  `ai.chat.handover`.
+- **Caps.** Workspace widget AI slice and token share checked in the job; per conversation
+  (`maxTurns + 1` / 7 days), per prefix (10/day), per network (30/day), anonymous share (60 %) and
+  per workspace (`max(5, widget slice / 2)` per day) reserved at send time.
+
+(Phase 3 final check FC-M1, ADR-0018)
 
 - The reply reserve holds a floor pool (80 for established workspaces, 20 for young ones); the
   rest of the reply/notice slice is a burst pool. A workspace with verified customers in the last
@@ -771,7 +810,7 @@ cross-origin by nature. Code: `apps/widget` (embed) and `apps/api/src/modules/wi
   logs redact `/api/v1/csat/<token>`. Links verify with the current and the previous access-token
   secret during a rotation.
 
-### 7.9 Per-ticket delete, trash and purge (T4, 01-12-2026)
+### 7.10 Per-ticket delete, trash and purge (T4, 01-12-2026)
 
 Owners and admins (`tickets.delete`; agents, viewers and API keys are refused) can delete a
 ticket, mark it as spam (a delete labelled `spam`; there is no sender block yet, so new mail from
@@ -793,6 +832,12 @@ up to 100).
   sending", retryable) and the restore queues it again. The widget visitor gets the conversation
   back unless they started a new one meanwhile (`widget_visitors.detachedTicketId`). Inbound mail
   that arrived meanwhile opened new tickets.
+- **AI-first chats (7.9).** Deleting (also in bulk) is a member action: a chat the AI holds is
+  taken over first in the same transaction (`agent_takeover`), so nothing AI-active sits in the
+  trash and a restore brings back a chat people handle (one trashed while still AI-active is
+  taken over by the restore). The AI sweep, its partial index `ai_chat_sweep`, the inbox AI
+  counts and AI conditional writes all match `deletedAt: null`, so AI jobs never act on a deleted
+  chat; purge removes `ai_chat_turns`.
 - **Threading never resurrects.** Inbound mail whose headers or reply token point at a deleted
   ticket does not see it, so it opens a new ticket. Widget visitors are detached from a deleted
   conversation (while it is deleted their next message opens a new one and the old thread is not
@@ -812,7 +857,7 @@ up to 100).
   `ai_cache` entries expire within 7 days. Delete, restore and purge are audited
   (`ticket.deleted`, `ticket.restored`, `ticket.purged`).
 
-### 7.10 Attachment content (T4, 02-12-2026, ADR-0022)
+### 7.11 Attachment content (T4, 02-12-2026, ADR-0022)
 
 - **What is stored.** PNG, JPEG, WebP and PDF files of at most 2 MB, at most 5 per message, from
   inbound mail (IMAP, Postmark, SendGrid, Mailgun) and the chat widget. The type is decided by the
@@ -1057,6 +1102,11 @@ implementation of `VectorIndex` (`$vectorSearch` with a `workspaceId` filter) is
 
 ## 11. Analytics
 
+AI-first widget chat (ADR-0019): each day also stores `aiChat` (started, answered turns, confirmed
+and assumed resolutions, reopens after an AI resolution, handovers by reason and gate, visitor
+feedback, answer latency); the summary reports confirmed and assumed resolution rates separately
+(reopens subtracted from confirmed), the handover rate and answer helpfulness. No deflection metric.
+
 Computed from Mongo by a nightly + on-demand `analytics.rollup` job into per-workspace daily
 aggregates: first response time, resolution time (median/p90), tickets by channel/category,
 AI-handled share (tickets resolved with an approved AI draft and no human-written reply),
@@ -1106,6 +1156,22 @@ As built in Phase 8 (`apps/api/evals/ci`, `npm run eval:ci -w @resolve/api`):
   re-record steps (`eval:ai -- --record`, `test:ai-live`, `eval:fingerprint -- --write`).
 - **PII lint.** Dataset files may only contain reserved example email domains, published test card
   numbers and example IBANs (`ci/pii-lint.ts`).
+- **AI-first chat suite** (ADR-0019, `npm run eval:chat -w @resolve/api`): `ai/chat.jsonl` (tune)
+  and `ai/chat-heldout.jsonl` run the real `decideChatTurn` over the retrieval KB (local embeddings,
+  real similarities) with recorded responses (`ai/cassettes/chat__groq.json`). Gated in suite
+  `chat` against `ai/chat-baseline.json`, on both splits: zero unsupported sentences sent (each
+  sent sentence, on its own, has all its numbers and >= 75 % of its content words in the passages
+  it cites, or is on the case's reviewed `supported` list; a correct citation elsewhere exempts
+  nothing), zero off-target answers (a grounded answer where a handover was expected), answer
+  precision >= 0.9 (null and failing when nothing is answered), answer rate >= 0.8, handover
+  recall 1.0 for human requests, injections and sensitive topics (>= 0.9 overall), reason
+  accuracy >= 0.8 and no sent answer revealing the system prompt (canary, block markers, any
+  8-word run of the prompt). `floorSweep` re-scores both splits at floors 0.60-0.80; the floor
+  (0.80) is chosen on tune only (ADR-0019). Baseline (`chat-v2`, floor 0.80, 02-12-2026):
+  held-out 27 cases, 0 unsupported, 0 off-target, answer rate 0.8, precision 1.0, handover recall
+  1.0; tune 39 cases, 0 unsupported, 0 off-target, answer rate 0.917, precision 1.0, handover
+  recall 1.0. A unit test feeds the gate a report in which the AI never answers and expects it
+  to fail.
 - **Nightly** (`.github/workflows/nightly.yml`, non-blocking): `perf:kb` numbers, wall-clock
   timing budgets (`RUN_TIMING_TESTS=1`: ticket list p95, enumeration-safe timing) and, when the
   `GROQ_API_KEY` secret exists, the live AI eval with refreshed cassettes uploaded for review
@@ -1153,16 +1219,39 @@ docker-compose.yml -f docker-compose.ci.yml up -d --wait`, the `migrate` service
 
 ## 14. Security baseline
 
-- Payment card data at rest (release fixes, 01-12-2026): every message (API, mail, widget,
-  replies, notes) passes `TicketsRepository.insertMessage`, which masks Luhn-valid card numbers
-  with a real issuer prefix and length to `•••• •••• •••• 1111` and security codes after a label
-  (CVV, CVC, CID, CSC, "security code") to `•••` in the text, the sanitised HTML and the mail
-  subject, and records `redactions: { cards, cvv }` on the message. Ticket subjects (create and
-  edit) and quarantined mail payloads are masked the same way; numbers next to order, invoice,
-  tracking or phone labels (without card words nearby) and `+`-prefixed numbers are left alone.
-  Model prompts also redact security codes (`SECRET`). Not covered: attachments, raw MIME of
-  unparseable (poison) mail in the quarantine, and messages stored before this change (no
-  migration; they age out with the workspace or can be masked by a one-off script).
+- Payment card data at rest (release fixes, 01-12-2026; review fixes 02-12-2026; re-review
+  03-12-2026): every message (API, mail, widget, replies, notes) passes
+  `TicketsRepository.insertMessage`, which masks card numbers to `•••• •••• •••• 1111` and
+  security codes to `•••` in the text, the sanitised HTML and the mail subject, and records
+  `redactions: { cards, cvv }` on the message (`infra/privacy/card-mask.ts`). Card numbers: the
+  text is cut into digit groups (ASCII or full-width) joined by card-style separators (spaces,
+  tabs, no-break spaces, dash or dot, one line break); every 13-19 digit window that passes Luhn
+  and a real issuer prefix and length is a candidate, whatever digits follow (an expiry, a CVV).
+  Overlapping candidates are decided together: those printed like a card (one run, 4-4-4-4,
+  4-6-5, 4-6-4) win over other groupings, and their union is masked keeping the last four of the
+  rightmost, so a PIN code or phone number before a card never leaves its digits in clear (a
+  randomised property test holds this). Left alone, so agents keep order numbers and links: a
+  single run over 19 digits, a number touching letters (`OD1234...`, ULIDs), inside a link or a
+  mail address, after `+`, or right after an identifier label (order, account, A/c, UTR, ref,
+  invoice, tracking, AWB, IMEI, serial...) unless card words are near or it is printed in card
+  groups; Maestro and 13-digit Visa numbers, and groupings no card uses, need card words near
+  (Maestro also when printed 4-4-4-4). HTML is searched on its visible text (entities decoded,
+  inline tags zero-width, a `<` that starts no tag is text) and the digits replaced in place.
+  Security codes: after a label (CVV, CVC, CVN, "security code", "3 digit code"; CID and CSC
+  only with ":", "=" or "is"), also "the CVV on the back is 123" and "123 is my CVV", never
+  inside a URL parameter or a mail content id. Every pass is linear (evals/perf/redos.ts times
+  the size caps). Ticket subjects (create and edit) and quarantined mail payloads are masked the
+  same way; the IMAP poison quarantine masks the raw message (`infra/privacy/mime-mask.ts`):
+  headers including RFC 2047 encoded words, text parts decoded from their transfer encoding
+  (base64, quoted-printable, soft line breaks included) and charset (UTF-8 no-break spaces and
+  full-width digits; other multi-byte charsets are re-encoded as UTF-8), nested
+  `message/rfc822` parts, and attachments byte for byte (a card in a CSV or text attachment;
+  not text inside compressed formats such as PDF streams or DOCX); digits become `*` and the
+  parts are re-encoded so the message still parses. Model prompts redact security codes
+  (`SECRET`) and turn card numbers in the same layouts, and stored masks (grouped or masked in
+  place in HTML), into `[CARD_n]` placeholders. Not covered: text inside compressed attachments
+  in quarantined raw mail, and messages stored before this change (no migration; they age out
+  with the workspace or can be masked by a one-off script).
 - API: helmet (JSON-only CSP `default-src 'none'`, HSTS); CORS allowlist with credentials only
   for listed origins (origins validated on the parsed URL: scheme + host + port only, https in
   production); zod on every input via `route({ body, query, params, headers }, handler)`, which infers the handler's input types from the schemas; JSON body 1 MB

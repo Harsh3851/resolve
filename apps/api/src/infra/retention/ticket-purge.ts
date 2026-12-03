@@ -47,6 +47,7 @@ const EXPLICIT = new Set([
   'ai_drafts',
   'agent_actions',
   'ai_calls',
+  'ai_chat_turns',
   'demo_mail',
   'webhook_deliveries',
   'events',
@@ -195,6 +196,8 @@ export async function purgeTicketData(
   await remove('ai_drafts', { ticketId: id });
   await remove('agent_actions', { ticketId: id });
   await remove('ai_calls', { ticketId: id });
+  // AI-first chat turn log (ADR-0019): metadata of each AI decision on the conversation.
+  await remove('ai_chat_turns', { ticketId: id });
   await remove('demo_mail', { ticketId: idString });
   await remove('webhook_deliveries', deliveryFilter);
   await remove('events', {

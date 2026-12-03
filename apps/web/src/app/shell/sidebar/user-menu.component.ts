@@ -10,7 +10,8 @@ export interface SessionUser {
   readonly email: string;
 }
 
-export type UserMenuAction = 'account' | 'preferences' | 'sign-out' | 'sign-out-everywhere';
+export type UserMenuAction =
+  'account' | 'preferences' | 'privacy' | 'terms' | 'sign-out' | 'sign-out-everywhere';
 
 /** Signed-in user's menu; signed out, a sign-in link. Fed by the session from Phase 2. */
 @Component({
@@ -113,6 +114,8 @@ export class UserMenuComponent {
   protected readonly items: MenuItem<UserMenuAction>[] = [
     { id: 'account', label: 'Account and security', icon: 'user' },
     { id: 'preferences', label: 'Preferences', icon: 'palette' },
+    { id: 'privacy', label: 'Privacy notice', icon: 'eye-off', separatorBefore: true },
+    { id: 'terms', label: 'Terms of service', icon: 'file-text' },
     { id: 'sign-out', label: 'Sign out', icon: 'log-out', separatorBefore: true },
     { id: 'sign-out-everywhere', label: 'Sign out everywhere', icon: 'shield-check' },
   ];

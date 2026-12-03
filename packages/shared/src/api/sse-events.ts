@@ -3,6 +3,7 @@ import type { Permission } from '../auth/rbac.js';
 import { isoDateTimeSchema, ulidSchema } from '../common/primitives.js';
 import { kbIndexStateSchema } from '../kb/kb.schemas.js';
 import { aiActionEventSchema, aiDraftEventSchema, aiTriageEventSchema } from './ai.js';
+import { aiHandoverReasonSchema } from './ai-chat.js';
 import {
   messageDeliverySchema,
   messageSummarySchema,
@@ -35,6 +36,7 @@ export const SSE_EVENT_TYPES = [
   'ai.triage.completed',
   'ai.draft.changed',
   'ai.action.changed',
+  'ai.chat.handover',
   'conversation.typing',
   'csat.received',
   'member.updated',
@@ -58,6 +60,7 @@ export const SSE_EVENT_PERMISSIONS: Readonly<Record<SseEventType, Permission>> =
   'ai.triage.completed': 'tickets.read',
   'ai.draft.changed': 'drafts.read',
   'ai.action.changed': 'drafts.read',
+  'ai.chat.handover': 'tickets.read',
   'conversation.typing': 'tickets.read',
   'csat.received': 'tickets.read',
   'member.updated': 'members.read',
@@ -118,10 +121,20 @@ export const SSE_EVENT_DATA = {
   'ai.draft.changed': aiDraftEventSchema,
   /** A tool action was proposed, decided or executed (Phase 5). */
   'ai.action.changed': aiActionEventSchema,
+  /**
+   * The AI assistant handed an AI-first widget chat to the team (ADR-0019); the ticket itself
+   * arrives as `ticket.updated` (changes include `aiChat`).
+   */
+  'ai.chat.handover': z.object({
+    ticketId: objectIdSchema,
+    number: z.number().int(),
+    reason: aiHandoverReasonSchema,
+    at: isoDateTimeSchema,
+  }),
   /** Someone is typing in a widget conversation (Phase 7); ephemeral, throttled to 1 per 3 s. */
   'conversation.typing': z.object({
     ticketId: objectIdSchema,
-    author: z.enum(['visitor', 'agent']),
+    author: z.enum(['visitor', 'agent', 'ai']),
     userId: z.string().nullable(),
   }),
   /** A customer rated a resolved ticket through the CSAT link (Phase 6). */

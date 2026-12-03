@@ -18,8 +18,13 @@ import { ButtonDirective } from '../../ui/button/button.directive';
 import { CalloutComponent } from '../../ui/callout/callout.component';
 import { IconComponent } from '../../ui/icon/icon.component';
 import { AiReviewComponent, reviewComplete } from './ai-review.component';
-import { type AiCitation, parseDraft, stripCitationMarkers } from './data/draft-text';
-import { band, reviewItems } from './data/review';
+import {
+  type AiCitation,
+  hasSourcedSentence,
+  parseDraft,
+  stripCitationMarkers,
+} from './data/draft-text';
+import { band, reviewItems, unverifiedPolicySources } from './data/review';
 
 export interface DraftApproval {
   /** Edited text, or undefined to send the proposal as it is. */
@@ -62,6 +67,8 @@ const OUTCOME_LABELS: Record<NonNullable<AiDraft['outcome']>, string> = {
 export class AiDraftComponent {
   readonly draft = input.required<AiDraft>();
   readonly canApprove = input(false);
+  /** Owners and admins can mark articles as verified policy (`ai.configure`). */
+  readonly canVerify = input(false);
   readonly unverifiedSender = input(false);
   readonly busy = input(false);
   /** The API refused the draft because the conversation moved on. */
@@ -118,11 +125,25 @@ export class AiDraftComponent {
       confirmed: this.confirmed(),
     }),
   );
+  /**
+   * Every answering sentence was held back: the proposal as it is would send only a greeting
+   * and a sign-off. Sending it unedited is blocked; the agent edits it or writes their own.
+   */
+  protected readonly gutted = computed(
+    () =>
+      !this.editing() &&
+      !this.draft().noConfidentAnswer &&
+      this.items().some((i) => i.heldBack) &&
+      !hasSourcedSentence(this.paragraphs()),
+  );
+  /** Sources that kept policy sentences out because they are not verified for AI. */
+  protected readonly unverifiedSources = computed(() => unverifiedPolicySources(this.draft()));
   protected readonly canSend = computed(
     () =>
       this.canApprove() &&
       this.proposed() &&
       !this.draft().noConfidentAnswer &&
+      !this.gutted() &&
       this.reviewed() &&
       (!this.editing() || (this.sendText() ?? '').length > 0),
   );

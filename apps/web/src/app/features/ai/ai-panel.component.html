@@ -3,12 +3,22 @@
 <section class="panel" aria-labelledby="ai-title" data-testid="ai-panel">
   <header class="head">
     <h2 id="ai-title" class="title"><rs-icon name="sparkles" [size]="16" /> AI assistant</h2>
-    @if (quotaLeft() !== null && settings(); as s) {
+    @if (quotaLeft() !== null && settings()?.operatorAllowed !== false && settings(); as s) {
       <span class="muted" data-testid="ai-quota"
         >{{ quotaLeft() }} of {{ s.usage.dailyQuota }} AI operations left today</span
       >
     }
   </header>
+
+  @if (d?.chat; as chat) {
+    <rs-ai-chat-card
+      [chat]="chat"
+      [ticket]="ticket()"
+      [workspaceId]="workspaceId()"
+      [canTakeOver]="canReply()"
+      (takenOver)="onTakenOver($event)"
+    />
+  }
 
   @if (loadError()) {
     <p class="note" data-testid="ai-unavailable">
@@ -18,6 +28,11 @@
     </p>
   } @else if (!d) {
     <rs-skeleton [lines]="3" />
+  } @else if (settings()?.operatorAllowed === false) {
+    <p class="note" data-testid="ai-operator-off">
+      <rs-icon name="cloud-off" [size]="14" /> AI features are not available on this deployment. The
+      ticket works as normal.
+    </p>
   } @else if (!d.aiEnabled) {
     <p class="note" data-testid="ai-off">
       AI is off for this workspace.
@@ -132,9 +147,9 @@
               } @else {
                 {{ t.category ?? 'None' }}
               }
-              <span class="conf" title="The model's own estimate">{{
-                band(t.confidence.category)
-              }}</span>
+              <span class="conf" title="The model's own estimate, not a measured accuracy"
+                >{{ band(t.confidence.category) }} confidence</span
+              >
             </dd>
           </div>
           <div class="field">
@@ -151,7 +166,9 @@
               } @else {
                 {{ priorityStyles[t.priority].label }}
               }
-              <span class="conf">{{ band(t.confidence.priority) }}</span>
+              <span class="conf" title="The model's own estimate, not a measured accuracy"
+                >{{ band(t.confidence.priority) }} confidence</span
+              >
             </dd>
           </div>
           <div class="field">
@@ -168,14 +185,18 @@
               } @else {
                 {{ sentimentLabels[t.sentiment] }}
               }
-              <span class="conf">{{ band(t.confidence.sentiment) }}</span>
+              <span class="conf" title="The model's own estimate, not a measured accuracy"
+                >{{ band(t.confidence.sentiment) }} confidence</span
+              >
             </dd>
           </div>
           <div class="field">
             <dt>Language</dt>
             <dd>
               {{ languageName(t.language) }}
-              <span class="conf">{{ band(t.confidence.language) }}</span>
+              <span class="conf" title="The model's own estimate, not a measured accuracy"
+                >{{ band(t.confidence.language) }} confidence</span
+              >
             </dd>
           </div>
         </dl>
@@ -243,6 +264,7 @@
         <rs-ai-draft
           [draft]="draft"
           [canApprove]="canDraft()"
+          [canVerify]="canConfigure()"
           [unverifiedSender]="ticket().unverifiedSender"
           [busy]="busy() === 'approve' || busy() === 'reject'"
           [stale]="staleDrafts().has(draft.id)"

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { ATTACHMENT_LIMITS } from '@resolve/shared';
 import PostalMime, { addressParser, type Address } from 'postal-mime';
 import sanitizeHtml from 'sanitize-html';
-import { maskOptional, maskPaymentCards } from '../../infra/privacy/card-mask.js';
+import { maskOptionalHtml, maskPaymentCards } from '../../infra/privacy/card-mask.js';
 import { redactCsatTokens } from '../analytics/csat-token.js';
 
 /*
@@ -427,7 +427,7 @@ export function serialiseInbound(input: InboundEmail, maxBytes: number): string 
     ...input,
     subject: maskPaymentCards(input.subject).text,
     text: maskPaymentCards(input.text).text,
-    html: maskOptional(input.html).value,
+    html: maskOptionalHtml(input.html).value,
   };
   const headers = [...email.headers].filter(([k]) => STORED_HEADERS.has(k));
   // File bytes are never copied into the quarantine: a released mail keeps attachment metadata.

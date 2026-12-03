@@ -10,6 +10,7 @@ import {
 } from '../../src/infra/storage/storage-quota.js';
 import { runInTenant, toWorkspaceId, type WorkspaceId } from '../../src/infra/tenancy/context.js';
 import { vectorToBuffer } from '../../src/modules/kb/embeddings/provider.js';
+import { kbPlatformSystemRepository } from '../../src/modules/kb/system-repository.js';
 import { createIngestHandler, KB_INGEST_JOB } from '../../src/modules/kb/ingest/pipeline.js';
 import {
   API,
@@ -214,6 +215,113 @@ describe('KB bytes count against the workspace storage allowance (RS-H2)', () =>
     const doc = await runInTenant({ workspaceId: ws }, () => repo.findDocument(ws, id));
     expect(doc?.index.state).toBe('failed');
     expect(doc?.index.error).toMatch(/storage allowance/);
+  });
+
+  /** A document with a new content version and no queued job (the test runs the handler). */
+  async function pendingVersion(
+    t: TestUser,
+    seed: string,
+  ): Promise<{ id: string; version: number }> {
+    const ws = toWorkspaceId(t.workspaceId);
+    const res = await create(t, `Doc ${seed}`, `# Doc ${seed}\n\n${words(300, seed)}`);
+    const id = res.body.document.id as string;
+    await waitReady(t, id);
+    const repo = inst.api.kb.repo;
+    const version = await runInTenant({ workspaceId: ws }, () =>
+      repo.transaction(async (session) => {
+        const d = await repo.updateDocumentIfVersion(
+          ws,
+          id,
+          1,
+          { body: `# Doc ${seed}\n\n${words(300, `${seed}x`)}`, 'index.state': 'queued' },
+          true,
+          session,
+        );
+        return d?.version ?? 0;
+      }),
+    );
+    return { id, version };
+  }
+
+  it("checks the owner's aggregate before spending embeddings, with the owner reason (review M6)", async () => {
+    const t = await createUser(inst);
+    const ws = toWorkspaceId(t.workspaceId);
+    const { id, version } = await pendingVersion(t, 'own');
+    const ownerId = `owner-${t.workspaceId}`;
+    const ownerQuota = new StorageQuota({
+      connection: stores.mongo.connection,
+      profile: () => Promise.resolve({ plan: 'free', verifiedOwner: true, ownerUserId: ownerId }),
+      limits: { tiers: { demo: LIMIT, unverified: LIMIT, verified: LIMIT }, owner: LIMIT },
+    });
+    await ownerQuota.setOwnerUsage(ownerId, LIMIT - 500);
+    const repo = inst.api.kb.repo;
+    const spentBefore = await runInTenant({ workspaceId: ws }, () => repo.embeddingUsage(ws));
+    registerStorageQuota(stores.mongo.connection, ownerQuota);
+    try {
+      const handler = createIngestHandler({
+        connection: stores.mongo.connection,
+        repo,
+        embeddings: emb,
+        events: { publish: () => Promise.resolve() },
+        logger: silentLogger,
+        maxChunksPerWorkspace: 100,
+      });
+      const err = await runInTenant({ workspaceId: ws }, () =>
+        handler(jobContext(ws, { documentId: id, version })),
+      ).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(PermanentJobError);
+      expect((err as Error).message).toMatch(
+        /owner of this workspace has used the storage allowance shared/,
+      );
+      expect(await runInTenant({ workspaceId: ws }, () => repo.embeddingUsage(ws))).toBe(
+        spentBefore,
+      );
+    } finally {
+      registerStorageQuota(stores.mongo.connection, quota);
+    }
+  });
+
+  it('a storage refusal at the chunk write gives the embedding units back (review M6)', async () => {
+    const t = await createUser(inst);
+    const ws = toWorkspaceId(t.workspaceId);
+    const { id, version } = await pendingVersion(t, 'ref');
+    // The pre-check sees room (a stale reading), the atomic write does not.
+    class StaleReading extends StorageQuota {
+      override async usage(workspaceId: string) {
+        return { ...(await super.usage(workspaceId)), usedBytes: 0 };
+      }
+    }
+    const stale = new StaleReading({
+      connection: stores.mongo.connection,
+      profile: () => Promise.resolve({ plan: 'free', verifiedOwner: true }),
+      limits: { tiers: { demo: LIMIT, unverified: LIMIT, verified: LIMIT } },
+    });
+    await stale.setUsage(t.workspaceId, LIMIT - 100);
+    const repo = inst.api.kb.repo;
+    const spentBefore = await runInTenant({ workspaceId: ws }, () => repo.embeddingUsage(ws));
+    const platformBefore = await kbPlatformSystemRepository.usage(stores.mongo.connection);
+    registerStorageQuota(stores.mongo.connection, stale);
+    try {
+      const handler = createIngestHandler({
+        connection: stores.mongo.connection,
+        repo,
+        embeddings: emb,
+        events: { publish: () => Promise.resolve() },
+        logger: silentLogger,
+        maxChunksPerWorkspace: 100,
+      });
+      const err = await runInTenant({ workspaceId: ws }, () =>
+        handler(jobContext(ws, { documentId: id, version })),
+      ).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(PermanentJobError);
+      expect((err as Error).message).toMatch(/This workspace has used its storage allowance/);
+      expect(await runInTenant({ workspaceId: ws }, () => repo.embeddingUsage(ws))).toBe(
+        spentBefore,
+      );
+      expect(await kbPlatformSystemRepository.usage(stores.mongo.connection)).toBe(platformBefore);
+    } finally {
+      registerStorageQuota(stores.mongo.connection, quota);
+    }
   });
 
   it('a chunk write beyond the allowance is refused before anything is stored', async () => {

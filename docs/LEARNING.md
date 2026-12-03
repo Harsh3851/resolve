@@ -928,10 +928,11 @@ Runbook: [DEPLOY.md](DEPLOY.md); account setup: [DEPLOY-SETUP.md](DEPLOY-SETUP.m
 `POST /api/v1/demo/sessions` gives a visitor a temporary workspace of their own and signs them
 in to it. Code: `apps/api/src/modules/demo/`, contract: `packages/shared/src/api/demo.ts`.
 
-- **Seed (deterministic, 0.8-1.6 s locally on a loaded 4-core laptop, target < 3 s).** 25 tickets across every status, priority and
+- **Seed (deterministic, 0.8-1.6 s locally on a loaded 4-core laptop, target < 3 s).** 28 tickets across every status, priority and
   SLA state (some breached, some about to breach, with live `sla.check` jobs), threads with
   inbound mail, agent replies and internal notes, 6 AI triages, 4 cited drafts and 2 pending
-  tool actions written from fixtures (no model call), 10 published public KB articles with
+  tool actions written from fixtures (no model call), 3 AI-first widget chats with their turn
+  logs (one resolved by the AI, two handed over; ADR-0019), 10 published public KB articles with
   vectors, an SLA policy, an enabled widget and 30 days of analytics history. Fixtures live in
   `demo/fixtures/`; `seed.ts` turns them into documents with no I/O.
 - **Sign-in.** Three accounts on the reserved `demo.resolve.invalid` domain (owner, teammate,

@@ -547,6 +547,147 @@ describe('a run that loses the flip never deletes live chunks (review M1) and th
     ).toBe(before);
   });
 
+  it('a failed attempt gives back every unit it took, so retries charge once (review M6)', async () => {
+    const t = await createUser(inst);
+    const tws = toWorkspaceId(t.workspaceId);
+    const owner = `refund-${t.workspaceId}`;
+    const body = Array.from(
+      { length: 3 },
+      (_, i) => `## Part ${String(i)}\n\nRefund text ${String(i)} ${t.workspaceId}.`,
+    ).join('\n\n');
+    const id = await create(t, 'Refunds', `# Refunds\n\n${body}`);
+    await waitState(t, id, ['ready', 'failed']);
+    const version = await runInTenant({ workspaceId: tws }, () =>
+      inst.api.kb.repo.transaction(async (session) => {
+        const d = await inst.api.kb.repo.updateDocumentIfVersion(
+          tws,
+          id,
+          1,
+          { body: `# Refunds\n\n${body} with changed words`, title: 'Refunds 2' },
+          true,
+          session,
+        );
+        return d?.version ?? 0;
+      }),
+    );
+    const usage = () =>
+      runInTenant({ workspaceId: tws }, () => inst.api.kb.repo.embeddingUsage(tws));
+    const before = await usage();
+    const platformBefore = await kbPlatformSystemRepository.usage(stores.mongo.connection);
+    const failing = new ControlledEmbeddings(new HashEmbeddings());
+    failing.failWith = unavailable();
+    const handler = (embeddings: EmbeddingProvider) =>
+      createIngestHandler({
+        connection: stores.mongo.connection,
+        repo: inst.api.kb.repo,
+        embeddings,
+        events: { publish: () => Promise.resolve() },
+        logger: silentLogger,
+        maxChunksPerWorkspace: 100,
+        ownerOf: (w) => Promise.resolve(w === tws ? owner : null),
+      });
+    // Three transient provider failures (Workers AI down): nothing stays charged.
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const err = await runInTenant({ workspaceId: tws }, () =>
+        handler(failing)({
+          ...jobContext({ documentId: id, version }, { attempt }),
+          workspaceId: tws,
+        }),
+      ).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+    }
+    expect(failing.calls).toBe(3);
+    expect(await usage()).toBe(before);
+    expect(await kbPlatformSystemRepository.ownerUsage(stores.mongo.connection, owner)).toBe(0);
+    expect(await kbPlatformSystemRepository.usage(stores.mongo.connection)).toBe(platformBefore);
+    // The attempt that succeeds charges the embedded chunks once, on every counter.
+    await runInTenant({ workspaceId: tws }, () =>
+      handler(emb)({
+        ...jobContext({ documentId: id, version }, { attempt: 4 }),
+        workspaceId: tws,
+      }),
+    );
+    const spent = (await usage()) - before;
+    expect(spent).toBeGreaterThan(0);
+    expect(await kbPlatformSystemRepository.ownerUsage(stores.mongo.connection, owner)).toBe(spent);
+    expect(await kbPlatformSystemRepository.usage(stores.mongo.connection)).toBe(
+      platformBefore + spent,
+    );
+  });
+
+  it('a failed attempt gives units back to the day it took them from (re-review 2)', async () => {
+    const t = await createUser(inst);
+    const tws = toWorkspaceId(t.workspaceId);
+    const owner = `midnight-${t.workspaceId}`;
+    const id = await create(t, 'Midnight', `# Midnight\n\nMidnight refund text ${t.workspaceId}.`);
+    await waitState(t, id, ['ready', 'failed']);
+    const version = await runInTenant({ workspaceId: tws }, () =>
+      inst.api.kb.repo.transaction(async (session) => {
+        const d = await inst.api.kb.repo.updateDocumentIfVersion(
+          tws,
+          id,
+          1,
+          { body: `# Midnight\n\nOther midnight words ${t.workspaceId}.`, title: 'Midnight 2' },
+          true,
+          session,
+        );
+        return d?.version ?? 0;
+      }),
+    );
+    // The attempt starts one second before midnight and fails after it.
+    const takenAt = new Date(Date.UTC(2097, 2, 4, 23, 59, 59));
+    const failing = new ControlledEmbeddings(new HashEmbeddings());
+    failing.failWith = unavailable();
+    const err = await runInTenant({ workspaceId: tws }, () =>
+      createIngestHandler({
+        connection: stores.mongo.connection,
+        repo: inst.api.kb.repo,
+        embeddings: failing,
+        events: { publish: () => Promise.resolve() },
+        logger: silentLogger,
+        maxChunksPerWorkspace: 100,
+        ownerOf: (w) => Promise.resolve(w === tws ? owner : null),
+        now: () => takenAt,
+      })({ ...jobContext({ documentId: id, version }), workspaceId: tws }),
+    ).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(failing.calls).toBe(1);
+    expect(
+      await runInTenant({ workspaceId: tws }, () => inst.api.kb.repo.embeddingUsage(tws, takenAt)),
+    ).toBe(0);
+    expect(
+      await kbPlatformSystemRepository.ownerUsage(stores.mongo.connection, owner, takenAt),
+    ).toBe(0);
+    expect(await kbPlatformSystemRepository.usage(stores.mongo.connection, takenAt)).toBe(0);
+  });
+
+  it('two first reservations of the day never refuse each other (review L1)', async () => {
+    let refused = 0;
+    for (let i = 0; i < 40; i++) {
+      const day = new Date(Date.UTC(2098, 0, 1 + i));
+      const r = await Promise.all([
+        kbPlatformSystemRepository.reserveOwnerEmbeddings(
+          stores.mongo.connection,
+          `race-${String(i)}`,
+          10,
+          4_000,
+          day,
+        ),
+        kbPlatformSystemRepository.reserveOwnerEmbeddings(
+          stores.mongo.connection,
+          `race-${String(i)}`,
+          10,
+          4_000,
+          day,
+        ),
+        kbPlatformSystemRepository.reserveEmbeddings(stores.mongo.connection, 10, 12_000, day),
+        kbPlatformSystemRepository.reserveEmbeddings(stores.mongo.connection, 10, 12_000, day),
+      ]);
+      refused += r.filter((x) => !x).length;
+    }
+    expect(refused).toBe(0);
+  });
+
   it('the owner slice counter is atomic under concurrent reservations', async () => {
     const day = new Date(Date.UTC(2099, 0, 2));
     const results = await Promise.all(

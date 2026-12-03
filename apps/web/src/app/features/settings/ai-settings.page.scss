@@ -16,6 +16,17 @@ h2 rs-badge {
   background: var(--rs-accent);
 }
 
+.ai-answers {
+  margin: var(--rs-space-3) 0 0;
+  font: var(--rs-text-body-sm);
+  overflow-wrap: anywhere;
+}
+
+.ai-answers-note {
+  display: block;
+  color: var(--rs-text-muted);
+}
+
 .consent {
   align-items: flex-start;
   margin-top: var(--rs-space-3);

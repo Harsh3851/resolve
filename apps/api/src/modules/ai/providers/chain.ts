@@ -54,20 +54,25 @@ export type ChainResult<T> =
       attempts: ChainAttempt[];
     };
 
+/** Tokens one granted call took from the budget (its estimate), settled once it ran. */
+export interface BudgetGrant {
+  /** Charges `tokens` instead of the estimate (more is added, the rest given back). */
+  settle(tokens: number): Promise<void>;
+}
+
 /** Platform-wide daily request (and token) budget per provider (kept below the free tiers). */
 export interface ProviderBudget {
   /**
    * One request of `provider` today, platform-wide AND within the workspace's fair share; false
-   * as well when the provider's daily token budget cannot fit `estimatedTokens` more.
+   * as well when the token budget (platform, workspace share or busy pool) cannot fit
+   * `estimatedTokens` more. A grant (instead of `true`) holds the estimate until settled.
    */
   reserve(
     provider: AiProvider,
     workspaceId?: string,
     slice?: 'main' | 'widget',
     estimatedTokens?: number,
-  ): Promise<boolean>;
-  /** Records the tokens one call actually used (prompt + completion, as the provider reports). */
-  spend?(provider: AiProvider, tokens: number): Promise<void>;
+  ): Promise<boolean | BudgetGrant>;
 }
 
 /** Operator signal (observability/alerts.ts): logged, and mailed at most hourly per key. */
@@ -275,12 +280,21 @@ export class ProviderChain {
           break;
         }
         const estimate = estimateTokens({ system: req.system, messages, maxTokens: req.maxTokens });
-        if (
-          !(await this.opts.budget.reserve(provider.id, opts.workspaceId, opts.slice, estimate))
-        ) {
+        const grant = await this.opts.budget.reserve(
+          provider.id,
+          opts.workspaceId,
+          opts.slice,
+          estimate,
+        );
+        if (grant === false) {
           record('budget_exhausted', started);
           break;
         }
+        // What a failed call costs (review M1): a timeout, 5xx, 429 or dropped connection may
+        // still have been processed, so at least the prompt is charged; a refused key or
+        // request, or an open circuit, costs nothing.
+        const promptEstimate = Math.max(0, estimate - req.maxTokens);
+        const settle = (tokens: number) => this.settle(grant, tokens);
         const perCall = Math.min(
           this.opts.providerTimeoutMs,
           remaining,
@@ -317,18 +331,25 @@ export class ProviderChain {
           if (result instanceof ClientRefusal) throw result.error;
           tokensIn += result.tokensIn;
           tokensOut += result.tokensOut;
-          await this.spend(provider.id, result.tokensIn + result.tokensOut);
+          // A response without usage is charged its estimate, never zero.
+          const used = result.tokensIn + result.tokensOut;
+          await settle(used > 0 ? used : estimate);
           text = result.text;
         } catch (raw) {
           const err = raw instanceof ShortRetry ? raw.inner : raw;
           if (err instanceof CircuitOpenError) {
+            await settle(0);
             record('circuit_open', started);
             break;
           }
           if (!(err instanceof ProviderError)) {
+            await settle(promptEstimate);
             record('network_error', started);
             break;
           }
+          await settle(
+            err.kind === 'auth_error' || err.kind === 'bad_request' ? 0 : promptEstimate,
+          );
           const outcome: AttemptOutcome = err.kind === 'bad_response' ? 'invalid_output' : err.kind;
           record(outcome, started, err.status);
           if (err.kind === 'auth_error') {
@@ -380,12 +401,12 @@ export class ProviderChain {
   }
 
   /** Token accounting never breaks a call (the budget errs towards allowing). */
-  private async spend(provider: AiProvider, tokens: number): Promise<void> {
-    if (!(tokens > 0) || !this.opts.budget.spend) return;
+  private async settle(grant: boolean | BudgetGrant, tokens: number): Promise<void> {
+    if (typeof grant !== 'object') return;
     try {
-      await this.opts.budget.spend(provider, tokens);
+      await grant.settle(tokens);
     } catch {
-      // A failed counter write only makes the token budget a little generous for the day.
+      // A failed counter write only leaves the estimate charged for the day.
     }
   }
 

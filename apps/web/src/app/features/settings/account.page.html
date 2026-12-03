@@ -161,3 +161,102 @@
     </div>
   }
 </section>
+
+<section class="section danger" aria-labelledby="delete-account-title" data-testid="delete-account">
+  <div class="section-head">
+    <div>
+      <h2 id="delete-account-title">Delete my account</h2>
+      <p>Permanently removes your account. This cannot be undone.</p>
+    </div>
+  </div>
+  <div class="section-body">
+    <ul class="consequences">
+      <li>You are signed out on every device, and your API keys stop working.</li>
+      <li>You leave every workspace you are a member of.</li>
+      <li>
+        Workspaces where you are the only member are deleted with your account and purged after 30
+        days.
+      </li>
+      <li>
+        If you are the only owner of a workspace that has other members, transfer ownership or
+        delete that workspace first.
+      </li>
+      <li>
+        Replies you sent stay in their workspace's history. Details are in the
+        <a routerLink="/privacy" fragment="rights">Privacy notice</a>.
+      </li>
+    </ul>
+
+    @if (lastOwner(); as blocked) {
+      <rs-callout
+        class="spaced"
+        tone="warning"
+        heading="Transfer ownership or delete the workspace first"
+        [live]="true"
+        data-testid="delete-last-owner"
+      >
+        @if (blocked.blocking?.length) {
+          You are the only owner of {{ blockingNames() }}, which still
+          {{ blocked.blocking?.length === 1 ? 'has' : 'have' }} other members.
+        } @else {
+          {{ blocked.message }}
+        }
+        In that workspace, open Leave or delete and transfer ownership to another member, or delete
+        the workspace, then come back here.
+        @if (blocked.blocking?.length) {
+          <span class="owned">
+            @for (w of blocked.blocking; track w.id) {
+              <button
+                type="button"
+                rsButton
+                size="sm"
+                variant="secondary"
+                (click)="manageWorkspace(w.id)"
+              >
+                Manage {{ w.name }}
+              </button>
+            }
+          </span>
+        }
+      </rs-callout>
+    }
+
+    <form
+      class="spaced"
+      [formGroup]="deleteForm"
+      (ngSubmit)="deleteAccount()"
+      novalidate
+      data-testid="delete-account-form"
+    >
+      <div class="form-grid">
+        <rs-text-field
+          formControlName="confirmEmail"
+          type="email"
+          autocomplete="off"
+          label="Your email address"
+          [hint]="'Type ' + (auth.user()?.email ?? 'your email address') + ' to confirm.'"
+        />
+        <rs-text-field
+          formControlName="password"
+          label="Your password"
+          type="password"
+          autocomplete="current-password"
+        />
+      </div>
+      @if (deleteError(); as message) {
+        <rs-callout class="spaced" tone="danger" [live]="true">{{ message }}</rs-callout>
+      }
+      <div class="form-actions">
+        <button
+          type="submit"
+          rsButton
+          variant="danger"
+          [loading]="deleting()"
+          data-testid="delete-account-submit"
+        >
+          <rs-icon name="trash" /> Delete my account
+        </button>
+      </div>
+    </form>
+  </div>
+</section>

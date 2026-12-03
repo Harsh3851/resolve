@@ -1,4 +1,4 @@
-import { type Routes } from '@angular/router';
+import { type Routes, type UrlMatchResult, type UrlSegment } from '@angular/router';
 import { lazyGuard, lazySignedOutMatch } from './core/auth/lazy-guard';
 import { DEV_ROUTES } from './dev-routes';
 
@@ -7,6 +7,27 @@ const guest = lazyGuard('guest');
 const permission = lazyGuard('permission');
 const verified = lazyGuard('verified');
 const signedOutMatch = lazySignedOutMatch();
+
+/**
+ * First path segments of the pages inside the app shell. A signed-out visitor on one of these is
+ * sent to sign in (and back afterwards); on anything else they get the public 404 instead.
+ */
+export const SHELL_PREFIXES: ReadonlySet<string> = new Set([
+  'inbox',
+  'tickets',
+  'knowledge',
+  'analytics',
+  'workspaces',
+  'settings',
+  'design-system',
+]);
+
+/** Matches a path that is not an app page (used for the signed-out 404). */
+export function unknownPublicPath(segments: UrlSegment[]): UrlMatchResult | null {
+  const first = segments[0]?.path;
+  if (first === undefined || SHELL_PREFIXES.has(first)) return null;
+  return { consumed: segments };
+}
 
 /**
  * Every feature is lazy-loaded. Auth pages (paths match the links in emails: /auth/...,
@@ -107,6 +128,26 @@ export const routes: Routes = [
       },
     ],
   },
+  // Legal pages: public, for everyone (outside the auth guard).
+  {
+    path: 'privacy',
+    title: 'Privacy notice',
+    loadComponent: () =>
+      import('./features/legal/privacy.page').then((m) => m.PrivacyPageComponent),
+  },
+  {
+    path: 'terms',
+    title: 'Terms of service',
+    loadComponent: () => import('./features/legal/terms.page').then((m) => m.TermsPageComponent),
+  },
+  {
+    // Signed out on a path that is no app page: a public 404 rather than the sign-in page.
+    matcher: unknownPublicPath,
+    canMatch: [signedOutMatch],
+    title: 'Page not found',
+    loadComponent: () =>
+      import('./features/legal/public-not-found.page').then((m) => m.PublicNotFoundPageComponent),
+  },
   {
     path: '',
     canActivate: [auth],
@@ -172,6 +213,8 @@ export const routes: Routes = [
       {
         path: 'analytics',
         title: 'Analytics',
+        data: { permission: 'analytics.read' },
+        canActivate: [permission],
         loadComponent: () =>
           import('./features/analytics/analytics.page').then((m) => m.AnalyticsPageComponent),
       },
@@ -287,6 +330,16 @@ export const routes: Routes = [
             canActivate: [permission],
             loadComponent: () =>
               import('./features/settings/api-keys.page').then((m) => m.ApiKeysPageComponent),
+          },
+          {
+            path: 'webhooks',
+            title: 'Webhooks',
+            data: { permission: 'webhooks.manage' },
+            canActivate: [permission],
+            loadComponent: () =>
+              import('./features/settings/webhooks/webhooks.page').then(
+                (m) => m.WebhooksPageComponent,
+              ),
           },
           {
             path: 'audit',

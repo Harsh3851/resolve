@@ -202,6 +202,27 @@ export const durationStatsSchema = z.object({
   p90Sec: z.number().nullable(),
 });
 
+/**
+ * AI-first widget chat counters for one day (ADR-0019). Honest metrics: confirmed and assumed
+ * resolutions are separate, reopens after an AI resolution are counted to subtract, and every
+ * handover has a reason and a gate. There is deliberately no "deflection" figure.
+ */
+export const analyticsAiChatDaySchema = z.object({
+  /** AI-first conversations started this day. */
+  started: count,
+  /** AI answers sent this day. */
+  answeredTurns: count,
+  resolved: z.object({ confirmed: count, assumed: count }),
+  /** AI-resolved conversations reopened this day (subtract from resolutions). */
+  reopenedAfterAi: count,
+  handedOver: z.object({ total: count, byReason: byKey }),
+  handoverByGate: byKey,
+  feedback: z.object({ helpful: count, notHelpful: count }),
+  /** Time from the visitor message to the AI answer, for answered turns. */
+  answerLatency: durationStatsSchema,
+});
+export type AnalyticsAiChatDay = z.infer<typeof analyticsAiChatDaySchema>;
+
 /** One local day of a workspace (rollup, recomputed by the `analytics.rollup` job). */
 export const analyticsDaySchema = z.object({
   day: localDaySchema,
@@ -213,9 +234,12 @@ export const analyticsDaySchema = z.object({
     /** Tickets created per local hour (23 or 25 entries on DST change days). */
     byHour: z.array(count),
   }),
-  /** Resolution time of tickets resolved this day (resolvedAt - createdAt). */
+  /**
+   * Resolution time of tickets the team resolved this day, from when the team's clock started
+   * (resolvedAt - (slaStartedAt ?? createdAt)); chats the AI resolved are in `aiChat` instead.
+   */
   resolution: durationStatsSchema,
-  /** First response time of tickets first answered this day. */
+  /** First response time of tickets first answered this day (from slaStartedAt ?? createdAt). */
   firstResponse: durationStatsSchema,
   /** Unresolved tickets (open or pending) at the end of the day. */
   backlogEnd: z.object({ total: count, byPriority: byKey }),
@@ -224,7 +248,7 @@ export const analyticsDaySchema = z.object({
     resolution: z.object({ met: count, breached: count }),
   }),
   ai: z.object({
-    /** Tickets resolved this day. */
+    /** Tickets the team resolved this day (AI-resolved chats excluded). */
     resolved: count,
     /** ...of which only approved, unedited AI drafts were sent to the customer. */
     aiHandled: count,
@@ -245,6 +269,7 @@ export const analyticsDaySchema = z.object({
     /** Count per rating 1..5. */
     distribution: z.array(count).length(5),
   }),
+  aiChat: analyticsAiChatDaySchema,
   computedAt: isoDateTimeSchema,
 });
 export type AnalyticsDay = z.infer<typeof analyticsDaySchema>;
@@ -304,6 +329,20 @@ export const analyticsSummarySchema = z.object({
     responses: count,
     average: z.number().nullable(),
     distribution: z.array(count).length(5),
+  }),
+  /**
+   * AI-first widget chat over the range. Rates use the conversations that ended in the range
+   * (AI resolutions + handovers) as the denominator and are null without any:
+   * - `resolutionRateConfirmed` = (confirmed - reopenedAfterAi) / ended;
+   * - `resolutionRateAssumed` = assumed / ended (reported separately);
+   * - `handoverRate` = handedOver.total / ended;
+   * - `helpfulness` = helpful / (helpful + notHelpful).
+   */
+  aiChat: analyticsAiChatDaySchema.extend({
+    resolutionRateConfirmed: z.number().nullable(),
+    resolutionRateAssumed: z.number().nullable(),
+    handoverRate: z.number().nullable(),
+    helpfulness: z.number().nullable(),
   }),
 });
 export type AnalyticsSummary = z.infer<typeof analyticsSummarySchema>;

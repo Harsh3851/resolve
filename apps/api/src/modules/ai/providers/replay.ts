@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { judgeOutputSchema } from '../entailment.js';
+import { chatOutputSchema } from '../prompts/chat.js';
 import { DRAFT_PROMPT_VERSION, draftOutputSchema } from '../prompts/draft.js';
 import { TRIAGE_PROMPT_VERSION, triageOutputSchema } from '../prompts/triage.js';
 import { ProviderError, type LlmProvider, type LlmRequest, type LlmResult } from './types.js';
@@ -14,6 +16,9 @@ import { ProviderError, type LlmProvider, type LlmRequest, type LlmResult } from
  *   format the eval recorder writes; the key is `cassetteKey(model, request)`.
  * - `<dir>/triage.json` and `<dir>/draft.json` (optional): the raw model output (a JSON object)
  *   used for any triage or draft prompt without an exact cassette.
+ * - `<dir>/chat.json` and `<dir>/verify.json` (optional): the same for AI-first widget chat
+ *   answers and for the entailment judge (ADR-0019 e2e). Without `verify.json` the judge returns
+ *   no verdicts, which drafts treat as "lexical checks only" and chat as "judge unavailable".
  *
  * - `<dir>/meta.json` (optional): `{ "triage": "triage-v3", "draft": "draft-v3" }`, the prompt
  *   versions `cassettes.json` was recorded with. A mismatch fails at boot (stale cassettes).
@@ -40,7 +45,7 @@ export class ReplayProvider implements LlmProvider {
   readonly id = 'groq' as const;
   readonly model = 'replay';
   private readonly cassettes: Readonly<Record<string, Recorded>>;
-  private readonly defaults: { triage?: string; draft?: string };
+  private readonly defaults: { triage?: string; draft?: string; chat?: string; verify?: string };
 
   constructor(dir: string) {
     this.cassettes = (readJson(join(dir, 'cassettes.json')) ?? {}) as Record<string, Recorded>;
@@ -63,9 +68,19 @@ export class ReplayProvider implements LlmProvider {
     if (draft !== undefined && !draftOutputSchema.safeParse(draft).success) {
       throw new Error('AI_REPLAY_CASSETTES/draft.json does not match the draft output schema');
     }
+    const chat = readJson(join(dir, 'chat.json'));
+    const verify = readJson(join(dir, 'verify.json'));
+    if (chat !== undefined && !chatOutputSchema.safeParse(chat).success) {
+      throw new Error('AI_REPLAY_CASSETTES/chat.json does not match the chat output schema');
+    }
+    if (verify !== undefined && !judgeOutputSchema.safeParse(verify).success) {
+      throw new Error('AI_REPLAY_CASSETTES/verify.json does not match the judge output schema');
+    }
     this.defaults = {
       ...(triage !== undefined ? { triage: JSON.stringify(triage) } : {}),
       ...(draft !== undefined ? { draft: JSON.stringify(draft) } : {}),
+      ...(chat !== undefined ? { chat: JSON.stringify(chat) } : {}),
+      ...(verify !== undefined ? { verify: JSON.stringify(verify) } : {}),
     };
   }
 
@@ -84,7 +99,11 @@ export class ReplayProvider implements LlmProvider {
       ? 'triage'
       : req.system.includes('You draft replies')
         ? 'draft'
-        : null;
+        : req.system.includes("company's support chat using ONLY its help articles")
+          ? 'chat'
+          : req.system.includes('strict fact checker')
+            ? 'verify'
+            : null;
     const fallback = purpose ? this.defaults[purpose] : undefined;
     if (fallback) return Promise.resolve({ text: fallback, model, tokensIn: 0, tokensOut: 0 });
     // The entailment judge without a recording returns no verdicts (lexical checks stand).

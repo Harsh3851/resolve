@@ -65,7 +65,11 @@ import {
   type AiComposeOptions,
   type AiModule,
 } from './modules/ai/compose.js';
-import { enqueueTriageOnMessage } from './modules/ai/jobs.js';
+import {
+  enqueueChatOnMessage,
+  enqueueIdleOnAnswer,
+  enqueueTriageOnMessage,
+} from './modules/ai/jobs.js';
 import { DEFAULT_AI_CONFIG } from './config/ai-config.js';
 import { systemClock } from './infra/clock.js';
 import { SafeHttpClient } from './infra/http/safe-http-client.js';
@@ -81,6 +85,7 @@ import {
   type IntegrationsModule,
 } from './modules/integrations/compose.js';
 import { composeKb, type KbComposeOptions, type KbModule } from './modules/kb/compose.js';
+import { kbPlatformSystemRepository } from './modules/kb/system-repository.js';
 import {
   composeTicketing,
   type TicketingComposeOptions,
@@ -254,6 +259,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
           // below; the sweep only runs later, after start).
           purgeTrashedTickets: (deletedBefore) => ticketing.trash.purgeExpired(deletedBefore),
           sweepAttachmentOrphans: (now) => ticketing.attachments.sweepOrphans(now),
+          ...(storage ? { forgetStorage: (ws: string) => storage.quota.forget(ws) } : {}),
           onPurged: (ws) => {
             storage?.quota.forgetTier(ws);
             void audit
@@ -298,6 +304,10 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     // Account deletion, workspace side (RS-M3).
     prepareAccountDeletion: (trx, userId, meta, now) =>
       workspaces.prepareAccountDeletion(trx, userId, meta, now),
+    forgetAccountCounters: async (userId) => {
+      await kbPlatformSystemRepository.deleteOwnerCounters(opts.mongo, [userId]);
+      await storage?.quota.dropOwner(userId);
+    },
     publishApiKeysRevoked: (keys) => apiKeys.publishRevoked(keys),
     // RL5 follow-up: owners learn which integrations a member's password reset cut off.
     notifyKeysRevokedByReset: async (keys) => {
@@ -381,19 +391,14 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
   const bind = createBinder(router, binderDeps, bound);
   registerAuthRoutes(bind, auth, limiters);
   registerWorkspaceRoutes(bind, workspaces, invites, auth, limiters);
-  registerStorageUsageRoutes(
-    bind,
-    new StorageUsageService({
-      storage,
-      ownedWorkspaceCount: async (userId) =>
-        (await workspaces.listForUser(userId)).filter((w) => w.role === 'owner').length,
-    }),
-  );
+  registerStorageUsageRoutes(bind, new StorageUsageService({ storage }));
   registerApiKeyRoutes(bind, apiKeys);
   registerAuditRoutes(bind, audit);
   // The operator gate runs before validation and limiters: no token, always 404 (review L2).
   router.use('/ops', operatorGate(config.operatorTokens ?? []));
   registerOpsRoutes(bind, { pauses: mailPauses, audit });
+  // The widget is composed last; earlier modules read it lazily.
+  const widgetRef: { current: WidgetModule | null } = { current: null };
   const ticketing = composeTicketing({
     mongo: opts.mongo,
     db,
@@ -407,7 +412,17 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     binder: binderDeps,
     bound,
     // Every stored customer message enqueues AI triage in its own transaction (Phase 5).
-    options: { onCustomerMessage: enqueueTriageOnMessage, ...opts.ticketing },
+    // AI-first widget chat (ADR-0019): answer job + watchdog with the visitor message, and the
+    // assumed-resolution check with each AI answer.
+    options: {
+      onCustomerMessage: enqueueTriageOnMessage,
+      onAiChatMessage: enqueueChatOnMessage,
+      onAiAnswer: enqueueIdleOnAnswer,
+      // The assistant name stored on AI-authored lines (widget settings, read lazily).
+      aiAssistantName: async (ws) =>
+        (await widgetRef.current?.service.assistantName(toWorkspaceId(ws))) ?? null,
+      ...opts.ticketing,
+    },
   });
   ticketing.register(bind);
 
@@ -431,7 +446,6 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
   kb.register(bind);
 
   // The widget is composed after the AI module; the AI layer reads its origins lazily.
-  const widgetRef: { current: WidgetModule | null } = { current: null };
   const ai = composeAi({
     mongo: opts.mongo,
     db,
@@ -441,9 +455,22 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     tickets: ticketing.tickets,
     queue: ticketing.queue,
     runner: ticketing.runner,
+    runJobs: opts.ticketing?.runJobs !== false,
+    jobsClock: ticketing.clock,
     kb: kbPortFromModule(kb),
     quotas: demoGate.gate.wrapAiQuotas(quotas),
     isDemoWorkspace: async (ws) => (await demoGate.gate.sessionOfWorkspace(ws)) !== null,
+    // AI-first chat reads the widget's AI-answers settings lazily (composed below).
+    chatConfig: () => {
+      const w = widgetRef.current?.service;
+      return w
+        ? {
+            config: (ws) => w.chatConfig(ws),
+            reserveVerifiedTriage: (ws) => w.reserveVerifiedTriage(ws),
+            refundVerifiedTriage: (ws) => w.refundVerifiedTriage(ws),
+          }
+        : null;
+    },
     alert: opsAlert,
     // Default link allowlist for drafts: the hosts of the widget's allowed origins.
     workspaceDomains: async (ws) =>
@@ -514,6 +541,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
       ...(config.auth.accessTokenPreviousSecret ? [config.auth.accessTokenPreviousSecret] : []),
     ],
     bound,
+    ai: { settings: ai.settings, gateway: ai.gateway, chat: ai.chat },
     ...(opts.widget ? { options: opts.widget } : {}),
   });
   widgetRef.current = widget;
@@ -589,6 +617,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
       await ticketing.ready();
       await kb.ready();
       await ai.repo.ensureIndexes();
+      await storage?.quota.ensureIndexes();
       await widget.ready();
       await integrations.ready();
       await demo.ready();

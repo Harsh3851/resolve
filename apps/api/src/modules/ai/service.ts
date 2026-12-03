@@ -1,4 +1,9 @@
-import type { AiCallListQuery, AiCallListResponse, TicketAiResponse } from '@resolve/shared';
+import type {
+  AiChatDetail,
+  AiCallListQuery,
+  AiCallListResponse,
+  TicketAiResponse,
+} from '@resolve/shared';
 import { AppError } from '../../http/errors.js';
 import { ulid } from '../../infra/ids.js';
 import type { JobQueue } from '../../infra/jobs/queue.js';
@@ -8,7 +13,7 @@ import type { ActionService } from './actions.js';
 import type { DraftService } from './drafts.js';
 import type { AiGateway } from './gateway.js';
 import { draftJob, triageJob } from './jobs.js';
-import { toCall } from './mapping.js';
+import { toCall, toChatDetail } from './mapping.js';
 import type { AiRepository } from './repository.js';
 import type { AiSettingsService } from './settings.js';
 import type { TriageService } from './triage.js';
@@ -31,11 +36,12 @@ export class AiService {
   async ticketAi(ctx: TenantContext, ticketId: string): Promise<TicketAiResponse> {
     const ws = ctx.workspaceId;
     const detail = await this.deps.tickets.getForWorkspace(ws, ticketId);
-    const [settings, triage, drafts, actions] = await Promise.all([
+    const [settings, triage, drafts, actions, chat] = await Promise.all([
       this.deps.settings.effective(ws),
       this.deps.triage.get(ws, ticketId),
       this.deps.drafts.list(ws, ticketId),
       this.deps.actions.list(ws, ticketId),
+      this.chatDetail(ws, ticketId),
     ]);
     return {
       aiEnabled: settings.enabled,
@@ -43,7 +49,24 @@ export class AiService {
       triage,
       drafts,
       actions,
+      chat,
     };
+  }
+
+  /** The AI summary card of an AI-first widget chat (ADR-0019), or null. */
+  private async chatDetail(
+    ws: TenantContext['workspaceId'],
+    ticketId: string,
+  ): Promise<AiChatDetail | null> {
+    const state = await this.deps.tickets.aiChatState(ws, ticketId);
+    if (!state) return null;
+    const turns = await this.deps.repo.listChatTurns(ws, ticketId, 20);
+    return toChatDetail(state.aiChat, turns);
+  }
+
+  /** A member takes an AI-first widget chat from the AI assistant (ADR-0019). */
+  takeOverChat(ctx: TenantContext, ticketId: string) {
+    return this.deps.tickets.takeOverAiChat(ctx, ticketId);
   }
 
   /** AI must be on and the workspace must have quota left before work is queued for a person. */

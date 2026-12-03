@@ -845,4 +845,93 @@ export const DEMO_TICKETS: readonly FixtureTicket[] = [
       },
     ],
   },
+  // AI-first widget chat (ADR-0019): one resolved by the AI, two handed over to the team.
+  {
+    key: 't26',
+    subject: 'Returning an unused kettle',
+    channel: 'widget',
+    customer: { name: 'Lakshmi Iyer', email: 'lakshmi.iyer@example.com' },
+    status: 'resolved',
+    priority: 'normal',
+    category: 'refund',
+    sentiment: 0,
+    tags: [],
+    assignee: null,
+    resolvedAgo: 616,
+    messages: [
+      {
+        ago: 620,
+        from: 'customer',
+        text: "Hi, can I return a kettle I haven't used? It's still in the box. How long does the refund take?",
+      },
+      { ago: 619.6, from: 'system', line: 'intro' },
+      {
+        ago: 619.5,
+        from: 'ai',
+        sentences: [
+          {
+            text: 'You can return most items within 30 days of delivery for a full refund, as long as they are unused and in their original packaging.',
+            sources: ['kb01'],
+          },
+          {
+            text: 'We inspect returned items within 3 working days of receiving them and refund the original payment method, and your bank may take a further 5 to 7 working days to show the refund.',
+            sources: ['kb01'],
+          },
+        ],
+      },
+      { ago: 616, from: 'system', line: 'resolved' },
+    ],
+    aiChat: {
+      outcome: 'resolved',
+      summary: { intent: 'Return an unused kettle and refund timing', sentiment: 0 },
+    },
+  },
+  {
+    key: 't27',
+    subject: 'Change the delivery address',
+    channel: 'widget',
+    customer: { name: 'Rohit Malhotra', email: 'rohit.malhotra@example.com' },
+    status: 'open',
+    priority: 'normal',
+    category: 'shipping',
+    sentiment: 0,
+    tags: [],
+    assignee: null,
+    messages: [
+      {
+        ago: 150,
+        from: 'customer',
+        text: 'Hello, agent se baat karni hai. Order KC-10611 ka delivery address change karna hai',
+      },
+      { ago: 149.9, from: 'system', line: 'handover' },
+    ],
+    aiChat: { outcome: 'handed_over', reason: 'customer_requested', gate: 'rules' },
+  },
+  {
+    key: 't28',
+    subject: 'Replacement lid for a glass kettle',
+    channel: 'widget',
+    customer: { name: 'Grace Achieng', email: 'grace.achieng@example.com' },
+    status: 'pending',
+    priority: 'low',
+    category: 'other',
+    sentiment: 0,
+    tags: [],
+    assignee: 'agent',
+    messages: [
+      {
+        ago: 75,
+        from: 'customer',
+        text: 'Do you sell a replacement lid for the 1.7 litre glass kettle? Mine cracked.',
+      },
+      { ago: 74.9, from: 'system', line: 'handover' },
+      {
+        ago: 40,
+        from: 'agent',
+        by: 'agent',
+        text: "Hi Grace, sorry about the cracked lid. I'm checking with our warehouse whether we have a spare lid for that model and will update you here today.",
+      },
+    ],
+    aiChat: { outcome: 'handed_over', reason: 'no_kb_match', gate: 'retrieval' },
+  },
 ];

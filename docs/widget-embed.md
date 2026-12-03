@@ -42,20 +42,29 @@ The email must be trimmed and lower-cased exactly as you send it. Then add it to
 Or set it from JavaScript after the page loads:
 `Resolve.identify({ email, name, expires, signature })`.
 
-Every signature must expire. `expires` is required, must be in the future and at most 24 hours
-ahead, and is part of the signed message. The older form without an expiry,
-`hex(HMAC-SHA256(identitySecret, email))`, worked like a password for that customer until the
-secret was rotated; it is refused since 01-12-2026 with `401 IDENTITY_EXPIRY_REQUIRED` ("The
-identity signature must carry `expires` ..."). A signature with a past or too distant `expires`,
-or one whose `expires` was changed after signing, gets `401 IDENTITY_INVALID`. Mint a fresh
-signature on every page render; one hour is a good default.
+Every signature must expire. `expires` must be in the future and at most 24 hours ahead (five
+minutes of clock difference with our servers are tolerated on both bounds), and is part of the
+signed message. A signature with a past or too distant `expires`, or one whose `expires` was
+changed after signing, gets `401 IDENTITY_INVALID`. Mint a fresh signature on every page render;
+one hour is a good default.
 
 How each identity mode behaves:
 
 - **off:** emails sent by the page are ignored.
-- **optional:** a valid signature makes the email the ticket's customer; without one the visitor
-  stays anonymous.
-- **required:** anonymous visitors cannot chat.
+- **optional:** a valid signature makes the email the ticket's customer; without one, or with an
+  old-style signature without `expires`, the visitor stays anonymous.
+- **required:** anonymous visitors cannot chat; an old-style signature gets
+  `401 IDENTITY_EXPIRY_REQUIRED`.
+
+**Migrating from the signature without an expiry (since 02-12-2026).** The older form,
+`hex(HMAC-SHA256(identitySecret, email))`, worked like a password for that customer until the
+secret was rotated, so it no longer identifies anyone. In `optional` mode visitors whose page
+still sends it chat anonymously (their tickets are not linked to the customer); in `required`
+mode they are refused with `401 IDENTITY_EXPIRY_REQUIRED` ("The identity signature must carry
+`expires` ..."). To migrate: on your server, sign `email + "|" + expires` with `expires` set an
+hour ahead, send `expires` (`data-user-expires` or `Resolve.identify`), and deploy; nothing
+changes in Resolve. Sites in `required` mode should switch to `optional` while they deploy, then
+back.
 
 If a secret may have leaked, rotate it in Settings, Widget. Every older signature stops working.
 
@@ -85,3 +94,19 @@ The widget runs inside your page, so your page is trusted completely:
 - The widget has its own abuse limits per visitor, network and workspace. Under a flood of
   anonymous sessions, it slows down new anonymous chats while signed-in visitors continue.
   AI triage for anonymous conversations waits until an agent opens the ticket.
+
+## 5. AI answers (optional)
+
+When a workspace turns on AI answers (Settings > Chat widget, off by default), the AI assistant
+answers first, only from your published, public help articles, and hands the chat to your team
+whenever it cannot answer with every sentence backed by an article, or when the visitor asks for a
+person (ADR-0019).
+
+- The AI label cannot be removed: every AI message has an `AI` chip, the header shows
+  `{assistant name} (AI)`, and the first AI answer is preceded by a disclosure line. These are
+  rendered by the widget, not by the model.
+- A "Talk to a person" button is always shown while the AI answers.
+- Visitor messages are sent to the AI provider in real time, with personal data masked first.
+  Mention AI-assisted chat in your site's privacy notice.
+- After a handover, anonymous visitors may leave an email for follow-up. It is stored unverified,
+  shown to your team and never emailed automatically.

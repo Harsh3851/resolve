@@ -1,6 +1,8 @@
 /* eslint-disable @typescript-eslint/no-unsafe-class-instance-assignment -- Mongoose types SchemaTypeOptions as a class; schema definitions are plain option objects by design */
 import mongoose, { Schema, type ClientSession, type Connection, type Model } from 'mongoose';
 import type {
+  AiChatGate,
+  AiHandoverReason,
   AgentActionStatus,
   AiDraftFlag,
   AiDraftStatus,
@@ -11,6 +13,7 @@ import type {
   TicketPriority,
 } from '@resolve/shared';
 import { ensureIndexes } from '../../infra/mongo/indexes.js';
+import { isMongoDuplicate } from '../../infra/mongo/models/ticketing.js';
 import { op } from '../../infra/mongo/trusted.js';
 import type { WorkspaceId } from '../../infra/tenancy/context.js';
 
@@ -416,6 +419,131 @@ callSchema.index({ workspaceId: 1, purpose: 1, _id: -1 });
 // Per-entry expiry from the workspace's retention window (ADR-0010: metadata only, <= 90 days).
 callSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
+/**
+ * One AI decision on one visitor message of an AI-first widget chat (ADR-0019). Unique per
+ * (workspace, ticket, visitor message): a duplicate job can never decide twice. No prompt or
+ * sentence text is stored, only reasons, ids, verdicts and the model's (masked) signals.
+ */
+export interface AiChatTurnDoc {
+  _id: ObjectId;
+  workspaceId: string;
+  ticketId: ObjectId;
+  sourceMessageId: ObjectId;
+  /** AI answers already sent in the conversation + 1 when this decision was made. */
+  turn: number;
+  decision: 'answered' | 'handover' | 'superseded';
+  reason: AiHandoverReason | null;
+  gate: AiChatGate;
+  matched: string | null;
+  sources: {
+    documentId: string;
+    docVersion: number;
+    chunkId: string;
+    title: string;
+    anchor: string | null;
+    similarity: number;
+    verified: boolean;
+  }[];
+  answerMessageId: ObjectId | null;
+  sentences: number;
+  heldBack: string[];
+  verdicts: ('supported' | 'contradicted' | 'unsupported' | 'missing')[];
+  judge: 'supported' | 'failed' | 'unavailable' | 'skipped';
+  signals: {
+    needsHuman: boolean;
+    humanRequested: boolean;
+    needsAccountData: boolean;
+    topic: string | null;
+    sentiment: number | null;
+    confidence: number | null;
+    intent: string | null;
+  } | null;
+  provider: AiProvider | null;
+  model: string | null;
+  promptVersion: string | null;
+  callIds: string[];
+  tokensIn: number;
+  tokensOut: number;
+  cached: boolean;
+  latencyMs: number | null;
+  feedback: 'helpful' | 'not_helpful' | null;
+  createdAt: Date;
+}
+
+const chatTurnSchema = new Schema<AiChatTurnDoc>(
+  {
+    workspaceId: { type: String, required: true },
+    ticketId: { type: Schema.Types.ObjectId, required: true },
+    sourceMessageId: { type: Schema.Types.ObjectId, required: true },
+    turn: { type: Number, required: true },
+    decision: { type: String, enum: ['answered', 'handover', 'superseded'], required: true },
+    reason: { type: String, default: null },
+    gate: { type: String, required: true },
+    matched: { type: String, default: null },
+    sources: {
+      type: [
+        new Schema(
+          {
+            documentId: { type: String, required: true },
+            docVersion: { type: Number, required: true },
+            chunkId: { type: String, required: true },
+            title: { type: String, required: true },
+            anchor: { type: String, default: null },
+            similarity: { type: Number, required: true },
+            verified: { type: Boolean, required: true },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
+    answerMessageId: { type: Schema.Types.ObjectId, default: null },
+    sentences: { type: Number, default: 0 },
+    heldBack: { type: [String], default: [] },
+    verdicts: { type: [String], default: [] },
+    judge: {
+      type: String,
+      enum: ['supported', 'failed', 'unavailable', 'skipped'],
+      required: true,
+    },
+    signals: {
+      type: new Schema(
+        {
+          needsHuman: { type: Boolean, required: true },
+          humanRequested: { type: Boolean, required: true },
+          needsAccountData: { type: Boolean, required: true },
+          topic: { type: String, default: null },
+          sentiment: { type: Number, default: null },
+          confidence: { type: Number, default: null },
+          intent: { type: String, default: null },
+        },
+        { _id: false },
+      ),
+      default: null,
+    },
+    provider: { type: String, default: null },
+    model: { type: String, default: null },
+    promptVersion: { type: String, default: null },
+    callIds: { type: [String], default: [] },
+    tokensIn: { type: Number, default: 0 },
+    tokensOut: { type: Number, default: 0 },
+    cached: { type: Boolean, default: false },
+    latencyMs: { type: Number, default: null },
+    feedback: { type: String, enum: ['helpful', 'not_helpful', null], default: null },
+    createdAt: { type: Date, required: true },
+  },
+  { collection: 'ai_chat_turns', versionKey: false, minimize: false },
+);
+chatTurnSchema.index({ workspaceId: 1, ticketId: 1, sourceMessageId: 1 }, { unique: true });
+chatTurnSchema.index({ workspaceId: 1, createdAt: 1 });
+/** The turn log expires like the AI call log (ADR-0010: metadata only, at most 90 days). */
+export const AI_CHAT_TURN_TTL_DAYS = 90;
+chatTurnSchema.index({ createdAt: 1 }, { expireAfterSeconds: AI_CHAT_TURN_TTL_DAYS * 86_400 });
+chatTurnSchema.index(
+  { workspaceId: 1, answerMessageId: 1 },
+  { partialFilterExpression: { answerMessageId: { $type: 'objectId' } } },
+);
+
 export interface AiModels {
   triage: Model<AiTriageDoc>;
   drafts: Model<AiDraftDoc>;
@@ -423,6 +551,7 @@ export interface AiModels {
   cache: Model<AiCacheDoc>;
   calls: Model<AiCallDoc>;
   verified: Model<AiVerifiedDocumentDoc>;
+  chatTurns: Model<AiChatTurnDoc>;
 }
 
 function model<T>(connection: Connection, name: string, schema: Schema<T>): Model<T> {
@@ -437,6 +566,7 @@ export function aiModels(connection: Connection): AiModels {
     cache: model(connection, 'AiCache', cacheSchema),
     calls: model(connection, 'AiCall', callSchema),
     verified: model(connection, 'AiVerifiedDocument', verifiedDocumentSchema),
+    chatTurns: model(connection, 'AiChatTurn', chatTurnSchema),
   };
 }
 
@@ -460,6 +590,7 @@ export class AiRepository {
       this.m.cache,
       this.m.calls,
       this.m.verified,
+      this.m.chatTurns,
     ] as unknown as never[]).catch((err: unknown) => {
       this.ready = undefined;
       throw err;
@@ -522,6 +653,86 @@ export class AiRepository {
   /** Applies a shorter retention window to existing entries at once. */
   async pruneCalls(ws: WorkspaceId, olderThan: Date): Promise<void> {
     await this.m.calls.deleteMany({ workspaceId: ws, createdAt: op({ $lt: olderThan }) });
+  }
+
+  // ---------------------------------------------------------------- AI-first chat turns
+
+  /** Records a turn; false when this visitor message already has a decision (idempotency). */
+  async insertChatTurn(
+    ws: WorkspaceId,
+    doc: Omit<AiChatTurnDoc, '_id' | 'workspaceId'> & { _id?: ObjectId },
+  ): Promise<boolean> {
+    try {
+      await this.m.chatTurns.create([{ ...doc, workspaceId: ws }]);
+      return true;
+    } catch (err) {
+      if (isMongoDuplicate(err)) return false;
+      throw err;
+    }
+  }
+
+  findChatTurn(
+    ws: WorkspaceId,
+    ticketId: string,
+    sourceMessageId: string,
+  ): Promise<AiChatTurnDoc | null> {
+    return this.m.chatTurns
+      .findOne({
+        workspaceId: ws,
+        ticketId: toObjectId(ticketId),
+        sourceMessageId: toObjectId(sourceMessageId),
+      })
+      .lean<AiChatTurnDoc>()
+      .exec();
+  }
+
+  /**
+   * Turns a `superseded` record of this visitor message into the handover that followed (the
+   * watchdog or sweep handed over a chat whose job only saw it as superseded).
+   */
+  async supersededToHandover(
+    ws: WorkspaceId,
+    ticketId: string,
+    sourceMessageId: string,
+    h: { reason: AiChatTurnDoc['reason']; gate: AiChatTurnDoc['gate'] },
+  ): Promise<void> {
+    await this.m.chatTurns.updateOne(
+      {
+        workspaceId: ws,
+        ticketId: toObjectId(ticketId),
+        sourceMessageId: toObjectId(sourceMessageId),
+        decision: 'superseded',
+      },
+      { $set: { decision: 'handover', reason: h.reason, gate: h.gate } },
+    );
+  }
+
+  /** Oldest first, at most `limit` (the summary card's turn log). */
+  async listChatTurns(ws: WorkspaceId, ticketId: string, limit: number): Promise<AiChatTurnDoc[]> {
+    const rows = await this.m.chatTurns
+      .find({ workspaceId: ws, ticketId: toObjectId(ticketId) })
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(limit)
+      .lean<AiChatTurnDoc[]>()
+      .exec();
+    return rows.reverse();
+  }
+
+  /** Visitor feedback on the turn that sent this answer. */
+  async setChatFeedback(
+    ws: WorkspaceId,
+    ticketId: string,
+    answerMessageId: string,
+    feedback: 'helpful' | 'not_helpful',
+  ): Promise<void> {
+    await this.m.chatTurns.updateOne(
+      {
+        workspaceId: ws,
+        ticketId: toObjectId(ticketId),
+        answerMessageId: toObjectId(answerMessageId),
+      },
+      { $set: { feedback } },
+    );
   }
 
   // ---------------------------------------------------------------- triage

@@ -48,9 +48,15 @@ async function reserveDaily(
     );
     return true;
   } catch (err) {
-    // 11000: today's document exists and the condition failed (the upsert collided): full.
-    if ((err as { code?: unknown }).code === 11000) return false;
-    throw err;
+    if ((err as { code?: unknown }).code !== 11000) throw err;
+    // 11000: either today's document exists and is full (the filter missed and the upsert's
+    // insert collided), or two first reservations of the day raced on the insert (review L1).
+    // One plain conditional update tells them apart, as StorageQuota.take does.
+    const r = await m.updateOne(
+      { _id: id, count: mongoose.trusted({ $lte: limit - n }) },
+      { $inc: { count: n } },
+    );
+    return r.modifiedCount === 1;
   }
 }
 
@@ -84,6 +90,16 @@ export const kbPlatformSystemRepository = {
     );
   },
 
+  /** Gives back platform units (the job failed before its chunks were stored). */
+  refundEmbeddings(connection: Connection, n: number, now = new Date()): Promise<void> {
+    return runAsSystem('refund platform-wide KB embeddings', async () => {
+      await kbModels(connection).platformUsage.updateOne(
+        { _id: `embed:${dayOf(now)}`, count: mongoose.trusted({ $gte: n }) },
+        { $inc: { count: -n } },
+      );
+    });
+  },
+
   /** Gives back an owner's units (the platform cap refused the batch). Never below zero. */
   refundOwnerEmbeddings(
     connection: Connection,
@@ -108,6 +124,23 @@ export const kbPlatformSystemRepository = {
         .platformUsage.findOne({ _id: `embed:${dayOf(now)}` })
         .lean();
       return doc?.count ?? 0;
+    });
+  },
+
+  /**
+   * Deletes every daily slice counter of these accounts (`embed:<day>:owner:<id>`), whatever the
+   * day: a deleted account or a purged demo leaves no counter naming it behind. Ids are ULIDs.
+   */
+  deleteOwnerCounters(connection: Connection, ownerUserIds: readonly string[]): Promise<void> {
+    if (ownerUserIds.length === 0) return Promise.resolve();
+    for (const id of ownerUserIds) {
+      if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) throw new Error('not an account id');
+    }
+    const pattern = `^embed:\\d{4}-\\d{2}-\\d{2}:owner:(?:${ownerUserIds.join('|')})$`;
+    return runAsSystem('delete owner account slices of KB embeddings', async () => {
+      await kbModels(connection)
+        .platformUsage.deleteMany({ _id: mongoose.trusted({ $regex: pattern }) })
+        .exec();
     });
   },
 

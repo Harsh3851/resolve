@@ -13,6 +13,7 @@ import {
 import { ticketingModels } from '../../src/infra/mongo/models/ticketing.js';
 import { op } from '../../src/infra/mongo/trusted.js';
 import { runAsSystem } from '../../src/infra/tenancy/context.js';
+import { parseMime } from '../../src/modules/inbound/email.js';
 import { ImapPoller, MAX_TRANSIENT_FAILURES } from '../../src/modules/inbound/imap-poller.js';
 import type { InboundPipeline } from '../../src/modules/inbound/pipeline.js';
 import {
@@ -519,7 +520,9 @@ describe('poison messages and spoofed senders (Phase 3 review C1, M1)', () => {
         email: Parameters<InboundPipeline['deliver']>[1],
         o: Parameters<InboundPipeline['deliver']>[2],
       ) => {
-        if (email.subject === 'POISON') return Promise.reject(new Error('cannot store this'));
+        if (email.subject.startsWith('POISON')) {
+          return Promise.reject(new Error('cannot store this'));
+        }
         if (email.subject === 'FLAKY') return Promise.reject(flaky);
         return real.deliver(c, email, o);
       },
@@ -577,6 +580,34 @@ describe('poison messages and spoofed senders (Phase 3 review C1, M1)', () => {
     expect(poisonRecord?.raw).toBeTruthy();
     expect(await quarantined('FLAKY')).toMatchObject({ reason: 'transient_exhausted' });
     expect((await p.pollOnce()).fetched).toBe(0);
+  });
+
+  it('stores a quarantined message with its card data masked: subject and raw (review M5)', async () => {
+    const owner = await createUser(inst);
+    const ch = await createChannel(inst, owner);
+    const pipeline = {
+      deliver: () => Promise.reject(new Error('cannot store this')),
+    } as unknown as InboundPipeline;
+    server.add(
+      rawMail({
+        from: 'p@x.example',
+        to: to(ch.addressKey),
+        subject: 'POISON card 4111 1111 1111 1111',
+        body: 'Charge 5555 5555 5555 4444 exp 08/28 cvv 737 please',
+        messageId: id(),
+      }),
+    );
+    expect(await poller({ pipeline }).pollOnce()).toMatchObject({ quarantined: 1 });
+    const record = await quarantined('POISON card **** **** **** 1111');
+    expect(record).toBeTruthy();
+    // A lean read returns BSON Binary for a Buffer path.
+    const bin = record?.raw as unknown as { buffer: Uint8Array } | Buffer | null | undefined;
+    const raw = (Buffer.isBuffer(bin) ? bin : Buffer.from(bin?.buffer ?? [])).toString('latin1');
+    expect(raw).not.toMatch(/4111 1111|5555 5555/);
+    expect(raw).toContain('**** **** **** 4444 exp 08/28 cvv ***');
+    // Still a message: a re-import parses it.
+    const reparsed = await parseMime(Buffer.from(raw, 'latin1'), 'imap');
+    expect(reparsed.subject).toBe('POISON card **** **** **** 1111');
   });
 
   it('never lets a spoofed or third-party sender continue a conversation; verified replies thread', async () => {

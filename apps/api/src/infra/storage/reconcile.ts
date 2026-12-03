@@ -55,12 +55,15 @@ export async function reconcileStorage(
   const owners = new Map<string, number>();
   for (const [workspaceId, b] of totals) {
     bytes += b;
-    await quota.setUsage(workspaceId, b, at);
     quota.forgetTier(workspaceId);
+    // A soft-deleted workspace resolves to the account recorded on its ledger (charged until
+    // purge, review M3), so this lookup comes before the ledger is rewritten.
     const owner = await quota.ownerOf(workspaceId);
+    await quota.setUsage(workspaceId, b, at, owner);
     if (owner) owners.set(owner, (owners.get(owner) ?? 0) + b);
   }
-  for (const id of await quota.ownerLedgerIds()) if (!owners.has(id)) owners.set(id, 0);
+  // An account that owns nothing any more (deleted, or its workspaces purged) loses its entry.
+  for (const id of await quota.ownerLedgerIds()) if (!owners.has(id)) await quota.dropOwner(id);
   for (const [owner, b] of owners) await quota.setOwnerUsage(owner, b, at);
   logger?.info(
     { workspaces: totals.size, owners: owners.size, bytes },

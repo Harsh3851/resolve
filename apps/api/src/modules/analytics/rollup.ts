@@ -3,6 +3,7 @@ import { aiModels } from '../ai/repository.js';
 import {
   DURATION_BUCKETS_SEC,
   integrationsModels,
+  type AnalyticsAiChatDayDoc,
   type AnalyticsDayDoc,
   type DurationAggDoc,
 } from '../../infra/mongo/models/integrations.js';
@@ -60,7 +61,12 @@ type TicketRow = Pick<
   | 'sla'
   | 'counts'
   | 'csat'
+  | 'slaStartedAt'
+  | 'aiChat'
 >;
+
+/** When the team's clock started: the AI handover for AI-first chats, else creation. */
+const teamStart = (t: TicketRow) => t.slaStartedAt ?? t.createdAt;
 
 /** Computes one local day of a workspace (tenant scope). Returns null when it has no data. */
 export async function computeDay(
@@ -88,6 +94,8 @@ export async function computeDay(
     sla: 1,
     counts: 1,
     csat: 1,
+    slaStartedAt: 1,
+    'aiChat.resolution': 1,
   };
   const find = (filter: Record<string, unknown>) =>
     tickets
@@ -96,7 +104,7 @@ export async function computeDay(
       .lean<TicketRow[]>()
       .exec();
 
-  const [created, firstAnswered, resolved, frBreached, resBreached, rated] = await Promise.all([
+  const [created, firstAnswered, resolvedAll, frBreached, resBreached, rated] = await Promise.all([
     find({ createdAt: range }),
     find({ firstResponseAt: range }),
     find({ resolvedAt: range }),
@@ -118,14 +126,17 @@ export async function computeDay(
     byHour[i] = (byHour[i] ?? 0) + 1;
   }
 
-  // First response and resolution: durations and SLA met (late ones count on their breach day).
+  // Resolved by the team: chats the AI resolved (ADR-0019) are reported under aiChat instead.
+  const resolved = resolvedAll.filter((t) => !t.aiChat?.resolution);
+  // First response and resolution: durations from when the team's clock started (the handover
+  // for AI-first chats) and SLA met (late ones count on their breach day).
   const firstResponse = durationAgg(
     firstAnswered.flatMap((t) =>
-      t.firstResponseAt ? [secondsBetween(t.createdAt, t.firstResponseAt)] : [],
+      t.firstResponseAt ? [secondsBetween(teamStart(t), t.firstResponseAt)] : [],
     ),
   );
   const resolution = durationAgg(
-    resolved.flatMap((t) => (t.resolvedAt ? [secondsBetween(t.createdAt, t.resolvedAt)] : [])),
+    resolved.flatMap((t) => (t.resolvedAt ? [secondsBetween(teamStart(t), t.resolvedAt)] : [])),
   );
   const frMet = firstAnswered.filter(
     (t) =>
@@ -208,10 +219,19 @@ export async function computeDay(
     csat.distribution[score - 1] = (csat.distribution[score - 1] ?? 0) + 1;
   }
 
+  const aiChat = await computeAiChat(connection, workspaceId, start, end);
+  const aiChatEvents =
+    aiChat.started +
+    aiChat.answeredTurns +
+    aiChat.resolved.confirmed +
+    aiChat.resolved.assumed +
+    aiChat.reopenedAfterAi +
+    aiChat.handedOver.total;
   const empty =
-    created.length +
+    aiChatEvents +
+      created.length +
       firstAnswered.length +
-      resolved.length +
+      resolvedAll.length +
       frBreached.length +
       resBreached.length +
       csat.responses +
@@ -235,7 +255,73 @@ export async function computeDay(
     },
     ai: { resolved: resolved.length, aiHandled, triaged, overridden, drafts },
     csat,
+    aiChat,
     computedAt: now,
+  };
+}
+
+/**
+ * AI-first widget chat counters for a local day (ADR-0019 section 7): conversations started,
+ * answers sent, resolutions (confirmed / assumed, by resolution time), reopens after an AI
+ * resolution, handovers by reason and gate (by handover time), visitor feedback and answer
+ * latency (from the turn log).
+ */
+export async function computeAiChat(
+  connection: Connection,
+  workspaceId: string,
+  start: Date,
+  end: Date,
+): Promise<AnalyticsAiChatDayDoc> {
+  const tickets = ticketingModels(connection).tickets;
+  const turns = aiModels(connection).chatTurns;
+  const ws = { workspaceId };
+  const range = () => op({ $gte: start, $lt: end });
+  const [started, resolvedRows, reopened, handedRows, turnRows] = await Promise.all([
+    tickets.countDocuments({ ...ws, 'aiChat.startedAt': range() }).exec(),
+    tickets
+      .find({ ...ws, 'aiChat.resolution.at': range() })
+      .select({ 'aiChat.resolution': 1 })
+      .lean<Pick<TicketDoc, 'aiChat'>[]>()
+      .exec(),
+    tickets.countDocuments({ ...ws, 'aiChat.lastReopenedAt': range() }).exec(),
+    tickets
+      .find({ ...ws, 'aiChat.handover.at': range() })
+      .select({ 'aiChat.handover': 1 })
+      .lean<Pick<TicketDoc, 'aiChat'>[]>()
+      .exec(),
+    turns
+      .find({ ...ws, createdAt: range() })
+      .select({ decision: 1, feedback: 1, latencyMs: 1 })
+      .lean<{ decision: string; feedback: string | null; latencyMs: number | null }[]>()
+      .exec(),
+  ]);
+  const byReason: Record<string, number> = {};
+  const byGate: Record<string, number> = {};
+  for (const t of handedRows) {
+    const h = t.aiChat?.handover;
+    if (!h) continue;
+    inc(byReason, h.reason);
+    inc(byGate, h.gate);
+  }
+  const answered = turnRows.filter((t) => t.decision === 'answered');
+  return {
+    started,
+    answeredTurns: answered.length,
+    resolved: {
+      confirmed: resolvedRows.filter((t) => t.aiChat?.resolution?.by === 'visitor_confirmed')
+        .length,
+      assumed: resolvedRows.filter((t) => t.aiChat?.resolution?.by === 'assumed_idle').length,
+    },
+    reopenedAfterAi: reopened,
+    handedOver: { total: handedRows.filter((t) => t.aiChat?.handover).length, byReason },
+    handoverByGate: byGate,
+    feedback: {
+      helpful: turnRows.filter((t) => t.feedback === 'helpful').length,
+      notHelpful: turnRows.filter((t) => t.feedback === 'not_helpful').length,
+    },
+    answerLatency: durationAgg(
+      answered.flatMap((t) => (t.latencyMs !== null ? [Math.round(t.latencyMs / 1000)] : [])),
+    ),
   };
 }
 

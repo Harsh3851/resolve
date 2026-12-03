@@ -1,5 +1,5 @@
 <div class="page">
-  <nav class="crumbs" aria-label="Breadcrumb">
+  <nav class="crumbs" aria-label="Back to knowledge">
     <a rsButton variant="ghost" size="sm" routerLink="/knowledge"
       ><rs-icon name="arrow-left" /> Knowledge</a
     >
@@ -250,6 +250,7 @@
           <h2 id="verify-title" class="verify-title">
             <rs-icon name="shield-check" [size]="16" /> Verified policy
           </h2>
+          <p class="muted">Only verified articles can back policy statements in AI replies.</p>
           @switch (verification()) {
             @case ('current') {
               <p class="muted" data-testid="kb-verify-state">

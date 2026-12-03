@@ -74,7 +74,16 @@ export function findPii(text: string): PiiFinding[] {
     const domain = (m[1] ?? '').replace(/\.$/, '');
     if (!RESERVED_EMAIL_DOMAIN.test(domain)) out.push({ kind: 'email', value: m[0] });
   }
+  // Digit runs inside a long hex digest (a cassette key: 32+ hex characters) are not cards; a
+  // card number glued to letters (`card4539…`) still is.
+  const hexRuns = [...text.matchAll(/[0-9a-f]{32,}/gi)].map((h) => [
+    h.index,
+    h.index + h[0].length,
+  ]);
+  const inHex = (start: number, end: number) =>
+    hexRuns.some(([a = 0, b = 0]) => start >= a && end <= b);
   for (const m of text.matchAll(/(?<![\d-])(?:\d[ -]?){12,18}\d(?![\d-])/g)) {
+    if (inHex(m.index, m.index + m[0].length)) continue;
     const digits = m[0].replace(/[ -]/g, '');
     if (digits.length >= 13 && digits.length <= 19 && luhn(digits) && !TEST_CARDS.has(digits)) {
       out.push({ kind: 'card', value: m[0] });

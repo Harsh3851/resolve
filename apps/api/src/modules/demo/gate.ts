@@ -86,6 +86,7 @@ export const DEMO_ALLOWED: ReadonlySet<ContractName> = new Set<ContractName>([
   'listInboundQuarantine',
   // AI review
   'getTicketAi',
+  'takeOverAiChat',
   'runTicketTriage',
   'overrideTicketTriage',
   'generateDraft',
@@ -146,8 +147,11 @@ const WRITE_EXEMPT: ReadonlySet<ContractName> = new Set<ContractName>([
   'switchWorkspace',
 ]);
 
-/** Widget fields that would put a demo's widget on other sites. */
-const WIDGET_LOCKED_FIELDS = ['allowedOrigins', 'identityMode'] as const;
+/**
+ * Widget fields that would put a demo's widget on other sites, or let AI answer visitors
+ * without review (ADR-0019: AI answers are refused in demos; the seed shows them instead).
+ */
+const WIDGET_LOCKED_FIELDS = ['allowedOrigins', 'identityMode', 'aiAnswers'] as const;
 
 /** Contract key by operationId (the binder passes contracts). */
 const NAME_OF: ReadonlyMap<string, ContractName> = new Map(
@@ -443,8 +447,11 @@ export class DemoGate {
    * uses a tenant's fair share or the shared busy pool, and a recorded response costs nothing.
    */
   wrapAiQuotas(inner: QuotaStore): QuotaStore {
+    // Request keys, and the per-workspace and busy-pool token keys (`ai:tokens:<p>:...`); the
+    // platform token total (`ai:tokens:<p>`) still counts live demo calls.
     const isDemoKey = async (key: string) =>
-      key.startsWith('ai:provider:') && (await this.demoInScope()) !== null;
+      (key.startsWith('ai:provider:') || /^ai:tokens:[^:]+:/.test(key)) &&
+      (await this.demoInScope()) !== null;
     return {
       reserve: async (key, windowMs, limit, now) =>
         (await isDemoKey(key)) ? true : inner.reserve(key, windowMs, limit, now),
@@ -453,7 +460,13 @@ export class DemoGate {
       },
       hit: (key, windowMs, now) => inner.hit(key, windowMs, now),
       // Live demo calls use real provider tokens: they count against the platform token budget.
-      add: (key, windowMs, n, now) => inner.add(key, windowMs, n, now),
+      add: async (key, windowMs, n, now) =>
+        (await isDemoKey(key)) ? 0 : inner.add(key, windowMs, n, now),
+      take: async (key, windowMs, n, limit, now) =>
+        (await isDemoKey(key)) ? true : inner.take(key, windowMs, n, limit, now),
+      give: async (key, windowMs, n, now) => {
+        if (!(await isDemoKey(key))) await inner.give(key, windowMs, n, now);
+      },
       peek: (key, windowMs, now) => inner.peek(key, windowMs, now),
       mark: (key, ttlMs, now) => inner.mark(key, ttlMs, now),
       has: (key, now) => inner.has(key, now),

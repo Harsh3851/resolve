@@ -187,6 +187,7 @@
                   <span class="sub">{{ customerName(t) }}</span>
                   <span class="badges">
                     <rs-priority-badge [value]="t.priority" />
+                    <rs-ai-chat-badge [aiChat]="t.aiChat" />
                     @let cardAssignee = assigneeName(t);
                     @if (cardAssignee) {
                       <rs-avatar [name]="cardAssignee" [size]="20" [attr.title]="cardAssignee" />
@@ -263,6 +264,7 @@
                   >Unverified sender</rs-badge
                 >
               }
+              <rs-ai-chat-badge [aiChat]="t.aiChat" />
               <rs-status-badge [value]="t.status" data-testid="row-status" />
               <rs-priority-badge [value]="t.priority" class="priority" />
               @if (sla(t); as s) {
