@@ -73,8 +73,10 @@ function ibanValid(raw: string): boolean {
  */
 const EXTRA: readonly [RedactionType, RegExp, (m: string) => boolean][] = [
   // A card already masked at rest (infra/privacy/card-mask.ts) keeps its last four digits: it
-  // still goes out as a placeholder, so the provider never sees even the tail.
-  ['CARD', /(?<![•\d])(?:•{4} ){3,4}\d{4}(?!\d)/g, () => true],
+  // still goes out as a placeholder, so the provider never sees even the tail. Grouped
+  // (`•••• •••• •••• 1111`) or masked in place in HTML (`••••••••••••1111`, `••••&nbsp;...`
+  // read as text): at least eight mask characters, single separators allowed between them.
+  ['CARD', /(?<![•\d])•(?:[ \u00A0.-]?•){7,17}[ \u00A0.-]?\d{4}(?!\d)/g, () => true],
   [
     'SECRET',
     /\b(?:password|passcode|pwd|otp|one[- ]time code|pin)\s*(?:is|:|=)\s*\S{3,64}/gi,
