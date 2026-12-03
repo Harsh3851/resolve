@@ -4,30 +4,39 @@
  * but the stored ticket kept the full number and the CVV in plain text, visible to every agent,
  * in exports, webhooks and backups. This masks them before anything is stored:
  *
- * - Primary account numbers: the text is cut into digit groups (ASCII or full-width digits)
- *   joined by a card-style separator: up to three spaces, tabs or no-break spaces (U+00A0,
- *   U+2007, U+2009, U+202F), a dash or dot with optional spaces, or one line break. Every window
- *   of whole groups with 13-19 digits (each group 3+ digits) that passes the Luhn check AND has
- *   the issuer prefix and length of a real card scheme (Visa, Mastercard, Amex, Discover, JCB,
- *   Diners, UnionPay, RuPay, Maestro) is a candidate. Overlapping candidates are resolved
- *   together (re-review 2): the ones printed like a card (one run, 4-4-4-4, 4-6-5, 4-6-4) win
- *   over other groupings, and the union of the winners is masked keeping only the last four
+ * - Primary account numbers: the text is cut into digit groups (ASCII or full-width digits) joined
+ *   by a card-style separator: up to six blanks (spaces, tabs, no-break, figure, thin, ideographic
+ *   spaces, and the invisible zero-width space, word joiner and soft hyphen), a dash (hyphen, en or
+ *   em dash, minus) or dot with up to two blanks each side, or one line break with a few blanks
+ *   around it. Every window of whole groups with 13-19 digits (each group 3+ digits) that passes
+ *   the Luhn check AND has the issuer prefix and length of a real card scheme (Visa, Mastercard,
+ *   Amex, Discover, JCB, Diners, UnionPay, RuPay, Maestro) is a candidate. Overlapping candidates
+ *   are resolved together (re-review 2): the ones printed like a card (one run, 4-4-4-4, 4-6-5,
+ *   4-6-4) win over other groupings (every card-like window stays: an Amex 4-4-4-3 or a 19-digit
+ *   4-4-4-4-3 next to a printed card is not dropped), and the union is masked keeping the last four
  *   digits of the rightmost one, so a PIN code or a phone number in front of a card can never
- *   capture its first digits and leave the rest in clear. Digits around a card (an expiry, a
- *   CVV, a quantity) never stop it from being found.
+ *   capture its first digits and leave the rest in clear. Digits around a card (an expiry, a CVV, a
+ *   quantity) never stop it from being found.
  * - Not masked (an order number or a link matters to the agent): a number touching letters
- *   (`OD1234...`, ULIDs), inside a link or a mail address, after `+` (phone numbers), right after
- *   an identifier label (order, account, A/c, UTR, ref, invoice, tracking, IMEI...) unless card
- *   words are near or it is printed in card groups; Maestro and 13-digit Visa numbers, and
- *   groupings no card uses, only with card words near (Maestro also when printed 4-4-4-4).
+ *   (`OD1234...`, ULIDs; letters that still say card, `card no4111...`, `cc4111...`, `...1111exp`,
+ *   `...1111cvv`, do not count), in a link (its token has `://` or a leading `www.`), in a mail
+ *   address (local-part characters join it to an `@`, or it ends the domain after one), after `+`
+ *   (phone numbers); right after a label of numbers that are never cards (tracking, AWB, IMEI,
+ *   serial, ISBN, EAN, UTR...) unless card words are near or it is printed in card groups; right
+ *   after an identifier label (order, account, A/c, ref, customer, ticket, policy, booking...)
+ *   under the same exceptions, and only when it is no strong-scheme card of the usual length (16
+ *   digits, Amex 15): "my account 4111111111111111 was charged twice" is masked. Maestro and
+ *   13-digit Visa numbers, and groupings no card uses, only with card words near (Maestro also when
+ *   printed 4-4-4-4). Slashes, underscores and commas never join groups (dates, file names, lists),
+ *   nor do digits of other scripts (Devanagari...).
  * - Card security codes after a label (CVV, CVC, CVV2, CID, CSC, CVN, "security code", "3 digit
  *   code"), also as "the CVV on the back is 123" or "123 is my CVV": masked to `•••`. The
  *   ambiguous labels CID and CSC need an explicit separator (":", "=", "is"), and a label inside a
  *   URL parameter or a mail content id (`?cid=1234`, `cid:1234@mail`) is not a code.
- * - HTML (`maskHtml`): entities are decoded and tags treated as zero-width (block tags as a line
- *   break), so `4111&nbsp;1111...` and `<span>4111</span> <span>1111</span>...` are found; the
- *   digits of a match are replaced in place, so the markup stays intact. A `<` that does not
- *   start a tag (`total < 500`) is text.
+ * - HTML (`maskHtml`): entities are decoded, tags treated as zero-width (block tags as a line
+ *   break) and whitespace runs collapsed as a browser does, so `4111&nbsp;1111...` and
+ *   `<span>4111</span> <span>1111</span>...` are found; the digits of a match are replaced in
+ *   place, so the markup stays intact. A `<` that does not start a tag (`total < 500`) is text.
  *
  * Every pattern is bounded and every pass linear in the input (re-review 2: no per-match string
  * rebuilds or rescans); input is processed as is (no truncation).
@@ -42,35 +51,18 @@ export interface CardMaskResult {
 
 const MASK = '•';
 
-function luhn(digits: string): boolean {
-  let sum = 0;
-  let double = false;
-  for (let i = digits.length - 1; i >= 0; i--) {
-    let d = digits.charCodeAt(i) - 48;
-    if (double) {
-      d *= 2;
-      if (d > 9) d -= 9;
-    }
-    sum += d;
-    double = !double;
-  }
-  return sum % 10 === 0;
-}
-
 const between = (n: number, lo: number, hi: number) => n >= lo && n <= hi;
 
 /**
- * Card scheme of a digit string by issuer prefix and length: 'strong', 'weak' (Maestro and
+ * Card scheme by issuer prefix (the first four digits as a number) and length: 'strong', 'weak' (Maestro and
  * 13-digit Visa: their ranges and lengths also fit many account and reference numbers) or null.
  */
-function cardScheme(digits: string, len = digits.length): 'strong' | 'weak' | null {
+function cardScheme(p4: number, len: number): 'strong' | 'weak' | null {
   if (len < 13 || len > 19) return null;
-  const d = (k: number) => digits.charCodeAt(k) - 48;
-  const p2 = d(0) * 10 + d(1);
-  const p3 = p2 * 10 + d(2);
-  const p4 = p3 * 10 + d(3);
+  const p3 = Math.floor(p4 / 10);
+  const p2 = Math.floor(p4 / 100);
   // Visa
-  if (d(0) === 4) {
+  if (p4 >= 4000 && p4 <= 4999) {
     if (len === 13) return 'weak';
     return len === 16 || len === 19 ? 'strong' : null;
   }
@@ -96,22 +88,51 @@ function cardScheme(digits: string, len = digits.length): 'strong' | 'weak' | nu
 
 /** Issuer prefix and length of a real card scheme (keeps order ids and tracking numbers out). */
 export function plausibleCardNumber(digits: string): boolean {
-  return /^\d+$/.test(digits) && cardScheme(digits) !== null;
+  return (
+    /^\d{13,19}$/.test(digits) && cardScheme(Number(digits.slice(0, 4)), digits.length) !== null
+  );
 }
 
 /** ASCII and full-width digits (U+FF10-U+FF19). */
 const isDigit = (c: number) => (c >= 48 && c <= 57) || (c >= 0xff10 && c <= 0xff19);
-/** What may join two digit groups of one card number (bounded: at most a few characters). */
-const GROUP_SEP =
-  /^(?:[ \t\u00A0\u2007\u2009\u202F]{1,3}|[ \t\u00A0\u202F]?[-.\u2010-\u2013][ \t\u00A0\u202F]?|[ \t\u00A0]{0,2}\r?\n[ \t\u00A0]{0,2})$/;
-/** The longest separator GROUP_SEP accepts. */
-const MAX_SEP = 7;
 /**
- * Identifier labels RIGHT before the number ("tracking no: 5105...", "Order #4024...", "A/c no
- * 5010...", "UTR 4519..."): such numbers are often 13-19 digits and Luhn-valid by chance.
+ * Blank characters inside a printed card number: spaces, tabs, no-break, figure, thin, narrow
+ * and ideographic spaces, and the invisible zero-width space, word joiner and soft hyphen.
  */
-const NOT_A_CARD =
-  /(?:^|[^\p{L}\p{N}])(?:tracking|track|awb|consignment|shipment|imei|serial|isbn|ean|upc|barcode|order|account|acct|a\/c|utr|rrn|ref|reference|txn|transaction|invoice|booking|pnr|policy|customer|ticket)\s*(?:no\.?|number|num|id|code)?\s*[:#.-]?\s*$/iu;
+const BLANK = String.raw`[ \t\u00A0\u2007\u2009\u202F\u3000\u200B\u2060\u00AD\uFEFF]`;
+/**
+ * What may join two digit groups of one card number (bounded: at most a few characters): up to
+ * six blanks, a dash (hyphen, en or em dash, minus) or dot with up to two blanks each side, or
+ * one line break with a few blanks around it (re-review 3: pretty-printed and padded layouts).
+ */
+const GROUP_SEP = new RegExp(
+  String.raw`^(?:${BLANK}{1,6}|${BLANK}{0,2}[-.\u2010-\u2015\u2212]${BLANK}{0,2}|${BLANK}{0,3}\r?\n${BLANK}{0,4})$`,
+);
+/** The longest separator GROUP_SEP accepts. */
+const MAX_SEP = 8;
+const LABEL_TAIL = String.raw`\s*(?:no\.?|number|num|id|code)?\s*[:#.-]?\s*$`;
+/**
+ * Labels of numbers that are never cards RIGHT before the number ("tracking no: 5105...", "UTR
+ * 4519...", "IMEI 3569..."): such numbers are often 13-19 digits and Luhn-valid by chance.
+ */
+const NOT_A_CARD = new RegExp(
+  String.raw`(?:^|[^\p{L}\p{N}])(?:tracking|track|awb|consignment|shipment|imei|serial|isbn|ean|upc|barcode|utr|rrn)${LABEL_TAIL}`,
+  'iu',
+);
+/**
+ * Identifier labels customers also put in front of a card ("my account 4111... was charged
+ * twice", re-review 3): they keep a number in clear only when it is no strong-scheme card of the
+ * scheme's usual length (16 digits, Amex 15), so an HDFC account (14 digits, Maestro range) or an
+ * Amazon order id (3-7-7) stays readable.
+ */
+const ID_LABEL = new RegExp(
+  String.raw`(?:^|[^\p{L}\p{N}])(?:order|account|acct|a\/c|ref|reference|txn|transaction|invoice|booking|pnr|policy|customer|ticket)${LABEL_TAIL}`,
+  'iu',
+);
+/** Letters glued to a number that still say "card" ("card no4111...", "cc4111..."). */
+const CARD_WORD_BEFORE = /(?:card|cc|visa|no|number)$/i;
+/** Letters glued after a number that still say "card" ("...1111exp 12/27", "...1111cvv 123"). */
+const CARD_WORD_AFTER = /^(?:exp|cvv|cvc)/i;
 /** Card words near the number override the label guard ("card for tracking ... 4111..."). */
 const CARD_WORDS =
   /\b(?:card|visa|master ?card|amex|american express|rupay|discover|maestro|jcb|diners|credit|debit|cc|cvv|cvc|expir\w*|exp)\b/i;
@@ -123,8 +144,17 @@ const isWordChar = (ch: string) => {
   return WORD_CHAR.test(ch);
 };
 const CONTEXT_CHARS = 40;
-/** How far back and ahead a link or mail address around a number is looked for. */
+/** How far back a link marker ("://", a leading "www.") in the number's token counts. */
 const TOKEN_CHARS = 200;
+/** A mail address's local part is at most 64 characters, its domain at most 255 (RFC 5321). */
+const LOCAL_CHARS = 64;
+const DOMAIN_CHARS = 255;
+const isAlnum = (c: number) =>
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+/** Characters of a mail address's local part (the common ones) and of a domain name. */
+const isLocalChar = (c: number) =>
+  isAlnum(c) || c === 46 || c === 95 || c === 37 || c === 43 || c === 45;
+const isDomainChar = (c: number) => isAlnum(c) || c === 46 || c === 45;
 
 const CVV_SEP = String.raw`\s*(?:(?:is|was)\b\s*|[:=#-]\s*)`;
 const CVV_FILLER = String.raw`(?:\s+(?:no\.?|number|code))?(?:\s+(?:on|at)\s+(?:the\s+)?(?:back|reverse|rear)(?:\s+of\s+(?:the\s+|my\s+)?card)?)?`;
@@ -135,7 +165,7 @@ const CVV_CLEAR = String.raw`cvv2?|cvc2?|cvn|card verification (?:code|value|num
  * service centre). Groups: 1 label + separator, 2 code.
  */
 const CVV = new RegExp(
-  String.raw`(?<![\w?&=/.:@-])((?:(?:${CVV_CLEAR})${CVV_FILLER}(?:${CVV_SEP}|\s*)|(?:cid|csc)${CVV_FILLER}${CVV_SEP}))(\d{3,4})(?![\d@\w]|\.\w)`,
+  String.raw`(?<![A-Za-z_?&=/.:@-])((?:(?:${CVV_CLEAR})${CVV_FILLER}(?:${CVV_SEP}|\s*)|(?:cid|csc)${CVV_FILLER}${CVV_SEP}))(\d{3,4})(?![\d@\w]|\.\w)`,
   'gi',
 );
 /** "123 is my CVV". Groups: 1 code, 2 rest. */
@@ -149,14 +179,26 @@ interface MaskSpan {
   start: number;
   end: number;
   kind: 'pan' | 'cvv';
+  /** The code's digits (card spans: empty, see `panDigits`). */
   digits: string;
 }
 
-/** A candidate card number: groups `i`..`j` (inclusive) and how card-like its grouping is. */
-interface Window {
-  i: number;
-  j: number;
-  score: number;
+/** A growable list of 32-bit integers (15 MB raw mails: no boxed arrays of millions). */
+class IntList {
+  /** The values (read once building is done: it is replaced as the list grows). */
+  data = new Int32Array(16);
+  length = 0;
+  push(v: number): void {
+    if (this.length === this.data.length) {
+      const next = new Int32Array(this.data.length * 2);
+      next.set(this.data);
+      this.data = next;
+    }
+    this.data[this.length++] = v;
+  }
+  view(): Int32Array {
+    return this.data.subarray(0, this.length);
+  }
 }
 
 const asciiDigits = (s: string) =>
@@ -169,142 +211,238 @@ const asciiDigits = (s: string) =>
  * Diners 4-6-4), 1 for fours with a shorter last group (4-4-4-3, 4-4-4-4-3), 0 otherwise.
  */
 function shapeScore(lens: readonly number[]): number {
-  if (lens.length === 1) return 2;
-  const shape = lens.join('-');
-  if (shape === '4-4-4-4' || shape === '4-6-5' || shape === '4-6-4') return 2;
-  const last = lens[lens.length - 1] ?? 0;
-  if (lens.slice(0, -1).every((n) => n === 4) && (last === 3 || last === 4)) return 1;
-  return 0;
+  const n = lens.length;
+  if (n === 1) return 2;
+  const last = lens[n - 1] ?? 0;
+  if (n === 3 && lens[0] === 4 && lens[1] === 6 && (last === 5 || last === 4)) return 2;
+  for (let k = 0; k < n - 1; k++) if (lens[k] !== 4) return 0;
+  if (n === 4 && last === 4) return 2;
+  return last === 3 || last === 4 ? 1 : 0;
 }
 
-/** Whether `start`..`end` sits in a link or a mail address (its whitespace-free token). */
+const p2Of = (p4: number) => Math.floor(p4 / 100);
+/** Luhn doubling of one digit. */
+const DOUBLED = [0, 2, 4, 6, 8, 1, 3, 5, 7, 9];
+
+/** Whitespace that ends a link or a mail address. */
 const isSpace = (c: number) => c <= 32 || c === 0xa0 || c === 0x2028 || c === 0x3000;
-
-function inLinkOrAddress(text: string, start: number, end: number): boolean {
-  let a = start;
-  const minA = Math.max(0, start - TOKEN_CHARS);
-  while (a > minA && !isSpace(text.charCodeAt(a - 1))) a--;
-  let b = end;
-  const maxB = Math.min(text.length, end + TOKEN_CHARS);
-  while (b < maxB && !isSpace(text.charCodeAt(b))) b++;
-  const before = text.slice(a, start);
-  return /:\/\/|^www\./i.test(before) || before.includes('@') || text.slice(end, b).includes('@');
-}
 
 /** Card numbers in `text` (indices into `text`), sorted and non-overlapping. */
 function findPans(text: string): MaskSpan[] {
-  // Digit groups as parallel arrays (no per-group objects or strings: 15 MB raw mails).
-  const gStart: number[] = [];
-  const gEnd: number[] = [];
-  for (let k = 0; k < text.length; k++) {
-    if (!isDigit(text.charCodeAt(k))) continue;
-    gStart.push(k);
-    while (k < text.length && isDigit(text.charCodeAt(k))) k++;
-    gEnd.push(k);
+  // Digit groups as parallel arrays (no per-group objects or strings: 15 MB raw mails), with
+  // whether each sits in a link or a mail address, found in the same linear pass (re-review 3:
+  // no per-candidate rescans of the surrounding token).
+  const starts = new IntList();
+  const ends = new IntList();
+  /** 1: the group's token has a link marker before it, or it ends a mail address's domain. */
+  const linkOrDomain = new IntList();
+  let tokenStart = 0;
+  let linkAt = -TOKEN_CHARS - 1;
+  let domainStart = 0;
+  for (let k = 0; k < text.length;) {
+    const c = text.charCodeAt(k);
+    if (isDigit(c)) {
+      const at = text.charCodeAt(domainStart - 1);
+      const inDomain =
+        at === 64 /* @ */ &&
+        k - domainStart <= DOMAIN_CHARS &&
+        isLocalChar(text.charCodeAt(domainStart - 2));
+      starts.push(k);
+      linkOrDomain.push(k - linkAt <= TOKEN_CHARS || inDomain ? 1 : 0);
+      while (k < text.length && isDigit(text.charCodeAt(k))) k++;
+      ends.push(k);
+      continue;
+    }
+    if (isSpace(c)) {
+      tokenStart = k + 1;
+      linkAt = -TOKEN_CHARS - 1;
+    } else if (c === 58 /* : */ && text.startsWith('//', k + 1)) {
+      linkAt = k;
+    } else if (
+      k === tokenStart &&
+      (c | 32) === 119 /* w */ &&
+      /^www\./i.test(text.slice(k, k + 4))
+    ) {
+      linkAt = k;
+    }
+    if (!isDomainChar(c)) domainStart = k + 1;
+    k++;
   }
-  const groupCount = gStart.length;
+  const gStart = starts.data;
+  const gEnd = ends.data;
+  const gLinkOrDomain = linkOrDomain.data;
+  const groupCount = starts.length;
+  // gLocal[g]: the digits up to group g's end are the local part of a mail address (a run of
+  // local-part characters from there reaches an "@" and a domain). One monotone pointer.
+  const gLocal = new Uint8Array(groupCount);
+  for (let g = 0, p = 0; g < groupCount; g++) {
+    const e = gEnd[g] ?? 0;
+    p = Math.max(p, e);
+    while (p < text.length && isLocalChar(text.charCodeAt(p))) p++;
+    gLocal[g] =
+      text.charCodeAt(p) === 64 && p - e <= LOCAL_CHARS && isAlnum(text.charCodeAt(p + 1)) ? 1 : 0;
+  }
   const len = (g: number) => (gEnd[g] ?? 0) - (gStart[g] ?? 0);
-  const digitsOf = (i: number, j: number) => {
-    let out = '';
-    for (let g = i; g <= j; g++) out += text.slice(gStart[g], gEnd[g]);
-    return asciiDigits(out);
+  const digitAt = (k: number) => {
+    const c = text.charCodeAt(k);
+    return c >= 0xff10 ? c - 0xff10 : c - 48;
   };
-  // joins(g): group g continues group g - 1 (a card separator between them).
-  const joins = (g: number) => {
-    const a = gEnd[g - 1];
-    const b = gStart[g];
-    if (a === undefined || b === undefined || b - a > MAX_SEP) return false;
-    return GROUP_SEP.test(text.slice(a, b));
-  };
+  // gJoin[g]: group g continues group g - 1 (a card separator between them), computed once.
+  const gJoin = new Uint8Array(groupCount + 1);
+  for (let g = 1; g < groupCount; g++) {
+    const a = gEnd[g - 1] ?? 0;
+    const b = gStart[g] ?? 0;
+    if (b - a > MAX_SEP) continue;
+    const c = text.charCodeAt(a);
+    gJoin[g] = (b - a === 1 && (c === 32 || c === 45)) || GROUP_SEP.test(text.slice(a, b)) ? 1 : 0;
+  }
+  const joins = (g: number) => gJoin[g] === 1;
+  // Luhn sums of each group for both parities (digits at even or odd offsets doubled), so a
+  // window's check adds two numbers per group (groups longer than a card are never summed).
+  const gEvenDoubled = new Int32Array(groupCount);
+  const gOddDoubled = new Int32Array(groupCount);
+  for (let g = 0; g < groupCount; g++) {
+    const a = gStart[g] ?? 0;
+    const b = gEnd[g] ?? 0;
+    if (b - a > 19) continue;
+    let even = 0;
+    let odd = 0;
+    for (let k = a; k < b; k++) {
+      const d = digitAt(k);
+      const dd = DOUBLED[d] ?? 0;
+      even += (k - a) % 2 === 0 ? dd : d;
+      odd += (k - a) % 2 === 0 ? d : dd;
+    }
+    gEvenDoubled[g] = even;
+    gOddDoubled[g] = odd;
+  }
   const near = (i: number, j: number) => {
     const s = gStart[i] ?? 0;
     const e = gEnd[j] ?? 0;
     return `${text.slice(Math.max(0, s - CONTEXT_CHARS), s)} ${text.slice(e, e + CONTEXT_CHARS)}`;
   };
 
-  const windows: Window[] = [];
-  let joined = groupCount > 0 && joins(1);
+  // Candidate windows (groups wI..wJ inclusive, wS how card-like), ascending by wI then wJ.
+  const winI = new IntList();
+  const winJ = new IntList();
+  const winS = new IntList();
+  const lens: number[] = [];
   for (let i = 0; i < groupCount; i++) {
-    const nextJoined = i + 2 < groupCount && joins(i + 2);
     const start = gStart[i] ?? 0;
-    if (len(i) < 3) {
-      joined = nextJoined;
-      continue;
-    }
+    if (len(i) < 3) continue;
     const before = text[start - 1] ?? '';
-    // Part of a word or an identifier, or an international phone number.
-    if (before === '+' || isWordChar(before)) {
-      joined = nextJoined;
-      continue;
-    }
+    // Part of a word or an identifier, or an international phone number; letters that still
+    // say "card" ("card no4111...", "cc4111...") do not count (re-review 3).
+    const glued =
+      isWordChar(before) && !CARD_WORD_BEFORE.test(text.slice(Math.max(0, start - 6), start));
+    if (before === '+' || glued || gLinkOrDomain[i] === 1) continue;
     // The issuer prefix needs the first four digits (the first group may have three).
-    const head = digitsOf(i, len(i) >= 4 || !joined ? i : i + 1).slice(0, 4);
+    let head = 0;
+    let headDigits = 0;
+    for (let g = i; g < groupCount && headDigits < 4 && (g === i || joins(g)); g++) {
+      for (let k = gStart[g] ?? 0; k < (gEnd[g] ?? 0) && headDigits < 4; k++, headDigits++) {
+        head = head * 10 + digitAt(k);
+      }
+    }
     let total = 0;
-    const lens: number[] = [];
+    // Luhn sums kept for both parities as groups are added (no digit strings per window):
+    // `evenDoubled` doubles the digits at even offsets from the window start, `oddDoubled` the rest.
+    let evenDoubled = 0;
+    let oddDoubled = 0;
+    lens.length = 0;
     for (let j = i; j < groupCount; j++) {
-      if (len(j) < 3 || (j > i && !(j === i + 1 ? joined : joins(j)))) break;
-      total += len(j);
-      lens.push(len(j));
-      if (total > 19) break;
-      if (total < 13 || head.length < 4) continue;
+      const lj = len(j);
+      if (lj < 3 || (j > i && !joins(j)) || total + lj > 19) break;
+      const ge = gEvenDoubled[j] ?? 0;
+      const go = gOddDoubled[j] ?? 0;
+      evenDoubled += total % 2 === 0 ? ge : go;
+      oddDoubled += total % 2 === 0 ? go : ge;
+      total += lj;
+      lens.push(lj);
+      if (total < 13 || headDigits < 4) continue;
       const scheme = cardScheme(head, total);
       if (!scheme) continue;
       const end = gEnd[j] ?? 0;
-      if (!luhn(digitsOf(i, j))) continue;
-      if (isWordChar(text[end] ?? '')) continue;
-      if (inLinkOrAddress(text, start, end)) continue;
+      // The last digit is never doubled: digits at the other parity are.
+      if ((total % 2 === 1 ? oddDoubled : evenDoubled) % 10 !== 0) continue;
+      if (isWordChar(text[end] ?? '') && !CARD_WORD_AFTER.test(text.slice(end, end + 3))) continue;
+      if (gLocal[j] === 1) continue;
       const score = shapeScore(lens);
       let words: boolean | undefined;
       const cardWords = () => (words ??= CARD_WORDS.test(near(i, j)));
-      const printed = score === 2 && lens.length > 1;
+      // Printed in card groups (4-4-4-4, 4-6-5, 4-6-4, and fours with a short last group).
+      const printed = score >= 1 && lens.length > 1;
       // Groupings no card uses, Maestro and 13-digit Visa: only with card words near.
-      if ((score === 0 || (scheme === 'weak' && lens.join('-') !== '4-4-4-4')) && !cardWords()) {
+      const fours = lens.length === 4 && score === 2;
+      if ((score === 0 || (scheme === 'weak' && !fours)) && !cardWords()) {
         continue;
       }
-      const label = text.slice(Math.max(0, start - CONTEXT_CHARS), start);
-      if (!printed && NOT_A_CARD.test(label) && !cardWords()) continue;
-      windows.push({ i, j, score });
+      if (!printed) {
+        const label = text.slice(Math.max(0, start - CONTEXT_CHARS), start);
+        // A strong-scheme number of the scheme's usual length is a card even after an id label.
+        const usual =
+          scheme === 'strong' &&
+          (total === 16 || (total === 15 && (p2Of(head) === 34 || p2Of(head) === 37)));
+        if ((NOT_A_CARD.test(label) || (!usual && ID_LABEL.test(label))) && !cardWords()) continue;
+      }
+      winI.push(i);
+      winJ.push(j);
+      winS.push(score);
     }
-    joined = nextJoined;
   }
 
   // Overlapping candidates are one decision: the most card-like win, their union is masked.
+  // Every card-like window stays (re-review 3): a shorter-scored real card (Amex 4-4-4-3, a
+  // 19-digit 4-4-4-4-3) next to a printed one is masked too, not dropped from the union.
+  const wI = winI.data;
+  const wJ = winJ.data;
+  const wS = winS.data;
+  const windowCount = winI.length;
   const spans: MaskSpan[] = [];
-  const overlapping = (list: readonly Window[], from: number) => {
-    let end = list[from]?.j ?? 0;
-    let k = from + 1;
-    for (; k < list.length; k++) {
-      const w = list[k];
-      if (!w || w.i > end) break;
-      end = Math.max(end, w.j);
-    }
-    return { end, next: k };
+  const emit = (first: number, last: number) => {
+    spans.push({
+      start: gStart[first] ?? 0,
+      end: gEnd[last] ?? 0,
+      kind: 'pan',
+      digits: '', // read from the text when needed (panDigits): a 15 MB span is never copied
+    });
   };
   let c = 0;
-  while (c < windows.length) {
-    const { next } = overlapping(windows, c);
-    const component = windows.slice(c, next);
-    const best = component.reduce((m, w) => Math.max(m, w.score), 0);
-    const picked = component.filter((w) => w.score === best);
-    let p = 0;
-    while (p < picked.length) {
-      const first = picked[p]?.i ?? 0;
-      const run = overlapping(picked, p);
-      spans.push({
-        start: gStart[first] ?? 0,
-        end: gEnd[run.end] ?? 0,
-        kind: 'pan',
-        digits: digitsOf(first, run.end),
-      });
-      p = run.next;
+  while (c < windowCount) {
+    let end = wJ[c] ?? 0;
+    let best = wS[c] ?? 0;
+    let next = c + 1;
+    for (; next < windowCount && (wI[next] ?? 0) <= end; next++) {
+      end = Math.max(end, wJ[next] ?? 0);
+      best = Math.max(best, wS[next] ?? 0);
     }
+    // The picked windows of the component, unions of the overlapping ones.
+    let first = -1;
+    let last = -1;
+    for (let k = c; k < next; k++) {
+      const score = wS[k] ?? 0;
+      if (score !== best && score < 1) continue;
+      const wi = wI[k] ?? 0;
+      if (first >= 0 && wi <= last) {
+        last = Math.max(last, wJ[k] ?? 0);
+        continue;
+      }
+      if (first >= 0) emit(first, last);
+      first = wi;
+      last = wJ[k] ?? 0;
+    }
+    if (first >= 0) emit(first, last);
     c = next;
   }
   return spans;
 }
 
 /** Security codes in `text`, outside the given (sorted) card spans. */
+/** Every security-code label contains one of these (a cheap test before the full patterns). */
+const CVV_HINT = /cv[vcn]|cid|csc|security code|card verification|digit (?:security )?code/i;
+
 function findCvvs(text: string, pans: readonly MaskSpan[]): MaskSpan[] {
+  if (!CVV_HINT.test(text)) return [];
   // Matches come in ascending order, so one pointer sweeps the card spans (linear).
   const sweep = () => {
     let p = 0;
@@ -362,6 +500,10 @@ function findSpans(text: string): MaskSpan[] {
   return mergeSorted(pans, findCvvs(text, pans));
 }
 
+/** The digits of a card span (ASCII), read from the text. */
+const panDigits = (text: string, s: MaskSpan) =>
+  asciiDigits(text.slice(s.start, s.end).replace(/[^0-9\uFF10-\uFF19]/g, ''));
+
 function maskedPan(digits: string): string {
   const groups = Math.ceil((digits.length - 4) / 4);
   return `${`${MASK.repeat(4)} `.repeat(groups)}${digits.slice(-4)}`;
@@ -374,21 +516,22 @@ const count = (spans: readonly MaskSpan[], kind: MaskSpan['kind']) =>
  * Positions to replace in place, as flat [start, end) pairs in ascending order: every digit of
  * a span except the last four of a card. `offset` shifts them (attribute values in markup).
  */
-function digitEdits(text: string, spans: readonly MaskSpan[], out: number[], offset = 0): void {
+function digitEdits(text: string, spans: readonly MaskSpan[], out: IntList, offset = 0): void {
   for (const s of spans) {
     let n = 0;
     for (let k = s.start; k < s.end; k++) if (isDigit(text.charCodeAt(k))) n++;
     n -= s.kind === 'pan' ? 4 : 0;
     for (let k = s.start; k < s.end && n > 0; k++) {
       if (!isDigit(text.charCodeAt(k))) continue;
-      out.push(offset + k, offset + k + 1);
+      out.push(offset + k);
+      out.push(offset + k + 1);
       n--;
     }
   }
 }
 
 /** Replaces each [start, end) pair of `edits` (ascending, disjoint) by `mask`, in one pass. */
-export function applyMaskEdits(text: string, edits: readonly number[], mask: string): string {
+export function applyMaskEdits(text: string, edits: ArrayLike<number>, mask: string): string {
   if (edits.length === 0) return text;
   const parts: string[] = [];
   let at = 0;
@@ -418,7 +561,7 @@ export function maskPaymentCards(text: string): CardMaskResult {
   let at = 0;
   for (const s of spans) {
     parts.push(text.slice(at, s.start));
-    parts.push(s.kind === 'pan' ? maskedPan(s.digits) : MASK.repeat(s.digits.length));
+    parts.push(s.kind === 'pan' ? maskedPan(panDigits(text, s)) : MASK.repeat(s.digits.length));
     at = s.end;
   }
   parts.push(text.slice(at));
@@ -445,7 +588,11 @@ const NAMED_ENTITIES: Record<string, string> = {
   ensp: ' ',
   emsp: ' ',
   ndash: '\u2013',
+  mdash: '\u2014',
+  minus: '\u2212',
   hyphen: '-',
+  numsp: '\u2007',
+  shy: '\u00AD',
 };
 const BLOCK_TAG = /^<\/?(?:br|p|div|li|tr|td|th|h[1-6]|blockquote|pre|ul|ol|table|hr)\b/i;
 /** A tag: `<` then a name, `/`, `!` or `?`, up to the next `>` without crossing another `<`. */
@@ -460,18 +607,43 @@ function entityAt(html: string, i: number): RegExpExecArray | null {
   return ENTITY.exec(html);
 }
 
+/** Runs of collapsible HTML whitespace (and block breaks, written as line breaks). */
+const HTML_SPACE_RUN = /[ \t\r\n\f]{2,}/g;
+
+/**
+ * Collapses whitespace runs in the visible text as a browser does (re-review 3): `</td>\n  <td>`
+ * and pretty-printed `<span>` lists are one separator, a line break when the run has one.
+ * `from` is compacted to match (whitespace never maps back to an edit).
+ */
+function collapseWhitespace(visible: string, from: Int32Array): string {
+  const out: string[] = [];
+  let w = 0;
+  let seg = 0;
+  for (const m of visible.matchAll(HTML_SPACE_RUN)) {
+    out.push(visible.slice(seg, m.index), m[0].includes('\n') ? '\n' : ' ');
+    from.copyWithin(w, seg, m.index);
+    w += m.index - seg;
+    from[w++] = -1;
+    seg = m.index + m[0].length;
+  }
+  if (seg === 0) return visible;
+  out.push(visible.slice(seg));
+  from.copyWithin(w, seg, visible.length);
+  return out.join('');
+}
+
 /**
  * Edits that mask card numbers and security codes in HTML: the visible text (entities decoded,
  * inline tags zero-width, block tags a line break) is searched, and each matched digit maps back
  * to its markup (a digit written as an entity is replaced whole). Quoted attribute values are
  * searched as plain text. One pass over the markup; flat [start, end) pairs, ascending.
  */
-function htmlEdits(html: string): { edits: number[]; cards: number; cvv: number } {
+function htmlEdits(html: string): { edits: Int32Array; cards: number; cvv: number } {
   // Visible text, built from slices, with each character's start in the markup (-1: a break).
   const chunks: string[] = [];
   const from = new Int32Array(html.length + 1);
   let n = 0;
-  const attrEdits: number[] = [];
+  const attrList = new IntList();
   let cards = 0;
   let cvv = 0;
   let i = 0;
@@ -500,7 +672,7 @@ function htmlEdits(html: string): { edits: number[]; cards: number; cvv: number 
             const spans = findSpans(value);
             if (spans.length === 0) continue;
             const offset = i + m.index + m[0].length - 1 - value.length;
-            digitEdits(value, spans, attrEdits, offset);
+            digitEdits(value, spans, attrList, offset);
             cards += count(spans, 'pan');
             cvv += count(spans, 'cvv');
           }
@@ -531,33 +703,43 @@ function htmlEdits(html: string): { edits: number[]; cards: number; cvv: number 
     i = SPECIAL.exec(html)?.index ?? html.length;
   }
   flush(html.length);
-  const visible = chunks.join('');
+  const visible = collapseWhitespace(chunks.join(''), from);
   const spans = findSpans(visible);
-  const textEdits: number[] = [];
-  const positions: number[] = [];
-  digitEdits(visible, spans, positions);
+  const textList = new IntList();
+  const positionList = new IntList();
+  digitEdits(visible, spans, positionList);
+  const positions = positionList.view();
   for (let p = 0; p < positions.length; p += 2) {
     const a = from[positions[p] ?? 0] ?? -1;
     if (a < 0) continue;
     const len = html.charCodeAt(a) === 38 ? (entityAt(html, a)?.[0].length ?? 1) : 1;
-    textEdits.push(a, a + len);
+    textList.push(a);
+    textList.push(a + len);
   }
+  const textEdits = textList.view();
+  const attrEdits = attrList.view();
   // Attribute edits lie inside tags, text edits outside: merge the two ascending lists.
-  const edits: number[] = [];
+  const edits = new IntList();
   let x = 0;
   let y = 0;
   while (x < textEdits.length || y < attrEdits.length) {
     const tx = textEdits[x];
     const ay = attrEdits[y];
     if (tx !== undefined && (ay === undefined || tx < ay)) {
-      edits.push(tx, textEdits[x + 1] ?? tx);
+      edits.push(tx);
+      edits.push(textEdits[x + 1] ?? tx);
       x += 2;
     } else if (ay !== undefined) {
-      edits.push(ay, attrEdits[y + 1] ?? ay);
+      edits.push(ay);
+      edits.push(attrEdits[y + 1] ?? ay);
       y += 2;
     }
   }
-  return { edits, cards: cards + count(spans, 'pan'), cvv: cvv + count(spans, 'cvv') };
+  return {
+    edits: edits.view(),
+    cards: cards + count(spans, 'pan'),
+    cvv: cvv + count(spans, 'cvv'),
+  };
 }
 
 /**
@@ -588,12 +770,14 @@ export function replaceCardNumbers(text: string, replace: (digits: string) => st
   const parts: string[] = [];
   let at = 0;
   for (const s of findPans(text)) {
-    parts.push(text.slice(at, s.start), replace(s.digits));
+    parts.push(text.slice(at, s.start), replace(panDigits(text, s)));
     at = s.end;
   }
   parts.push(text.slice(at));
   return parts.join('');
 }
+
+const NO_EDITS = new Int32Array(0);
 
 /**
  * In-place edits for raw text or HTML (the raw MIME masking maps them back to bytes): flat
@@ -602,15 +786,16 @@ export function replaceCardNumbers(text: string, replace: (digits: string) => st
 export function cardMaskEdits(
   text: string,
   html: boolean,
-): { edits: number[]; cards: number; cvv: number } {
+): { edits: Int32Array; cards: number; cvv: number } {
   if (html) {
-    if (!/[0-9\uFF10-\uFF19]|&#/.test(text)) return { edits: [], cards: 0, cvv: 0 };
+    if (!/[0-9\uFF10-\uFF19]|&#/.test(text)) return { edits: NO_EDITS, cards: 0, cvv: 0 };
     return htmlEdits(text);
   }
   const spans = findSpans(text);
-  const edits: number[] = [];
+  if (spans.length === 0) return { edits: NO_EDITS, cards: 0, cvv: 0 };
+  const edits = new IntList();
   digitEdits(text, spans, edits);
-  return { edits, cards: count(spans, 'pan'), cvv: count(spans, 'cvv') };
+  return { edits: edits.view(), cards: count(spans, 'pan'), cvv: count(spans, 'cvv') };
 }
 
 /**
