@@ -244,15 +244,30 @@ export function fairShareBudget(
             settled = true;
             const delta = Math.max(0, Math.round(tokens)) - units;
             if (delta === 0) return;
-            for (const key of charged) {
-              if (delta > 0) {
-                const after = await quotas.add(key, DAY_MS, delta, at);
-                if (key === tokenKey(provider)) {
-                  warnIfCrossed(provider, tokenBudget, after - delta, after);
+            const moved: string[] = [];
+            try {
+              for (const key of charged) {
+                if (delta > 0) {
+                  const after = await quotas.add(key, DAY_MS, delta, at);
+                  if (key === tokenKey(provider)) {
+                    warnIfCrossed(provider, tokenBudget, after - delta, after);
+                  }
+                } else {
+                  await quotas.give(key, DAY_MS, -delta, at);
                 }
-              } else {
-                await quotas.give(key, DAY_MS, -delta, at);
+                moved.push(key);
               }
+            } catch (err) {
+              // Every counter keeps the same charge (re-review 3): a write that fails midway
+              // moves the counters already settled back to the estimate.
+              for (const key of moved) {
+                await (
+                  delta > 0
+                    ? quotas.give(key, DAY_MS, delta, at)
+                    : quotas.add(key, DAY_MS, -delta, at)
+                ).catch(() => undefined);
+              }
+              throw err;
             }
           },
         };

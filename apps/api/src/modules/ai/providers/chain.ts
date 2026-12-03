@@ -280,12 +280,11 @@ export class ProviderChain {
           break;
         }
         const estimate = estimateTokens({ system: req.system, messages, maxTokens: req.maxTokens });
-        const grant = await this.opts.budget.reserve(
-          provider.id,
-          opts.workspaceId,
-          opts.slice,
-          estimate,
-        );
+        // A budget store that fails (re-review 3) refuses like an exhausted budget: no provider
+        // call without a reservation, and the run ends as a failure the gateway refunds.
+        const grant = await this.opts.budget
+          .reserve(provider.id, opts.workspaceId, opts.slice, estimate)
+          .catch(() => false as const);
         if (grant === false) {
           record('budget_exhausted', started);
           break;

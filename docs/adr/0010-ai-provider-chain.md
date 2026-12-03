@@ -157,7 +157,11 @@ widget chat (ADR-0019) a day. It is now a sub-limit inside the share: widget cal
 One chat answer is a chat call (~1 040 prompt + ~120 completion tokens in the chat eval
 cassettes, estimate ~1 450 with the 350-token cap) and a verification (~450 + ~60, estimate
 ~800): about 1 700 tokens, so 22 500 tokens are about 13 answers (about 10 with four
-500-character thread messages). A tenant still gets at most its 25 % in total, and agents keep at
-least the other half of the share for drafts. Widget requests keep their own key (`:widget`, a
-fifth of the request share: 45 of 900, about 22 answers). A counter call that throws midway now
-gives back every unit the call had taken.
+500-character thread messages). For tokens a tenant still gets at most its 25 % in total, and
+agents keep at least the other half of the share for drafts. Requests are not nested that way:
+widget requests keep their own key (`:widget`, a fifth of the request share: 45 of 900, about 22
+answers) next to the main share (225 of 900), so a tenant can make 270 requests, 30 % of the
+provider's request budget, and its tokens still cap it at 25 %. A counter call that throws midway
+now gives back every unit the call had taken; a settle write that fails midway moves the counters
+already settled back to the estimate, and a budget store that throws refuses the call (no provider
+call, the operation's quota unit is given back).

@@ -22,6 +22,10 @@ import {
   type ProviderBudget,
 } from '../../src/modules/ai/providers/chain.js';
 import { parseRetryAfter } from '../../src/modules/ai/providers/http.js';
+import { AiGateway } from '../../src/modules/ai/gateway.js';
+import type { AiRepository } from '../../src/modules/ai/repository.js';
+import type { AiSettingsRepository } from '../../src/modules/ai/settings-repository.js';
+import type { WorkspaceId } from '../../src/infra/tenancy/context.js';
 import {
   ProviderError,
   type FetchLike,
@@ -280,6 +284,71 @@ function chain(providers: LlmProvider[], budget: ProviderBudget = unlimited, ext
     }),
   };
 }
+
+describe('a budget store that fails (re-review 3)', () => {
+  const throwing: ProviderBudget = { reserve: () => Promise.reject(new Error('quota store down')) };
+
+  it('makes the chain refuse like an exhausted budget: no provider call, no throw', async () => {
+    const groq = new Fake('groq', [ok('{"v":1}')]);
+    const { chain: c } = chain([groq], throwing);
+    const r = await c.run(['groq'], REQ, schema, { budgetMs: 5_000, workspaceId: 'W' });
+    expect(r.ok).toBe(false);
+    expect(groq.requests).toHaveLength(0);
+    expect(r.attempts.map((a) => a.outcome)).toEqual(['budget_exhausted']);
+  });
+
+  it('gives the gateway unit back, also when the chain itself throws', async () => {
+    const used = new Map<string, number>();
+    const settings = {
+      dailyQuota: () => Promise.resolve(10),
+      reserve: (_ws: string, _day: string, metric: string, limit: number) => {
+        const n = used.get(metric) ?? 0;
+        if (n >= limit) return Promise.resolve(false);
+        used.set(metric, n + 1);
+        return Promise.resolve(true);
+      },
+      refund: (_ws: string, _day: string, metric: string) => {
+        used.set(metric, (used.get(metric) ?? 0) - 1);
+        return Promise.resolve();
+      },
+      add: () => Promise.resolve(),
+    } as unknown as AiSettingsRepository;
+    const repo = {
+      cacheLookup: () => Promise.resolve([]),
+      insertCall: () => Promise.resolve('call'),
+    } as unknown as AiRepository;
+    const logger = { warn: () => undefined } as never;
+    const clock = { now: () => new Date(Date.UTC(2026, 11, 3)) };
+    const request = {
+      workspaceId: 'W' as WorkspaceId,
+      purpose: 'triage' as const,
+      ticketId: null,
+      promptVersion: 'v1',
+      system: 's',
+      user: 'u',
+      schema,
+      maxTokens: 100,
+      temperature: 0,
+      settings: { enabled: true, providers: ['groq' as const], logRetentionDays: 7 },
+      redaction: { applied: false, counts: {} },
+    };
+    const groq = new Fake('groq', [ok('{"v":1}')]);
+    const failing = new AiGateway({
+      chain: chain([groq], throwing).chain,
+      repo,
+      settings,
+      clock,
+      logger,
+    });
+    expect(await failing.run(request)).toMatchObject({ ok: false, reason: 'unavailable' });
+    expect(used.get('ai_ops')).toBe(0);
+    const broken = chain([groq]).chain;
+    vi.spyOn(broken, 'run').mockRejectedValueOnce(new Error('bug'));
+    const gateway = new AiGateway({ chain: broken, repo, settings, clock, logger });
+    await expect(gateway.run(request)).rejects.toThrow('bug');
+    expect(used.get('ai_ops')).toBe(0);
+  });
+});
 
 describe('provider chain', () => {
   it('retries a 5xx once with jitter on the same provider, then falls back', async () => {
@@ -692,6 +761,19 @@ describe('token fair share (review H2: one tenant drained the platform Groq toke
     expect(await quotas.peek('ai:tokens:groq', DAY, at)).toBe(0);
     expect(await quotas.peek('ai:provider:groq', DAY, at)).toBe(0);
     expect(await quotas.peek('ai:provider:groq:W', DAY, at)).toBe(0);
+  });
+
+  it('a settle write that fails midway leaves every counter at the estimate (re-review 3)', async () => {
+    const quotas = new MemoryQuotaStore();
+    const budget = fairShareBudget(quotas, DEFAULT_AI_CONFIG, () => at);
+    const grant = (await budget.reserve('groq', 'W', 'widget', 1_000)) as BudgetGrant;
+    const add = quotas.add.bind(quotas);
+    let n = 0;
+    quotas.add = (...args) => (n++ === 1 ? Promise.reject(new Error('blip')) : add(...args));
+    await expect(grant.settle(3_000)).rejects.toThrow('blip');
+    for (const key of ['ai:tokens:groq', 'ai:tokens:groq:W', 'ai:tokens:groq:W:widget']) {
+      expect(await quotas.peek(key, DAY, at)).toBe(1_000);
+    }
   });
 
   it('a refused reservation gives back every request and token unit it took', async () => {
