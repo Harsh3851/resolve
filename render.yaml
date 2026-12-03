@@ -122,15 +122,17 @@ services:
         value: '450'
       - key: AI_DAILY_BUDGET_WORKERS_AI
         value: '1000'
-      # Groq free tier counts tokens too (~200 000/day per organisation): stay below it.
+      # Groq free tier counts tokens too (~200 000/day): stay below it, including the demo pool
+      # on top (DEMO_AI_TOKEN_SHARE): 170 000 + 10 % = 187 000 at most.
       - key: AI_DAILY_TOKEN_BUDGET_GROQ
-        value: '180000'
+        value: '170000'
       # AI-first widget chat may use half of it (ADR-0019); drafts and triage keep the rest.
       - key: AI_CHAT_TOKEN_SHARE
         value: '0.5'
-      # Live demo (modules/demo): OFF until the release security sweep says GO (RS-M1).
+      # Live demo (modules/demo): ON since 03-12-2026, after the demo security re-check
+      # (D-1..D-3 fixed and reviewed). Set 'false' to close it (the API then answers 404).
       - key: DEMO_ENABLED
-        value: 'false'
+        value: 'true'
       - key: DEMO_TTL_MINUTES
         value: '60'
       - key: DEMO_MAX_CONCURRENT
@@ -147,11 +149,11 @@ services:
         value: '0.1'
       - key: AI_PROVIDER_TIMEOUT_MS
         value: '12000'
-      # Operator switch for tenant AI (RS-M6): stays 'false' until docs/legal/subprocessors.md has
-      # passed legal review. Off: no workspace can enable AI and no provider is called for tenants;
-      # the live demo answers with recorded responses only.
+      # Operator switch for tenant AI (RS-M6): 'true' since 03-12-2026, when the owner signed off
+      # docs/legal (privacy, terms, subprocessors). 'false' stops all tenant AI at once (no
+      # workspace can enable AI, no provider is called for tenants; the demo serves recordings).
       - key: AI_TENANT_ENABLE_ALLOWED
-        value: 'false'
+        value: 'true'
       - key: ROLE
         value: all
       # Phase 9 (DEPLOY.md): every variable the API reads is listed here (config completeness

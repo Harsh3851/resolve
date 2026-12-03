@@ -27,8 +27,8 @@ test('signed-out visitors get the landing page: content, sections, theme, mobile
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(
     'The AI support desk that shows its work.',
   );
-  // The web demo flag is off here: no demo CTA (it would lead to a demo that does not open).
-  await expect(page.getByTestId('landing-demo')).toHaveCount(0);
+  // The web demo flag is on by default: the hero offers the live demo.
+  await expect(page.getByTestId('landing-demo')).toHaveAttribute('href', '/demo');
   await expect(page.getByTestId('landing-signup')).toHaveAttribute('href', '/auth/signup');
   await expect(page.getByTestId('landing-privacy')).toHaveAttribute('href', '/privacy');
   await expect(page.getByTestId('landing-terms')).toHaveAttribute('href', '/terms');
@@ -101,10 +101,21 @@ test('signed-in people skip the landing page; signed-out deep links still ask to
   await expect(page).toHaveURL(/\/inbox$/);
 });
 
-test('the demo is explained, not broken, while the backend is not there (flag off)', async ({
+test('the demo is explained, not broken, when the API has it switched off (404)', async ({
   page,
 }) => {
+  // The web flag is on by default; DEMO_ENABLED=false on the server answers 404.
+  await page.route('**/api/v1/demo/sessions', (route) =>
+    route.fulfill({
+      status: 404,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        error: { code: 'NOT_FOUND', message: 'The live demo is not available' },
+      }),
+    }),
+  );
   await page.goto('/demo');
+  await page.getByTestId('demo-start').click();
   await expect(page.getByTestId('demo-unavailable')).toContainText('not open yet');
   await expect(page.getByRole('link', { name: 'Sign up' })).toHaveAttribute('href', '/auth/signup');
 });

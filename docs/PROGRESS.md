@@ -1508,3 +1508,35 @@ docs/PERFORMANCE.md holds the numbers and how to reproduce them.
   AI turn can still race a purge between the guard and the insert; a 19-digit card glued to a word
   with no shorter card window stays whole; quarantine budget is wall-clock (a work-count budget
   would be deterministic).
+
+## Go-live (03-12-2026)
+
+- **Demo security re-check** (independent, `3f139c8`): RS-H1, RS-H2 and RS-M1 confirmed fixed in
+  code; verdict NO-GO for the demo with tenant AI on until three new findings were fixed. Fixed on
+  `fix/demo-hardening` and merged:
+  - D-1 (High): demo AI, even recorded answers, drained the shared Groq token budget. Now demo
+    scope charges no `ai:tokens:*` counter, and live demo calls draw from their own daily pool
+    (`DEMO_AI_TOKEN_SHARE`, 10 % of the Groq budget); a full pool falls back to recordings.
+  - D-2 (Medium): every refused demo action wrote an audit row. Now once per session and
+    operation (atomic `blockedOps` marker).
+  - D-3 (Medium): the demo purge left GridFS files and the storage ledgers. Now removed with the
+    demo.
+  - D-6 (Low): opt-in `--demo on|off` check in `scripts/smoke-prod.mjs`.
+  - Independent review: APPROVE WITH NITS (887 unit, 32 demo integration tests). Nits recorded:
+    a store error mid-reservation keeps demo units until midnight (fails closed); a demo call can
+    trip the 80 % token alert early; the `DEMO_AI_TOKEN_SHARE=0` wording covers Groq only.
+- **Production switches** (owner sign-off of `docs/legal` on 03-12-2026): `AI_TENANT_ENABLE_ALLOWED`
+  and `DEMO_ENABLED` on, the web demo flag on; `AI_DAILY_TOKEN_BUDGET_GROQ` 170 000 so tenants
+  plus the demo pool stay at or below 187 000 tokens a day (Groq free tier about 200 000).
+- **Infrastructure:**
+  - TiDB check passed against the real cluster (3 suites, 49 tests).
+  - 20 migrations applied as `resolve_migrate`; `resolve_app` has per-table DML only, and the
+    probes confirmed `audit_logs` is append-only and DDL is refused.
+  - Pages project `resolveit` (`resolve.pages.dev` was taken), with automatic and preview deploys
+    off, and the proxy secret set for Production only.
+  - Render `resolve-api` (Singapore, free) from the public repository URL; a local production
+    boot against the real databases was ready before the first Render deploy.
+  - Gmail API: OAuth app In production, gmail.send scope only. IMAP login was verified with the
+    app password.
+  - Keep-warm through the `keep-warm.yml` workflow (`KEEP_WARM_URL`).
+- Share-preview tags (`og:url`, `og:image`) point at `resolveit.pages.dev`.

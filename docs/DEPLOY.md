@@ -7,6 +7,11 @@ Workers AI (embeddings), Groq (LLM), Gmail (support inbox: IMAP in, Gmail API ou
 
 One-time account setup: [DEPLOY-SETUP.md](DEPLOY-SETUP.md). Every deploy needs Harsh's approval.
 
+**Production (live since 03-12-2026):** web <https://resolveit.pages.dev> (Pages project
+`resolveit`; `resolve.pages.dev` was taken), API <https://resolve-api-sltv.onrender.com> (Render
+service `resolve-api`, deployed from the public repository URL, so no Render GitHub app), Google
+Cloud project `resolveitharsh` (Gmail API, OAuth app In production, gmail.send only).
+
 ## 0. Before the first deploy
 
 1. Accounts and values ready (DEPLOY-SETUP.md checklist).
@@ -129,7 +134,7 @@ before it listens.
 ## 4. Smoke
 
 ```
-node scripts/smoke-prod.mjs --base https://resolve.pages.dev --api https://resolve-api.onrender.com
+node scripts/smoke-prod.mjs --base https://resolveit.pages.dev --api https://resolve-api-sltv.onrender.com
 # with a test account: add --email ... --password ...   (cookies + SSE through the proxy)
 # with a widget key:   add --widget-key rs_pk_... --widget-origin https://allowed.example
 # live demo switch:    add --demo off  (expects 404)  or  --demo on  (expects 201)
@@ -223,7 +228,7 @@ node scripts/smoke-prod.mjs --base http://127.0.0.1:8788 --api http://127.0.0.1:
 - **Outbound-mail kill switch** (ADR-0018):
 
   ```
-  curl -X POST https://resolve.pages.dev/api/v1/ops/mail-pauses -H "X-Resolve-Operator-Token: <token>" \
+  curl -X POST https://resolveit.pages.dev/api/v1/ops/mail-pauses -H "X-Resolve-Operator-Token: <token>" \
     -H 'content-type: application/json' -d '{"scope":"global","reason":"incident"}'
   ```
 
@@ -283,8 +288,9 @@ configured` at boot when that happens. To move models: add them to `CHAT_VETTED_
   the chat eval cassettes for them (`npm run eval:chat -w @resolve/api -- --record`), re-tune the
   floor (ADR-0019) and ship that change first.
 
-- **Tenant AI switch** (RS-M6). `AI_TENANT_ENABLE_ALLOWED` stays `false` (render.yaml) until
-  `docs/legal/subprocessors.md` has passed legal review. While it is false no workspace can turn
+- **Tenant AI switch** (RS-M6). `AI_TENANT_ENABLE_ALLOWED` is `true` in render.yaml since
+  03-12-2026, when the owner signed off `docs/legal` (privacy, terms, subprocessors); before that it
+  stayed `false`. While it is false no workspace can turn
   AI on, no provider is called for any tenant, and the live demo serves recorded responses. Turning
   it on (after the sign-off) restarts the service; workspaces that had enabled AI resume without
   new consent. To stop all tenant AI at once (a provider incident, a terms change), set it back to
