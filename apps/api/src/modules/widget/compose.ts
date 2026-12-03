@@ -18,6 +18,7 @@ import { registerWidgetAdminRoutes, widgetPublicRouter } from './router.js';
 import { WidgetService, type WidgetLimits } from './service.js';
 import { DEFAULT_WIDGET_STREAM_LIMITS, WidgetStreams, type WidgetStreamLimits } from './stream.js';
 import { VisitorTokens } from './tokens.js';
+import { UploadSlots } from './upload-slots.js';
 
 export interface WidgetComposeOptions {
   limits?: Partial<WidgetLimits>;
@@ -30,6 +31,8 @@ export interface WidgetComposeOptions {
 
 export interface WidgetModule {
   service: WidgetService;
+  /** In-flight visitor uploads (diagnostics and tests). */
+  uploadSlots: UploadSlots;
   streams: WidgetStreams;
   rawRoutes: RawRoute[];
   register(bind: Bind): void;
@@ -97,14 +100,17 @@ export function composeWidget(deps: {
       streams.closeAll('stream_gap');
     },
   });
+  const uploadSlots = new UploadSlots();
   const router = widgetPublicRouter({
     widget: service,
     streams,
     bound: deps.bound,
+    uploadSlots,
     ...(opts.perIpPerMinute ? { perIpPerMinute: opts.perIpPerMinute } : {}),
   });
   return {
     service,
+    uploadSlots,
     streams,
     rawRoutes: [{ path: '/api/v1/widget', router }],
     register: (bind) => {

@@ -6,6 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { ticketingModels } from '../../src/infra/mongo/models/ticketing.js';
 import { runAsSystem, runInTenant, toWorkspaceId } from '../../src/infra/tenancy/context.js';
 import { findStaleChats } from '../../src/modules/ai/system-repository.js';
+import { computeAiChat } from '../../src/modules/analytics/rollup.js';
 import { ticketsRepository } from '../../src/modules/tickets/repository.js';
 import {
   API,
@@ -297,6 +298,132 @@ describe('deleting and restoring AI-held chats', () => {
       .set(bearer(ctx.owner.accessToken));
     expect(restored.status, restored.text).toBe(200);
     expect(restored.body.aiChat.state).toBe('handed_over');
+  });
+
+  // Review M1: only AI-active chats are taken over; a delete and restore leave an AI-resolved
+  // or closed chat exactly as it was (no SLA started, no takeover tags or line).
+  const kept = (t: any) => ({
+    aiChat: t.aiChat,
+    status: t.status,
+    sla: t.sla,
+    slaStartedAt: t.slaStartedAt ?? null,
+    tags: t.tags,
+    counts: t.counts,
+  });
+
+  async function resolvedChat(): Promise<{ token: string; id: string }> {
+    const chat = await aiChat(ctx);
+    const answer = (await thread(chat.token)).messages.find((m: any) => m.author === 'ai');
+    const yes = await request(inst.app)
+      .post(w('/feedback'))
+      .set(asVisitor(chat.token))
+      .set('X-Forwarded-For', nextIp())
+      .send({ messageId: answer.id, helpful: true });
+    expect(yes.status, yes.text).toBe(200);
+    await settleAi(inst);
+    expect((await rawTicket(chat.id)).aiChat.state).toBe('ai_resolved');
+    return chat;
+  }
+
+  async function deleteAndRestore(id: string): Promise<any> {
+    const del = await request(inst.app)
+      .delete(`${ws(ctx.owner)}/tickets/${id}`)
+      .set(bearer(ctx.owner.accessToken));
+    expect(del.status, del.text).toBe(200);
+    const trashed = await rawTicket(id);
+    expect(trashed.deletedAt).toBeInstanceOf(Date);
+    const restored = await request(inst.app)
+      .post(`${ws(ctx.owner)}/ticket-trash/${id}/restore`)
+      .set(bearer(ctx.owner.accessToken));
+    expect(restored.status, restored.text).toBe(200);
+    await settleAi(inst);
+    return trashed;
+  }
+
+  it('an AI-resolved chat is deleted and restored as it was: resolved, no SLA, no takeover', async () => {
+    const { id } = await resolvedChat();
+    const before = await rawTicket(id);
+    expect(before.status).toBe('resolved');
+    const trashed = await deleteAndRestore(id);
+    expect(kept(trashed)).toEqual(kept(before));
+    const after = await rawTicket(id);
+    expect(after.deletedAt ?? null).toBeNull();
+    expect(kept(after)).toEqual(kept(before));
+    expect(after.aiChat.state).toBe('ai_resolved');
+  });
+
+  it('a closed AI chat is deleted and restored as it was (never reopened or taken over)', async () => {
+    const { id } = await resolvedChat();
+    await runAsSystem('test: close', () =>
+      ticketingModels(stores.mongo.connection)
+        .tickets.updateOne(
+          { _id: new mongoose.Types.ObjectId(id) },
+          { $set: { status: 'closed', closedAt: inst.clock.now() } },
+        )
+        .exec(),
+    );
+    const before = await rawTicket(id);
+    const trashed = await deleteAndRestore(id);
+    expect(kept(trashed)).toEqual(kept(before));
+    const after = await rawTicket(id);
+    expect(kept(after)).toEqual(kept(before));
+    expect(after).toMatchObject({ status: 'closed', aiChat: { state: 'ai_resolved' } });
+  });
+
+  it('a turn is never recorded for a trashed chat (an AI job that ran into a delete)', async () => {
+    const { id } = await aiChat(ctx);
+    const wsId = toWorkspaceId(ctx.owner.workspaceId);
+    const turn: any = await runAsSystem('test: turn', () =>
+      inst.api.ai.repo.m.chatTurns
+        .findOne({ workspaceId: ctx.owner.workspaceId, ticketId: new mongoose.Types.ObjectId(id) })
+        .lean()
+        .exec(),
+    );
+    expect(turn).not.toBeNull();
+    const record = () => {
+      const { _id: _ignored, workspaceId: _ws, ...rest } = turn;
+      return runInTenant({ workspaceId: wsId }, () =>
+        inst.api.ai.repo.insertChatTurn(wsId, {
+          ...rest,
+          sourceMessageId: new mongoose.Types.ObjectId(),
+          decision: 'superseded',
+        }),
+      );
+    };
+    // The guard, not idempotency: a fresh decision is recorded while the chat is live.
+    expect(await record()).toBe(true);
+    await request(inst.app)
+      .delete(`${ws(ctx.owner)}/tickets/${id}`)
+      .set(bearer(ctx.owner.accessToken))
+      .expect(200);
+    expect(await record()).toBe(false);
+  });
+
+  it('the AI chat rollup leaves a trashed chat and its turns out (review M2)', async () => {
+    const { id } = await aiChat(ctx);
+    const rollup = () =>
+      runInTenant({ workspaceId: toWorkspaceId(ctx.owner.workspaceId) }, () =>
+        computeAiChat(
+          stores.mongo.connection,
+          ctx.owner.workspaceId,
+          new Date(0),
+          new Date(Date.now() + 365 * 86_400_000),
+        ),
+      );
+    const before = await rollup();
+    expect(before.started).toBeGreaterThan(0);
+    expect(before.answeredTurns).toBeGreaterThan(0);
+    await runAsSystem('test: trash', () =>
+      ticketingModels(stores.mongo.connection)
+        .tickets.updateOne(
+          { _id: new mongoose.Types.ObjectId(id) },
+          { $set: { deletedAt: inst.clock.now(), deletedBy: null, deleteReason: 'deleted' } },
+        )
+        .exec(),
+    );
+    const after = await rollup();
+    expect(after.started).toBe(before.started - 1);
+    expect(after.answeredTurns).toBe(before.answeredTurns - 1);
   });
 
   it('purging a chat removes its AI turn log', async () => {

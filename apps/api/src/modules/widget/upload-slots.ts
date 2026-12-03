@@ -57,6 +57,12 @@ export class UploadSlots {
     return this.total;
   }
 
+  /** Slots held now per workspace and per client (diagnostics and tests). */
+  held(): { total: number; workspaces: number; clients: number } {
+    const sum = (m: Map<string, number>) => [...m.values()].reduce((a, b) => a + b, 0);
+    return { total: this.total, workspaces: sum(this.byWorkspace), clients: sum(this.byClient) };
+  }
+
   private drop(map: Map<string, number>, key: string): void {
     const n = (map.get(key) ?? 1) - 1;
     if (n <= 0) map.delete(key);

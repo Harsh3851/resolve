@@ -16,7 +16,8 @@ import type { UploadedFile } from '../kb/ingest/extract.js';
 import { kbUpload } from '../kb/upload.js';
 import type { UploadAdmission, VisitorContext, WidgetService } from './service.js';
 import { ipBuckets, workspaceOfKey } from './service.js';
-import { UploadSlots, type UploadSlotLimits } from './upload-slots.js';
+import { clientGone } from '../../http/client-gone.js';
+import { UploadSlots } from './upload-slots.js';
 import type { WidgetStreams } from './stream.js';
 
 /** Visitor file uploads: one file part, at most the attachment limit (ADR-0022). */
@@ -72,8 +73,8 @@ export interface WidgetRouterDeps {
   bound: Set<string>;
   /** Requests per IP per minute across the public widget API (coarse, in-process). */
   perIpPerMinute?: number;
-  /** In-flight visitor uploads (defaults: DEFAULT_UPLOAD_SLOT_LIMITS). */
-  uploadSlots?: UploadSlotLimits;
+  /** The pool of in-flight visitor uploads (default: a new pool with the default limits). */
+  uploadSlots?: UploadSlots;
 }
 
 type Handler<C extends ApiContract> = (
@@ -157,7 +158,7 @@ export function widgetPublicRouter(deps: WidgetRouterDeps): Router {
       }).catch(next);
     };
   const visitorOf = (res: Response): VisitorContext => res.locals['visitor'] as VisitorContext;
-  const slots = new UploadSlots(deps.uploadSlots);
+  const slots = deps.uploadSlots ?? new UploadSlots();
   /**
    * Before a visitor's file body is read (review M1): the file allowances (visitor, workspace,
    * client prefix, the client's daily bytes; 429), then an upload slot of this site and client
@@ -165,14 +166,32 @@ export function widgetPublicRouter(deps: WidgetRouterDeps): Router {
    */
   const uploadGate: RequestHandler = (req, res, next) => {
     const v = visitorOf(res);
+    // The slot goes back when the response ends or the client hangs up, whichever comes first,
+    // including a hang-up while the allowances are being taken (listeners first, then awaits).
+    let release: (() => void) | null = null;
+    let gone = false;
+    const done = () => {
+      gone = true;
+      release?.();
+      release = null;
+    };
+    res.once('close', done);
+    req.once('close', () => {
+      if (!req.complete) done();
+    });
     runInTenant({ workspaceId: v.workspaceId }, async () => {
       const admission = await widget.admitUpload(
         v,
         Number(req.headers['content-length'] ?? NaN),
         UPLOAD.maxBytes,
       );
-      const release = slots.acquire(v.workspaceId, ipBuckets(v.ip).prefix);
-      if (!release) {
+      if (gone || clientGone(req, res)) {
+        // Nobody is waiting for an answer (an aborted request): nothing is held or charged.
+        await admission.refund();
+        return;
+      }
+      const slot = slots.acquire(v.workspaceId, ipBuckets(v.ip).prefix);
+      if (!slot) {
         await admission.refund();
         res.set('Retry-After', '5');
         throw new AppError(
@@ -181,7 +200,7 @@ export function widgetPublicRouter(deps: WidgetRouterDeps): Router {
           'Too many uploads in progress for this site; retry shortly',
         );
       }
-      res.once('close', release);
+      release = slot;
       res.locals['uploadAdmission'] = admission;
       next();
     }).catch(next);

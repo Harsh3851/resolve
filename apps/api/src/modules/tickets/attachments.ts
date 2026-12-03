@@ -76,7 +76,7 @@ export const attachmentStorageFull = () =>
   );
 
 const metadataOnly = (f: OfferedFile, note: AttachmentNote | null): AttachmentDoc => ({
-  name: maskPaymentCards(safeFileName(f.name)).text,
+  name: safeFileName(f.name),
   size: f.size,
   contentType: f.contentType,
   sha256: f.sha256,
@@ -196,8 +196,10 @@ export class AttachmentService {
       return refuse('quota_exceeded', attachmentStorageFull);
     }
     const sha256 = sha256Of(content);
-    // Saved under an extension that matches the verified type (review M2), card numbers masked.
-    const name = attachmentFileName(maskPaymentCards(safeFileName(f.name)).text, type);
+    // Saved under an extension that matches the verified type (review M2). The message's copy of
+    // the name is masked for card numbers when the message is stored (and flagged there); the
+    // file's own copy is written now, so it is masked here.
+    const name = attachmentFileName(f.name, type);
     let id: ObjectId;
     try {
       id = await this.deps.store.put(
@@ -206,7 +208,7 @@ export class AttachmentService {
           ticketId: String(ticketId),
           messageId: String(messageId),
           contentType: type,
-          name,
+          name: maskPaymentCards(name).text,
           sha256,
         },
         Buffer.from(content.buffer, content.byteOffset, content.byteLength),

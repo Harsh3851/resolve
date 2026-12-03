@@ -348,10 +348,10 @@ export class StorageQuota {
     if (owner && !(await this.take(this.ownerModel, owner, bytes, ownerLimit))) {
       await this.decrement(this.model, workspaceId, bytes);
       this.deps.logger?.warn(
-        { workspaceId, ownerUserId: owner, kind, bytes, limit: this.limits.owner },
+        { workspaceId, ownerUserId: owner, kind, bytes, limit: ownerLimit },
         'owner storage quota reached',
       );
-      throw new OwnerStorageQuotaError(this.limits.owner);
+      throw new OwnerStorageQuotaError(ownerLimit);
     }
   }
 

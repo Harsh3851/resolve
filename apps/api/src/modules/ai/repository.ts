@@ -13,7 +13,7 @@ import type {
   TicketPriority,
 } from '@resolve/shared';
 import { ensureIndexes } from '../../infra/mongo/indexes.js';
-import { isMongoDuplicate } from '../../infra/mongo/models/ticketing.js';
+import { isMongoDuplicate, ticketingModels } from '../../infra/mongo/models/ticketing.js';
 import { op } from '../../infra/mongo/trusted.js';
 import type { WorkspaceId } from '../../infra/tenancy/context.js';
 
@@ -657,11 +657,19 @@ export class AiRepository {
 
   // ---------------------------------------------------------------- AI-first chat turns
 
-  /** Records a turn; false when this visitor message already has a decision (idempotency). */
+  /**
+   * Records a turn; false when this visitor message already has a decision (idempotency), or
+   * when the ticket is gone or in the trash (a job that ran into a delete or purge must not
+   * leave a turn behind for an erased conversation).
+   */
   async insertChatTurn(
     ws: WorkspaceId,
     doc: Omit<AiChatTurnDoc, '_id' | 'workspaceId'> & { _id?: ObjectId },
   ): Promise<boolean> {
+    const live = await ticketingModels(this.connection)
+      .tickets.exists({ workspaceId: ws, _id: doc.ticketId, deletedAt: null })
+      .exec();
+    if (!live) return false;
     try {
       await this.m.chatTurns.create([{ ...doc, workspaceId: ws }]);
       return true;

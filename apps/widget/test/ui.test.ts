@@ -78,7 +78,25 @@ class FakeApi {
   failConversation = false;
   onSessionReset: () => void = () => undefined;
 
-  readonly calls = { feedback: 0, requestHuman: 0, followUpEmail: 0, send: 0 };
+  readonly calls = { feedback: 0, requestHuman: 0, followUpEmail: 0, send: 0, sendFile: 0 };
+  /** A file reaches the team: the server hands an AI chat over before storing it. */
+  sendFileImpl: (
+    file: Blob,
+    name: string,
+    text: string,
+  ) => Promise<{ conversation: WidgetConversation; message: WidgetMessage }> = (_f, name, text) => {
+    const m = message({
+      author: 'visitor',
+      text: text || `Attached ${name}`,
+      attachments: [{ name, size: 100 }],
+    });
+    this.handOver('attachment_sent');
+    this.messages.push(m);
+    return Promise.resolve({
+      conversation: { ...(this.conversation ?? aiConversation()) },
+      message: m,
+    });
+  };
   sendImpl: (
     text: string,
   ) => Promise<{ conversation: WidgetConversation; message: WidgetMessage }> = (text) => {
@@ -137,6 +155,11 @@ class FakeApi {
     return this.sendImpl(text);
   }
 
+  sendFile(file: Blob, name: string, text: string) {
+    this.calls.sendFile++;
+    return this.sendFileImpl(file, name, text);
+  }
+
   feedback() {
     this.calls.feedback++;
     return this.feedbackImpl();
@@ -181,6 +204,7 @@ class FakeApi {
       conversation: () => this.conversationCall(),
       messagesAfter: (after: string | null) => this.messagesAfter(after),
       send: (text: string) => this.send(text),
+      sendFile: (file: Blob, name: string, text: string) => this.sendFile(file, name, text),
       feedback: () => this.feedback(),
       requestHuman: () => this.requestHuman(),
       followUpEmail: (email: string) => this.followUpEmail(email),
@@ -264,7 +288,15 @@ function setup() {
     return answer;
   }
 
-  return { doc, api, widget, root, ui, start, reply, aiAnswers };
+  /** Picks a file in the hidden file input, as the browser does after the attach button. */
+  async function pickFile(file: { name: string; size: number; type: string }): Promise<void> {
+    const input = q('input[type="file"]') as FakeElement & { files: unknown };
+    input.files = [file];
+    input.dispatch('change');
+    await flush();
+  }
+
+  return { doc, api, widget, root, ui, start, reply, aiAnswers, pickFile };
 }
 
 beforeEach(() => {
@@ -541,6 +573,77 @@ describe('ChatWidget send on a stale view', () => {
     expect(api.calls.send).toBe(2);
     expect(ui.status().textContent).toBe(t.failed);
     expect(ui.composer.value).toBe('one more question');
+  });
+});
+
+describe('ChatWidget file send', () => {
+  const png = { name: 'error.png', size: 2_000, type: 'image/png' };
+
+  it('sends the file with the composer text as its caption; the chat is with the team', async () => {
+    const { api, ui, root, start, pickFile } = setup();
+    await start();
+    ui.composer.value = 'This is what I see';
+    await pickFile(png);
+    expect(api.calls.sendFile).toBe(1);
+    expect(api.messages.at(-1)).toMatchObject({
+      text: 'This is what I see',
+      attachments: [{ name: 'error.png' }],
+    });
+    expect(ui.status().textContent).toBe('');
+    expect(ui.composer.value).toBe('');
+    expect(root.textContent).toContain('error.png');
+    expect(ui.subtitle().textContent).not.toContain('Asha');
+  });
+
+  it('refuses a wrong type or an oversized file before sending', async () => {
+    const { api, ui, start, pickFile } = setup();
+    await start();
+    await pickFile({ name: 'a.gif', size: 100, type: 'image/gif' });
+    expect(ui.status().textContent).toBe(t.fileType);
+    await pickFile({ ...png, size: 3 * 1024 * 1024 });
+    expect(ui.status().textContent).toBe(t.fileTooLarge);
+    expect(api.calls.sendFile).toBe(0);
+  });
+
+  it('AI_CHAT_STATE: catches up and sends the file once more, with no error shown', async () => {
+    const { api, ui, start, pickFile } = setup();
+    await start();
+    const original = api.sendFileImpl;
+    let refusals = 1;
+    api.sendFileImpl = (file, name, text) => {
+      if (refusals-- > 0)
+        return Promise.reject(new ApiError(409, 'CONFLICT', 'AI_CHAT_STATE', 'changed'));
+      return original(file, name, text);
+    };
+    ui.composer.value = 'caption';
+    await pickFile(png);
+    expect(api.calls.sendFile).toBe(2);
+    expect(ui.status().textContent).toBe('');
+    expect(ui.composer.value).toBe('');
+    expect(api.messages.at(-1)?.attachments).toEqual([{ name: 'error.png', size: 100 }]);
+  });
+
+  it('shows the file error and keeps the caption when the catch-up fails', async () => {
+    const { api, ui, start, pickFile } = setup();
+    await start();
+    api.sendFileImpl = () =>
+      Promise.reject(new ApiError(409, 'CONFLICT', 'AI_CHAT_STATE', 'changed'));
+    api.failConversation = true;
+    ui.composer.value = 'caption';
+    await pickFile(png);
+    expect(api.calls.sendFile).toBe(1);
+    expect(ui.status().textContent).toBe(t.failed);
+    expect(ui.composer.value).toBe('caption');
+  });
+
+  it('a second refusal after the catch-up is shown, not retried again', async () => {
+    const { api, ui, start, pickFile } = setup();
+    await start();
+    api.sendFileImpl = () =>
+      Promise.reject(new ApiError(409, 'CONFLICT', 'AI_CHAT_STATE', 'changed'));
+    await pickFile(png);
+    expect(api.calls.sendFile).toBe(2);
+    expect(ui.status().textContent).toBe(t.failed);
   });
 });
 
