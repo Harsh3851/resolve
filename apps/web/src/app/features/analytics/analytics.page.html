@@ -88,28 +88,13 @@
     <rs-error-state [error]="error" heading="Could not load analytics" (retry)="load()" />
   } @else if (loading() && !s) {
     <div aria-busy="true" class="loading">
-      <ul class="kpis" role="list">
-        @for (i of [1, 2, 3, 4, 5, 6]; track i) {
-          <li class="kpi"><rs-skeleton [lines]="3" /></li>
-        }
-      </ul>
+      <rs-analytics-kpis />
       <div class="panel"><rs-skeleton shape="rect" height="16rem" /></div>
       <span class="rs-visually-hidden" role="status">Loading analytics</span>
     </div>
   } @else if (s) {
     <div [attr.aria-busy]="loading()" [class.refreshing]="loading()">
-      <ul class="kpis" role="list" data-testid="analytics-kpis">
-        @for (k of kpis(); track k.id) {
-          <li class="kpi" [attr.data-kpi]="k.id">
-            <span class="kpi-label"><rs-icon [name]="k.icon" [size]="14" />{{ k.label }}</span>
-            <span class="kpi-value">{{ k.value }}</span>
-            <span class="kpi-def">{{ k.detail }}</span>
-          </li>
-        }
-      </ul>
-      <p class="kpi-note" data-testid="analytics-approx">
-        Medians and p90 times are approximate: they are counted in time bands, not to the second.
-      </p>
+      <rs-analytics-kpis [kpis]="kpis()" />
 
       @if (empty()) {
         <section class="panel" data-testid="analytics-empty">
@@ -166,15 +151,11 @@
                 ];
                 track m.label
               ) {
-                <div class="hbar">
-                  <span class="hbar-label">{{ m.label }}</span>
-                  <span class="hbar-track"
-                    ><span class="hbar-fill" [style.width.%]="(m.rate ?? 0) * 100"></span
-                  ></span>
-                  <span class="hbar-value">{{
-                    m.rate === null ? 'No targets' : formatRate(m.rate) + ' met'
-                  }}</span>
-                </div>
+                <rs-analytics-hbar
+                  [label]="m.label"
+                  [percent]="(m.rate ?? 0) * 100"
+                  [value]="m.rate === null ? 'No targets' : formatRate(m.rate) + ' met'"
+                />
               }
               <p class="muted">Share of tickets with an SLA target that met it, by target.</p>
             </div>
@@ -250,15 +231,13 @@
               } @else {
                 <ul class="dist" role="list">
                   @for (n of [5, 4, 3, 2, 1]; track n) {
-                    <li class="hbar">
-                      <span class="hbar-label">{{ n }} {{ n === 1 ? 'star' : 'stars' }}</span>
-                      <span class="hbar-track" aria-hidden="true"
-                        ><span
-                          class="hbar-fill seq"
-                          [style.width.%]="pct(s.csat.distribution[n - 1] ?? 0, csatMax())"
-                        ></span
-                      ></span>
-                      <span class="hbar-value">{{ s.csat.distribution[n - 1] ?? 0 }}</span>
+                    <li>
+                      <rs-analytics-hbar
+                        [label]="n + (n === 1 ? ' star' : ' stars')"
+                        [percent]="pct(s.csat.distribution[n - 1] ?? 0, csatMax())"
+                        [value]="s.csat.distribution[n - 1] ?? 0"
+                        [seq]="true"
+                      />
                     </li>
                   }
                 </ul>
@@ -273,15 +252,13 @@
             <div class="panel-body">
               <ul class="dist" role="list">
                 @for (p of priorities; track p) {
-                  <li class="hbar">
-                    <span class="hbar-label">{{ priorityStyles[p].label }}</span>
-                    <span class="hbar-track" aria-hidden="true"
-                      ><span
-                        class="hbar-fill seq"
-                        [style.width.%]="pct(s.createdByPriority[p] ?? 0, priorityMax())"
-                      ></span
-                    ></span>
-                    <span class="hbar-value">{{ s.createdByPriority[p] ?? 0 }}</span>
+                  <li>
+                    <rs-analytics-hbar
+                      [label]="priorityStyles[p].label"
+                      [percent]="pct(s.createdByPriority[p] ?? 0, priorityMax())"
+                      [value]="s.createdByPriority[p] ?? 0"
+                      [seq]="true"
+                    />
                   </li>
                 }
               </ul>

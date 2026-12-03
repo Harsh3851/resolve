@@ -20,13 +20,14 @@ import { BadgeComponent } from '../../ui/badge/badge.component';
 import { ButtonDirective } from '../../ui/button/button.directive';
 import { CommitSelectComponent } from '../../ui/forms/commit-select.component';
 import { type SelectOption } from '../../ui/forms/select.component';
+import { AnalyticsHbarComponent } from './hbar/analytics-hbar.component';
+import { AnalyticsKpisComponent, type Kpi } from './kpis/analytics-kpis.component';
 import { VolumeChartComponent } from './volume-chart/volume-chart.component';
 import { AiChatAnalyticsCardComponent } from './ai-chat-analytics-card.component';
 import { CalloutComponent } from '../../ui/callout/callout.component';
 import { EmptyStateComponent } from '../../ui/empty-state/empty-state.component';
 import { ErrorStateComponent } from '../../ui/error-state/error-state.component';
 import { IconComponent } from '../../ui/icon/icon.component';
-import { type IconName } from '../../ui/icon/icons';
 import { MenuComponent, type MenuItem } from '../../ui/menu/menu.component';
 import { PageHeaderComponent } from '../../ui/page-header/page-header.component';
 import { SkeletonComponent } from '../../ui/skeleton/skeleton.component';
@@ -46,14 +47,6 @@ import {
 } from './data/analytics-view';
 
 type Preset = '7' | '30' | '90' | 'custom';
-
-interface Kpi {
-  readonly id: string;
-  readonly label: string;
-  readonly icon: IconName;
-  readonly value: string;
-  readonly detail: string;
-}
 
 /** Browsers still list some zones under their old names (Chrome: Asia/Calcutta). */
 const MODERN_ZONE_NAMES: Readonly<Record<string, string>> = {
@@ -86,6 +79,8 @@ export function timeZones(current?: string): string[] {
   selector: 'rs-analytics-page',
   imports: [
     AiChatAnalyticsCardComponent,
+    AnalyticsHbarComponent,
+    AnalyticsKpisComponent,
     BadgeComponent,
     ButtonDirective,
     CalloutComponent,
