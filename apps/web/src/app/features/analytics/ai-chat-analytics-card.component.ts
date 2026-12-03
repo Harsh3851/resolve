@@ -119,8 +119,10 @@ import {
     </section>
   `,
   styles: `
+    /* Full width in the Analytics page's panel grid (ignored outside a grid). */
     :host {
       display: block;
+      grid-column: 1 / -1;
       min-width: 0;
     }
     .panel {
