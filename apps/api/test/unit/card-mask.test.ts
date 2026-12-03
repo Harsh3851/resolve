@@ -175,6 +175,33 @@ describe('digit groups around a card never expose its digits (re-review 2)', () 
     expect(worst, example).toBeLessThanOrEqual(4);
   });
 
+  it('property: a word glued after a card never leaves more than its last 4 when it is masked', () => {
+    // Round 4: "4341 1967 4705 1353 419thanks" showed "1353 419". A card glued to a word stays
+    // whole (documented); once any of it is masked, at most the last four show.
+    const rnd = prng(4341);
+    const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)] as T;
+    let worst = 0;
+    let partial = 0;
+    let example = '';
+    for (let n = 0; n < 4_000; n++) {
+      const printed = makeCard(rnd, pick);
+      const text = `my card is ${printed}${pick(['thanks', 'abc', 'x', 'INR'])}`;
+      const out = maskDigitsInPlace(text).text;
+      const visible = visibleDigits(out, 11, printed);
+      if (visible === printed.replace(/\D/g, '').length) continue;
+      partial++;
+      if (visible > worst) {
+        worst = visible;
+        example = `${JSON.stringify(text)} -> ${JSON.stringify(out)}`;
+      }
+    }
+    expect(partial).toBeGreaterThan(0);
+    expect(worst, example).toBeLessThanOrEqual(4);
+    expect(maskDigitsInPlace('my card is 4341 1967 4705 1353 419thanks').text).toBe(
+      'my card is **** **** **** ***3 419thanks',
+    );
+  });
+
   it('property: two cards side by side each show at most 4 of their digits', () => {
     const rnd = prng(31337);
     const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)] as T;
