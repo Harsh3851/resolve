@@ -163,3 +163,10 @@
   font: var(--rs-text-caption);
   font-weight: 600;
 }
+
+.unverified-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--rs-space-1) var(--rs-space-3);
+  margin: var(--rs-space-1) 0;
+}

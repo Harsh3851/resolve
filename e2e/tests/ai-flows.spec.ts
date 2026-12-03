@@ -266,7 +266,7 @@ test('a sentence that contradicts its source can be held back, but never sent in
   await draftFor(page, ticket.id);
   await page.reload();
   const review = panel(page).getByTestId('ai-review');
-  await expect(review).toContainText(`Held back: ${contradicted}`);
+  await expect(review).toContainText(`Held back, send without it: ${contradicted}`);
   await expect(review).toContainText('contradicts its source');
 
   const editor = panel(page).getByTestId('ai-draft-editor');

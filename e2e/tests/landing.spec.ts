@@ -27,9 +27,15 @@ test('signed-out visitors get the landing page: content, sections, theme, mobile
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(
     'The AI support desk that shows its work.',
   );
-  await expect(page.getByTestId('landing-demo')).toHaveAttribute('href', '/demo');
+  // The web demo flag is off here: no demo CTA (it would lead to a demo that does not open).
+  await expect(page.getByTestId('landing-demo')).toHaveCount(0);
   await expect(page.getByTestId('landing-signup')).toHaveAttribute('href', '/auth/signup');
-  await expect(page.getByTestId('landing-github')).toContainText('coming soon');
+  await expect(page.getByTestId('landing-privacy')).toHaveAttribute('href', '/privacy');
+  await expect(page.getByTestId('landing-terms')).toHaveAttribute('href', '/terms');
+  await expect(page.getByTestId('landing-github')).toHaveAttribute(
+    'href',
+    'https://github.com/Harsh3851/resolve',
+  );
   // The product picture is one image for assistive tech, with nothing focusable inside.
   const shot = page.getByRole('img', { name: /live inbox and an AI draft/ });
   await expect(shot).toBeVisible();
@@ -40,6 +46,14 @@ test('signed-out visitors get the landing page: content, sections, theme, mobile
     'content',
     'summary_large_image',
   );
+  // The share image: an absolute URL for crawlers, and the file itself is served.
+  await expect(page.locator('meta[property="og:image"]')).toHaveAttribute(
+    'content',
+    /^https:\/\/.+\/og-image\.png$/,
+  );
+  const image = await page.request.get('/og-image.png');
+  expect(image.status()).toBe(200);
+  expect(image.headers()['content-type']).toContain('image/png');
 
   await test.step('section links scroll and move focus to the section', async () => {
     await page.getByRole('navigation', { name: 'Page sections' }).getByText('Architecture').click();
@@ -67,7 +81,7 @@ test('signed-out visitors get the landing page: content, sections, theme, mobile
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto('/');
     await expectNoHorizontalScroll(page);
-    await expect(page.getByTestId('landing-demo')).toBeInViewport();
+    await expect(page.getByTestId('landing-signup')).toBeInViewport();
     await expect(page.getByTestId('landing-signup-nav')).toBeVisible();
   });
   expect(errors).toEqual([]);
@@ -90,9 +104,7 @@ test('signed-in people skip the landing page; signed-out deep links still ask to
 test('the demo is explained, not broken, while the backend is not there (flag off)', async ({
   page,
 }) => {
-  await page.goto('/');
-  await page.getByTestId('landing-demo').click();
-  await expect(page).toHaveURL(/\/demo$/);
+  await page.goto('/demo');
   await expect(page.getByTestId('demo-unavailable')).toContainText('not open yet');
   await expect(page.getByRole('link', { name: 'Sign up' })).toHaveAttribute('href', '/auth/signup');
 });
@@ -112,7 +124,11 @@ test('demo (flag on, real endpoint): explicit start, banner, tour, simulated ema
     localStorage.setItem('rs.flags.demo', '1');
   });
 
-  await page.goto('/demo');
+  // With the flag on, the landing page offers the demo.
+  await page.goto('/');
+  await expect(page.getByTestId('landing-demo')).toHaveAttribute('href', '/demo');
+  await page.getByTestId('landing-demo').click();
+  await expect(page).toHaveURL(/\/demo$/);
   // Opening the page creates nothing: only the button does.
   await expect(page.getByTestId('demo-start')).toBeVisible();
   expect(calls).toBe(0);

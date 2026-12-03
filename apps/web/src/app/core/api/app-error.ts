@@ -85,6 +85,13 @@ export const REASON_MESSAGES: Partial<Record<ErrorReason, string>> = {
   AI_PROVIDER_NOT_PERMITTED:
     'This provider is not available on this server (Gemini needs a paid project in production).',
   DEMO_RESTRICTED: 'This is not available in the demo. Create your own workspace to use it.',
+  STORAGE_QUOTA_EXCEEDED:
+    'This workspace has used all of its storage, so nothing was saved. Delete old documents or tickets, or ask an owner to check Settings > Workspace.',
+  STORAGE_OWNER_QUOTA_EXCEEDED:
+    'The workspace owner’s account has used its storage allowance across all of their workspaces, so nothing was saved. The owner can free space in any of those workspaces.',
+  STORAGE_PLATFORM_FULL:
+    'Resolve is short of storage right now, so new content cannot be saved for the moment. Try again later.',
+  AI_DISABLED_BY_OPERATOR: 'AI features are not available on this deployment.',
 };
 
 const KIND_MESSAGES: Record<AppErrorKind, string> = {

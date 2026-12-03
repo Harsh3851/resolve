@@ -9,87 +9,129 @@
 } @else if (!s) {
   <div class="state" aria-busy="true"><rs-skeleton [lines]="5" /></div>
 } @else {
-  <section class="section" aria-labelledby="ai-status-title" data-testid="ai-status">
-    <div class="section-head">
-      <div>
-        <h2 id="ai-status-title">
-          Status
-          @if (s.enabled) {
-            <rs-badge tone="success" [dot]="true">On</rs-badge>
-          } @else {
+  @if (!s.operatorAllowed) {
+    <section class="section" aria-labelledby="ai-status-title" data-testid="ai-operator-off">
+      <div class="section-head">
+        <div>
+          <h2 id="ai-status-title">
+            Status
             <rs-badge [dot]="true">Off</rs-badge>
-          }
-        </h2>
-        <p>Today: {{ s.usage.used }} of {{ s.usage.dailyQuota }} AI operations used (UTC day).</p>
-      </div>
-    </div>
-    <div class="section-body">
-      <div
-        class="meter"
-        role="meter"
-        aria-label="AI operations used today"
-        [attr.aria-valuenow]="s.usage.used"
-        aria-valuemin="0"
-        [attr.aria-valuemax]="s.usage.dailyQuota"
-        data-testid="ai-usage"
-      >
-        <span class="meter-fill" [style.width.%]="usagePct()"></span>
-      </div>
-      <p class="muted">
-        {{ s.usage.tokensIn.toLocaleString('en-IN') }} tokens in,
-        {{ s.usage.tokensOut.toLocaleString('en-IN') }} out today.
-      </p>
-      @if (s.enabled) {
-        @if (s.consent) {
-          <p class="muted">
-            Enabled {{ formatDateTime(s.consent.at) }} under consent text version
-            {{ s.consent.version }}.
-          </p>
-        }
-        <div class="form-actions">
-          <button
-            type="button"
-            rsButton
-            variant="secondary"
-            [loading]="saving() === 'enable'"
-            (click)="disable()"
-          >
-            Turn AI off
-          </button>
+          </h2>
+          <p>Triage, reply drafts and tool proposals are switched off for every workspace here.</p>
         </div>
-      } @else {
-        <rs-callout tone="info" heading="Before you turn AI on" data-testid="ai-consent">
-          When AI is on, the subject and messages of tickets are sent to the AI providers you allow
-          below to classify tickets and draft replies. Personal data is masked first while redaction
-          is on. Each call is logged without its content and kept for the retention period you
-          choose. Drafts and actions always wait for a person.
+      </div>
+      <div class="section-body">
+        <rs-callout
+          tone="neutral"
+          icon="cloud-off"
+          heading="AI features are not available on this deployment"
+        >
+          The operator of this Resolve deployment has not allowed AI providers to process workspace
+          data, so no ticket text is sent to any AI provider and AI cannot be turned on. Tickets,
+          replies, knowledge and every other feature work as normal.
+          @if (s.consent) {
+            Your earlier AI consent ({{ formatDateTime(s.consent.at) }}, consent text version
+            {{ s.consent.version }}) is kept; AI resumes with your settings if the operator allows
+            it again.
+          }
         </rs-callout>
-        <label class="rs-check consent">
-          <input
-            type="checkbox"
-            [checked]="consentChecked()"
-            (change)="consentChecked.set($any($event.target).checked)"
-            data-testid="ai-consent-check"
-          />
-          I accept the AI data processing described above for this workspace (version
-          {{ s.currentConsentVersion }}).
-        </label>
         <div class="form-actions">
           <button
             type="button"
             rsButton
             variant="primary"
-            [disabled]="!consentChecked()"
-            [loading]="saving() === 'enable'"
-            (click)="enable()"
+            [disabled]="true"
             data-testid="ai-enable"
           >
             Turn AI on
           </button>
+          <span class="muted">Not available on this deployment.</span>
         </div>
-      }
-    </div>
-  </section>
+      </div>
+    </section>
+  } @else {
+    <section class="section" aria-labelledby="ai-status-title" data-testid="ai-status">
+      <div class="section-head">
+        <div>
+          <h2 id="ai-status-title">
+            Status
+            @if (s.enabled) {
+              <rs-badge tone="success" [dot]="true">On</rs-badge>
+            } @else {
+              <rs-badge [dot]="true">Off</rs-badge>
+            }
+          </h2>
+          <p>Today: {{ s.usage.used }} of {{ s.usage.dailyQuota }} AI operations used (UTC day).</p>
+        </div>
+      </div>
+      <div class="section-body">
+        <div
+          class="meter"
+          role="meter"
+          aria-label="AI operations used today"
+          [attr.aria-valuenow]="s.usage.used"
+          aria-valuemin="0"
+          [attr.aria-valuemax]="s.usage.dailyQuota"
+          data-testid="ai-usage"
+        >
+          <span class="meter-fill" [style.width.%]="usagePct()"></span>
+        </div>
+        <p class="muted">
+          {{ s.usage.tokensIn.toLocaleString('en-IN') }} tokens in,
+          {{ s.usage.tokensOut.toLocaleString('en-IN') }} out today.
+        </p>
+        @if (s.enabled) {
+          @if (s.consent) {
+            <p class="muted">
+              Enabled {{ formatDateTime(s.consent.at) }} under consent text version
+              {{ s.consent.version }}.
+            </p>
+          }
+          <div class="form-actions">
+            <button
+              type="button"
+              rsButton
+              variant="secondary"
+              [loading]="saving() === 'enable'"
+              (click)="disable()"
+            >
+              Turn AI off
+            </button>
+          </div>
+        } @else {
+          <rs-callout tone="info" heading="Before you turn AI on" data-testid="ai-consent">
+            When AI is on, the subject and messages of tickets are sent to the AI providers you
+            allow below to classify tickets and draft replies. Personal data is masked first while
+            redaction is on. Each call is logged without its content and kept for the retention
+            period you choose. Drafts and actions always wait for a person.
+          </rs-callout>
+          <label class="rs-check consent">
+            <input
+              type="checkbox"
+              [checked]="consentChecked()"
+              (change)="consentChecked.set($any($event.target).checked)"
+              data-testid="ai-consent-check"
+            />
+            I accept the AI data processing described above for this workspace (version
+            {{ s.currentConsentVersion }}).
+          </label>
+          <div class="form-actions">
+            <button
+              type="button"
+              rsButton
+              variant="primary"
+              [disabled]="!consentChecked()"
+              [loading]="saving() === 'enable'"
+              (click)="enable()"
+              data-testid="ai-enable"
+            >
+              Turn AI on
+            </button>
+          </div>
+        }
+      </div>
+    </section>
+  }
 
   <section class="section" aria-labelledby="ai-providers-title">
     <div class="section-head">

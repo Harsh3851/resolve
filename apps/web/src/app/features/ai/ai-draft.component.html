@@ -114,6 +114,47 @@
     }
   }
 
+  @if (proposed() && unverifiedSources().length) {
+    <rs-callout
+      tone="info"
+      icon="shield-check"
+      heading="Held back: sources not verified for AI"
+      data-testid="ai-unverified-sources"
+    >
+      Only verified articles can back policy statements in AI replies (refunds, credits, approvals,
+      timelines, prices and account actions). These sources are not verified:
+      <span class="unverified-list">
+        @for (src of unverifiedSources(); track src.documentId) {
+          <a
+            class="article-link"
+            [routerLink]="['/knowledge', src.documentId]"
+            [queryParams]="{ chunk: src.chunkId }"
+            data-testid="ai-unverified-source"
+            >{{ src.title }}</a
+          >
+        }
+      </span>
+      @if (canVerify()) {
+        Open an article, check it and choose Mark as verified policy, then regenerate the draft.
+      } @else {
+        Ask an owner or admin to verify them, or write the policy part yourself.
+      }
+    </rs-callout>
+  }
+
+  @if (proposed() && canApprove() && gutted()) {
+    <rs-callout
+      tone="warning"
+      icon="triangle-alert"
+      heading="Nothing that answers the customer is left"
+      data-testid="ai-gutted"
+    >
+      Every sentence that answered the question was held back, so this reply would only say:
+      <q class="new-message">{{ plain() }}</q>
+      Edit it to write the answer, or discard it. It cannot be sent as it is.
+    </rs-callout>
+  }
+
   @if (!d.noConfidentAnswer && d.grounding.removedSentences && !items().length) {
     <p class="muted">
       {{ d.grounding.removedSentences }} unsupported

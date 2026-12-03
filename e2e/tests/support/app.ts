@@ -78,6 +78,7 @@ export const SHELL_ROUTES = [
   '/settings/sla',
   '/settings/ai',
   '/settings/ai-calls',
+  '/settings/webhooks',
 ];
 export const AUTH_ROUTES = [
   '/auth/login',
@@ -90,4 +91,8 @@ export const AUTH_ROUTES = [
   '/',
   '/demo',
   '/csat',
+  // Legal pages and the signed-out 404 (public, outside the auth guard).
+  '/privacy',
+  '/terms',
+  '/no-such-page',
 ];

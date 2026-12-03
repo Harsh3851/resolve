@@ -134,3 +134,25 @@ export function band(confidence: number | null): string {
   if (confidence >= 0.5) return 'Medium';
   return 'Low';
 }
+
+/**
+ * Articles behind a draft's policy sentences that were held back because no verified policy
+ * backs them: the draft's sources not marked verified at the cited version, one per article.
+ */
+export function unverifiedPolicySources(
+  draft: AiDraft,
+): { documentId: string; title: string; chunkId: string }[] {
+  const server = (draft as ServerIssues).issues ?? [];
+  const policyHeld =
+    server.some((i) => i.reasons.includes('unverified_policy_claim')) ||
+    (draft.flags as readonly string[]).includes('unverified_policy');
+  if (!policyHeld) return [];
+  const seen = new Set<string>();
+  const out: { documentId: string; title: string; chunkId: string }[] = [];
+  for (const c of draft.citations) {
+    if (c.verified === true || seen.has(c.documentId)) continue;
+    seen.add(c.documentId);
+    out.push({ documentId: c.documentId, title: c.title, chunkId: c.chunkId });
+  }
+  return out;
+}

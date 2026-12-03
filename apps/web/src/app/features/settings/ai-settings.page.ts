@@ -176,7 +176,12 @@ export class AiSettingsPageComponent implements OnInit {
       this.toast.success(done);
       return true;
     } catch (err: unknown) {
-      this.toast.error('Not saved', { description: toAppError(err).message });
+      const error = toAppError(err);
+      this.toast.error('Not saved', { description: error.message });
+      // The operator switched tenant AI off since the page loaded: show that state.
+      if (error.reason === 'AI_DISABLED_BY_OPERATOR') {
+        this.settings.update((x) => (x ? { ...x, enabled: false, operatorAllowed: false } : x));
+      }
       return false;
     } finally {
       this.saving.set(null);
@@ -221,7 +226,13 @@ export class AiSettingsPageComponent implements OnInit {
         return;
       }
     }
-    await this.save('pii', { piiRedaction: value }, value ? 'Redaction on' : 'Redaction off');
+    const saved = await this.save(
+      'pii',
+      { piiRedaction: value },
+      value ? 'Redaction on' : 'Redaction off',
+    );
+    // A refused save leaves the binding unchanged: put the checkbox back by hand.
+    if (!saved && box) box.checked = !value;
   }
 
   protected async setProvider(
@@ -251,7 +262,7 @@ export class AiSettingsPageComponent implements OnInit {
     const providers = AI_PROVIDERS.filter((p) => allowed.has(p));
     if (!providers.length) {
       this.toast.error('Keep at least one provider');
-      this.settings.update((x) => (x ? { ...x } : x));
+      if (box) box.checked = true;
       return;
     }
     const body: UpdateAiSettingsRequest = { providers };

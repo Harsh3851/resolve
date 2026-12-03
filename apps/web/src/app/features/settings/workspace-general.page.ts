@@ -24,6 +24,7 @@ import { maxLength, pattern, required } from '../../ui/forms/validators';
 import { PageHeaderComponent } from '../../ui/page-header/page-header.component';
 import { SkeletonComponent } from '../../ui/skeleton/skeleton.component';
 import { ToastService } from '../../ui/toast/toast.service';
+import { WorkspaceStorageComponent } from './workspace-storage.component';
 
 const SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){2,47}$/;
 
@@ -38,6 +39,7 @@ const SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){2,47}$/;
     PageHeaderComponent,
     SkeletonComponent,
     TextFieldComponent,
+    WorkspaceStorageComponent,
   ],
   template: `
     <rs-page-header
@@ -91,6 +93,9 @@ const SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){2,47}$/;
           }
         </form>
       </section>
+      @if (canEdit()) {
+        <rs-workspace-storage [workspaceId]="ws.id" />
+      }
     } @else {
       <div class="section state" aria-busy="true"><rs-skeleton [lines]="3" /></div>
     }

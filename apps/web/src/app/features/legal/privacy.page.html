@@ -1,0 +1,415 @@
+<rs-public-header />
+
+<main id="main" tabindex="-1">
+  <div class="wrap legal">
+    <details class="toc" open>
+      <summary>On this page</summary>
+      <nav aria-label="On this page">
+        <p class="toc-title">On this page</p>
+        <ol>
+          @for (s of sections; track s.id) {
+            <li>
+              <a [href]="'/privacy#' + s.id" (click)="jump($event, s.id)">{{ s.title }}</a>
+            </li>
+          }
+        </ol>
+      </nav>
+    </details>
+
+    <article data-testid="privacy-notice">
+      <p class="eyebrow">Legal</p>
+      <h1>Privacy notice</h1>
+      <p class="meta">Effective date: {{ effectiveDate }}</p>
+
+      <div class="summary">
+        <h2>In short</h2>
+        <ul>
+          <li>
+            Resolve is a free portfolio and demonstration project, not a commercial service. It has
+            no service level agreement.
+          </li>
+          <li>
+            We store what is needed to run a support desk: your account, your workspace and the
+            support conversations your workspace handles.
+          </li>
+          <li>
+            AI features are off until a workspace owner or admin turns them on. Personal data is
+            masked before ticket text is sent to an AI provider, and nothing the AI writes is sent
+            without a person approving it.
+          </li>
+          <li>
+            We do not sell data, show advertising or use tracking cookies, and we do not use your
+            data to train AI models.
+          </li>
+          <li>
+            You can delete your account yourself in Settings, and you can write to
+            <a [href]="'mailto:' + email">{{ email }}</a> about anything in this notice.
+          </li>
+        </ul>
+      </div>
+
+      <section id="who" tabindex="-1" aria-labelledby="who-title">
+        <h2 id="who-title">1. Who we are</h2>
+        <p>
+          Resolve is an AI-assisted customer support desk built and operated by its developer, an
+          individual in India, as a portfolio project. In this notice "Resolve", "we" and "us" mean
+          that operator. For the personal data of people who sign up (account holders), we decide
+          why and how it is processed, which makes us the Data Fiduciary under India's Digital
+          Personal Data Protection Act, 2023 (DPDP Act).
+        </p>
+        <p>
+          A workspace uses Resolve to answer its own customers. For the customer conversations,
+          contacts and knowledge articles in a workspace, the organisation or person that runs the
+          workspace decides what is collected and why; we process that data on the workspace's
+          behalf and only to provide the service. If you wrote to a support team that uses Resolve,
+          please contact that team first about your data.
+        </p>
+      </section>
+
+      <section id="data" tabindex="-1" aria-labelledby="data-title">
+        <h2 id="data-title">2. What we store and why</h2>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Data we store and why">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Data</th>
+                <th scope="col">Examples</th>
+                <th scope="col">Why</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Account</th>
+                <td>
+                  Name, email address, password (stored only as an Argon2 hash), whether the email
+                  is confirmed
+                </td>
+                <td>To create your account, sign you in and send account emails</td>
+              </tr>
+              <tr>
+                <th scope="row">Workspace</th>
+                <td>
+                  Workspace name and URL name, members and their roles, invitations (the invitee's
+                  email address), settings, API keys and webhook endpoints (secrets kept only as
+                  hashes or encrypted)
+                </td>
+                <td>To run the workspace and control who can do what</td>
+              </tr>
+              <tr>
+                <th scope="row">Support content</th>
+                <td>
+                  Tickets, customer names and email addresses, messages received by email or the
+                  chat widget and the replies sent, internal notes, chat widget visitor ids,
+                  satisfaction ratings and comments, knowledge base articles and uploaded files
+                </td>
+                <td>The support desk itself, on the workspace's behalf</td>
+              </tr>
+              <tr>
+                <th scope="row">AI records</th>
+                <td>
+                  Triage results and reply drafts with their cited sources, a log of each AI call
+                  (time, provider, model, token counts and outcome, without the prompt or the
+                  answer), a short-lived cache of masked model output
+                </td>
+                <td>
+                  To show agents what the AI suggested and why, and to control cost and quality
+                </td>
+              </tr>
+              <tr>
+                <th scope="row">Security and usage</th>
+                <td>
+                  IP address and browser (user agent) of each signed-in session, an audit log of
+                  important actions, server logs with request ids (no message bodies, prompts or
+                  secrets), daily usage counters
+                </td>
+                <td>To keep accounts secure, investigate problems and prevent abuse</td>
+              </tr>
+              <tr>
+                <th scope="row">Analytics</th>
+                <td>
+                  Daily totals per workspace: ticket counts, response times, SLA and AI outcomes
+                </td>
+                <td>The Analytics page and its CSV exports</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          We rely on your consent when you create an account and on the workspace's instructions for
+          the support content it processes. Do not use Resolve for card numbers, health records,
+          government identity numbers or other sensitive data; it is not built or certified for
+          them.
+        </p>
+      </section>
+
+      <section id="browser" tabindex="-1" aria-labelledby="browser-title">
+        <h2 id="browser-title">3. Cookies and browser storage</h2>
+        <p>
+          Resolve uses only what it needs to work. There are no analytics or advertising trackers.
+        </p>
+        <ul>
+          <li>
+            <code>__Secure-rs_rt</code>: keeps you signed in (secure, not readable by scripts,
+            expires after at most 30 days).
+          </li>
+          <li>
+            <code>__Host-rs_csrf</code>: protects sign-in requests against cross-site forgery.
+          </li>
+          <li>
+            Local storage in your browser: preferences such as theme, sidebar and keyboard
+            shortcuts, unsent reply drafts, and the state of a live demo. It never leaves your
+            device, and signing out clears unsent drafts.
+          </li>
+        </ul>
+      </section>
+
+      <section id="ai" tabindex="-1" aria-labelledby="ai-title">
+        <h2 id="ai-title">4. AI processing</h2>
+        <ul>
+          <li>
+            AI is off for every workspace until an owner or admin turns it on and accepts the AI
+            data processing terms. Who accepted, when and which version is recorded.
+          </li>
+          <li>
+            When AI is on, the ticket subject, recent messages and relevant knowledge base passages
+            are sent to an AI provider to classify the ticket and draft a reply. Groq is the default
+            provider; Google Gemini and Cloudflare Workers AI are used only if the workspace
+            explicitly opts in to them.
+          </li>
+          <li>
+            Before sending, Resolve masks personal data it can recognise (email addresses, phone
+            numbers, card and bank numbers, Aadhaar, PAN, postcodes and PIN codes, the customer's
+            name and similar patterns). Masking is pattern based and best effort: names of other
+            people or details described in words may not be caught. An admin can turn masking off;
+            that choice is audited.
+          </li>
+          <li>
+            Knowledge base passages are turned into search vectors by Cloudflare Workers AI so that
+            relevant articles can be found.
+          </li>
+          <li>
+            AI output is a suggestion. Drafts must cite the knowledge base, and nothing is sent to a
+            customer or carried out until a member of the workspace approves it.
+          </li>
+          <li>
+            We do not use workspace data to train models. Each provider's own handling of requests
+            is set by its terms (listed below). Gemini runs only on a paid Google project, whose
+            terms do not allow prompts to be used to improve Google's products; the service refuses
+            to start Gemini on the free tier. A workspace still has to opt in to it.
+          </li>
+        </ul>
+      </section>
+
+      <section id="subprocessors" tabindex="-1" aria-labelledby="subprocessors-title">
+        <h2 id="subprocessors-title">5. Service providers (subprocessors)</h2>
+        <p>
+          Resolve runs on the following providers. Each receives only what it needs for its part.
+          Where we can choose a region we use Singapore, so data is processed outside India; the AI
+          providers process requests in their own infrastructure.
+        </p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Service providers">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Provider</th>
+                <th scope="col">Purpose</th>
+                <th scope="col">Data involved</th>
+                <th scope="col">Location</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Render</th>
+                <td>Runs the Resolve server (hosting) and keeps its logs</td>
+                <td>Everything the server processes, in memory; logs without message bodies</td>
+                <td>Singapore</td>
+              </tr>
+              <tr>
+                <th scope="row">Cloudflare Pages</th>
+                <td>Serves the web app and chat widget and forwards API requests</td>
+                <td>All web traffic passes through its network</td>
+                <td>Global network</td>
+              </tr>
+              <tr>
+                <th scope="row">MongoDB Atlas</th>
+                <td>Database for tickets, messages, contacts, knowledge base and AI records</td>
+                <td>Support content and AI records</td>
+                <td>AWS Singapore</td>
+              </tr>
+              <tr>
+                <th scope="row">TiDB Cloud</th>
+                <td>Database for accounts, workspaces, sessions, API keys and the audit log</td>
+                <td>Account, workspace and security data</td>
+                <td>AWS Singapore</td>
+              </tr>
+              <tr>
+                <th scope="row">Google (Gmail)</th>
+                <td>The support mailbox: receives and sends email, and sends account emails</td>
+                <td>Email addresses, names, subjects and message bodies</td>
+                <td>Google infrastructure</td>
+              </tr>
+              <tr>
+                <th scope="row">Groq</th>
+                <td>AI triage and reply drafts (default provider, only when AI is on)</td>
+                <td>Masked ticket text and knowledge base passages</td>
+                <td>Provider infrastructure</td>
+              </tr>
+              <tr>
+                <th scope="row">Google (Gemini API)</th>
+                <td>AI fallback, only for workspaces that opt in</td>
+                <td>Same as Groq</td>
+                <td>Provider infrastructure</td>
+              </tr>
+              <tr>
+                <th scope="row">Cloudflare Workers AI</th>
+                <td>Knowledge base search vectors; AI fallback only for workspaces that opt in</td>
+                <td>Knowledge base passages and search queries; masked ticket text if opted in</td>
+                <td>Global network</td>
+              </tr>
+              <tr>
+                <th scope="row">cron-job.org</th>
+                <td>Calls the public health check so the server stays awake</td>
+                <td>No personal data</td>
+                <td>Provider infrastructure</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="retention" tabindex="-1" aria-labelledby="retention-title">
+        <h2 id="retention-title">6. How long we keep data</h2>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Retention periods">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Data</th>
+                <th scope="col">Kept for</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Your account</th>
+                <td>Until you delete it; deletion takes effect immediately</td>
+              </tr>
+              <tr>
+                <th scope="row">A workspace and everything in it</th>
+                <td>Until it is deleted, then 30 days before it is permanently purged</td>
+              </tr>
+              <tr>
+                <th scope="row">Sign-in sessions (with IP address and browser)</th>
+                <td>30 days after they expire or are signed out</td>
+              </tr>
+              <tr>
+                <th scope="row">Email confirmation and password reset links</th>
+                <td>7 days after they are used or expire</td>
+              </tr>
+              <tr>
+                <th scope="row">AI call log</th>
+                <td>1 to 90 days, chosen by the workspace (30 days by default)</td>
+              </tr>
+              <tr>
+                <th scope="row">AI output cache</th>
+                <td>7 days</td>
+              </tr>
+              <tr>
+                <th scope="row">Held (quarantined) inbound email</th>
+                <td>7 days</td>
+              </tr>
+              <tr>
+                <th scope="row">Webhook delivery log and inbound email receipts</th>
+                <td>30 days</td>
+              </tr>
+              <tr>
+                <th scope="row">Live demo workspaces</th>
+                <td>Their lifetime, about 60 minutes, then deleted</td>
+              </tr>
+              <tr>
+                <th scope="row">Audit log</th>
+                <td>
+                  400 days, then removed by a clean-up we run by hand once a month, so an entry can
+                  stay for up to about 430 days. Each entry records who acted (a user id), what was
+                  done, the IP address and browser (user agent) of the request, and some details:
+                  for an invitation, the invited email address. Entries are not changed when an
+                  account or workspace is deleted, so they keep those details for the same period.
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          Email stays in the Gmail support mailbox until it is deleted there. Our providers may keep
+          backups and logs for the periods their own plans set.
+        </p>
+      </section>
+
+      <section id="rights" tabindex="-1" aria-labelledby="rights-title">
+        <h2 id="rights-title">7. Your rights and choices</h2>
+        <p>Under the DPDP Act and similar laws you can:</p>
+        <ul>
+          <li>ask what personal data we hold about you and how it is used;</li>
+          <li>ask us to correct or complete it;</li>
+          <li>
+            delete your account at any time in Settings, Account and security, or ask us to erase
+            your data;
+          </li>
+          <li>
+            withdraw consent, for example by deleting your account (a workspace admin can switch AI
+            off at any time);
+          </li>
+          <li>nominate another person to exercise these rights if you die or become unable to;</li>
+          <li>raise a grievance with us, and then with the Data Protection Board of India.</li>
+        </ul>
+        <p>
+          <strong>Deleting your account</strong> removes your profile, sessions, email links and API
+          keys immediately. Workspaces where you are the only member are deleted with it and purged
+          after 30 days. If you are the only owner of a workspace that has other members, transfer
+          ownership or delete that workspace first. Messages you sent to customers stay in their
+          workspace's history, and audit log entries about your actions stay until their retention
+          period ends (see How long we keep data).
+        </p>
+        <p>
+          If you are a customer of a team that uses Resolve, that team controls your conversation
+          data: ask them first. We will help them answer your request.
+        </p>
+      </section>
+
+      <section id="security" tabindex="-1" aria-labelledby="security-title">
+        <h2 id="security-title">8. Security</h2>
+        <p>
+          Traffic is encrypted in transit, passwords are hashed with Argon2, secrets are stored
+          hashed or encrypted, every workspace's data is kept separate, and sign-ins, role changes
+          and other important actions are recorded in an audit log. No system is perfectly secure.
+          If a breach affects your personal data, we will tell you and the Data Protection Board of
+          India as the law requires.
+        </p>
+      </section>
+
+      <section id="demo" tabindex="-1" aria-labelledby="demo-title">
+        <h2 id="demo-title">9. Live demo, children and changes</h2>
+        <p>
+          The live demo opens a temporary workspace filled with sample data. It is deleted after
+          about an hour; do not enter real personal data there. Simulated emails in the demo are
+          never sent.
+        </p>
+        <p>Resolve is not meant for anyone under 18, and we do not knowingly collect their data.</p>
+        <p>
+          If we change this notice we will update the effective date above, and tell account holders
+          by email or in the app before significant changes apply.
+        </p>
+      </section>
+
+      <section id="contact" tabindex="-1" aria-labelledby="contact-title">
+        <h2 id="contact-title">10. Contact and grievances</h2>
+        <p>
+          Write to <a [href]="'mailto:' + email">{{ email }}</a> for any question, request or
+          grievance about your personal data. We aim to reply within 7 days; as a portfolio project
+          Resolve has no staffed support team or guaranteed response time. See also the
+          <a routerLink="/terms">Terms of service</a>.
+        </p>
+      </section>
+    </article>
+  </div>
+</main>
+
+<rs-public-footer />

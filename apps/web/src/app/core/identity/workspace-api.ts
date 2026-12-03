@@ -20,6 +20,7 @@ import {
   sessionResponseSchema,
   workspaceListResponseSchema,
   workspaceSchema,
+  workspaceStorageSchema,
   workspaceWithRoleSchema,
 } from '@resolve/shared';
 import { type Observable } from 'rxjs';
@@ -49,6 +50,11 @@ export class WorkspaceApi {
 
   delete(workspaceId: string, body: DeleteWorkspaceRequest): Observable<void> {
     return this.api.send('delete', endpoint('deleteWorkspace', { workspaceId }), body);
+  }
+
+  /** Storage used against the allowances, and the platform state (owners and admins). */
+  storage(workspaceId: string) {
+    return this.api.get(endpoint('getWorkspaceStorage', { workspaceId }), workspaceStorageSchema);
   }
 
   switchTo(workspaceId: string) {
