@@ -8,6 +8,7 @@
   },
   "cassettes": {
     "cassettes/groq__openai_gpt-oss-20b.json": "e5915e7ff13b525988e116bb3c3384adf693e3bbd569fa1326f42ae44e0536a1",
-    "cassettes/chat__groq.json": "ef810b9e489798cd8d6b94c9807d02ae9127a3d7a0928a0312b9893ed0b3a374"
+    "cassettes/chat__groq.json": "ef810b9e489798cd8d6b94c9807d02ae9127a3d7a0928a0312b9893ed0b3a374",
+    "cassettes/chat__retrieval.json": "1c92eebafdf632f2b147cc4b915999c6d55a2dde2c8f2164508a5a2a71ac6322"
   }
 }

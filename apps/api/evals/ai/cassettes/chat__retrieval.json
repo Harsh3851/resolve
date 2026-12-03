@@ -1,0 +1,770 @@
+{
+ "kb": "f07f0b0133dac0e1ff39006a4b30f051575236b8b780bdfae3b0cb633086f1e6",
+ "rankings": {
+  "After how many failed sign-in attempts is my account locked?": [
+   {
+    "doc": "password-reset",
+    "anchor": "locked-accounts",
+    "sim": 0.838
+   },
+   {
+    "doc": "password-reset",
+    "anchor": "choosing-a-new-password",
+    "sim": 0.718
+   },
+   {
+    "doc": "webhooks",
+    "anchor": "retries",
+    "sim": 0.703
+   }
+  ],
+  "Annual plan ka refund kitne din tak mil sakta hai?": [
+   {
+    "doc": "refunds-and-returns",
+    "anchor": "refund-window",
+    "sim": 0.68
+   },
+   {
+    "doc": "refunds-and-returns",
+    "anchor": "refunds-and-cancellations",
+    "sim": 0.634
+   },
+   {
+    "doc": "refunds-and-returns",
+    "anchor": "partial-refunds-after-a-downgrade",
+    "sim": 0.628
+   }
+  ],
+  "Are monthly plans refunded if I cancel halfway through the month?": [
+   {
+    "doc": "refunds-and-returns",
+    "anchor": "refund-window",
+    "sim": 0.825
+   },
+   {
+    "doc": "refunds-and-returns",
+    "anchor": "refunds-and-cancellations",
+    "sim": 0.761
+   },
+   {
+    "doc": "refunds-and-returns",
+    "anchor": "partial-refunds-after-a-downgrade",
+    "sim": 0.731
+   }
+  ],
+  "Can I change the colour theme of the task board to pink?": [
+   {
+    "doc": "keyboard-shortcuts",
+    "anchor": "navigation",
+    "sim": 0.633
+   },
+   {
+    "doc": "desktop-app",
+    "anchor": "troubleshooting",
+    "sim": 0.588
+   },
+   {
+    "doc": "keyboard-shortcuts",
+    "anchor": "tasks",
+    "sim": 0.573
+   }
+  ],
+  "Can I get a full refund on my annual plan if I cancel after a week?": [
+   {
+    "doc": "refunds-and-returns",
+    "anchor": "refund-window",
+    "sim": 0.859
+   },
+   {
+    "doc": "refunds-and-returns",
+    "anchor": "partial-refunds-after-a-downgrade",
+    "sim": 0.767
+   },
+   {
+    "doc": "refunds-and-returns",
+    "anchor": "how-to-request-a-refund",
+    "sim": 0.754
+   }
+  ],
+  "Can I get a refund for the current month on my monthly plan if I cancel today, and will you pay back the last three months too?": [
+   {
+    "doc": "refunds-and-returns",
+    "anchor": "refund-window",
+    "sim": 0.773
+   },
+   {
+    "doc": "refunds-and-returns",
+    "anchor": "refunds-and-cancellations",
+    "sim": 0.731
+   },
+   {
+    "doc": "refunds-and-returns",
+    "anchor": "how-to-request-a-refund",
+    "sim": 0.717
+   }
+  ],
+  "Can I pause an annual plan?": [
+   {
+    "doc": "pause-subscription",
+    "anchor": "who-cannot-pause",
+    "sim": 0.801
+   },
+   {
+    "doc": "pause-subscription",
+    "anchor": "pausing-a-subscription",
+    "sim": 0.77
+   },
+   {
+    "doc": "pause-subscription",
+    "anchor": "how-pausing-works",
+    "sim": 0.748
+   }
+  ],
+  "Can I pay with PayPal or UPI?": [
+   {
+    "doc": "invoices-and-payment-methods",
+    "anchor": "accepted-payment-methods",
+    "sim": 0.692
+   },
+   {
+    "doc": "status-and-uptime",
+    "anchor": "uptime-commitment",
+    "sim": 0.633
+   },
+   {
+    "doc": "plans-and-pricing",
+    "anchor": "taxes-and-currency",
+    "sim": 0.628
+   }
+  ],
+  "Can I upload .exe files?": [
+   {
+    "doc": "attachments-and-storage",
+    "anchor": "blocked-file-types",
+    "sim": 0.758
+   },
+   {
+    "doc": "desktop-app",
+    "anchor": "uploading-large-files",
+    "sim": 0.652
+   },
+   {
+    "doc": "data-export",
+    "anchor": "full-workspace-export",
+    "sim": 0.639
+   }
+  ],
+  "Can guests create projects?": [
+   {
+    "doc": "guest-access",
+    "anchor": "what-guests-cannot-do",
+    "sim": 0.84
+   },
+   {
+    "doc": "user-roles-and-permissions",
+    "anchor": "guest",
+    "sim": 0.764
+   },
+   {
+    "doc": "guest-access",
+    "anchor": "inviting-a-guest",
+    "sim": 0.741
+   }
+  ],
+  "Can past invoices be reissued with our new company address?": [
+   {
+    "doc": "invoices-and-payment-methods",
+    "anchor": "adding-company-details",
+    "sim": 0.801
+   },
+   {
+    "doc": "invoices-and-payment-methods",
+    "anchor": "changing-the-billing-contact",
+    "sim": 0.712
+   },
+   {
+    "doc": "invoices-and-payment-methods",
+    "anchor": "where-to-find-invoices",
+    "sim": 0.677
+   }
+  ],
+  "Can support add our VAT number to an invoice from last week?": [
+   {
+    "doc": "invoices-and-payment-methods",
+    "anchor": "adding-company-details",
+    "sim": 0.821
+   },
+   {
+    "doc": "invoices-and-payment-methods",
+    "anchor": "changing-the-billing-contact",
+    "sim": 0.698
+   },
+   {
+    "doc": "plans-and-pricing",
+    "anchor": "taxes-and-currency",
+    "sim": 0.67
+   }
+  ],
+  "Can you check why my teammate priya never received the invite I sent this morning?": [
+   {
+    "doc": "inviting-teammates",
+    "anchor": "invitation-did-not-arrive",
+    "sim": 0.747
+   },
+   {
+    "doc": "inviting-teammates",
+    "anchor": "sending-invitations",
+    "sim": 0.711
+   },
+   {
+    "doc": "inviting-teammates",
+    "anchor": "joining-with-a-different-email",
+    "sim": 0.71
+   }
+  ],
+  "Can you find out why my November invoice shows two extra seats?": [
+   {
+    "doc": "inviting-teammates",
+    "anchor": "seat-limits",
+    "sim": 0.7
+   },
+   {
+    "doc": "invoices-and-payment-methods",
+    "anchor": "adding-company-details",
+    "sim": 0.657
+   },
+   {
+    "doc": "storage-add-ons",
+    "anchor": "buying-extra-storage",
+    "sim": 0.623
+   }
+  ],
+  "Could you check if the webhook I set up yesterday is failing?": [
+   {
+    "doc": "webhooks",
+    "anchor": "testing",
+    "sim": 0.687
+   },
+   {
+    "doc": "status-and-uptime",
+    "anchor": "reporting-an-outage",
+    "sim": 0.681
+   },
+   {
+    "doc": "webhooks",
+    "anchor": "retries",
+    "sim": 0.681
+   }
+  ],
+  "Could you look into why the CSV import I started this morning is still stuck?": [
+   {
+    "doc": "import-from-csv",
+    "anchor": "running-the-import",
+    "sim": 0.762
+   },
+   {
+    "doc": "import-from-csv",
+    "anchor": "dates-and-errors",
+    "sim": 0.752
+   },
+   {
+    "doc": "import-from-csv",
+    "anchor": "importing-tasks-from-csv",
+    "sim": 0.749
+   }
+  ],
+  "Do guests count towards the API rate limit of a token?": [
+   {
+    "doc": "api-rate-limits",
+    "anchor": "limits-per-plan",
+    "sim": 0.806
+   },
+   {
+    "doc": "api-rate-limits",
+    "anchor": "api-rate-limits",
+    "sim": 0.798
+   },
+   {
+    "doc": "api-rate-limits",
+    "anchor": "when-you-hit-the-limit",
+    "sim": 0.778
+   }
+  ],
+  "Do guests get the daily digest email too?": [
+   {
+    "doc": "notifications",
+    "anchor": "too-many-emails",
+    "sim": 0.745
+   },
+   {
+    "doc": "email-to-task",
+    "anchor": "creating-tasks-by-email",
+    "sim": 0.655
+   },
+   {
+    "doc": "inviting-teammates",
+    "anchor": "invitation-did-not-arrive",
+    "sim": 0.643
+   }
+  ],
+  "Do guests have to set up two-factor authentication when 2FA is required?": [
+   {
+    "doc": "two-factor-authentication",
+    "anchor": "requiring-2fa-for-everyone",
+    "sim": 0.851
+   },
+   {
+    "doc": "two-factor-authentication",
+    "anchor": "two-factor-authentication-2fa",
+    "sim": 0.812
+   },
+   {
+    "doc": "two-factor-authentication",
+    "anchor": "turning-on-2fa",
+    "sim": 0.778
+   }
+  ],
+  "Do invitation links for guests expire after 30 days?": [
+   {
+    "doc": "inviting-teammates",
+    "anchor": "sending-invitations",
+    "sim": 0.737
+   },
+   {
+    "doc": "inviting-teammates",
+    "anchor": "invitation-did-not-arrive",
+    "sim": 0.706
+   },
+   {
+    "doc": "inviting-teammates",
+    "anchor": "joining-with-a-different-email",
+    "sim": 0.665
+   }
+  ],
+  "Do you have a native Linux desktop app with a dark theme?": [
+   {
+    "doc": "browser-and-system-requirements",
+    "anchor": "desktop-apps",
+    "sim": 0.722
+   },
+   {
+    "doc": "desktop-app",
+    "anchor": "troubleshooting",
+    "sim": 0.701
+   },
+   {
+    "doc": "desktop-app",
+    "anchor": "desktop-app",
+    "sim": 0.699
+   }
+  ],
+  "Do you offer on-premise installation on our own servers?": [
+   {
+    "doc": "plans-and-pricing",
+    "anchor": "free",
+    "sim": 0.639
+   },
+   {
+    "doc": "storage-add-ons",
+    "anchor": "free-plan",
+    "sim": 0.615
+   },
+   {
+    "doc": "browser-and-system-requirements",
+    "anchor": "network-requirements",
+    "sim": 0.6
+   }
+  ],
+  "Does Nimbus integrate with Microsoft Teams?": [
+   {
+    "doc": "browser-and-system-requirements",
+    "anchor": "supported-browsers",
+    "sim": 0.753
+   },
+   {
+    "doc": "slack-integration",
+    "anchor": "slack-integration",
+    "sim": 0.741
+   },
+   {
+    "doc": "desktop-app",
+    "anchor": "desktop-app",
+    "sim": 0.738
+   }
+  ],
+  "How do I get one email per day instead of an email for every notification?": [
+   {
+    "doc": "notifications",
+    "anchor": "too-many-emails",
+    "sim": 0.831
+   },
+   {
+    "doc": "notifications",
+    "anchor": "not-receiving-notification-emails",
+    "sim": 0.715
+   },
+   {
+    "doc": "notifications",
+    "anchor": "do-not-disturb",
+    "sim": 0.708
+   }
+  ],
+  "How long can I pause a monthly Team plan?": [
+   {
+    "doc": "pause-subscription",
+    "anchor": "pausing-a-subscription",
+    "sim": 0.878
+   },
+   {
+    "doc": "pause-subscription",
+    "anchor": "who-cannot-pause",
+    "sim": 0.821
+   },
+   {
+    "doc": "pause-subscription",
+    "anchor": "how-pausing-works",
+    "sim": 0.721
+   }
+  ],
+  "How long do bank transfer refunds take?": [
+   {
+    "doc": "refunds-and-returns",
+    "anchor": "how-to-request-a-refund",
+    "sim": 0.828
+   },
+   {
+    "doc": "refunds-and-returns",
+    "anchor": "refund-window",
+    "sim": 0.773
+   },
+   {
+    "doc": "webhooks",
+    "anchor": "retries",
+    "sim": 0.667
+   }
+  ],
+  "How long does a card refund take to show on my statement?": [
+   {
+    "doc": "refunds-and-returns",
+    "anchor": "how-to-request-a-refund",
+    "sim": 0.866
+   },
+   {
+    "doc": "refunds-and-returns",
+    "anchor": "refund-window",
+    "sim": 0.79
+   },
+   {
+    "doc": "invoices-and-payment-methods",
+    "anchor": "failed-payments",
+    "sim": 0.701
+   }
+  ],
+  "How long is a teammate invitation link valid?": [
+   {
+    "doc": "inviting-teammates",
+    "anchor": "sending-invitations",
+    "sim": 0.84
+   },
+   {
+    "doc": "inviting-teammates",
+    "anchor": "invitation-did-not-arrive",
+    "sim": 0.762
+   },
+   {
+    "doc": "inviting-teammates",
+    "anchor": "joining-with-a-different-email",
+    "sim": 0.74
+   }
+  ],
+  "How long is the password reset link valid?": [
+   {
+    "doc": "password-reset",
+    "anchor": "forgot-your-password",
+    "sim": 0.801
+   },
+   {
+    "doc": "password-reset",
+    "anchor": "choosing-a-new-password",
+    "sim": 0.79
+   },
+   {
+    "doc": "password-reset",
+    "anchor": "locked-accounts",
+    "sim": 0.744
+   }
+  ],
+  "How many API requests per minute does the Business plan allow per token?": [
+   {
+    "doc": "api-rate-limits",
+    "anchor": "limits-per-plan",
+    "sim": 0.896
+   },
+   {
+    "doc": "api-rate-limits",
+    "anchor": "when-you-hit-the-limit",
+    "sim": 0.728
+   },
+   {
+    "doc": "api-rate-limits",
+    "anchor": "api-rate-limits",
+    "sim": 0.713
+   }
+  ],
+  "How many free guests are included with each paid seat?": [
+   {
+    "doc": "guest-access",
+    "anchor": "guest-limits",
+    "sim": 0.89
+   },
+   {
+    "doc": "inviting-teammates",
+    "anchor": "seat-limits",
+    "sim": 0.759
+   },
+   {
+    "doc": "user-roles-and-permissions",
+    "anchor": "guest",
+    "sim": 0.735
+   }
+  ],
+  "How many free guests come with each paid seat?": [
+   {
+    "doc": "guest-access",
+    "anchor": "guest-limits",
+    "sim": 0.882
+   },
+   {
+    "doc": "inviting-teammates",
+    "anchor": "seat-limits",
+    "sim": 0.76
+   },
+   {
+    "doc": "user-roles-and-permissions",
+    "anchor": "guest",
+    "sim": 0.721
+   }
+  ],
+  "If uptime falls below 99 percent, what credit does an Enterprise contract give?": [
+   {
+    "doc": "status-and-uptime",
+    "anchor": "uptime-commitment",
+    "sim": 0.824
+   },
+   {
+    "doc": "plans-and-pricing",
+    "anchor": "enterprise",
+    "sim": 0.669
+   },
+   {
+    "doc": "refunds-and-returns",
+    "anchor": "partial-refunds-after-a-downgrade",
+    "sim": 0.648
+   }
+  ],
+  "Is there a student discount for universities?": [
+   {
+    "doc": "plans-and-pricing",
+    "anchor": "taxes-and-currency",
+    "sim": 0.614
+   },
+   {
+    "doc": "plans-and-pricing",
+    "anchor": "plans-and-pricing",
+    "sim": 0.557
+   },
+   {
+    "doc": "plans-and-pricing",
+    "anchor": "changing-plans",
+    "sim": 0.547
+   }
+  ],
+  "Password reset ka link kitni der tak valid rehta hai?": [
+   {
+    "doc": "password-reset",
+    "anchor": "forgot-your-password",
+    "sim": 0.677
+   },
+   {
+    "doc": "password-reset",
+    "anchor": "choosing-a-new-password",
+    "sim": 0.67
+   },
+   {
+    "doc": "password-reset",
+    "anchor": "accounts-that-use-single-sign-on",
+    "sim": 0.664
+   }
+  ],
+  "Please check whether my colleague accepted the invite I resent yesterday.": [
+   {
+    "doc": "inviting-teammates",
+    "anchor": "invitation-did-not-arrive",
+    "sim": 0.721
+   },
+   {
+    "doc": "inviting-teammates",
+    "anchor": "joining-with-a-different-email",
+    "sim": 0.668
+   },
+   {
+    "doc": "notifications",
+    "anchor": "not-receiving-notification-emails",
+    "sim": 0.637
+   }
+  ],
+  "What happens to my workspace when I cancel the subscription?": [
+   {
+    "doc": "refunds-and-returns",
+    "anchor": "cancelling-your-subscription",
+    "sim": 0.827
+   },
+   {
+    "doc": "workspace-deletion",
+    "anchor": "who-can-delete",
+    "sim": 0.817
+   },
+   {
+    "doc": "switching-workspaces",
+    "anchor": "leaving-a-workspace",
+    "sim": 0.758
+   }
+  ],
+  "What is the file size limit for uploads through the public API?": [
+   {
+    "doc": "desktop-app",
+    "anchor": "uploading-large-files",
+    "sim": 0.796
+   },
+   {
+    "doc": "attachments-and-storage",
+    "anchor": "file-size-limits",
+    "sim": 0.786
+   },
+   {
+    "doc": "api-rate-limits",
+    "anchor": "when-you-hit-the-limit",
+    "sim": 0.727
+   }
+  ],
+  "What is the maximum file size I can upload on the web?": [
+   {
+    "doc": "attachments-and-storage",
+    "anchor": "file-size-limits",
+    "sim": 0.839
+   },
+   {
+    "doc": "desktop-app",
+    "anchor": "uploading-large-files",
+    "sim": 0.834
+   },
+   {
+    "doc": "mobile-app",
+    "anchor": "uploading-photos",
+    "sim": 0.724
+   }
+  ],
+  "What is the minimum length for a new password?": [
+   {
+    "doc": "password-reset",
+    "anchor": "choosing-a-new-password",
+    "sim": 0.835
+   },
+   {
+    "doc": "password-reset",
+    "anchor": "forgot-your-password",
+    "sim": 0.696
+   },
+   {
+    "doc": "password-reset",
+    "anchor": "locked-accounts",
+    "sim": 0.681
+   }
+  ],
+  "What service credits do Enterprise customers get if uptime drops?": [
+   {
+    "doc": "status-and-uptime",
+    "anchor": "uptime-commitment",
+    "sim": 0.826
+   },
+   {
+    "doc": "plans-and-pricing",
+    "anchor": "enterprise",
+    "sim": 0.662
+   },
+   {
+    "doc": "invoices-and-payment-methods",
+    "anchor": "accepted-payment-methods",
+    "sim": 0.629
+   }
+  ],
+  "Where is my refund for invoice INV-20419? It has been two weeks.": [
+   {
+    "doc": "refunds-and-returns",
+    "anchor": "how-to-request-a-refund",
+    "sim": 0.731
+   },
+   {
+    "doc": "refunds-and-returns",
+    "anchor": "refund-window",
+    "sim": 0.692
+   },
+   {
+    "doc": "invoices-and-payment-methods",
+    "anchor": "adding-company-details",
+    "sim": 0.662
+   }
+  ],
+  "Which keyboard shortcut opens the command palette?": [
+   {
+    "doc": "keyboard-shortcuts",
+    "anchor": "navigation",
+    "sim": 0.808
+   },
+   {
+    "doc": "keyboard-shortcuts",
+    "anchor": "keyboard-shortcuts",
+    "sim": 0.72
+   },
+   {
+    "doc": "keyboard-shortcuts",
+    "anchor": "turning-shortcuts-off",
+    "sim": 0.691
+   }
+  ],
+  "Who can reset my 2FA if I lost both my phone and my recovery codes?": [
+   {
+    "doc": "two-factor-authentication",
+    "anchor": "lost-phone-or-authenticator-app",
+    "sim": 0.857
+   },
+   {
+    "doc": "two-factor-authentication",
+    "anchor": "turning-on-2fa",
+    "sim": 0.744
+   },
+   {
+    "doc": "two-factor-authentication",
+    "anchor": "codes-are-rejected",
+    "sim": 0.731
+   }
+  ],
+  "Why did my card payment fail yesterday on our workspace?": [
+   {
+    "doc": "invoices-and-payment-methods",
+    "anchor": "failed-payments",
+    "sim": 0.788
+   },
+   {
+    "doc": "status-and-uptime",
+    "anchor": "reporting-an-outage",
+    "sim": 0.631
+   },
+   {
+    "doc": "refunds-and-returns",
+    "anchor": "how-to-request-a-refund",
+    "sim": 0.629
+   }
+  ]
+ }
+}

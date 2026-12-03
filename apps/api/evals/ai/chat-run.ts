@@ -39,6 +39,7 @@
  *   npm run eval:chat -w @resolve/api -- --record         # live calls for misses (GROQ_API_KEY)
  *   npm run eval:chat -w @resolve/api -- --write-baseline # also update chat-baseline.json
  */
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -82,6 +83,25 @@ const JUDGE_MODEL = groqModel(CHAT_VETTED_MODELS.verify);
 const LIVE_GAP_MS = Number(process.env['EVAL_LIVE_GAP_MS'] ?? 4_000);
 export const CHAT_CASSETTE = 'cassettes/chat__groq.json';
 const cassettePath = join(HERE, CHAT_CASSETTE);
+/**
+ * Recorded retrieval for the chat cases: the top sections and similarities per query, recorded
+ * with the cassettes. The q8 embedding model gives slightly different numbers on different CPUs
+ * (int8 kernels with and without AVX512-VNNI), which reorders near ties and so changes the prompt:
+ * live retrieval made the replay depend on the CI runner's CPU. Replay uses the recorded ranking;
+ * the live one is still computed and any drift is reported. The model itself is gated by the
+ * retrieval eval, with tolerances. `kb` is a hash of the sections: a KB change needs a re-record.
+ */
+export const CHAT_RETRIEVAL = 'cassettes/chat__retrieval.json';
+const retrievalPath = join(HERE, CHAT_RETRIEVAL);
+interface RankedSection {
+  doc: string;
+  anchor: string;
+  sim: number;
+}
+interface RecordedRetrieval {
+  kb: string;
+  rankings: Record<string, RankedSection[]>;
+}
 /** Lowest swept floor: decisions are computed once at it and re-scored for higher floors. */
 /** Floor grid (the choice uses 0.60-0.80); 0.79 and 0.81 probe the margin around the chosen floor. */
 const SWEEP = [0.6, 0.65, 0.7, 0.75, 0.79, 0.8, 0.81] as const;
@@ -369,6 +389,11 @@ function metrics(results: readonly CaseResult[], floor: number) {
 }
 
 const cases = new Map<string, ChatCase>();
+/** Queries without a recorded ranking (replay), and recorded rankings live retrieval disagrees with. */
+let retrievalMisses = 0;
+let retrievalDrift = 0;
+let retrievalStale = false;
+const usedQueries = new Set<string>();
 
 async function main(): Promise<void> {
   const cassette: Cassette = existsSync(cassettePath)
@@ -422,13 +447,39 @@ async function main(): Promise<void> {
     sections.map((s) => `${s.title} > ${s.heading}\n${s.text}`),
     { purpose: 'passage' },
   );
+  const kbHash = createHash('sha256')
+    .update(JSON.stringify(sections.map((s) => [s.doc, s.anchor, s.title, s.heading, s.text])))
+    .digest('hex');
+  const stored: RecordedRetrieval | null = existsSync(retrievalPath)
+    ? (JSON.parse(readFileSync(retrievalPath, 'utf8')) as RecordedRetrieval)
+    : null;
+  // A KB change invalidates every recorded ranking (replay then fails with the re-record hint).
+  const recorded: Record<string, RankedSection[]> =
+    stored?.kb === kbHash ? { ...stored.rankings } : {};
+  if (stored !== null && stored.kb !== kbHash && !RECORD) retrievalStale = true;
+  const bySection = new Map(sections.map((s) => [`${s.doc}#${s.anchor}`, s]));
   const retrieve = async (query: string): Promise<RetrievalResult> => {
     const [q] = await model.embed([query], { purpose: 'query' });
     if (!q) throw new Error('no query vector');
-    const ranked = sections
+    const live: RankedSection[] = sections
       .map((s, i) => ({ s, sim: r3(dot(q, vectors[i] ?? new Float32Array())) }))
       .sort((a, b) => b.sim - a.sim)
-      .slice(0, CHAT_MAX_SOURCES);
+      .slice(0, CHAT_MAX_SOURCES)
+      .map(({ s, sim }) => ({ doc: s.doc, anchor: s.anchor, sim }));
+    usedQueries.add(query);
+    let chosen = recorded[query];
+    if (!chosen) {
+      if (!RECORD) retrievalMisses++;
+      chosen = live;
+      recorded[query] = live;
+    } else if (JSON.stringify(chosen) !== JSON.stringify(live)) {
+      retrievalDrift++;
+    }
+    const ranked = chosen.map((r) => {
+      const s = bySection.get(`${r.doc}#${r.anchor}`);
+      if (!s) throw new Error(`recorded retrieval names an unknown section ${r.doc}#${r.anchor}`);
+      return { s, sim: r.sim };
+    });
     const sources: RetrievedSource[] = ranked.map(({ s, sim }, i) => {
       const citation: KbCitation = {
         documentId: s.doc,
@@ -549,11 +600,30 @@ async function main(): Promise<void> {
     tokens,
     liveCalls: provider.liveCalls,
     cassetteMisses: provider.misses,
+    retrievalMisses,
+    retrievalDrift,
   };
   process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   if (RECORD) {
     const kept = Object.fromEntries(Object.entries(cassette).filter(([k]) => provider.used.has(k)));
     writeFileSync(cassettePath, `${JSON.stringify(kept, null, 1)}\n`);
+    const rankings = Object.fromEntries(
+      Object.entries(recorded)
+        .filter(([q]) => usedQueries.has(q))
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+    );
+    writeFileSync(retrievalPath, `${JSON.stringify({ kb: kbHash, rankings }, null, 1)}\n`);
+  }
+  if (retrievalDrift > 0) {
+    process.stderr.write(
+      `\nnote: live retrieval differs from the recorded ranking for ${String(retrievalDrift)} quer${retrievalDrift === 1 ? 'y' : 'ies'} (embedding numerics on this CPU); replay used the recorded ranking.\n`,
+    );
+  }
+  if (retrievalStale || retrievalMisses > 0) {
+    process.stderr.write(
+      `\n${retrievalStale ? 'the KB changed since the chat retrieval was recorded' : `${String(retrievalMisses)} chat retrieval miss(es): new queries`}. Re-record with --record.\n`,
+    );
+    process.exit(1);
   }
   if (provider.misses > 0) {
     process.stderr.write(

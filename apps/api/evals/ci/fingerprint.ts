@@ -39,6 +39,7 @@ export const FINGERPRINT_FILE = join(HERE, 'cassette-fingerprints.json');
 export const CASSETTES = [
   'cassettes/groq__openai_gpt-oss-20b.json',
   'cassettes/chat__groq.json',
+  'cassettes/chat__retrieval.json',
 ] as const;
 
 export const RERECORD_HINT = [
