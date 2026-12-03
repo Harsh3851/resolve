@@ -80,6 +80,8 @@ export type ChainAlert = (key: string, subject: string, details: Record<string, 
 
 /** How long one provider's credential failure stays reported before it is reported again. */
 export const AUTH_ALERT_WINDOW_MS = 15 * 60_000;
+/** A failing budget store is logged at most once per provider per window (round 4). */
+export const BUDGET_WARN_WINDOW_MS = 60_000;
 
 /** Rough token count of a request (4 characters a token) plus its completion cap. */
 export function estimateTokens(req: Pick<LlmRequest, 'system' | 'messages' | 'maxTokens'>): number {
@@ -103,6 +105,8 @@ export interface ChainOptions {
    * they are reported here once per provider per AUTH_ALERT_WINDOW_MS.
    */
   alert?: ChainAlert;
+  /** Warns when the budget store fails (a refusal that is an outage, not an exhausted budget). */
+  logger?: { warn: (obj: Record<string, unknown>, msg: string) => void };
 }
 
 export interface RunOptions {
@@ -176,6 +180,8 @@ export class ProviderChain {
   private readonly maxRetryWaitMs: number;
   /** Last time a credential failure was reported, per provider. */
   private readonly authReported = new Map<AiProvider, number>();
+  /** Last time a budget-store failure was logged, per provider. */
+  private readonly budgetWarned = new Map<AiProvider, number>();
 
   constructor(private readonly opts: ChainOptions) {
     this.byId = new Map(opts.providers.map((p) => [p.id, p]));
@@ -284,7 +290,10 @@ export class ProviderChain {
         // call without a reservation, and the run ends as a failure the gateway refunds.
         const grant = await this.opts.budget
           .reserve(provider.id, opts.workspaceId, opts.slice, estimate)
-          .catch(() => false as const);
+          .catch((err: unknown) => {
+            this.warnBudgetFailure(provider.id, err);
+            return false as const;
+          });
         if (grant === false) {
           record('budget_exhausted', started);
           break;
@@ -407,6 +416,18 @@ export class ProviderChain {
     } catch {
       // A failed counter write only leaves the estimate charged for the day.
     }
+  }
+
+  /** Logs a budget-store failure, at most once per provider per BUDGET_WARN_WINDOW_MS. */
+  private warnBudgetFailure(provider: AiProvider, err: unknown): void {
+    const at = this.now();
+    const last = this.budgetWarned.get(provider);
+    if (last !== undefined && at - last < BUDGET_WARN_WINDOW_MS) return;
+    this.budgetWarned.set(provider, at);
+    this.opts.logger?.warn(
+      { err, provider },
+      'ai provider budget store failed; calls on this provider are refused until it recovers',
+    );
   }
 
   /** Reports a provider's rejected credentials, at most once per window (bad or revoked key). */

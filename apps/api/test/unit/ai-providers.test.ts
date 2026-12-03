@@ -15,6 +15,7 @@ import {
   WorkersAiProvider,
 } from '../../src/modules/ai/providers/adapters.js';
 import {
+  BUDGET_WARN_WINDOW_MS,
   estimateTokens,
   extractJson,
   ProviderChain,
@@ -295,6 +296,21 @@ describe('a budget store that fails (re-review 3)', () => {
     expect(r.ok).toBe(false);
     expect(groq.requests).toHaveLength(0);
     expect(r.attempts.map((a) => a.outcome)).toEqual(['budget_exhausted']);
+  });
+
+  it('logs the store failure, at most once per provider per minute', async () => {
+    let now = 0;
+    const warnings: Record<string, unknown>[] = [];
+    const logger = { warn: (obj: Record<string, unknown>) => warnings.push(obj) };
+    const { chain: c } = chain([new Fake('groq', [])], throwing, { logger, now: () => now });
+    const run = () => c.run(['groq'], REQ, schema, { budgetMs: 5_000, workspaceId: 'W' });
+    await run();
+    await run();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatchObject({ provider: 'groq' });
+    now += BUDGET_WARN_WINDOW_MS;
+    await run();
+    expect(warnings).toHaveLength(2);
   });
 
   it('gives the gateway unit back, also when the chain itself throws', async () => {
