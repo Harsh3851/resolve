@@ -99,6 +99,13 @@ export interface WidgetLimits {
   attachmentsPerIpTenMinutes: number;
   attachmentsPerIpDay: number;
   attachmentKibPerIpDay: number;
+  /**
+   * Visitor file reads (thumbnails, the viewer, downloads; ADR-0023) per visitor and per client
+   * prefix per 10 minutes, and per workspace per day: each read streams up to 2 MB from GridFS.
+   */
+  attachmentReadsPerVisitorTenMinutes: number;
+  attachmentReadsPerIpTenMinutes: number;
+  attachmentReadsPerWorkspaceDay: number;
   messagesPerWorkspaceDay: number;
   conversationsPerIpHour: number;
   conversationsPerNetworkHour: number;
@@ -154,6 +161,9 @@ export const DEFAULT_WIDGET_LIMITS: WidgetLimits = {
   attachmentsPerIpTenMinutes: 5,
   attachmentsPerIpDay: 20,
   attachmentKibPerIpDay: 8 * 1024,
+  attachmentReadsPerVisitorTenMinutes: 120,
+  attachmentReadsPerIpTenMinutes: 300,
+  attachmentReadsPerWorkspaceDay: 20_000,
   messagesPerWorkspaceDay: 5_000,
   conversationsPerIpHour: 10,
   conversationsPerNetworkHour: 40,
@@ -325,7 +335,13 @@ function toMessage(m: WidgetThreadMessage, state: WidgetConversationState | null
     id: m.id,
     author: m.author,
     text: m.text,
-    attachments: m.attachments.map((a) => ({ name: a.name, size: a.size })),
+    attachments: m.attachments.map((a) => ({
+      id: a.id,
+      name: a.name,
+      size: a.size,
+      contentType: a.contentType,
+      previewable: a.previewable,
+    })),
     createdAt: m.createdAt.toISOString(),
     ...(m.author === 'ai' ? { citations: m.citations.slice(0, 3) } : {}),
     ...(askFeedback ? { askFeedback: true } : {}),
@@ -1080,15 +1096,50 @@ export class WidgetService {
     return { refund };
   }
 
+  /**
+   * A stored file of a public message in the visitor's own conversation, for a thumbnail, the
+   * viewer or a download (ADR-0023). The conversation comes from the token only; the tickets
+   * module proves the ticket, message and file chain (404 otherwise). Reads are rate limited per
+   * visitor, client prefix and workspace (429), taken before anything is read.
+   */
+  async attachment(
+    v: VisitorContext,
+    messageId: string,
+    attachmentId: string,
+  ): ReturnType<TicketsService['openWidgetAttachment']> {
+    const ticketId = v.visitor.ticketId;
+    if (!ticketId) throw AppError.notFound('Attachment not found');
+    const L = this.limits;
+    const ws = v.workspaceId;
+    await this.reserveAll([
+      {
+        key: `wfread:v:${ws}:${v.visitor._id}`,
+        windowMs: 10 * MINUTE,
+        limit: L.attachmentReadsPerVisitorTenMinutes,
+      },
+      {
+        key: `wfread:ip:${ipBuckets(v.ip).prefix}`,
+        windowMs: 10 * MINUTE,
+        limit: L.attachmentReadsPerIpTenMinutes,
+      },
+      { key: `wfread:ws:${ws}`, windowMs: DAY, limit: L.attachmentReadsPerWorkspaceDay },
+    ]);
+    return this.deps.tickets.openWidgetAttachment(ws, ticketId, messageId, attachmentId);
+  }
+
   async send(
     v: VisitorContext,
     text: string,
     /**
      * One file the visitor attached (sendWidgetAttachment), stored strictly (ADR-0022), with the
-     * allowances admitUpload took for it.
+     * allowances admitUpload took for it. With a file the text is an optional caption (may be
+     * empty); without one it must have content.
      */
     upload?: { file: OfferedFile; admission: UploadAdmission },
   ): Promise<{ conversation: WidgetConversation; message: WidgetMessage }> {
+    if (!upload && text.trim().length === 0) {
+      throw new AppError(400, 'VALIDATION_FAILED', 'A message needs text or a file');
+    }
     const ws = v.workspaceId;
     const vid = v.visitor._id;
     const net = ipBuckets(v.ip);

@@ -58,7 +58,7 @@ import {
   type OfferedFile,
   type StoredBatch,
 } from './attachments.js';
-import { toMessage, toMessageSummary, toTicket } from './mapping.js';
+import { isPreviewable, toMessage, toMessageSummary, toTicket } from './mapping.js';
 import {
   decodeCursor,
   ticketsRepository,
@@ -219,9 +219,19 @@ export interface WidgetThreadMessage {
   direction: 'in' | 'out';
   /** `ai`: an AI answer; `system`: a fixed line written by code; `agent`: any other reply. */
   author: 'visitor' | 'agent' | 'ai' | 'system';
+  /** Empty for a message that is only files. */
   text: string;
-  /** Names and sizes of the files on the message (the widget shows them; content stays private). */
-  attachments: { name: string; size: number }[];
+  /**
+   * The files on the message as the visitor may see them (ADR-0023): a download id only for
+   * stored content, the verified type and whether it is a raster image.
+   */
+  attachments: {
+    id: string | null;
+    name: string;
+    size: number;
+    contentType: string;
+    previewable: boolean;
+  }[];
   createdAt: Date;
   kind: AiChatMessageKind | null;
   citations: { documentId: string; title: string; anchor: string | null }[];
@@ -234,7 +244,13 @@ function toWidgetThreadMessage(m: MessageDoc): WidgetThreadMessage {
     direction: out ? 'out' : 'in',
     author: !out ? 'visitor' : m.ai ? (m.ai.kind === 'answer' ? 'ai' : 'system') : 'agent',
     text: m.text,
-    attachments: m.attachments.map((a) => ({ name: a.name, size: a.size })),
+    attachments: m.attachments.map((a) => ({
+      id: a.fileId ? String(a.fileId) : null,
+      name: a.name,
+      size: a.size,
+      contentType: a.contentType,
+      previewable: isPreviewable(a),
+    })),
     createdAt: m.createdAt,
     kind: m.ai?.kind ?? null,
     citations: (m.ai?.citations ?? [])
@@ -581,6 +597,37 @@ export class TicketsService {
     if (!(await repo.findTicket(message.ticketId))) throw missing();
     const hit = await attachments.forMessage(
       ctx.workspaceId,
+      messageId,
+      message.attachments,
+      attachmentId,
+    );
+    if (!hit) throw missing();
+    return { ...hit, stream: attachments.store.open(hit.file) };
+  }
+
+  /**
+   * A stored file of a widget visitor's conversation (ADR-0023). 404 unless the conversation is a
+   * live widget ticket, the message is on it and public (a visitor or support message, never an
+   * internal note), and the file is listed on the message with its own metadata naming this
+   * workspace and message. Files kept as metadata only have no id, so they never match.
+   */
+  async openWidgetAttachment(
+    workspaceId: WorkspaceId,
+    ticketId: string,
+    messageId: string,
+    attachmentId: string,
+  ): Promise<{ file: StoredFile; inline: boolean; stream: NodeJS.ReadableStream }> {
+    const missing = () => AppError.notFound('Attachment not found');
+    const attachments = this.deps.attachments;
+    if (!attachments) throw missing();
+    const repo = this.repo(workspaceId);
+    const message = await repo.findMessageById(this.parseId(messageId));
+    if (!message || String(message.ticketId) !== ticketId) throw missing();
+    if (message.direction !== 'in' && message.direction !== 'out') throw missing();
+    const ticket = await repo.findTicket(message.ticketId);
+    if (ticket?.channel !== 'widget') throw missing();
+    const hit = await attachments.forMessage(
+      workspaceId,
       messageId,
       message.attachments,
       attachmentId,
@@ -2354,7 +2401,9 @@ export class TicketsService {
           createdAt: now,
           ...(aiFirst ? { slaStartedAt: null } : {}),
         };
-        const firstLine = input.text.split('\n', 1)[0]?.trim() ?? '';
+        // A conversation opened with a file and no caption is named after the file.
+        const lead = input.text.split('\n', 1)[0]?.trim() ?? '';
+        const firstLine = lead.length > 0 ? lead : (ids.attachments[0]?.name.trim() ?? '');
         ticket = await r.insertTicket(
           {
             _id: ticketId,

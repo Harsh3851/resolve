@@ -6,7 +6,7 @@ import {
   storableContent,
   type InboundEmail,
 } from '../../src/modules/inbound/email.js';
-import { contentDisposition } from '../../src/modules/tickets/router.js';
+import { contentDisposition } from '../../src/http/file-response.js';
 
 /*
  * Attachment content (ADR-0022): the type comes from the bytes alone, download names cannot break
