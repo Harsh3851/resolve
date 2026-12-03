@@ -11,7 +11,9 @@ import {
 import { firstValueFrom } from 'rxjs';
 import { type AppError, toAppError } from '../../core/api/app-error';
 import { AuthService } from '../../core/identity/auth.service';
+import { AI_CHAT_IDLE_RESOLVE_MINUTES } from '@resolve/shared';
 import { ButtonDirective } from '../../ui/button/button.directive';
+import { CalloutComponent } from '../../ui/callout/callout.component';
 import { IconComponent } from '../../ui/icon/icon.component';
 import { SkeletonComponent } from '../../ui/skeleton/skeleton.component';
 import {
@@ -20,16 +22,18 @@ import {
   aiChatStats,
   formatRate,
   lastDays,
+  rateTiles,
 } from './ai-chat-analytics';
 
 /**
  * AI chat card for the Analytics page (ADR-0019): AI resolution rate (confirmed, and assumed
- * shown apart), handover rate with the top reasons, and answer helpfulness. Pass `summary` when
- * the page already loaded `getAnalyticsSummary`; otherwise it loads the last `days` itself.
+ * shown apart and explained), handover rate with the top reasons, and answer helpfulness; a
+ * rate without a denominator shows a dash ("No data yet" to screen readers). Pass `summary`
+ * when the page already loaded `getAnalyticsSummary`; otherwise it loads the last `days` itself.
  */
 @Component({
   selector: 'rs-ai-chat-analytics-card',
-  imports: [ButtonDirective, IconComponent, SkeletonComponent],
+  imports: [ButtonDirective, CalloutComponent, IconComponent, SkeletonComponent],
   template: `
     <section
       class="panel"
@@ -40,106 +44,102 @@ import {
         <h2 id="ai-chat-analytics-title"><rs-icon name="bot" [size]="16" /> AI chat answers</h2>
         <span class="muted">{{ rangeLabel() }}</span>
       </header>
-      @if (error(); as e) {
-        <p class="note" role="status">
-          AI chat figures could not be loaded. {{ e.message }}
-          <button type="button" rsButton size="sm" variant="link" (click)="reload()">
-            Try again
-          </button>
-        </p>
-      } @else {
-        @if (stats(); as s) {
-          @if (s.started === 0 && s.ended === 0) {
-            <p class="note" data-testid="ai-chat-analytics-empty">
-              No AI-first chats in this period. Turn on AI answers in Settings > Chat widget to let
-              the assistant answer first.
-            </p>
-          } @else {
-            <ul class="tiles" role="list">
-              <li class="tile">
-                <span class="label">AI resolution rate</span>
-                <span class="value" data-testid="ai-rate-confirmed">{{
-                  rate(s.resolutionConfirmed)
-                }}</span>
-                <span class="def"
-                  >Confirmed by the customer, minus reopened, of {{ s.ended }} ended</span
-                >
-              </li>
-              <li class="tile">
-                <span class="label">Assumed resolutions</span>
-                <span class="value" data-testid="ai-rate-assumed">{{
-                  rate(s.resolutionAssumed)
-                }}</span>
-                <span class="def">No reply after an answer; reported separately</span>
-              </li>
-              <li class="tile">
-                <span class="label">Handover rate</span>
-                <span class="value" data-testid="ai-rate-handover">{{ rate(s.handoverRate) }}</span>
-                <span class="def"
-                  >{{ s.handovers }} went to your team (handed over or taken over)</span
-                >
-              </li>
-              <li class="tile">
-                <span class="label">Answer helpfulness</span>
-                <span class="value" data-testid="ai-rate-helpful">{{ rate(s.helpfulness) }}</span>
-                <span class="def">"Yes" of {{ s.feedbackCount }} answers rated</span>
-              </li>
-            </ul>
-            @if (s.topReasons.length) {
-              <div class="reasons">
-                <h3 class="sub" id="ai-reasons-title">Top handover reasons</h3>
-                <ul
-                  class="bars"
-                  role="list"
-                  aria-labelledby="ai-reasons-title"
-                  data-testid="ai-reasons"
-                >
-                  @for (r of s.topReasons; track r.reason) {
-                    <li
-                      class="bar-row"
-                      [attr.title]="r.label + ': ' + r.count + ' (' + rate(r.share) + ')'"
-                    >
-                      <span class="bar-label">{{ r.label }}</span>
-                      <span class="bar-track" aria-hidden="true"
-                        ><span class="bar" [style.width.%]="r.share * 100"></span
-                      ></span>
-                      <span class="bar-value">{{ r.count }} · {{ rate(r.share) }}</span>
-                    </li>
-                  }
-                </ul>
-              </div>
-            }
-            <p class="muted foot">
-              {{ s.started }} AI-first chats started · {{ s.answeredTurns }} answers sent
-              @if (s.medianAnswerSec !== null) {
-                · median answer time {{ s.medianAnswerSec.toFixed(1) }} s
-              }
-            </p>
-          }
+      <div class="panel-body">
+        @if (error(); as e) {
+          <rs-callout tone="danger" heading="AI chat figures could not be loaded">
+            {{ e.message }}
+            <button rsCalloutActions type="button" rsButton size="sm" (click)="reload()">
+              Try again
+            </button>
+          </rs-callout>
         } @else {
-          <rs-skeleton [lines]="3" />
+          @if (stats(); as s) {
+            @if (s.started === 0 && s.ended === 0) {
+              <p class="muted" data-testid="ai-chat-analytics-empty">
+                No AI-first chats in this range. Turn on AI answers in Settings > Chat widget to let
+                the assistant answer first.
+              </p>
+            } @else {
+              <ul class="tiles" role="list">
+                @for (t of tiles(); track t.id) {
+                  <li class="tile" [attr.data-tile]="t.id">
+                    <span class="label">{{ t.label }}</span>
+                    <span class="value" [attr.data-testid]="'ai-rate-' + t.id">
+                      @if (t.value === null) {
+                        <span aria-hidden="true">–</span
+                        ><span class="rs-visually-hidden">No data yet</span>
+                      } @else {
+                        {{ rate(t.value) }}
+                      }
+                    </span>
+                    <span class="def">{{ t.detail }}</span>
+                  </li>
+                }
+              </ul>
+              <p class="muted" data-testid="ai-chat-analytics-explain">
+                <strong>Confirmed</strong> means the customer answered "Yes" when asked whether the
+                answer solved it; chats reopened later are subtracted.
+                <strong>Assumed</strong> means no reply for {{ idleMinutes }} minutes after an AI
+                answer. Silence is not proof, so assumed resolutions are never added to the AI
+                resolution rate.
+              </p>
+              @if (s.topReasons.length) {
+                <div>
+                  <h3 class="sub" id="ai-reasons-title">Top handover reasons</h3>
+                  <ul
+                    class="bars"
+                    role="list"
+                    aria-labelledby="ai-reasons-title"
+                    data-testid="ai-reasons"
+                  >
+                    @for (r of s.topReasons; track r.reason) {
+                      <li class="bar-row">
+                        <span class="bar-label">{{ r.label }}</span>
+                        <span class="bar-track" aria-hidden="true"
+                          ><span class="bar" [style.width.%]="r.share * 100"></span
+                        ></span>
+                        <span class="bar-value">{{ r.count }} · {{ rate(r.share) }}</span>
+                      </li>
+                    }
+                  </ul>
+                </div>
+              }
+              <p class="muted">
+                {{ s.started }} AI-first chats started · {{ s.answeredTurns }} answers sent
+                @if (s.medianAnswerSec !== null) {
+                  · median answer time {{ s.medianAnswerSec.toFixed(1) }} s
+                }
+              </p>
+            }
+          } @else {
+            <rs-skeleton [lines]="3" />
+          }
         }
-      }
+      </div>
     </section>
   `,
   styles: `
     :host {
       display: block;
+      min-width: 0;
     }
     .panel {
-      display: grid;
-      gap: var(--rs-space-3);
-      padding: var(--rs-space-4);
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
       border: 1px solid var(--rs-border);
       border-radius: var(--rs-radius-lg);
       background: var(--rs-surface-raised);
+      box-shadow: var(--rs-highlight);
     }
     .panel-head {
       display: flex;
       flex-wrap: wrap;
       align-items: baseline;
       justify-content: space-between;
-      gap: var(--rs-space-2);
+      gap: var(--rs-space-1) var(--rs-space-3);
+      padding: var(--rs-space-4) var(--rs-space-5);
+      border-bottom: 1px solid var(--rs-border);
     }
     h2 {
       display: inline-flex;
@@ -148,12 +148,16 @@ import {
       margin: 0;
       font: var(--rs-text-title-sm);
     }
+    .panel-body {
+      display: grid;
+      gap: var(--rs-space-3);
+      padding: var(--rs-space-4) var(--rs-space-5) var(--rs-space-5);
+    }
     .muted,
-    .def,
-    .note {
+    .def {
       margin: 0;
       color: var(--rs-text-muted);
-      font: var(--rs-text-caption);
+      font: var(--rs-text-body-sm);
     }
     .tiles {
       display: grid;
@@ -167,13 +171,14 @@ import {
       display: grid;
       gap: var(--rs-space-1);
       align-content: start;
+      min-width: 0;
       padding: var(--rs-space-3);
       border: 1px solid var(--rs-border);
       border-radius: var(--rs-radius-md);
     }
     .label {
-      font: var(--rs-text-body-sm);
-      font-weight: 600;
+      color: var(--rs-text-muted);
+      font: var(--rs-text-caption);
     }
     .value {
       color: var(--rs-text);
@@ -217,6 +222,12 @@ import {
       color: var(--rs-text);
       font-variant-numeric: tabular-nums;
     }
+    @media (max-width: 47.99rem) {
+      .panel-head,
+      .panel-body {
+        padding-inline: var(--rs-space-4);
+      }
+    }
     @media (max-width: 30rem) {
       .bar-row {
         grid-template-columns: minmax(0, 1fr) auto;
@@ -249,6 +260,11 @@ export class AiChatAnalyticsCardComponent {
     const s = this.summary() ?? this.loaded();
     return s ? aiChatStats(s) : null;
   });
+  protected readonly tiles = computed(() => {
+    const s = this.stats();
+    return s ? rateTiles(s) : [];
+  });
+  protected readonly idleMinutes = AI_CHAT_IDLE_RESOLVE_MINUTES;
   protected readonly rangeLabel = computed(() => this.label() ?? `Last ${this.days()} days`);
 
   constructor() {

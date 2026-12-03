@@ -1,4 +1,10 @@
-import { type AiChatSummary, aiChatStats, formatRate, lastDays } from './ai-chat-analytics';
+import {
+  type AiChatSummary,
+  aiChatStats,
+  formatRate,
+  lastDays,
+  rateTiles,
+} from './ai-chat-analytics';
 
 const summary = (over: Partial<AiChatSummary> = {}): AiChatSummary => ({
   started: 20,
@@ -57,5 +63,25 @@ describe('AI chat analytics', () => {
       from: '2026-11-02',
       to: '2026-12-01',
     });
+  });
+
+  it('builds the four rate tiles with what they count, or why there is no data', () => {
+    const tiles = rateTiles(aiChatStats(summary()));
+    expect(tiles.map((t) => t.id)).toEqual(['confirmed', 'assumed', 'handover', 'helpful']);
+    expect(tiles[0]?.detail).toBe('Confirmed by the customer, minus reopened, of 19 ended chats');
+    expect(tiles[3]?.detail).toBe('"Yes" of 12 answers rated');
+    const none = rateTiles(
+      aiChatStats(
+        summary({
+          resolutionRateConfirmed: null,
+          resolutionRateAssumed: null,
+          handoverRate: null,
+          helpfulness: null,
+        }),
+      ),
+    );
+    expect(none.map((t) => t.value)).toEqual([null, null, null, null]);
+    expect(none[0]?.detail).toBe('No AI chat ended in this range');
+    expect(none[3]?.detail).toBe('No answers rated yet');
   });
 });

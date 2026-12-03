@@ -201,4 +201,93 @@ describe('AnalyticsPageComponent', () => {
     await render('viewer', 'error');
     expect(el().querySelector('rs-error-state')).not.toBeNull();
   });
+
+  describe('AI chat answers card', () => {
+    const aiChat = (
+      over: Partial<AnalyticsSummary['aiChat']> = {},
+    ): AnalyticsSummary['aiChat'] => ({
+      started: 20,
+      answeredTurns: 31,
+      resolved: { confirmed: 9, assumed: 2 },
+      reopenedAfterAi: 1,
+      handedOver: { total: 8, byReason: { customer_requested: 5, sensitive_topic: 3 } },
+      handoverByGate: { visitor: 5, rules: 3 },
+      feedback: { helpful: 9, notHelpful: 3 },
+      answerLatency: { count: 31, meanSec: 2.9, medianSec: 2.4, p90Sec: 5.1 },
+      resolutionRateConfirmed: 8 / 19,
+      resolutionRateAssumed: 2 / 19,
+      handoverRate: 8 / 19,
+      helpfulness: 0.75,
+      ...over,
+    });
+    const card = () => el().querySelector<HTMLElement>('[data-testid="ai-chat-analytics"]');
+    const tile = (id: string) =>
+      card()?.querySelector(`[data-testid="ai-rate-${id}"]`)?.textContent?.trim();
+
+    it('shows the rates from the page summary, explains confirmed and assumed, loads nothing more', async () => {
+      await render('viewer', summaryFixture({ aiChat: aiChat() }));
+      expect(tile('confirmed')).toBe('42%');
+      expect(tile('assumed')).toBe('11%');
+      expect(tile('handover')).toBe('42%');
+      expect(tile('helpful')).toBe('75%');
+      const text = card()?.textContent?.replace(/\s+/g, ' ') ?? '';
+      expect(text).toContain('of 19 ended chats');
+      expect(text).toContain('No reply for 30 min after an answer; counted apart');
+      expect(text).toContain('8 went to your team');
+      expect(
+        card()?.querySelector('[data-testid="ai-chat-analytics-explain"]')?.textContent,
+      ).toContain('assumed resolutions are never added to the AI resolution rate');
+      expect(card()?.querySelector('[data-testid="ai-reasons"]')?.textContent).toContain(
+        'Customer asked for a person',
+      );
+      // The range label is the page's range, and the card reuses the page's summary.
+      expect(card()?.querySelector('.panel-head .muted')?.textContent).toMatch(
+        /^\d{2}-\d{2}-\d{4} to \d{2}-\d{2}-\d{4}$/,
+      );
+      expect(http.match((r) => r.url === `${BASE}/summary`)).toEqual([]);
+    });
+
+    it('says when there were no AI-first chats', async () => {
+      await render('viewer', summaryFixture());
+      expect(
+        card()?.querySelector('[data-testid="ai-chat-analytics-empty"]')?.textContent,
+      ).toContain('No AI-first chats in this range');
+      expect(card()?.querySelector('[data-tile]')).toBeNull();
+    });
+
+    it('shows a dash with "No data yet" for rates without a denominator', async () => {
+      await render(
+        'viewer',
+        summaryFixture({
+          aiChat: aiChat({
+            started: 3,
+            resolved: { confirmed: 0, assumed: 0 },
+            reopenedAfterAi: 0,
+            handedOver: { total: 0, byReason: {} },
+            feedback: { helpful: 0, notHelpful: 0 },
+            resolutionRateConfirmed: null,
+            resolutionRateAssumed: null,
+            handoverRate: null,
+            helpfulness: null,
+          }),
+        }),
+      );
+      for (const id of ['confirmed', 'assumed', 'handover', 'helpful']) {
+        const value = card()?.querySelector(`[data-testid="ai-rate-${id}"]`);
+        expect(value?.querySelector('[aria-hidden="true"]')?.textContent).toBe('–');
+        expect(value?.querySelector('.rs-visually-hidden')?.textContent?.trim()).toBe(
+          'No data yet',
+        );
+      }
+      const text = card()?.textContent ?? '';
+      expect(text).toContain('No AI chat ended in this range');
+      expect(text).toContain('No answers rated yet');
+      expect(card()?.querySelector('[data-testid="ai-reasons"]')).toBeNull();
+    });
+
+    it('is replaced by the page error state when the summary fails', async () => {
+      await render('viewer', 'error');
+      expect(card()).toBeNull();
+    });
+  });
 });

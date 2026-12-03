@@ -154,7 +154,8 @@
   gap: var(--rs-space-3);
 }
 
-.chart {
+.chart,
+.wide {
   grid-column: 1 / -1;
 }
 

@@ -21,6 +21,7 @@ import { ButtonDirective } from '../../ui/button/button.directive';
 import { CommitSelectComponent } from '../../ui/forms/commit-select.component';
 import { type SelectOption } from '../../ui/forms/select.component';
 import { VolumeChartComponent } from './volume-chart/volume-chart.component';
+import { AiChatAnalyticsCardComponent } from './ai-chat-analytics-card.component';
 import { CalloutComponent } from '../../ui/callout/callout.component';
 import { EmptyStateComponent } from '../../ui/empty-state/empty-state.component';
 import { ErrorStateComponent } from '../../ui/error-state/error-state.component';
@@ -76,13 +77,15 @@ export function timeZones(current?: string): string[] {
 
 /**
  * Analytics (every role reads; owners and admins also change the reporting settings): KPIs,
- * ticket volume by channel, SLA attainment, AI draft outcomes, CSAT and priorities over a
- * date range of the workspace's own daily rollups, with CSV exports. Days are counted in the
- * workspace's reporting time zone.
+ * ticket volume by channel, SLA attainment, AI draft outcomes, CSAT, priorities and AI chat
+ * answers (confirmed and assumed resolutions apart, handovers by reason) over a date range of
+ * the workspace's own daily rollups, with CSV exports. Days are counted in the workspace's
+ * reporting time zone.
  */
 @Component({
   selector: 'rs-analytics-page',
   imports: [
+    AiChatAnalyticsCardComponent,
     BadgeComponent,
     ButtonDirective,
     CalloutComponent,
@@ -139,6 +142,11 @@ export class AnalyticsPageComponent implements OnInit {
     return this.auth.can('workspace.update');
   });
   protected readonly timezone = computed(() => this.settings()?.timezone ?? 'UTC');
+  /** "01-11-2026 to 30-11-2026" for panels that name the range. */
+  protected readonly rangeLabel = computed(() => {
+    const r = this.range();
+    return r ? `${displayDay(r.from)} to ${displayDay(r.to)}` : null;
+  });
   protected readonly updatedAt = computed(() => lastComputed(this.days()));
   protected readonly empty = computed(() => {
     const s = this.summary();

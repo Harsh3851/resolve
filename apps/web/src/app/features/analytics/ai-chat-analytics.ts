@@ -1,5 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import {
+  AI_CHAT_IDLE_RESOLVE_MINUTES,
   AI_HANDOVER_REASONS,
   AI_HANDOVER_REASON_LABELS,
   type AiHandoverReason,
@@ -43,6 +44,59 @@ export interface AiChatStats {
 /** "62%" (whole percent), or "No data yet" when the rate has no denominator. */
 export function formatRate(rate: number | null): string {
   return rate === null ? 'No data yet' : `${Math.round(rate * 100)}%`;
+}
+
+/** One rate tile of the card; `value` null means no denominator yet (shown as a dash). */
+export interface RateTile {
+  readonly id: 'confirmed' | 'assumed' | 'handover' | 'helpful';
+  readonly label: string;
+  readonly value: number | null;
+  readonly detail: string;
+}
+
+const NO_ENDED = 'No AI chat ended in this range';
+
+/** The four rate tiles, each with what it counts or why it has no data. */
+export function rateTiles(s: AiChatStats): readonly RateTile[] {
+  const of = s.ended === 1 ? '1 ended chat' : `${s.ended.toLocaleString('en-IN')} ended chats`;
+  return [
+    {
+      id: 'confirmed',
+      label: 'AI resolution rate',
+      value: s.resolutionConfirmed,
+      detail:
+        s.resolutionConfirmed === null
+          ? NO_ENDED
+          : `Confirmed by the customer, minus reopened, of ${of}`,
+    },
+    {
+      id: 'assumed',
+      label: 'Assumed resolutions',
+      value: s.resolutionAssumed,
+      detail:
+        s.resolutionAssumed === null
+          ? NO_ENDED
+          : `No reply for ${String(AI_CHAT_IDLE_RESOLVE_MINUTES)} min after an answer; counted apart`,
+    },
+    {
+      id: 'handover',
+      label: 'Handover rate',
+      value: s.handoverRate,
+      detail:
+        s.handoverRate === null
+          ? NO_ENDED
+          : `${s.handovers.toLocaleString('en-IN')} went to your team (handed over or taken over)`,
+    },
+    {
+      id: 'helpful',
+      label: 'Answer helpfulness',
+      value: s.helpfulness,
+      detail:
+        s.helpfulness === null
+          ? 'No answers rated yet'
+          : `"Yes" of ${s.feedbackCount.toLocaleString('en-IN')} ${s.feedbackCount === 1 ? 'answer' : 'answers'} rated`,
+    },
+  ];
 }
 
 /** Derived figures for the card; reasons ordered by count (ties in the fixed reason order). */
