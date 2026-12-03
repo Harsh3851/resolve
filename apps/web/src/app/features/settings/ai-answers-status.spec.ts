@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import type { AiSettings, WidgetSettings } from '@resolve/shared';
-import { type Observable, of, throwError } from 'rxjs';
+import { type Observable, Subject, of, throwError } from 'rxjs';
 import { ApiClient } from '../../core/api/api-client';
 import { AuthService } from '../../core/identity/auth.service';
 import type { ConfirmOptions } from '../../ui/dialog/confirm-dialog.component';
@@ -225,5 +225,50 @@ describe('Settings > AI answers line', () => {
     );
     await flush();
     expect(widgetGets).toBe(2);
+  });
+
+  it('shows the latest load when overlapping loads resolve out of order', async () => {
+    const older = new Subject<unknown>();
+    const newer = new Subject<unknown>();
+    const responses = [of(widget(true)), older, newer];
+    const { el, flush } = setup(() => responses.shift() ?? of(widget(true)));
+    await flush();
+    const mask = el.querySelector<HTMLInputElement>('[data-testid="ai-redaction"]');
+    if (!mask) throw new Error('no masking switch');
+    // Two saves in a row: each reloads the widget settings.
+    mask.dispatchEvent(new Event('change'));
+    await flush();
+    mask.dispatchEvent(new Event('change'));
+    await flush();
+    expect(widgetGets).toBe(3);
+    newer.next(widget(true, ['pii_redaction_off']));
+    newer.complete();
+    await flush();
+    older.next(widget(true));
+    older.complete();
+    await flush();
+    expect(line(el)?.querySelector('strong')?.textContent).toBe('Off');
+    expect(el.querySelector('[data-testid="ai-answers-note"]')?.textContent).toContain(
+      'Personal data masking must stay on',
+    );
+  });
+
+  it('offers Retry when the widget settings could not be loaded', async () => {
+    let fail = true;
+    const { el, flush } = setup(() =>
+      fail ? throwError(() => new Error('down')) : of(widget(true)),
+    );
+    await flush();
+    expect(line(el)?.querySelector('strong')?.textContent).toBe('Unknown');
+    const retry = el.querySelector<HTMLButtonElement>('[data-testid="ai-answers-retry"]');
+    expect(retry?.textContent?.trim()).toBe('Retry');
+    expect(retry?.getAttribute('aria-describedby')).toBe('ai-answers-status');
+    expect(line(el)?.getAttribute('aria-atomic')).toBe('true');
+    fail = false;
+    retry?.click();
+    await flush();
+    expect(widgetGets).toBe(2);
+    expect(line(el)?.querySelector('strong')?.textContent).toBe('On');
+    expect(el.querySelector('[data-testid="ai-answers-retry"]')).toBeNull();
   });
 });

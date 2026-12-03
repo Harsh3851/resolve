@@ -112,6 +112,9 @@ export class AiSettingsPageComponent implements OnInit {
   protected readonly copied = signal(false);
   /** Chat widget settings for the AI answers line: undefined while loading, null if not loaded. */
   protected readonly widget = signal<WidgetSettings | null | undefined>(undefined);
+  protected readonly widgetLoading = signal(false);
+  /** Overlapping loads (a save while one runs): only the latest response is shown. */
+  private widgetSeq = 0;
 
   protected readonly canTools = computed(() => {
     this.auth.role();
@@ -182,19 +185,26 @@ export class AiSettingsPageComponent implements OnInit {
     }
   }
 
-  /** Never fails the page: an unreadable widget shows the AI answers state as unknown. */
-  private async loadWidget(): Promise<void> {
+  /**
+   * Never fails the page: an unreadable widget shows the AI answers state as unknown (with
+   * Retry, which calls this again).
+   */
+  protected async loadWidget(): Promise<void> {
     const ws = this.ws();
     if (!ws || !this.canWidget()) return;
+    const seq = ++this.widgetSeq;
+    this.widgetLoading.set(true);
+    let next: WidgetSettings | null;
     try {
-      this.widget.set(
-        await firstValueFrom(
-          this.http.get(endpoint('getWidgetSettings', { workspaceId: ws }), widgetSettingsSchema),
-        ),
+      next = await firstValueFrom(
+        this.http.get(endpoint('getWidgetSettings', { workspaceId: ws }), widgetSettingsSchema),
       );
     } catch {
-      this.widget.set(null);
+      next = null;
     }
+    if (seq !== this.widgetSeq) return;
+    this.widget.set(next);
+    this.widgetLoading.set(false);
   }
 
   private apply(s: AiSettings): void {
