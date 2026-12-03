@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 /*
  * Production smoke test (docs/DEPLOY.md, "Smoke"). Read-only by default: it never creates data
- * unless --signup is given.
+ * unless --signup or --demo on is given.
  *
  *   node scripts/smoke-prod.mjs --base https://resolve-web.pages.dev \
  *     [--api https://resolve-api.onrender.com]        # direct API origin: /ready, proxy-secret gate
  *     [--email a@b.c --password ...]                   # login: cookies, token, SSE through the proxy
  *     [--widget-key rs_pk_... --widget-origin https://shop.example]   # widget origin rules
  *     [--signup]                                       # also create one throwaway account
+ *     [--demo on|off]                                  # live demo switch: off expects 404, on
+ *                                                      # expects 201 (creates one demo, purged at
+ *                                                      # its expiry)
  *   OPERATOR_TOKEN=<token> (environment, never an argument): the kill switch through the proxy
  *
  * Exit code 0 when every check passes, 1 otherwise. Each check prints PASS/FAIL/SKIP.
@@ -22,8 +25,11 @@ const opt = (name) => {
 const flag = (name) => args.includes(`--${name}`);
 const base = (opt('base') ?? '').replace(/\/$/, '');
 const api = opt('api')?.replace(/\/$/, '');
-if (!/^https?:\/\//.test(base)) {
-  process.stderr.write('usage: node scripts/smoke-prod.mjs --base <https://web host> [options]\n');
+const demo = opt('demo');
+if (!/^https?:\/\//.test(base) || (flag('demo') && demo !== 'on' && demo !== 'off')) {
+  process.stderr.write(
+    'usage: node scripts/smoke-prod.mjs --base <https://web host> [--demo on|off] [options]\n',
+  );
   process.exit(2);
 }
 const TIMEOUT = Number(opt('timeout-ms') ?? 90_000); // a cold Render start takes about a minute; the proxy waits 75 s
@@ -175,6 +181,26 @@ await check('optional: a throwaway sign-up succeeds (sends one verification mail
   });
   assert([200, 201, 202].includes(r.status), `status ${r.status}`);
   return email;
+});
+
+await check('optional: the live demo answers as switched (--demo on|off)', async () => {
+  if (!demo) return 'skip';
+  const r = await req(`${base}/api/v1/demo/sessions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: webOrigin },
+    body: '{}',
+  });
+  const body = await r.json().catch(() => ({}));
+  if (demo === 'off') {
+    assert(r.status === 404, `status ${r.status} (expected 404 while DEMO_ENABLED=false)`);
+    return 'off: 404';
+  }
+  assert(
+    r.status === 201,
+    `status ${r.status}${body.error?.code ? ` ${body.error.code}` : ''} (expected 201 with DEMO_ENABLED=true)`,
+  );
+  assert(body.demo?.workspaceId && body.session?.accessToken, 'no demo session in the body');
+  return `on: 201, expires ${body.demo.expiresAt ?? '?'}`;
 });
 
 await check('direct API: /ready is ready, and unproxied traffic is refused', async () => {
