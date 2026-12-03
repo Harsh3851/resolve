@@ -47,6 +47,12 @@ export interface DemoSessionDoc {
   writes: number;
   kbWrites: number;
   aiExhaustedAt: Date | null;
+  /**
+   * Operations already audited as refused for this demo (D-2: one `demo.action_blocked` row per
+   * session and operation, however often it is retried). Bounded by the contract list; deleted
+   * with the session.
+   */
+  blockedOps: string[];
   seedMs: number | null;
   purgeLockedUntil: Date | null;
   purgedAt: Date | null;
@@ -79,6 +85,7 @@ const sessionSchema = markSystemSchema(
       writes: { type: Number, default: 0 },
       kbWrites: { type: Number, default: 0 },
       aiExhaustedAt: { type: Date, default: null },
+      blockedOps: { type: [String], default: [] },
       seedMs: { type: Number, default: null },
       purgeLockedUntil: { type: Date, default: null },
       purgedAt: { type: Date, default: null },
@@ -294,6 +301,20 @@ export class DemoSystemRepository {
       .updateOne({ _id: id, aiExhaustedAt: null }, { $set: { aiExhaustedAt: now } })
       .exec();
     return first.modifiedCount === 1;
+  }
+
+  /**
+   * Records that `operation` was refused for this demo; true only the first time (atomic: the
+   * filter excludes sessions that already list it, so concurrent refusals see one winner).
+   */
+  async firstRefusal(id: string, operation: string): Promise<boolean> {
+    const res = await this.sessions
+      .updateOne(
+        { _id: id, blockedOps: op({ $ne: operation }) },
+        { $push: { blockedOps: operation } },
+      )
+      .exec();
+    return res.modifiedCount === 1;
   }
 
   /**

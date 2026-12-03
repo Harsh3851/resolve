@@ -371,6 +371,10 @@ export class DemoGate {
     }
   }
 
+  /**
+   * Audits a refused operation once per demo session and operation (D-2): retries of the same
+   * refused route only answer 403, so a loop cannot fill the shared audit log.
+   */
   private async blocked(
     session: DemoSessionDoc,
     userId: string,
@@ -378,6 +382,7 @@ export class DemoGate {
     req: Request,
   ): Promise<void> {
     try {
+      if (!(await this.deps.repo.firstRefusal(session._id, op))) return;
       await this.deps.audit.record({
         action: 'demo.action_blocked',
         workspaceId: session.demoWorkspaceId,

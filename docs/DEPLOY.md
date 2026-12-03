@@ -79,6 +79,13 @@ on top of the tenants' budget, so the provider's real daily use can reach
 under Groq's free tier of about 200 000; lower the share (0 serves only recorded answers) if the
 budget is raised.
 
+_Refused-action audit (decision, release re-check D-2)._ A demo visitor who calls a refused
+operation gets 403 every time, but the `demo.action_blocked` audit row is written only the first
+time per demo session and operation. The demo session record keeps the list of operations already
+audited (one atomic update, so parallel retries still write one row) and is deleted with the demo.
+The audit log is shared by every tenant and kept for 400 days, so a retry loop must not be able to
+grow it; one row per session and operation still shows what a visitor tried.
+
 Pages variables: `NODE_VERSION=22`, `API_ORIGIN` (https Render URL), `PROXY_SHARED_SECRET`
 (encrypted, same value as on Render; **Production only**, never Preview), optional
 `UPSTREAM_TIMEOUT_MS` (75 000: a cold start takes about a minute), `MAX_BODY_BYTES`.

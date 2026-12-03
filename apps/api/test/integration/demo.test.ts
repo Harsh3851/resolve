@@ -360,6 +360,40 @@ describe('restricted actions', () => {
     expect(invite.status).toBe(201);
   });
 
+  it('audits a refused operation once per demo, however often it is retried (D-2)', async () => {
+    const fresh = await createDemo(inst);
+    const createKey = () =>
+      request(inst.app)
+        .post(`${wsPath(fresh)}/api-keys`)
+        .set(bearer(fresh.accessToken))
+        .send({ name: 'k', scopes: ['tickets.read'] });
+    // Parallel retries race for the first-seen marker; sequential ones find it set.
+    for (const res of await Promise.all([createKey(), createKey(), createKey()])) {
+      expectRestricted(res);
+    }
+    for (let i = 0; i < 5; i++) expectRestricted(await createKey());
+    const blocked = async () => {
+      await settle(inst);
+      const res = await get(fresh, '/audit-logs?action=demo.action_blocked&limit=100');
+      expect(res.status).toBe(200);
+      return (res.body.entries as any[]).map((e) => e.targetId as string);
+    };
+    expect(await blocked()).toEqual(['createApiKey']);
+    // Another refused operation gets its own (single) row.
+    for (let i = 0; i < 3; i++) {
+      expectRestricted(
+        await request(inst.app)
+          .post(`${wsPath(fresh)}/invites`)
+          .set(bearer(fresh.accessToken))
+          .send({ email: 'friend@example.com', role: 'agent' }),
+      );
+    }
+    expect((await blocked()).sort()).toEqual(['createApiKey', 'createInvite']);
+    // The markers live on the demo's session record, which is deleted with the demo.
+    const session = await inst.api.demo.sys.byWorkspace(fresh.workspaceId);
+    expect(session?.blockedOps.sort()).toEqual(['createApiKey', 'createInvite']);
+  });
+
   it('outbound HTTP is refused inside a demo scope and allowed elsewhere', async () => {
     const calls: string[] = [];
     const inner = {
