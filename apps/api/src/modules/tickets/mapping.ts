@@ -1,15 +1,19 @@
 import {
   ATTACHMENT_NOTES,
+  messagePreview,
   type AiChatSummary,
   type AttachmentNote,
   type Message,
   type MessageSummary,
   type Ticket,
 } from '@resolve/shared';
-import type { MessageDoc, TicketDoc } from '../../infra/mongo/models/ticketing.js';
+import type { AttachmentDoc, MessageDoc, TicketDoc } from '../../infra/mongo/models/ticketing.js';
 
-/** Stored raster images may be previewed in the dashboard (through a blob: URL, ADR-0022). */
+/** Stored raster images may be previewed (through a blob: URL, ADR-0022 and ADR-0023). */
 const PREVIEWABLE: ReadonlySet<string> = new Set(['image/png', 'image/jpeg', 'image/webp']);
+/** Whether a file has stored content that is a raster image (a thumbnail can be shown). */
+export const isPreviewable = (a: Pick<AttachmentDoc, 'fileId' | 'contentType'>): boolean =>
+  Boolean(a.fileId) && PREVIEWABLE.has(a.contentType);
 const isAttachmentNote = (v: unknown): v is AttachmentNote =>
   typeof v === 'string' && (ATTACHMENT_NOTES as readonly string[]).includes(v);
 
@@ -98,7 +102,7 @@ export function toMessage(m: MessageDoc): Message {
       contentType: a.contentType,
       sha256: a.sha256,
       note: isAttachmentNote(a.note) ? a.note : null,
-      previewable: Boolean(a.fileId) && PREVIEWABLE.has(a.contentType),
+      previewable: isPreviewable(a),
     })),
     attachmentsOmitted: m.attachmentsOmitted,
     delivery: m.delivery
@@ -132,7 +136,8 @@ export function toMessageSummary(m: MessageDoc): MessageSummary {
     direction: m.direction,
     authorType: m.authorType,
     authorId: m.authorId,
-    preview: m.text.replace(/\s+/g, ' ').trim().slice(0, 280),
+    // A message that is only files previews as "📎 1 attachment", never as a blank line.
+    preview: messagePreview(m.text, m.attachments.length),
     attachmentCount: m.attachments.length,
     delivery: m.delivery
       ? {

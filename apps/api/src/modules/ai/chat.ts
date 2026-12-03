@@ -55,6 +55,7 @@ import { Redactor } from './privacy/redact.js';
 import type { AiChatTurnDoc, AiRepository } from './repository.js';
 import { claimsHuman, matchFrustration, matchHumanRequest, matchSensitiveTopic } from './rules.js';
 import type { AiSettingsService, EffectiveAiSettings } from './settings.js';
+import { messageTextForModel } from './message-text.js';
 
 /*
  * AI-first widget chat (ADR-0019). The AI assistant answers a widget visitor ONLY when every
@@ -741,13 +742,13 @@ export class ChatAnswerService {
         ...(this.deps.vettedModels !== undefined ? { vettedModels: this.deps.vettedModels } : {}),
       },
       {
-        latest: latest.text,
-        previousVisitor: previousVisitor?.text ?? null,
+        latest: messageTextForModel(latest),
+        previousVisitor: previousVisitor ? messageTextForModel(previousVisitor) : null,
         previousAnswered,
-        visitorTexts: thread.filter((m) => m.direction === 'in').map((m) => m.text),
+        visitorTexts: thread.filter((m) => m.direction === 'in').map(messageTextForModel),
         history: before.map((m) => ({
           role: m.direction === 'in' ? ('visitor' as const) : ('support' as const),
-          text: m.text,
+          text: messageTextForModel(m),
         })),
         turns: aiChat.turns,
         maxTurns: cfg.aiAnswers.maxTurns,

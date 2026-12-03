@@ -329,7 +329,10 @@ export function buildInboundEmail(input: {
       .filter((a) => a.length > 0 && a.length <= MAX_ADDRESS_CHARS)
       .slice(0, MAX_ADDRESSES),
     subject: subject || '(no subject)',
-    text: text || '(empty message)',
+    // A mail that is only files keeps an empty text: the files are its content (ADR-0023).
+    text:
+      text ||
+      (kept.length > 0 || omitted + (input.attachmentsOmitted ?? 0) > 0 ? '' : '(empty message)'),
     html,
     attachments: kept,
     attachmentsOmitted: omitted + (input.attachmentsOmitted ?? 0),

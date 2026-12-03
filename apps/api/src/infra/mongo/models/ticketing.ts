@@ -401,7 +401,26 @@ const messageSchema = new Schema<MessageDoc>(
     direction: { type: String, enum: ['in', 'out', 'internal'], required: true },
     authorType: { type: String, enum: ['customer', 'agent', 'ai', 'system'], required: true },
     authorId: { type: String, default: null },
-    text: { type: String, required: true },
+    text: {
+      type: String,
+      // Always present, but it may be empty for a message that is only files (a widget file
+      // sent without a caption, a mail with no body; ADR-0023): a built-in `required` would
+      // refuse the empty string. A message with neither text nor files is refused.
+      required(this: Partial<MessageDoc>) {
+        return typeof this.text !== 'string';
+      },
+      validate: {
+        validator(this: Partial<MessageDoc>, v: string) {
+          return (
+            v.trim().length > 0 ||
+            (this.attachments?.length ?? 0) > 0 ||
+            (this.attachmentsOmitted ?? 0) > 0 ||
+            (this.htmlSanitized ?? '').trim().length > 0
+          );
+        },
+        message: 'a message needs text or files',
+      },
+    },
     htmlSanitized: { type: String, default: null },
     email: {
       type: new Schema(
