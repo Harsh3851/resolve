@@ -49,6 +49,16 @@ anonymousTest(
       // Created through the API, so the channel is API.
       await expect(page.getByTestId('analytics-volume')).toContainText('API 1');
       await expect(page.getByTestId('analytics-priority')).toContainText('High');
+      // No AI-first chats here: the AI chat card says so instead of showing empty rates.
+      await expect(page.getByTestId('ai-chat-analytics-empty')).toContainText(
+        'No AI-first chats in this range',
+      );
+      for (const width of [375, 768, 1280]) {
+        await page.setViewportSize({ width, height: 800 });
+        await expect(page.getByTestId('ai-chat-analytics')).toBeVisible();
+        await axe(page, `analytics with the AI chat card at ${String(width)} px`);
+        await expectNoHorizontalScroll(page);
+      }
     });
 
     await test.step('range presets', async () => {
@@ -81,9 +91,14 @@ anonymousTest(
       expect(await res.json()).toEqual({ timezone: 'Asia/Kolkata', csatEnabled: false });
     });
 
-    await axe(page, 'analytics');
-    await page.setViewportSize({ width: 375, height: 800 });
-    await expectNoHorizontalScroll(page);
+    // After the time zone change the range is being recounted, so the panels may be empty here;
+    // the AI chat card itself was checked above.
+    for (const width of [1280, 768, 375]) {
+      await page.setViewportSize({ width, height: 800 });
+      await expect(page.getByTestId('analytics-kpis')).toBeVisible();
+      await axe(page, `analytics at ${String(width)} px`);
+      await expectNoHorizontalScroll(page);
+    }
     expect(errors).toEqual([]);
   },
 );

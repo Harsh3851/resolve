@@ -380,3 +380,41 @@ test('Settings > AI shows AI answers on and warns before AI or masking is turned
   await expect(page.getByTestId('widget-ai').getByTestId('ai-answers-state')).toHaveText('On');
   await page.context().close();
 });
+
+test('Analytics shows the AI chat answers card from the real rollup at 375, 768 and 1280 px', async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  // Recount today (the workspace reports in UTC) so the chats of this run are in the rollup.
+  const today = new Date().toISOString().slice(0, 10);
+  const res = await setup.desk.api.post(
+    `/api/v1/workspaces/${setup.desk.workspaceId}/analytics/rebuild`,
+    { headers: bearer(setup.desk), data: { from: today, to: today } },
+  );
+  expect(res.status(), await res.text()).toBeLessThan(300);
+
+  const page = await dashboard(browser, '/analytics');
+  const card = page.getByTestId('ai-chat-analytics');
+  await expect(async () => {
+    await page.reload();
+    await expect(card.getByTestId('ai-rate-confirmed')).toHaveText(/^\s*\d+%\s*$/, {
+      timeout: 3_000,
+    });
+  }).toPass({ timeout: 90_000 });
+  await expect(card.getByTestId('ai-rate-handover')).toHaveText(/^\s*\d+%\s*$/);
+  await expect(card.getByTestId('ai-reasons')).toContainText('Customer asked for a person');
+  await expect(card.getByTestId('ai-chat-analytics-explain')).toContainText(
+    'assumed resolutions are never added to the AI resolution rate',
+  );
+
+  for (const width of [375, 768, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(card).toBeVisible();
+    expect(await audit(page)).toEqual({ hscroll: 0, axe: [] });
+    if (width !== 1280)
+      await card.screenshot({
+        path: test.info().outputPath(`analytics-ai-chat-${String(width)}.png`),
+      });
+  }
+  await page.context().close();
+});
