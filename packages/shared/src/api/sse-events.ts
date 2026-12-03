@@ -4,6 +4,7 @@ import { isoDateTimeSchema, ulidSchema } from '../common/primitives.js';
 import { kbIndexStateSchema } from '../kb/kb.schemas.js';
 import { aiActionEventSchema, aiDraftEventSchema, aiTriageEventSchema } from './ai.js';
 import { aiHandoverReasonSchema } from './ai-chat.js';
+import { notificationCreatedEventSchema, notificationReadEventSchema } from './notifications.js';
 import {
   messageDeliverySchema,
   messageSummarySchema,
@@ -40,6 +41,8 @@ export const SSE_EVENT_TYPES = [
   'conversation.typing',
   'csat.received',
   'member.updated',
+  'notification.created',
+  'notification.read',
 ] as const;
 export const sseEventTypeSchema = z.enum(SSE_EVENT_TYPES);
 export type SseEventType = z.infer<typeof sseEventTypeSchema>;
@@ -64,7 +67,19 @@ export const SSE_EVENT_PERMISSIONS: Readonly<Record<SseEventType, Permission>> =
   'conversation.typing': 'tickets.read',
   'csat.received': 'tickets.read',
   'member.updated': 'members.read',
+  'notification.created': 'tickets.read',
+  'notification.read': 'tickets.read',
 };
+
+/**
+ * Events addressed to one member (ADR-0024). The stored event names its recipients; the stream
+ * sends each subscriber only its own part and skips the event for everyone else, on live
+ * delivery and on replay alike. Other members never learn that the event exists.
+ */
+export const SSE_RECIPIENT_EVENT_TYPES: ReadonlySet<SseEventType> = new Set<SseEventType>([
+  'notification.created',
+  'notification.read',
+]);
 
 export const SSE_EVENT_DATA = {
   'ticket.created': z.object({ ticket: ticketSchema }),
@@ -146,6 +161,10 @@ export const SSE_EVENT_DATA = {
   }),
   /** A member changed their display name (Settings > Account); lists rename them in place. */
   'member.updated': z.object({ userId: ulidSchema, displayName: z.string() }),
+  /** A new item in the receiving member's notification feed (only ever their own). */
+  'notification.created': notificationCreatedEventSchema,
+  /** The receiving member marked notifications read, possibly on another device. */
+  'notification.read': notificationReadEventSchema,
 } as const satisfies Record<SseEventType, z.ZodType>;
 
 export type SseEventData<T extends SseEventType> = z.infer<(typeof SSE_EVENT_DATA)[T]>;
