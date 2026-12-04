@@ -13,7 +13,9 @@ import { fill, type Strings } from './i18n.js';
  * images as thumbnails that open a viewer inside the panel, every other file (and an image that
  * cannot be shown) as a chip with a download button. The bytes come from the visitor route with
  * the bearer token and are shown through blob: URLs (a plain <img src> cannot send the token);
- * every URL made here is revoked when the conversation is cleared.
+ * every URL made here is revoked when the conversation is cleared. Thumbnails are fetched only
+ * when they come near the visible part of the log, and no bytes are kept beyond the thumbnail's
+ * own URL: the viewer and a download reuse it, other downloads are fetched each time.
  */
 
 /** Material "description" (Apache-2.0). */
@@ -86,12 +88,16 @@ interface OpenViewer {
 
 type ThumbFile = WidgetAttachment & { id: string };
 
+/** Thumbnails start loading this far before they scroll into view. */
+const LAZY_MARGIN = '200px';
+
 export class FileViews {
-  /** Every blob: URL made for a thumbnail, revoked by clear(). */
-  private readonly urls = new Set<string>();
-  /** Fetched bytes, so the viewer and a download do not fetch a shown thumbnail again. */
-  private readonly blobs = new Map<string, Blob>();
+  /** The blob: URL of each fetched thumbnail (`message/file`), revoked by clear(). */
+  private readonly thumbUrls = new Map<string, string>();
   private readonly downloading = new Set<string>();
+  /** Loads thumbnails as they near the view; null until needed or where unsupported. */
+  private observer: IntersectionObserver | null = null;
+  private readonly pending = new Map<Element, () => void>();
   private viewer: OpenViewer | null = null;
   /** Bumped by clear(): a fetch that finishes after it belongs to a conversation that is gone. */
   private generation = 0;
@@ -117,9 +123,11 @@ export class FileViews {
   clear(): void {
     this.generation++;
     this.closeViewer(false);
-    for (const url of this.urls) URL.revokeObjectURL(url);
-    this.urls.clear();
-    this.blobs.clear();
+    this.observer?.disconnect();
+    this.observer = null;
+    this.pending.clear();
+    for (const url of this.thumbUrls.values()) URL.revokeObjectURL(url);
+    this.thumbUrls.clear();
     this.downloading.clear();
   }
 
@@ -214,16 +222,44 @@ export class FileViews {
       const src = img.getAttribute('src');
       if (src) this.openViewer(a, src, open, messageId);
     });
-    this.bytes(messageId, a.id, 'inline').then(
-      (blob) => {
-        if (generation !== this.generation) return;
-        img.setAttribute('src', this.objectUrl(blob));
-      },
-      () => {
-        if (generation === this.generation) fallback();
-      },
-    );
+    this.whenNearView(card, () => {
+      this.opts.api.attachment(messageId, a.id, 'inline').then(
+        (blob) => {
+          if (generation !== this.generation) return;
+          const url = URL.createObjectURL(blob);
+          this.thumbUrls.set(`${messageId}/${a.id}`, url);
+          img.setAttribute('src', url);
+        },
+        () => {
+          if (generation === this.generation) fallback();
+        },
+      );
+    });
     return card;
+  }
+
+  /** Runs `load` once `el` comes near the view; at once where IntersectionObserver is missing. */
+  private whenNearView(el: Element, load: () => void): void {
+    const IO = (globalThis as { IntersectionObserver?: typeof IntersectionObserver })
+      .IntersectionObserver;
+    if (typeof IO !== 'function') {
+      load();
+      return;
+    }
+    this.observer ??= new IO(
+      (entries) => {
+        for (const e of entries) {
+          const run = e.isIntersecting ? this.pending.get(e.target) : undefined;
+          if (!run) continue;
+          this.pending.delete(e.target);
+          this.observer?.unobserve(e.target);
+          run();
+        }
+      },
+      { rootMargin: LAZY_MARGIN },
+    );
+    this.pending.set(el, load);
+    this.observer.observe(el);
   }
 
   private chip(messageId: string, a: WidgetAttachment): HTMLElement {
@@ -361,27 +397,10 @@ export class FileViews {
 
   // ------------------------------------------------------------------ bytes
 
-  private async bytes(
-    messageId: string,
-    attachmentId: string,
-    disposition: 'inline' | 'attachment',
-  ): Promise<Blob> {
-    const key = `${messageId}/${attachmentId}`;
-    const known = this.blobs.get(key);
-    if (known) return known;
-    const generation = this.generation;
-    const blob = await this.opts.api.attachment(messageId, attachmentId, disposition);
-    if (generation === this.generation) this.blobs.set(key, blob);
-    return blob;
-  }
-
-  private objectUrl(blob: Blob): string {
-    const url = URL.createObjectURL(blob);
-    this.urls.add(url);
-    return url;
-  }
-
-  /** Saves the file through a temporary link (the same bytes the server verified). */
+  /**
+   * Saves the file through a link (the same bytes the server verified): a shown thumbnail's own
+   * URL, or a fetched copy whose URL is revoked straight after.
+   */
   private async download(
     messageId: string,
     a: ThumbFile,
@@ -393,9 +412,13 @@ export class FileViews {
     button.disabled = true;
     const generation = this.generation;
     try {
-      const blob = await this.bytes(messageId, a.id, 'attachment');
-      if (generation !== this.generation) return;
-      const url = URL.createObjectURL(blob);
+      const shown = this.thumbUrls.get(key);
+      const url =
+        shown ?? URL.createObjectURL(await this.opts.api.attachment(messageId, a.id, 'attachment'));
+      if (generation !== this.generation) {
+        if (!shown) URL.revokeObjectURL(url);
+        return;
+      }
       const link = h(this.opts.doc, 'a', {
         attrs: { href: url, download: downloadName(a.name, a.contentType), rel: 'noopener' },
       });
@@ -403,10 +426,12 @@ export class FileViews {
       this.opts.layer.appendChild(link);
       link.click();
       link.remove();
-      // The browser has taken the URL once the click returns; revoke it shortly after.
-      setTimeout(() => {
-        URL.revokeObjectURL(url);
-      }, 1_000);
+      // The browser has taken the URL once the click returns; revoke a fetched copy shortly after.
+      if (!shown) {
+        setTimeout(() => {
+          URL.revokeObjectURL(url);
+        }, 1_000);
+      }
     } catch {
       if (generation === this.generation) this.opts.notify(this.opts.t.downloadFailed);
     } finally {

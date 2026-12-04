@@ -922,7 +922,7 @@ describe('ChatWidget files (ADR-0023)', () => {
       expect(s.doc.activeElement).toBe(thumb);
     });
 
-    it('downloads from the viewer reuse the fetched bytes and save under a safe name', async () => {
+    it("downloads from the viewer reuse the thumbnail's URL and save under a safe name", async () => {
       const s = setup();
       await s.start();
       await teamSends(s, [image({ name: 'shot.html' })]);
@@ -932,12 +932,102 @@ describe('ChatWidget files (ADR-0023)', () => {
       must(s.root.querySelector('[data-testid="viewer-download"]')).click();
       await flush();
       expect(s.api.reads).toHaveLength(1);
+      expect(made).toHaveLength(1);
       const link = must(s.doc.clicks.find((el) => el.tagName === 'A'));
       expect(link.getAttribute('download')).toBe('shot.png');
-      expect(link.getAttribute('href')).toBe(made[1]);
+      expect(link.getAttribute('href')).toBe(made[0]);
       expect(link.parent).toBeNull();
+      // Still the thumbnail's source: not revoked by the download.
       vi.advanceTimersByTime(1_000);
-      expect(revoked).toContain(made[1]);
+      expect(revoked).toEqual([]);
+    });
+
+    it('keeps no downloaded bytes: each download fetches, its URL is revoked after a second', async () => {
+      const s = setup();
+      await s.start();
+      await teamSends(s, [image({ contentType: 'application/pdf', previewable: false })]);
+      const button = must(s.root.querySelector('[data-testid="file-download"]'));
+      button.click();
+      await flush();
+      vi.advanceTimersByTime(1_000);
+      expect(revoked).toEqual([made[0]]);
+      button.click();
+      await flush();
+      expect(s.api.reads).toHaveLength(2);
+      vi.advanceTimersByTime(1_000);
+      expect(revoked).toEqual([made[0], made[1]]);
+    });
+
+    describe('with IntersectionObserver', () => {
+      let observers: { cb: IntersectionObserverCallback; targets: Set<unknown> }[];
+      beforeEach(() => {
+        observers = [];
+        class FakeObserver {
+          readonly targets = new Set<unknown>();
+          constructor(readonly cb: IntersectionObserverCallback) {
+            observers.push(this);
+          }
+          observe(el: unknown) {
+            this.targets.add(el);
+          }
+          unobserve(el: unknown) {
+            this.targets.delete(el);
+          }
+          disconnect() {
+            this.targets.clear();
+          }
+        }
+        vi.stubGlobal('IntersectionObserver', FakeObserver);
+      });
+      afterEach(() => {
+        vi.unstubAllGlobals();
+      });
+      const intersect = (target: unknown, isIntersecting = true) => {
+        for (const o of observers) {
+          if (o.targets.has(target)) {
+            o.cb(
+              [{ target, isIntersecting } as unknown as IntersectionObserverEntry],
+              o as unknown as IntersectionObserver,
+            );
+          }
+        }
+      };
+
+      it('fetches a thumbnail only when it comes near the view, once', async () => {
+        const s = setup();
+        await s.start();
+        const m = await teamSends(s, [image(), image({ id: 'e'.repeat(24) })]);
+        expect(s.api.reads).toEqual([]);
+        const [first, second] = s.root.querySelectorAll('[data-testid="file-card"]');
+        intersect(first, false);
+        expect(s.api.reads).toEqual([]);
+        intersect(first);
+        await flush();
+        expect(s.api.reads).toEqual([`${m.id}/${'a'.repeat(24)}/inline`]);
+        intersect(first);
+        await flush();
+        expect(s.api.reads).toHaveLength(1);
+        intersect(second);
+        await flush();
+        expect(s.api.reads).toEqual([
+          `${m.id}/${'a'.repeat(24)}/inline`,
+          `${m.id}/${'e'.repeat(24)}/inline`,
+        ]);
+      });
+
+      it('a thumbnail never loaded fetches nothing after the conversation is cleared', async () => {
+        const s = setup();
+        await s.start();
+        await teamSends(s, [image()]);
+        const card = must(s.root.querySelector('[data-testid="file-card"]'));
+        s.api.conversation = null;
+        s.api.messages = [];
+        s.widget.reset();
+        await flush();
+        intersect(card);
+        await flush();
+        expect(s.api.reads).toEqual([]);
+      });
     });
 
     it('a PDF is a chip with a download that fetches it as an attachment', async () => {
