@@ -145,10 +145,17 @@ describe('creating a demo', () => {
     let clean = 0;
     let actions = 0;
     let triaged = 0;
+    /** Tickets whose AI panel shows a triage result and a proposed draft (the tour's step 3). */
+    const tourReady = new Set<string>();
     for (const t of tickets) {
       const ai = await get(demo, `/tickets/${t.id}/ai`);
       expect(ai.status).toBe(200);
       if (ai.body.triage) triaged++;
+      if (ai.body.triage && (ai.body.drafts as any[]).some((d) => d.status === 'proposed')) {
+        tourReady.add(t.id);
+        // The list tells the tour which tickets are worth a lookup (web: tour-ticket.ts).
+        expect(t.aiStatus).not.toBeNull();
+      }
       for (const d of ai.body.drafts) {
         drafts++;
         expect(d.status).toBe('proposed');
@@ -166,6 +173,14 @@ describe('creating a demo', () => {
     expect(clean).toBeGreaterThanOrEqual(1);
     expect(drafts - clean).toBeGreaterThanOrEqual(1);
     expect(actions).toBeGreaterThanOrEqual(1);
+
+    // The demo tour (finding F5): the newest inbox row is a chat with no triage and no draft,
+    // so "the first ticket" is the wrong one to open; open tickets with both exist further down.
+    const inbox = (await get(demo, '/tickets?status=open&limit=50')).body.tickets as any[];
+    expect(inbox[0].subject).toBe('Quick question about my order');
+    expect(inbox[0].aiStatus).toBeNull();
+    expect(tourReady.has(inbox[0].id)).toBe(false);
+    expect(inbox.filter((t) => tourReady.has(t.id)).length).toBeGreaterThanOrEqual(3);
 
     // AI-first widget chat (ADR-0019): one resolved by the AI, two handed over, with turn logs.
     // "AI handovers" (`ai=handed_over`) lists only the handover nobody has picked up yet; the
