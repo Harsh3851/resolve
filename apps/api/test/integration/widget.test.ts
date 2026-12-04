@@ -659,7 +659,7 @@ describe('KB suggestions', () => {
         .set(bearer(ws.accessToken))
         .send({
           title: `Refund policy ${name}`,
-          body: `# Refunds\n\nRefund window parcel return label ${name} within thirty days.`,
+          body: `# Refunds\n\nRefund window parcel return label ${name} within thirty days. Open Settings > Billing > Refunds.`,
           status,
           visibility,
         });
@@ -686,13 +686,20 @@ describe('KB suggestions', () => {
     const v = await session(k);
     const res = await request(inst.app)
       .get(w('/kb/suggest'))
-      .query({ q: 'refund window parcel return label within thirty days' })
+      .query({
+        q: 'refund window parcel return label within thirty days open settings billing refunds',
+      })
       .set(asVisitor(v.token));
     expect(res.status).toBe(200);
     const docIds = res.body.suggestions.map((s: any) => s.documentId);
     expect(docIds).toContain(ids['public']);
     expect(docIds).not.toContain(ids['internal']);
     expect(docIds).not.toContain(ids['draft']);
+    // The excerpt keeps a ">" that is part of a sentence (production finding F8a).
+    const shown = res.body.suggestions.find((s: any) => s.documentId === ids['public']);
+    expect(shown.snippet).toBe(
+      'Refund window parcel return label public within thirty days. Open Settings > Billing > Refunds.',
+    );
   });
 
   it('opens public articles only; internal and draft ones are 404', async () => {

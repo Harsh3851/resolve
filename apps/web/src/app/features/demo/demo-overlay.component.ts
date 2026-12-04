@@ -20,8 +20,11 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { AuthService } from '../../core/identity/auth.service';
 import { ButtonDirective } from '../../ui/button/button.directive';
 import { IconComponent } from '../../ui/icon/icon.component';
+import { AiApi } from '../ai/data/ai-api';
+import { TicketApi } from '../tickets/data/ticket-api';
 import { DemoApi } from './demo-session';
 import { type DemoSession, TOUR_KEY, clearDemoSession } from './demo-storage';
+import { tourTicketLookup } from './tour-ticket';
 
 interface TourStep {
   readonly title: string;
@@ -44,9 +47,10 @@ const STEPS: readonly TourStep[] = [
   },
   {
     title: 'Open a ticket',
-    text: 'Open the first ticket in the list. The conversation, its details and the AI assistant sit side by side.',
+    text: 'Open a ticket the AI has already worked on. The conversation, its details and the AI assistant sit side by side.',
     route: '/inbox',
-    target: '[data-testid="ticket-row"]',
+    // The row of the ticket the tour opens is outlined instead once it is known (targetsOf).
+    target: '[data-testid="ticket-list"]',
     page: /^\/(inbox|tickets\/[a-f0-9]{24})$/,
   },
   {
@@ -79,6 +83,8 @@ const STEPS: readonly TourStep[] = [
   },
 ];
 
+/** The step that offers to open a ticket (index into STEPS). */
+const OPEN_TICKET_STEP = 1;
 const MINUTE = 60_000;
 
 /**
@@ -189,6 +195,16 @@ const MINUTE = 60_000;
         <p class="count">Step {{ (step() ?? 0) + 1 }} of {{ steps.length }}</p>
         <h2 id="tour-title" class="tour-title" tabindex="-1">{{ s.title }}</h2>
         <p id="tour-text" class="tour-text">{{ s.text }}</p>
+        @if (step() === openTicketStep && lookupFailed()) {
+          <p class="hint" role="alert" data-testid="demo-tour-lookup-failed">
+            The tickets could not be loaded. Check your connection and try again.
+          </p>
+        } @else if (step() === openTicketStep && tourTicket() === null) {
+          <p class="hint" data-testid="demo-tour-no-draft">
+            No ticket has an AI draft waiting right now. Open any ticket and choose "Draft a reply"
+            in the AI panel to see one written.
+          </p>
+        }
         @if (missing()) {
           <p class="hint" data-testid="demo-tour-hint">
             {{
@@ -203,15 +219,17 @@ const MINUTE = 60_000;
           @if ((step() ?? 0) > 0) {
             <button type="button" rsButton size="sm" variant="ghost" (click)="go(-1)">Back</button>
           }
-          @if ((step() ?? 0) === 1) {
+          @if (step() === openTicketStep && (tourTicket() !== null || lookupFailed())) {
             <button
               type="button"
               rsButton
               size="sm"
               variant="secondary"
-              (click)="openFirstTicket()"
+              [loading]="opening()"
+              (click)="openTourTicket()"
+              data-testid="demo-tour-open-ticket"
             >
-              Open the first ticket
+              {{ lookupFailed() ? 'Try again' : 'Open a ticket with an AI draft' }}
             </button>
           }
           <button
@@ -238,7 +256,29 @@ export class DemoOverlayComponent {
   readonly session = input.required<DemoSession>();
 
   private readonly demoApi = inject(DemoApi);
+  private readonly ticketApi = inject(TicketApi);
+  private readonly aiApi = inject(AiApi);
   protected readonly formatRelative = formatRelative;
+  protected readonly openTicketStep = OPEN_TICKET_STEP;
+  /**
+   * The ticket the "Open a ticket" step opens: one whose AI panel shows a triage result and a
+   * proposed draft, found in the workspace's data (tour-ticket.ts). Undefined until looked up,
+   * null when no draft is waiting.
+   */
+  protected readonly tourTicket = signal<string | null | undefined>(undefined);
+  /** The last lookup ended in a request error (not the same as "no draft is waiting"). */
+  protected readonly lookupFailed = signal(false);
+  protected readonly opening = signal(false);
+  /** One lookup at a time: a click during the step's own lookup waits for it (tour-ticket.ts). */
+  private readonly lookup = tourTicketLookup(
+    async () =>
+      (
+        await firstValueFrom(
+          this.ticketApi.list(this.session().workspaceId, { status: 'open', limit: '50' }),
+        )
+      ).tickets,
+    (id) => firstValueFrom(this.aiApi.ticket(this.session().workspaceId, id)),
+  );
   protected readonly kindLabel = {
     ticket_reply: 'reply',
     csat_request: 'CSAT survey',
@@ -303,7 +343,19 @@ export class DemoOverlayComponent {
       });
     afterNextRender(() => {
       this.highlight();
+      // A reload on the "Open a ticket" step (setStep did not run).
+      if (this.step() === OPEN_TICKET_STEP) void this.findTicket();
     });
+  }
+
+  /** Looks the tour ticket up and outlines its row when the step is still on screen. */
+  private async findTicket(): Promise<string | null> {
+    const result = await this.lookup();
+    const found = result.kind === 'found' ? result.ticketId : null;
+    this.lookupFailed.set(result.kind === 'failed');
+    this.tourTicket.set(found);
+    if (this.step() === OPEN_TICKET_STEP) this.highlight();
+    return found;
   }
 
   private async refreshStatus(): Promise<void> {
@@ -373,14 +425,17 @@ export class DemoOverlayComponent {
     this.unmark();
   }
 
-  protected openFirstTicket(): void {
-    const link = this.doc.querySelector<HTMLAnchorElement>('[data-testid="ticket-row"] a[href]');
-    const href = link?.getAttribute('href');
-    if (href) {
-      this.setStep(2);
-      void this.router.navigateByUrl(href);
-    } else {
-      void this.router.navigateByUrl('/inbox');
+  /** Opens the ticket found by data (never "the first row": that one may have no AI work). */
+  protected async openTourTicket(): Promise<void> {
+    if (this.opening()) return;
+    this.opening.set(true);
+    try {
+      const id = this.tourTicket() ?? (await this.findTicket());
+      if (!id) return; // the card now says that no draft is waiting
+      this.setStep(OPEN_TICKET_STEP + 1);
+      await this.router.navigate(['/tickets', id]);
+    } finally {
+      this.opening.set(false);
     }
   }
 
@@ -415,6 +470,20 @@ export class DemoOverlayComponent {
       // The tour position just does not survive a reload.
     }
     this.highlight();
+    if (index === OPEN_TICKET_STEP) {
+      // Looked up each time the step opens: the visitor may have approved a draft meanwhile.
+      this.tourTicket.set(undefined);
+      this.lookupFailed.set(false);
+      void this.findTicket();
+    }
+  }
+
+  /** What to outline for a step, most specific first. */
+  private targetsOf(step: TourStep): string[] {
+    const id = this.tourTicket();
+    return step === STEPS[OPEN_TICKET_STEP] && id
+      ? [`[data-testid="ticket-row"][data-ticket-id="${id}"]`, step.target]
+      : [step.target];
   }
 
   private moveTo(step: TourStep | undefined): void {
@@ -435,8 +504,11 @@ export class DemoOverlayComponent {
     this.missing.set(false);
     if (!s) return;
     let tries = 0;
+    const targets = this.targetsOf(s);
     const find = (): boolean => {
-      const el = this.doc.querySelector<HTMLElement>(s.target);
+      const el = targets
+        .map((t) => this.doc.querySelector<HTMLElement>(t))
+        .find((found) => found !== null);
       if (!el) return false;
       this.outlined = el;
       el.setAttribute('data-tour-target', '');

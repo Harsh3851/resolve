@@ -610,8 +610,11 @@ describe('CSAT link', () => {
     expect(threading?.replyTo).toBe(agentMail?.threading?.replyTo);
     expect(threading?.messageId).toMatch(/@resolve\.test$/);
     expect(threading?.messageId).not.toBe(agentMail?.threading?.messageId);
-    // In-Reply-To: the latest message (the agent's reply); References: the whole conversation.
-    expect(threading?.inReplyTo).toBe(agentMail?.threading?.messageId);
+    // In-Reply-To: the customer's own latest mail, as for agent replies (an id their mailbox
+    // certainly holds: the Gmail API replaces the Message-ID of our own mail, ADR-0020).
+    // References: the whole conversation.
+    expect(threading?.inReplyTo).toMatch(/^csat-thread\.\d+@customer\.example$/);
+    expect(threading?.inReplyTo).toBe(agentMail?.threading?.inReplyTo);
     expect(threading?.references).toEqual([
       expect.stringMatching(/^csat-thread\.\d+@customer\.example$/),
       agentMail?.threading?.messageId,

@@ -12,6 +12,7 @@ import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } fro
 import { filter } from 'rxjs';
 import { type Permission, ROLES, ROLE_PERMISSIONS } from '@resolve/shared';
 import { AuthService } from '../../core/identity/auth.service';
+import { reachableWithoutWorkspace } from '../../core/identity/guards';
 import { ROLE_LABELS } from '../../core/identity/roles';
 import { IconComponent } from '../../ui/icon/icon.component';
 import { type IconName } from '../../ui/icon/icons';
@@ -36,7 +37,7 @@ function minimumRole(permission: Permission): string {
     <div class="layout">
       <nav class="subnav" aria-label="Settings">
         <p class="group">Account</p>
-        @for (link of accountLinks; track link.path) {
+        @for (link of accountLinks(); track link.path) {
           <a
             class="item"
             [routerLink]="link.path"
@@ -47,7 +48,17 @@ function minimumRole(permission: Permission): string {
             <span>{{ link.label }}</span>
           </a>
         }
-        <p class="group" [title]="workspaceName()">{{ workspaceName() }}</p>
+        @if (!hasWorkspace()) {
+          <!-- No workspace (the only one was deleted or left): nothing to configure but the
+               account; the way forward is a new workspace. -->
+          <p class="group">Workspace</p>
+          <a class="item" routerLink="/workspaces/new" data-testid="settings-create-workspace">
+            <rs-icon name="plus" />
+            <span>Create a workspace</span>
+          </a>
+        } @else {
+          <p class="group" [title]="workspaceName()">{{ workspaceName() }}</p>
+        }
         @for (link of workspaceLinks(); track link.path) {
           <a
             class="item"
@@ -101,10 +112,19 @@ export class SettingsLayoutComponent {
       .subscribe(reveal);
   }
 
-  protected readonly accountLinks: readonly SettingsLink[] = [
+  private readonly allAccountLinks: readonly SettingsLink[] = [
     { path: 'account', label: 'Account and security', icon: 'shield-check' },
     { path: 'preferences', label: 'Preferences', icon: 'palette' },
   ];
+
+  protected readonly hasWorkspace = computed(() => this.auth.workspaces().length > 0);
+
+  /** Without a workspace only the pages the auth guard lets through are listed. */
+  protected readonly accountLinks = computed(() =>
+    this.hasWorkspace()
+      ? this.allAccountLinks
+      : this.allAccountLinks.filter((l) => reachableWithoutWorkspace(`/settings/${l.path}`)),
+  );
 
   private readonly links: readonly SettingsLink[] = [
     { path: 'workspace', label: 'General', icon: 'settings', permission: 'workspace.read' },
@@ -127,6 +147,7 @@ export class SettingsLayoutComponent {
   );
 
   protected readonly workspaceLinks = computed(() => {
+    if (!this.hasWorkspace()) return [];
     this.auth.role();
     return this.links.map((l) => {
       const locked = l.permission ? !this.auth.can(l.permission) : false;

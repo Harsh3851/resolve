@@ -60,6 +60,7 @@ import {
 } from './attachments.js';
 import { toMessage, toMessageSummary, toTicket } from './mapping.js';
 import {
+  QUOTED_ID_LOOKBACK_MS,
   decodeCursor,
   ticketsRepository,
   toObjectId,
@@ -1797,17 +1798,28 @@ export class TicketsService {
     return null;
   }
 
-  /** Finds the conversation an inbound mail belongs to (headers first, then the reply token). */
+  /**
+   * Finds the conversation an inbound mail belongs to: its In-Reply-To/References against the
+   * stored Message-IDs, then the reply token, then (for a known sender) the ids their earlier
+   * authenticated mail quoted within QUOTED_ID_LOOKBACK_MS. The last step covers a transport that
+   * replaces the Message-ID we mint (the Gmail API, ADR-0020): the customer's client then quotes
+   * an id we never stored, which becomes known once one of their replies has reached the ticket.
+   */
   private async threadTarget(
     repo: TicketsRepository,
     email: InboundEmail,
     replyTokenValue: string | null,
+    customerId: string | null,
   ): Promise<TicketDoc | null> {
-    const ids = [...email.references, ...(email.inReplyTo ? [email.inReplyTo] : [])];
+    const ids = [...new Set([...email.references, ...(email.inReplyTo ? [email.inReplyTo] : [])])];
     let ticket: TicketDoc | null = null;
-    const hit = await repo.findByEmailIds([...new Set(ids)]);
+    const hit = await repo.findByEmailIds(ids);
     if (hit) ticket = await repo.findTicket(hit.ticketId);
     if (!ticket && replyTokenValue) ticket = await repo.findTicketByReplyToken(replyTokenValue);
+    if (!ticket && customerId) {
+      const since = new Date(this.now().getTime() - QUOTED_ID_LOOKBACK_MS);
+      ticket = await repo.findTicketQuotedBy(customerId, ids, since);
+    }
     // Follow merges (bounded) so replies to a merged duplicate land on the surviving ticket.
     for (let hops = 0; ticket?.mergedIntoId && hops < 5; hops++) {
       ticket = await repo.findTicket(ticket.mergedIntoId);
@@ -1853,7 +1865,12 @@ export class TicketsService {
       });
       return inserted ? { status: 'throttled', cap } : { status: 'duplicate' };
     }
-    const target = await this.threadTarget(repo, email, replyTokenValue);
+    const target = await this.threadTarget(
+      repo,
+      email,
+      replyTokenValue,
+      known ? String(known._id) : null,
+    );
     // A mail continues a conversation only when its sender is that conversation's customer AND
     // passed authentication; otherwise (spoofed From, a CC'd third party, a leaked Message-ID or
     // reply token) it opens a new ticket flagged unverified (review M1).

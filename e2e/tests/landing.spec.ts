@@ -156,12 +156,27 @@ test('demo (flag on, real endpoint): explicit start, banner, tour, simulated ema
   await test.step('the tour walks a seeded ticket, the AI panel, the KB and the widget', async () => {
     await tour.getByTestId('demo-tour-next').click();
     await expect(tour.getByRole('heading', { name: 'Open a ticket' })).toBeVisible();
-    await tour.getByRole('button', { name: 'Open the first ticket' }).click();
-    await expect(page).toHaveURL(/\/tickets\/[a-f0-9]{24}$/);
+    // The newest row is a chat the AI never triaged (no draft): the tour must not open it. It
+    // outlines and opens a ticket that has a triage result and a proposed draft (finding F5).
+    const firstRow = page.getByTestId('ticket-row').first();
+    await expect(firstRow).toContainText('Quick question about my order');
+    const outlined = page.locator('[data-testid="ticket-row"][data-tour-target]');
+    await expect(outlined).toHaveCount(1, { timeout: 15_000 });
+    const tourTicketId = await outlined.getAttribute('data-ticket-id');
+    expect(tourTicketId).toMatch(/^[a-f0-9]{24}$/);
+    expect(tourTicketId).not.toBe(await firstRow.getAttribute('data-ticket-id'));
+    await tour.getByRole('button', { name: 'Open a ticket with an AI draft' }).click();
+    await expect(page).toHaveURL(new RegExp(`/tickets/${tourTicketId ?? ''}$`));
     await expect(tour.getByRole('heading', { name: 'Triage and a cited draft' })).toBeVisible();
-    await expect(page.locator('[data-testid="ai-panel"][data-tour-target]')).toBeVisible({
-      timeout: 15_000,
-    });
+    const panel = page.locator('[data-testid="ai-panel"][data-tour-target]');
+    await expect(panel).toBeVisible({ timeout: 15_000 });
+    // What the step says is on screen: a triage summary and a proposed draft with citations.
+    await expect(panel.getByTestId('ai-triage').getByTestId('ai-summary')).not.toBeEmpty();
+    const draft = panel.getByTestId('ai-draft');
+    await expect(draft).toHaveAttribute('data-status', 'proposed');
+    await expect(draft.getByTestId('ai-draft-body')).not.toBeEmpty();
+    await expect(draft.getByTestId('ai-cite').first()).toBeVisible();
+    await expect(draft.getByTestId('ai-approve')).toBeVisible();
     await tour.getByTestId('demo-tour-next').click();
     await tour.getByTestId('demo-tour-next').click();
     await expect(page).toHaveURL(/\/knowledge$/);

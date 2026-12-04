@@ -402,8 +402,11 @@ export function composeTicketing(deps: {
     if (!ids) return null;
     const channel = await channels.replyChannel(ws, ids.channelId);
     const replyTo = replyToAddress(config.inboundAddress, channel, ids.replyToken);
-    // In-Reply-To: the latest message of the conversation (usually the resolving reply).
-    const parent = ids.references.at(-1) ?? ids.lastInbound;
+    // In-Reply-To: the customer's own latest message, as for agent replies. Their mailbox
+    // certainly holds that id; the id stored for our last reply may not be the one it was
+    // delivered with (the Gmail API replaces the Message-ID, ADR-0020). A conversation with no
+    // customer mail yet falls back to the latest stored id.
+    const parent = ids.lastInbound ?? ids.references.at(-1);
     return {
       messageId: `${ulid(clock.now().getTime()).toLowerCase()}@${config.messageIdDomain}`,
       ...(parent ? { inReplyTo: parent } : {}),

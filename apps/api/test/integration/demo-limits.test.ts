@@ -47,7 +47,10 @@ describe('demo abuse limits', () => {
     const third = await startDemo(inst, '2001:db8:1:1:abcd::30');
     expect(third.status).toBe(429);
     expect(third.body.error.code).toBe('RATE_LIMITED');
+    // The refusal names the limit that was hit; Retry-After is the end of that clock hour.
+    expect(third.body.error.reason).toBe('DEMO_LIMIT_HOUR');
     expect(Number(third.headers['retry-after'])).toBeGreaterThan(0);
+    expect(Number(third.headers['retry-after'])).toBeLessThanOrEqual(3_600);
     // Another subscriber (/64) in the same network is not affected by that bucket.
     expect((await startDemo(inst, '2001:db8:1:2::10')).status).toBe(201);
   });
@@ -57,8 +60,24 @@ describe('demo abuse limits', () => {
     await purgeAllDemos(inst);
     expect((await startDemo(inst, '203.0.113.1')).status).toBe(201);
     expect((await startDemo(inst, '203.0.113.2')).status).toBe(201);
-    expect((await startDemo(inst, '203.0.113.3')).status).toBe(429);
+    const refused = await startDemo(inst, '203.0.113.3');
+    expect(refused.status).toBe(429);
+    expect(refused.body.error.reason).toBe('DEMO_LIMIT_HOUR');
+    expect(Number(refused.headers['retry-after'])).toBeLessThanOrEqual(3_600);
     expect((await startDemo(inst, '203.0.114.3')).status).toBe(201);
+  });
+
+  it('a daily per-client refusal is named as daily, with the end of the UTC day as Retry-After', async () => {
+    const inst = instance({ limits: { perPrefixDay: 1 } });
+    await purgeAllDemos(inst);
+    expect((await startDemo(inst, '198.51.100.7')).status).toBe(201);
+    const at = clock.now().getTime();
+    const refused = await startDemo(inst, '198.51.100.7');
+    expect(refused.status).toBe(429);
+    expect(refused.body.error.reason).toBe('DEMO_LIMIT_DAY');
+    expect(refused.body.error.reason).not.toBe('DEMO_LIMIT_HOUR');
+    const endOfDay = Math.ceil(((Math.floor(at / 86_400_000) + 1) * 86_400_000 - at) / 1000);
+    expect(Math.abs(Number(refused.headers['retry-after']) - endOfDay)).toBeLessThanOrEqual(2);
   });
 
   it('caps demos per day platform-wide (a refused demo does not count)', async () => {
@@ -70,6 +89,7 @@ describe('demo abuse limits', () => {
     const refused = await startDemo(capped);
     expect(refused.status).toBe(429);
     expect(refused.body.error.message).toMatch(/demos are used up/);
+    expect(refused.body.error.reason).toBe('DEMO_LIMIT_PLATFORM_DAY');
     expect(await quotas.peek('demo:created', 86_400_000, clock.now().getTime())).toBe(used + 1);
   });
 
@@ -103,6 +123,7 @@ describe('demo abuse limits', () => {
     // A third demo from the same address: refused although global slots remain.
     const third = await startDemo(inst, '192.0.2.10');
     expect(third.status).toBe(429);
+    expect(third.body.error.reason).toBe('DEMO_LIMIT_OPEN');
     expect(Number(third.headers['retry-after'])).toBeGreaterThanOrEqual(30);
     // Half the slots (3 of 6) are now taken: the network's share drops from 4 to 2, so a
     // neighbour in the same /24 is refused while another network still gets in.

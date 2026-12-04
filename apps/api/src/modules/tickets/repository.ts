@@ -98,6 +98,54 @@ export interface ListFilters extends TicketListQuery {
   meUserId?: string;
 }
 
+/** How far back a customer's mail is searched for quoted Message-IDs (ADR-0020 "Threading"). */
+export const QUOTED_ID_LOOKBACK_MS = 180 * 86_400_000;
+
+/** At most this many ids go into a References header. */
+const REFERENCES_MAX = 20;
+
+/**
+ * Filter of the quoted-id lookup (findTicketQuotedBy). Only authenticated mail counts: an
+ * unauthenticated mail is stored under the address it claims, so a spoofed From must never
+ * become evidence of which conversation that customer's mail belongs to. The index
+ * `{ workspaceId, authorId, createdAt }` serves it: one customer's messages since `since`.
+ */
+export function inboundQuotingFilter(
+  workspaceId: string,
+  customerId: string,
+  ids: readonly string[],
+  since: Date,
+) {
+  const quoted = op({ $in: [...ids] });
+  return {
+    workspaceId,
+    authorId: customerId,
+    createdAt: op({ $gte: since }),
+    direction: 'in' as const,
+    'email.senderVerified': true,
+    $or: [{ 'email.references': quoted }, { 'email.inReplyTo': quoted }],
+  };
+}
+
+/**
+ * The ids of a References header from the conversation's ids in order, where `stored` are the
+ * Message-IDs of its own messages. Past the limit the newest stored ids are kept first (the
+ * conversation itself), then the newest quoted ones fill what is left; the order is unchanged.
+ */
+export function referencesWindow(
+  ordered: readonly string[],
+  stored: ReadonlySet<string>,
+  max = REFERENCES_MAX,
+): string[] {
+  if (ordered.length <= max) return [...ordered];
+  const keep = new Set(ordered.filter((id) => stored.has(id)).slice(-max));
+  for (let i = ordered.length - 1; i >= 0 && keep.size < max; i--) {
+    const id = ordered[i];
+    if (id !== undefined) keep.add(id);
+  }
+  return ordered.filter((id) => keep.has(id));
+}
+
 export function ticketsRepository(connection: Connection, workspaceId: string) {
   const m: TicketingModels = ticketingModels(connection);
   const ws = { workspaceId };
@@ -586,7 +634,47 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
         .exec();
     },
 
-    /** Message-IDs of the thread, oldest first (for References), and the latest inbound one. */
+    /**
+     * The live ticket holding the newest authenticated mail from this customer, since `since`,
+     * that quoted one of `ids` in its In-Reply-To/References. A transport may replace the
+     * Message-ID we mint (the Gmail API does, ADR-0020): the id the customer's mailbox holds for
+     * our mail is then known only from what their replies quoted. Only the sender's own,
+     * authenticated mail is searched (inboundQuotingFilter), and a ticket in the trash never
+     * hides a live one that the same id was quoted in.
+     */
+    async findTicketQuotedBy(
+      customerId: string,
+      ids: readonly string[],
+      since: Date,
+    ): Promise<TicketDoc | null> {
+      if (ids.length === 0) return null;
+      const rows = await m.messages
+        .find(inboundQuotingFilter(workspaceId, customerId, ids, since))
+        .select({ ticketId: 1, createdAt: 1, workspaceId: 1 })
+        .sort({ createdAt: -1 })
+        .lean<Pick<MessageDoc, 'ticketId'>[]>()
+        .exec();
+      const seen = new Set<string>();
+      for (const { ticketId } of rows) {
+        if (seen.has(String(ticketId))) continue;
+        seen.add(String(ticketId));
+        const ticket = await m.tickets
+          .findOne({ ...live, _id: ticketId })
+          .lean<TicketDoc>()
+          .exec();
+        if (ticket) return ticket;
+      }
+      return null;
+    },
+
+    /**
+     * Message-IDs of the thread, oldest first (for References), and the latest inbound one.
+     * Besides the stored ids this includes what the customer's mail quoted: the ids of our own
+     * mail as their mailbox holds them, which differ from the stored ones when the transport
+     * replaced our Message-ID (ADR-0020). With a transport that keeps it, both are the same ids
+     * unless the customer quoted mail from elsewhere; the stored ids win the window then
+     * (referencesWindow).
+     */
     async threadEmailIds(
       ticketId: ObjectId,
       session?: ClientSession,
@@ -598,9 +686,19 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
         .session(session ?? null)
         .lean<Pick<MessageDoc, 'email' | 'direction'>[]>()
         .exec();
-      const ids = rows.flatMap((r) => (r.email ? [r.email.messageId] : []));
+      const ids = new Set<string>();
+      const stored = new Set<string>();
+      for (const { email, direction } of rows) {
+        if (!email) continue;
+        if (direction === 'in') {
+          for (const quoted of email.references) ids.add(quoted);
+          if (email.inReplyTo) ids.add(email.inReplyTo);
+        }
+        ids.add(email.messageId);
+        stored.add(email.messageId);
+      }
       const lastInbound = rows.filter((r) => r.direction === 'in').at(-1)?.email?.messageId ?? null;
-      return { references: ids.slice(-20), lastInbound };
+      return { references: referencesWindow([...ids], stored), lastInbound };
     },
 
     /** Inbound messages of a customer since `since`; `verifiedOnly` counts authenticated ones (RM1). */

@@ -1,6 +1,11 @@
 import { isIPv4, isIPv6 } from 'node:net';
 import { createHash } from 'node:crypto';
-import { AI_CONSENT_VERSION, TICKET_PRIORITIES, type DemoStatusResponse } from '@resolve/shared';
+import {
+  AI_CONSENT_VERSION,
+  TICKET_PRIORITIES,
+  type DemoStatusResponse,
+  type ErrorReason,
+} from '@resolve/shared';
 import { ipKeyGenerator } from 'express-rate-limit';
 import type { Logger } from 'pino';
 import { AppError } from '../../http/errors.js';
@@ -119,7 +124,10 @@ export interface CreatedDemo {
   seedMs: number;
 }
 
-const rateLimited = (message: string) => new AppError(429, 'RATE_LIMITED', message);
+/** A refused demo start names the limit that was hit, so the client words it correctly. */
+type DemoLimitReason = Extract<ErrorReason, `DEMO_LIMIT_${string}`>;
+const rateLimited = (reason: DemoLimitReason, message: string) =>
+  AppError.withReason(429, 'RATE_LIMITED', reason, message);
 
 export class DemoService {
   private readonly vectorMemo = new Map<string, Buffer>();
@@ -145,21 +153,49 @@ export class DemoService {
     const refund = async () => {
       for (const t of taken.splice(0)) await quotas.refund(t.key, t.windowMs, at);
     };
-    const buckets = [
-      { key: `demo:prefix:${prefix}`, windowMs: HOUR, limit: limits.perPrefixHour },
-      { key: `demo:prefix-day:${prefix}`, windowMs: DAY, limit: limits.perPrefixDay },
-      { key: `demo:network:${network}`, windowMs: HOUR, limit: limits.perNetworkHour },
-      { key: 'demo:created', windowMs: DAY, limit: limits.dailyCreations },
+    const hourly = 'Too many demos from your network this hour; try again later';
+    const buckets: {
+      key: string;
+      windowMs: number;
+      limit: number;
+      reason: DemoLimitReason;
+      message: string;
+    }[] = [
+      {
+        key: `demo:prefix:${prefix}`,
+        windowMs: HOUR,
+        limit: limits.perPrefixHour,
+        reason: 'DEMO_LIMIT_HOUR',
+        message: hourly,
+      },
+      {
+        key: `demo:prefix-day:${prefix}`,
+        windowMs: DAY,
+        limit: limits.perPrefixDay,
+        reason: 'DEMO_LIMIT_DAY',
+        message: 'Too many demos from your network today; try again tomorrow',
+      },
+      {
+        key: `demo:network:${network}`,
+        windowMs: HOUR,
+        limit: limits.perNetworkHour,
+        reason: 'DEMO_LIMIT_HOUR',
+        message: hourly,
+      },
+      {
+        key: 'demo:created',
+        windowMs: DAY,
+        limit: limits.dailyCreations,
+        reason: 'DEMO_LIMIT_PLATFORM_DAY',
+        message: 'Today’s live demos are used up; try again tomorrow or create your own workspace',
+      },
     ];
     for (const b of buckets) {
       if (!(await quotas.reserve(b.key, b.windowMs, b.limit, at))) {
         await refund();
+        // Retry-After is the end of the window that was hit (the hour, or the UTC day).
         throw new DemoRefusal(
-          rateLimited(
-            b.key === 'demo:created'
-              ? 'Today’s live demos are used up; try again tomorrow or create your own workspace'
-              : 'Too many demos from your network; try again later',
-          ),
+          rateLimited(b.reason, b.message),
           Math.max(1, Math.ceil((windowEnd(b.windowMs, at).getTime() - at) / 1000)),
         );
       }
@@ -203,7 +239,10 @@ export class DemoService {
       await refund();
       const earliest = await this.deps.sys.earliestExpiry();
       throw new DemoRefusal(
-        rateLimited('Your network already has live demos open; finish one or try again later'),
+        rateLimited(
+          'DEMO_LIMIT_OPEN',
+          'Your network already has live demos open; finish one or try again later',
+        ),
         Math.min(3_600, Math.max(30, earliest ? Math.ceil((earliest.getTime() - at) / 1000) : 60)),
       );
     }

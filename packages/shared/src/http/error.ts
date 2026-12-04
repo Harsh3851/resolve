@@ -132,6 +132,16 @@ export const ERROR_REASONS = [
   'AI_ANSWERS_CONFIRMATION_REQUIRED',
   /** Demo: the action is not available in a demo workspace (invites, API keys, external calls). */
   'DEMO_RESTRICTED',
+  /**
+   * Demo start refused (429), by the limit that was hit; `Retry-After` is the end of that limit's
+   * window. HOUR and DAY: demos started from the caller's address range or network in the
+   * current clock hour / UTC day. PLATFORM_DAY: the platform-wide number of demos for the UTC day.
+   * OPEN: the caller's range or network already holds its share of the running demos.
+   */
+  'DEMO_LIMIT_HOUR',
+  'DEMO_LIMIT_DAY',
+  'DEMO_LIMIT_PLATFORM_DAY',
+  'DEMO_LIMIT_OPEN',
   /** Widget: a visitor identity signature without `expires` (every signature must expire). */
   'IDENTITY_EXPIRY_REQUIRED',
   /** Attachments (ADR-0022): not a PNG, JPEG, WebP or PDF by its bytes. */

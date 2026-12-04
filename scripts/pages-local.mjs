@@ -1,6 +1,7 @@
 /*
  * Local stand-in for Cloudflare Pages (docs/DEPLOY.md, "Rehearse locally"): serves the Pages
- * build output with its `_headers` rules and SPA fallback, and runs the REAL Pages Function
+ * build output with its `_headers` rules, the SPA fallback and the Link header Pages derives from
+ * an HTML file's preload links (Early Hints), and runs the REAL Pages Function
  * proxy (apps/web/functions/_lib/proxy.ts) for /api/* and /health. The proxy only accepts an
  * https API_ORIGIN, so the local API is addressed as https://api.local and the fetch is
  * redirected to the plain-http API_URL.
@@ -14,6 +15,7 @@ import { extname, join, normalize } from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { proxyToApi } from '../apps/web/functions/_lib/proxy.js';
+import { linkHeaderFromHtml } from './lib/pages-link-header.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const dir = process.env['PAGES_DIR'] ?? join(root, 'apps/web/dist/web/browser');
@@ -115,6 +117,11 @@ async function handle(req, res) {
     if (r.pattern.test(logical) || r.pattern.test(url.pathname)) {
       for (const [k, v] of r.headers) headers[k] = v;
     }
+  }
+  if (extname(file) === '.html') {
+    // Pages derives a Link header (Early Hints) from the page's preload links, hrefs verbatim.
+    const link = linkHeaderFromHtml(readFileSync(file, 'utf8'));
+    if (link) headers['link'] = link;
   }
   res.writeHead(200, headers);
   createReadStream(file).pipe(res);

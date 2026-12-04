@@ -273,6 +273,16 @@ describe('fusion', () => {
     expect(snippet('## Title\n\n**Bold** and [link](https://x.y) `code`')).toBe(
       'Title Bold and link code',
     );
+    // ">" is markdown only at the start of a line (a block quote); inside a line it is text.
+    expect(snippet('Go to Settings > Billing > Cancel plan, then confirm.')).toBe(
+      'Go to Settings > Billing > Cancel plan, then confirm.',
+    );
+    expect(snippet('> Quoted note: open Billing > Invoices\n>> nested\n\n- 5 > 3 and a -> b')).toBe(
+      'Quoted note: open Billing > Invoices nested 5 > 3 and a -> b',
+    );
+    expect(snippet('\\> a line that starts with a literal sign')).toBe(
+      '> a line that starts with a literal sign',
+    );
     const long = snippet('word '.repeat(100), 50);
     expect(long.length).toBeLessThanOrEqual(51);
     expect(long.endsWith('…')).toBe(true);

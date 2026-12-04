@@ -151,6 +151,10 @@ export const routes: Routes = [
   {
     path: '',
     canActivate: [auth],
+    // Also between pages of the shell: canActivate on the parent does not run again when only
+    // the child changes, so someone with no workspace left could walk from their account page
+    // to pages that need one. The check reads state already in memory (no request).
+    canActivateChild: [auth],
     loadComponent: () => import('./shell/shell.component').then((m) => m.ShellComponent),
     children: [
       {

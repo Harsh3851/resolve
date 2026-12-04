@@ -120,8 +120,9 @@ export function mailDeferral(err: unknown, now: number): MailDeferral | undefine
  * backoff; the final failure marks the message `failed` (dead letter, retryable from the API).
  * Budget, provider-quota and credential failures wait instead (mailDeferral), spending no attempt.
  * At-least-once: a crash after the hand-off, or a send whose outcome is unknown (timeout,
- * connection lost mid-request), resends with the same Message-ID; Gmail recipients see one
- * message, other mailboxes may show a duplicate.
+ * connection lost mid-request), resends the same message, so the customer may get it twice. Over
+ * SMTP both copies carry the stored Message-ID; the Gmail API gives each accepted send its own
+ * (ADR-0020), which is also why inbound threading never needs the stored id of our own mail.
  */
 export function mailSendHandler(deps: TicketJobDeps): JobHandler {
   return async (job) => {

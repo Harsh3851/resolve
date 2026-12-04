@@ -458,7 +458,9 @@ happens **before** the untrusted body is parsed.
 - Idempotency and replay: insert into `inbound_receipts` (unique ws+provider+messageId) first;
   a duplicate returns 200 without side effects.
 - Threading: `In-Reply-To`/`References` matched against `messages.email.messageId`, then a
-  reply token in the Reply-To plus-address; otherwise a new ticket.
+  reply token in the Reply-To plus-address, then (known sender) ids the sender's earlier
+  authenticated mail quoted in the last 180 days; otherwise a new ticket. The last step exists
+  because the Gmail API replaces the Message-ID of our own mail (ADR-0020 "Threading").
 - HTML is sanitised (allowlist) before storage; text part preferred for AI. Attachment metadata
   is size-capped (10 MB total); small allowlisted files are stored in GridFS (7.11, ADR-0022).
 - Handler persists ticket+message+event in one Mongo transaction, enqueues `ticket.triage`,
@@ -557,11 +559,13 @@ These refine 7.1, 7.4 and 8 as built in Phase 3; code paths are in docs/LEARNING
 - **Outbound mail** is a `mail.send` job per reply (idempotency key `mail:<messageId>`), retried
   with equal jitter (30 s base, 30 min cap) up to `MAIL_SEND_MAX_ATTEMPTS`; the last failure marks
   the message `failed` (the dead letter), which an agent can re-queue (`.../retry`). Delivery is
-  at-least-once; a resend keeps the same Message-ID. The Gmail API transport (ADR-0020; SMTP
+  at-least-once; a resend keeps the same Message-ID over SMTP, while Gmail gives each accepted
+  send its own. The Gmail API transport (ADR-0020; SMTP
   outside Render) with an optional Brevo SMTP fallback (`SMTP_FALLBACK_*`) behind the Phase 2
   `GuardedMailer` budget. A message the provider refuses outright (400 invalidArgument/413) is
   dead-lettered at once; a provider sending limit or refused credentials defer the reply without
-  spending an attempt. The CSAT survey is threaded into the conversation (In-Reply-To/References,
+  spending an attempt. The CSAT survey is threaded into the conversation (In-Reply-To the
+  customer's latest mail, References,
   the ticket's plus-addressed Reply-To), so an answer to it reaches the ticket; because such an
   answer usually quotes the signed rating links, every inbound body (text and HTML, and
   quarantined mail on release) has CSAT tokens replaced by `[redacted]` before it is stored

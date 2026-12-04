@@ -31,7 +31,7 @@ import {
   type EntailmentVerdict,
 } from './entailment.js';
 import type { AiGateway } from './gateway.js';
-import { draftUnits } from './grounding.js';
+import { draftUnits, joinSentences } from './grounding.js';
 import {
   retrieveSources,
   type KbPort,
@@ -275,7 +275,9 @@ export function structuralIssues(
 ): string[] {
   const issues: string[] = [];
   if (units.length === 0 || units.length > CHAT_MAX_SENTENCES) issues.push('sentence_count');
-  if (units.map((u) => u.text).join(' ').length > CHAT_MAX_ANSWER_CHARS) issues.push('too_long');
+  if (joinSentences(units.map((u) => u.text)).length > CHAT_MAX_ANSWER_CHARS) {
+    issues.push('too_long');
+  }
   if (units.some((u) => !u.sources.some((n) => offered.has(n)))) issues.push('uncited');
   if (units.some((u) => claimsHuman(u.text))) issues.push('human_claim');
   return [...new Set(issues)];
@@ -485,7 +487,8 @@ export async function decideChatTurn(
   }
 
   // Send: placeholders restored only into the reply to the same visitor; markers removed.
-  const text = redactor.restore(units.map((u) => u.text).join(' ')).trim();
+  // Each sentence is closed with a full stop where the model left it open (withFullStop).
+  const text = redactor.restore(joinSentences(units.map((u) => u.text))).trim();
   const citedNumbers = [...new Set(units.flatMap((u) => u.sources))].filter((n) => offered.has(n));
   const seenDocs = new Set<string>();
   const citations: {
