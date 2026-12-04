@@ -3,6 +3,19 @@
 Statuses: Not started, In progress, In review, Accepted, Changes requested.
 Dates DD-MM-YYYY.
 
+## Attachment display fix (04-12-2026, ADR-0023, branch fix/attachment-display): In review
+
+- Dashboard thumbnails were broken in production: the CSP lacked `img-src blob:`. Fixed and
+  guarded (header check, smoke script, e2e with the production `_headers`).
+- Files are shown as thumbnails with an accessible viewer, and as file cards or chips with
+  download, in the dashboard and the widget; the widget stages a picked file above the composer.
+- API: a message may be only files (no more invented `Attached <name>` text; the old caption is
+  hidden on display). Previews say "📎 N attachment(s)" and the AI sees `[Sent a file: name]`.
+  New visitor route `GET /api/v1/widget/messages/:m/attachments/:id` (own public messages only,
+  rate limited). `WidgetMessage.attachments` now carry `id`, `contentType` and `previewable`.
+- Host pages that embed the widget should add `blob:` to `img-src` (docs/widget-embed.md);
+  without it files show as chips. Agents still cannot attach files to replies.
+
 ## API changes from the Phase 2 review fixes (29-11-2026, all backward compatible)
 
 - `GET /workspaces/:id/invites` and `GET /workspaces/:id/api-keys` accept `?before=<id>&limit=1..100`
