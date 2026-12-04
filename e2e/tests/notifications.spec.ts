@@ -1,4 +1,4 @@
-import { type Browser, type Page } from '@playwright/test';
+import { type Browser, type Page, chromium, devices } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 import { EXTERNAL, freshPreferences, openPage } from './support/app.js';
 import { anonymousTest as test, expect } from './support/fixtures.js';
@@ -137,6 +137,163 @@ test('Mark all read, keyboard and Esc in the bell; the empty state when nothing 
     await expect(panel.locator('.item.unread')).toHaveCount(0);
   } finally {
     await context.close();
+  }
+});
+
+/** Makes the page report itself as a background tab (or back), the way a tab switch does. */
+async function setHidden(page: Page, hidden: boolean): Promise<void> {
+  await page.evaluate((h) => {
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => (h ? 'hidden' : 'visible'),
+    });
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => h });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+}
+
+test('a deep link or reload onto a ticket reads its notifications: badge, dot and title clear', async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const { owner, teammate } = await team();
+  const { context, page } = await signedIn(browser, owner);
+  try {
+    await openPage(page, '/analytics');
+    const first = await createTicket(teammate, { name: 'Lee Customer' });
+    const second = await createTicket(teammate, { name: 'Ola Customer' });
+    await expect(badge(page)).toHaveText('2');
+
+    // A fresh load straight onto the first ticket (a link from mail, a bookmark, a reload).
+    await page.goto(`/tickets/${first.id}`);
+    await expect(badge(page)).toHaveText('1');
+    await expect(page.getByTestId('nav-alert')).toContainText('1');
+
+    // The tab in the background shows the one still unread in its title.
+    await setHidden(page, true);
+    await expect(page).toHaveTitle(/^\(1\) /);
+    await setHidden(page, false);
+
+    // Reloading onto the second one clears the rest: no badge, no dot, no title prefix. (Wait
+    // for the read itself: before the feed loads there is no badge either.)
+    const read = page.waitForResponse(
+      (r) => r.url().endsWith(`/notifications/tickets/${second.id}/read`) && r.ok(),
+    );
+    await page.goto(`/tickets/${second.id}`);
+    await read;
+    await expect(badge(page)).toHaveCount(0);
+    await expect(page.getByTestId('nav-alert')).toHaveCount(0);
+    await setHidden(page, true);
+    await page.waitForTimeout(500);
+    await expect(page).not.toHaveTitle(/^\(/);
+  } finally {
+    await context.close();
+  }
+});
+
+test('real browser: the desktop notification fires in a background tab and its click opens the ticket; the chime starts after the toggle', async ({
+  baseURL,
+}) => {
+  test.setTimeout(120_000);
+  const { owner, teammate } = await team();
+  // Full Chromium (new headless): the default headless shell reports Notification.permission
+  // as 'denied' even when the permission is granted, so the app would rightly show nothing.
+  const real = await chromium.launch({ channel: 'chromium' });
+  const context = await real.newContext({
+    ...devices['Desktop Chrome'],
+    baseURL,
+    extraHTTPHeaders: { 'X-Forwarded-For': randomIp() },
+    permissions: ['notifications'],
+  });
+  // Records what the page asks of the real browser APIs; the real constructors still run.
+  await context.addInitScript(() => {
+    const w = window as unknown as {
+      __notes: { title: string; body: string; instance: Notification }[];
+      __audio: AudioContext[];
+      __tones: number;
+    };
+    w.__notes = [];
+    w.__audio = [];
+    w.__tones = 0;
+    const RealNotification = window.Notification;
+    class RecordedNotification extends RealNotification {
+      constructor(title: string, options?: NotificationOptions) {
+        super(title, options);
+        w.__notes.push({ title, body: options?.body ?? '', instance: this });
+      }
+    }
+    window.Notification = RecordedNotification as typeof Notification;
+    const RealAudio = window.AudioContext;
+    class RecordedAudio extends RealAudio {
+      constructor() {
+        super();
+        w.__audio.push(this);
+      }
+    }
+    window.AudioContext = RecordedAudio as typeof AudioContext;
+    const start = OscillatorNode.prototype.start;
+    OscillatorNode.prototype.start = function (when?: number) {
+      w.__tones += 1;
+      start.call(this, when);
+    };
+  });
+  const page = await context.newPage();
+  try {
+    await freshPreferences(page, { 'rs.theme': 'light', 'rs.sidebar': 'expanded' });
+    await signIn(page, owner);
+    await openPage(page, '/settings/preferences?section=notifications');
+    expect(await page.evaluate(() => Notification.permission)).toBe('granted');
+
+    // The sound switch is the gesture: the audio context is created and running after it.
+    await page.getByTestId('notification-sound-toggle').click();
+    await expect(page.getByTestId('notification-sound-toggle')).toBeChecked();
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const a = (window as unknown as { __audio: AudioContext[] }).__audio;
+          return a.map((c) => c.state).join(',');
+        }),
+      )
+      .toBe('running');
+    // The confirming chime played its two tones.
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as { __tones: number }).__tones))
+      .toBe(2);
+
+    await page.getByTestId('notification-desktop-toggle').click();
+    await expect(page.getByTestId('notification-desktop-toggle')).toBeChecked();
+    await expect(page.getByTestId('notification-preview-toggle')).not.toBeChecked();
+
+    await openPage(page, '/analytics');
+    await setHidden(page, true);
+    const ticket = await createTicket(teammate, {
+      name: 'Sam Customer',
+      text: 'I returned the parcel two weeks ago and still have no refund.',
+    });
+    await expect
+      .poll(
+        () =>
+          page.evaluate(() =>
+            (window as unknown as { __notes: { title: string; body: string }[] }).__notes.map(
+              (n) => `${n.title}|${n.body}`,
+            ),
+          ),
+        { timeout: 15_000 },
+      )
+      .toEqual([`New ticket #${String(ticket.number)}|`]);
+    // Previews are off by default: nothing about the customer or the message on screen.
+
+    // Clicking the system notification (what the browser does on a click) opens the ticket.
+    await setHidden(page, false);
+    await page.evaluate(() => {
+      const [n] = (window as unknown as { __notes: { instance: Notification }[] }).__notes;
+      n?.instance.onclick?.(new Event('click'));
+    });
+    await expect(page).toHaveURL(new RegExp(`/tickets/${ticket.id}$`));
+    await expect(badge(page)).toHaveCount(0);
+  } finally {
+    await context.close();
+    await real.close();
   }
 });
 
