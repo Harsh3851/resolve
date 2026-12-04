@@ -2,8 +2,21 @@ import { Injectable, InjectionToken, inject, signal } from '@angular/core';
 import { Observable, share } from 'rxjs';
 import { type SseMessage, SseParser } from './sse-parser';
 
-/** `unauthorized` is terminal: credentials could not be renewed (sign in again). */
-export type SseState = 'idle' | 'connecting' | 'open' | 'reconnecting' | 'closed' | 'unauthorized';
+/**
+ * `unauthorized` is terminal: credentials could not be renewed (sign in again). `throttled`: the
+ * server refused the stream (503 or 429, e.g. the per-user stream cap) and the client waits as
+ * long as it asked, backing off, before trying again. `suspended`: released on purpose (a
+ * background tab) until `resume()`.
+ */
+export type SseState =
+  | 'idle'
+  | 'connecting'
+  | 'open'
+  | 'reconnecting'
+  | 'throttled'
+  | 'suspended'
+  | 'closed'
+  | 'unauthorized';
 
 /** `fetch` is injected so tests can drive the client with a mocked stream. */
 export const SSE_FETCH = new InjectionToken<typeof fetch>('SSE_FETCH', {
@@ -25,6 +38,8 @@ export interface SseConnectOptions {
   /** Default reconnect delay before the server sends `retry:` (ADR-0008: 3000 ms). */
   readonly baseDelayMs?: number;
   readonly maxDelayMs?: number;
+  /** Ceiling of the wait after refusals (503/429); Retry-After is honoured up to it. Default 2 min. */
+  readonly maxRefusalDelayMs?: number;
   /** Reconnect when nothing (not even a heartbeat) arrives for this long. Default 2.5 heartbeats. */
   readonly idleTimeoutMs?: number;
   /** Source of jitter; injectable for deterministic tests. */
@@ -41,6 +56,34 @@ export interface SseConnection {
    * only be noticed by the idle watchdog). No-op when no one is subscribed or it has stopped.
    */
   readonly reconnect: () => void;
+  /** Closes the connection on purpose, keeping the Last-Event-ID (state `suspended`). */
+  readonly suspend: () => void;
+  /** Reopens a suspended connection at once, resuming with Last-Event-ID (replay). */
+  readonly resume: () => void;
+}
+
+/** Retry-After in ms (seconds or an HTTP date); null when absent or unreadable. */
+export function parseRetryAfter(value: string | null, now = Date.now()): number | null {
+  const v = value?.trim() ?? '';
+  if (v === '') return null;
+  if (/^\d+$/.test(v)) return Number(v) * 1000;
+  const at = Date.parse(v);
+  return Number.isNaN(at) ? null : Math.max(0, at - now);
+}
+
+/**
+ * Wait after `refusals` consecutive refusals: never sooner than the server asked (Retry-After,
+ * else `baseMs`), doubling per refusal with jitter, capped at `maxMs`.
+ */
+export function refusalDelay(
+  refusals: number,
+  retryAfterMs: number | null,
+  opts: { readonly baseMs: number; readonly maxMs: number; readonly random: () => number },
+): number {
+  const asked = Math.min(retryAfterMs ?? 0, opts.maxMs);
+  const floor = Math.max(retryAfterMs ?? 0, opts.baseMs);
+  const exp = Math.min(opts.maxMs, floor * 2 ** Math.max(0, refusals - 1));
+  return Math.max(asked, Math.round(exp * (0.5 + opts.random() * 0.5)));
 }
 
 export class SseHttpError extends Error {
@@ -66,7 +109,10 @@ export class SseClient {
     const random = options.random ?? Math.random;
     const maxDelay = options.maxDelayMs ?? 30_000;
     const idleTimeout = options.idleTimeoutMs ?? HEARTBEAT_INTERVAL_MS * 2.5;
+    const maxRefusalDelay = options.maxRefusalDelayMs ?? 120_000;
     let kick: (() => void) | null = null;
+    let suspendFn: (() => void) | null = null;
+    let resumeFn: (() => void) | null = null;
 
     const events = new Observable<SseMessage>((subscriber) => {
       const parser = new SseParser();
@@ -74,8 +120,10 @@ export class SseClient {
       let timer: ReturnType<typeof setTimeout> | null = null;
       let watchdog: ReturnType<typeof setTimeout> | null = null;
       let failures = 0;
+      let refusals = 0;
       let refreshedSinceOpen = false;
       let stopped = false;
+      let suspended = false;
       // Read through a function: these flags change in callbacks TypeScript cannot follow.
       const isStopped = (): boolean => stopped;
 
@@ -92,9 +140,23 @@ export class SseClient {
 
       const schedule = (): void => {
         clearWatchdog();
-        if (stopped) return;
+        if (stopped || suspended) return;
         state.set('reconnecting');
         timer = setTimeout(() => void open(), delayFor());
+      };
+
+      /** Refused (503/429): wait at least as long as asked, backing off, then try again. */
+      const scheduleRefused = (retryAfterMs: number | null): void => {
+        clearWatchdog();
+        if (stopped || suspended) return;
+        refusals++;
+        state.set('throttled');
+        const delay = refusalDelay(refusals, retryAfterMs, {
+          baseMs: parser.retryMs ?? options.baseDelayMs ?? 3000,
+          maxMs: maxRefusalDelay,
+          random,
+        });
+        timer = setTimeout(() => void open(), delay);
       };
 
       const fail = (err: unknown, terminal: SseState = 'closed'): void => {
@@ -105,8 +167,12 @@ export class SseClient {
       };
 
       const open = async (): Promise<void> => {
-        if (stopped) return;
-        state.set(failures === 0 && parser.lastEventId === null ? 'connecting' : 'reconnecting');
+        if (stopped || suspended) return;
+        timer = null;
+        // A refused connection stays `throttled` while it tries again (pages keep polling).
+        if (refusals === 0) {
+          state.set(failures === 0 && parser.lastEventId === null ? 'connecting' : 'reconnecting');
+        }
         parser.resetForReconnect();
         const current = new AbortController();
         controller = current;
@@ -158,6 +224,11 @@ export class SseClient {
               fail(new SseHttpError(res.status));
               return;
             }
+            if (res.status === 503 || res.status === 429) {
+              void res.body?.cancel();
+              scheduleRefused(parseRetryAfter(res.headers.get('retry-after')));
+              return;
+            }
             failures++;
             schedule();
             return;
@@ -172,6 +243,7 @@ export class SseClient {
 
           state.set('open');
           failures = 0;
+          refusals = 0;
           refreshedSinceOpen = false;
           const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
           for (;;) {
@@ -203,10 +275,32 @@ export class SseClient {
         void open();
       };
 
+      suspendFn = (): void => {
+        if (stopped || suspended) return;
+        suspended = true;
+        if (timer) clearTimeout(timer);
+        timer = null;
+        clearWatchdog();
+        // The aborted read ends quietly (an intentional abort is not a failure).
+        controller?.abort();
+        controller = null;
+        state.set('suspended');
+      };
+
+      resumeFn = (): void => {
+        if (stopped || !suspended) return;
+        suspended = false;
+        failures = 0;
+        refusals = 0;
+        void open();
+      };
+
       void open();
 
       return () => {
         kick = null;
+        suspendFn = null;
+        resumeFn = null;
         stopped = true;
         if (timer) clearTimeout(timer);
         clearWatchdog();
@@ -220,6 +314,12 @@ export class SseClient {
       state: state.asReadonly(),
       reconnect: () => {
         kick?.();
+      },
+      suspend: () => {
+        suspendFn?.();
+      },
+      resume: () => {
+        resumeFn?.();
       },
     };
   }

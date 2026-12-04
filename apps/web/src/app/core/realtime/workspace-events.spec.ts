@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { SSE_FETCH } from './sse-client';
 import { SessionTokens } from '../auth/session-tokens';
 import { makeTicket } from '../../features/tickets/data/fixtures.spec';
-import { type LiveEvent, WorkspaceEvents, parseFrame } from './workspace-events';
+import { type LiveEvent, REALTIME_TIMING, WorkspaceEvents, parseFrame } from './workspace-events';
 
 const WS = '01JDQZ0000000000000000000W';
 
@@ -181,5 +181,110 @@ describe('WorkspaceEvents', () => {
     expect(completed).toBeTrue();
     expect(stream.calls.length).toBe(1);
     live.activate(null);
+  });
+  it('activate renews a hold whose stream was retired, and a rapid A -> B -> A ends on A', async () => {
+    const stream = streamingFetch();
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: SSE_FETCH, useValue: stream.fn },
+        { provide: SessionTokens, useValue: { token: 'tok-1' } },
+      ],
+    });
+    const live = TestBed.inject(WorkspaceEvents);
+    const OTHER = '01JDQZ0000000000000000000X';
+    live.activate(WS);
+    live.activate(OTHER);
+    live.activate(WS);
+    await until(() => live.state() === 'live' && stream.calls.length === 3);
+    expect(stream.calls.map((c) => c.url.includes(WS))).toEqual([true, false, true]);
+    expect(stream.calls[0]?.signal?.aborted).toBeTrue();
+    expect(stream.calls[1]?.signal?.aborted).toBeTrue();
+    expect(stream.calls[2]?.signal?.aborted).toBeFalse();
+
+    // A late page of the other workspace replaces the held stream...
+    const late = live.events(OTHER).subscribe();
+    await until(() => stream.calls.length === 4);
+    late.unsubscribe();
+    // ...and activating the same workspace again brings it back instead of returning early.
+    live.activate(WS);
+    await until(() => stream.calls.length === 5 && live.state() === 'live');
+    expect(stream.calls[4]?.url).toContain(WS);
+    live.activate(null);
+  });
+
+  describe('in the background and when refused', () => {
+    let visibility: DocumentVisibilityState;
+    const setHidden = (hidden: boolean): void => {
+      visibility = hidden ? 'hidden' : 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    beforeEach(() => {
+      visibility = 'visible';
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => visibility,
+      });
+    });
+    afterEach(() => {
+      delete (document as { visibilityState?: unknown }).visibilityState;
+    });
+
+    it('a hidden tab gives its stream back after a while and resumes it with replay', async () => {
+      const stream = streamingFetch();
+      TestBed.configureTestingModule({
+        providers: [
+          { provide: SSE_FETCH, useValue: stream.fn },
+          { provide: SessionTokens, useValue: { token: 'tok-1' } },
+          { provide: REALTIME_TIMING, useValue: { hiddenReleaseMs: 30, fallbackPollMs: 60_000 } },
+        ],
+      });
+      const live = TestBed.inject(WorkspaceEvents);
+      live.activate(WS);
+      await until(() => live.state() === 'live');
+      stream.calls[0]?.push(frame('ticket.created', { ticket: makeTicket() }, 12));
+      setHidden(true);
+      await until(() => live.state() === 'paused');
+      expect(live.state()).toBe('paused');
+      expect(stream.calls[0]?.signal?.aborted).toBeTrue();
+      expect(stream.calls.length).toBe(1);
+      setHidden(false);
+      await until(() => stream.calls.length === 2 && live.state() === 'live');
+      expect(stream.calls[1]?.headers['Last-Event-ID']).toBe('12');
+      live.activate(null);
+    });
+
+    it('a sixth tab refused by the stream cap polls calmly: resets while visible, none hidden', async () => {
+      const calls: { headers: Record<string, string> }[] = [];
+      const refuse = ((_url: string, init: RequestInit) => {
+        calls.push({ headers: init.headers as Record<string, string> });
+        return Promise.resolve(
+          new Response(null, { status: 503, headers: { 'Retry-After': '10' } }),
+        );
+      }) as unknown as typeof fetch;
+      TestBed.configureTestingModule({
+        providers: [
+          { provide: SSE_FETCH, useValue: refuse },
+          { provide: SessionTokens, useValue: { token: 'tok-1' } },
+          { provide: REALTIME_TIMING, useValue: { hiddenReleaseMs: 60_000, fallbackPollMs: 25 } },
+        ],
+      });
+      const live = TestBed.inject(WorkspaceEvents);
+      const seen: LiveEvent[] = [];
+      const sub = live.events(WS).subscribe((e) => seen.push(e));
+      await until(() => live.state() === 'polling');
+      expect(live.state()).toBe('polling');
+      await until(() => seen.length >= 2);
+      expect(seen.every((e) => e.kind === 'reset')).toBeTrue();
+      // Retry-After is honoured: no second attempt within its 10 s.
+      expect(calls.length).toBe(1);
+      setHidden(true);
+      const hiddenAt = seen.length;
+      await new Promise((r) => setTimeout(r, 120));
+      expect(seen.length).toBe(hiddenAt);
+      setHidden(false);
+      await until(() => seen.length > hiddenAt);
+      expect(seen.length).toBeGreaterThan(hiddenAt);
+      sub.unsubscribe();
+    });
   });
 });

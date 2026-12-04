@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { type SseMessage } from './sse-parser';
-import { SSE_FETCH, SseClient, SseHttpError } from './sse-client';
+import { SSE_FETCH, SseClient, SseHttpError, parseRetryAfter, refusalDelay } from './sse-client';
 
 function streamResponse(
   chunks: string[],
@@ -230,6 +230,63 @@ describe('SseClient (mocked stream)', () => {
     // The aborted first connection does not schedule a third one.
     await new Promise((r) => setTimeout(r, 50));
     expect(calls.length).toBe(2);
+    sub.unsubscribe();
+  });
+  it('a refusal (503 + Retry-After) is throttled: it waits as asked, then connects', async () => {
+    responses.push(
+      () => new Response(null, { status: 503, headers: { 'Retry-After': '0' } }),
+      () => streamResponse(['data: ok\n\n'], { keepOpen: true }),
+    );
+    const conn = TestBed.inject(SseClient).connect('/s', { baseDelayMs: 40, random: () => 1 });
+    const got: string[] = [];
+    const states = new Set<string>();
+    const sub = conn.events.subscribe((m) => got.push(m.data));
+    for (let i = 0; i < 400 && got.length < 1; i++) {
+      states.add(conn.state());
+      await new Promise((r) => setTimeout(r, 1));
+    }
+    expect(states.has('throttled')).toBeTrue();
+    expect(calls.length).toBe(2);
+    expect(got).toEqual(['ok']);
+    expect(conn.state()).toBe('open');
+    sub.unsubscribe();
+  });
+
+  it('honours Retry-After and backs off on repeated refusals, capped', () => {
+    const opts = { baseMs: 3_000, maxMs: 120_000, random: () => 0 };
+    expect(parseRetryAfter('10')).toBe(10_000);
+    expect(parseRetryAfter(null)).toBeNull();
+    expect(parseRetryAfter('soon')).toBeNull();
+    expect(parseRetryAfter(new Date(61_000).toUTCString(), 1_000)).toBe(60_000);
+    // Never sooner than asked, even with the lowest jitter...
+    expect(refusalDelay(1, 10_000, opts)).toBe(10_000);
+    // ...doubling per refusal (jitter in [0.5, 1))...
+    expect(refusalDelay(3, 10_000, { ...opts, random: () => 1 })).toBe(40_000);
+    expect(refusalDelay(3, 10_000, opts)).toBe(20_000);
+    // ...and capped, so six refused tabs settle at well under the reconnect limit.
+    expect(refusalDelay(12, 10_000, { ...opts, random: () => 1 })).toBe(120_000);
+    expect(refusalDelay(1, null, opts)).toBe(1_500);
+  });
+
+  it('suspend() releases the connection; resume() reconnects with Last-Event-ID', async () => {
+    responses.push(
+      (signal) => streamResponse(['id: 9\nevent: a\ndata: one\n\n'], { keepOpen: true, signal }),
+      () => streamResponse(['id: 10\nevent: b\ndata: two\n\n'], { keepOpen: true }),
+    );
+    const conn = TestBed.inject(SseClient).connect('/e', { random: () => 1 });
+    const got: string[] = [];
+    const sub = conn.events.subscribe((m) => got.push(m.data));
+    for (let i = 0; i < 100 && got.length < 1; i++) await new Promise((r) => setTimeout(r, 5));
+    conn.suspend();
+    expect(conn.state()).toBe('suspended');
+    await new Promise((r) => setTimeout(r, 50));
+    // Nothing reconnects while suspended.
+    expect(calls.length).toBe(1);
+    conn.resume();
+    for (let i = 0; i < 100 && got.length < 2; i++) await new Promise((r) => setTimeout(r, 5));
+    expect(got).toEqual(['one', 'two']);
+    expect(calls[1]?.headers['Last-Event-ID']).toBe('9');
+    expect(conn.state()).toBe('open');
     sub.unsubscribe();
   });
 });
