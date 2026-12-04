@@ -69,6 +69,63 @@ export function splitSentences(text: string): string[] {
     .filter((s) => s.length > 0);
 }
 
+/** A list item ("- step", "2. step"): kept on its own line, in its own style. */
+const LIST_ITEM = /^(?:[-*\u2022\u2013]|\d{1,2}[.)])\s+\S/u;
+/** Closing quotes and brackets that may follow a sentence's own final punctuation. */
+const CLOSERS = /["'\u201D\u2019\u00BB)\]]+$/u;
+/**
+ * The text already ends a sentence (full stop, "!", "?", ellipsis, in any script) or is written
+ * to run on into what follows (":", ";", ","): nothing is added.
+ */
+const ENDS = /[.!?\u2026:;,\u3002\uFF01\uFF1F\uFF0E\u0964\u0965\u061F\u06D4]$/u;
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+/** Scripts written without a sentence-final mark: a space separates sentences. */
+const UNPUNCTUATED = /[\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
+/**
+ * The sentence with a full stop when the model left it open. Models write the items of a
+ * `sentences` list without the final mark now and then ("... of the first payment", `select
+ * "Request refund"`), and joined with spaces such items run into each other. The words are
+ * never changed: the stop goes after any closing quote or bracket (`"Request refund".`), a
+ * sentence that already ends in ".", "!", "?", ":", ";", "," or an ellipsis (also inside the
+ * closing quote: `"Request refund."`) is returned as it is, and so is a list item.
+ */
+export function withFullStop(sentence: string): string {
+  const text = sentence.trimEnd();
+  const core = text.replace(CLOSERS, '').trimEnd();
+  if (core === '' || ENDS.test(core) || LIST_ITEM.test(text)) return text;
+  const letters = core.match(/\p{L}/gu);
+  const last = letters?.at(-1) ?? '';
+  if (UNPUNCTUATED.test(last)) return text;
+  return `${text}${CJK.test(last) ? '\u3002' : '.'}`;
+}
+
+/**
+ * What goes between two sentences of a reply: a greeting line ("Hi Priya,") stands alone, list
+ * items keep their lines, and everything else flows as one paragraph.
+ */
+function separator(before: string, after: string): string {
+  if (before.endsWith(',')) return '\n\n';
+  return LIST_ITEM.test(before) || LIST_ITEM.test(after) ? '\n' : ' ';
+}
+
+/** Finished sentences as one text (see `separator`). */
+function flow(sentences: readonly string[]): string {
+  let out = '';
+  let previous = '';
+  for (const sentence of sentences) {
+    if (sentence === '') continue;
+    out += previous === '' ? sentence : `${separator(previous, sentence)}${sentence}`;
+    previous = sentence;
+  }
+  return out;
+}
+
+/** Sentences as one text: each closed with a full stop where it lacks one (withFullStop). */
+export function joinSentences(sentences: readonly string[]): string {
+  return flow(sentences.map((s) => withFullStop(s.trim())));
+}
+
 /**
  * Commitment and fact signals: amounts, numbers, time frames and money words. A sentence with one
  * of them always needs a citation, whatever its length or pleasantries ("Refund approved today.",
@@ -296,13 +353,11 @@ export function checkGrounding(
       return;
     }
     for (const n of valid) cited.add(n);
-    kept.push(withMarkers(u.text, valid));
+    // Closed with a full stop first, so the markers sit before it: "... 5 days [2]."
+    kept.push(withMarkers(withFullStop(u.text), valid));
   });
   // A greeting line ("Hi Priya,") stays on its own line; the rest flows as one paragraph.
-  const body = kept
-    .map((t, i) => (i < kept.length - 1 ? `${t}${t.endsWith(',') ? '\n\n' : ' '}` : t))
-    .join('')
-    .trim();
+  const body = flow(kept).trim();
   if (validMarkers < citationMarkers) flags.add('invalid_citations');
   return {
     body,

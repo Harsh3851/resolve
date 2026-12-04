@@ -224,6 +224,38 @@ describe('model signals and checks', () => {
     expect(d.verdicts).toEqual(['supported']);
   });
 
+  it('sentences the model left open are sent with their full stops (production finding F3)', async () => {
+    const HOW = 'To request a refund, open Billing and select "Request refund".';
+    const found = retrieval();
+    found.sources.push({
+      n: 3,
+      heading: 'Refunds > How to request',
+      text: HOW,
+      citation: citation(3, HOW, 0.7),
+      verified: true,
+    });
+    const open = [
+      'Annual plans can be refunded in full within 14 days of the first payment',
+      'To request a refund, open Billing and select "Request refund"',
+      'Card refunds take 5 to 10 business days to appear on your statement.',
+    ];
+    const { d } = await decide(
+      {},
+      stub({
+        ...ANSWER,
+        sentences: open.map((text, i) => ({ text, sources: [[1], [3], [2]][i] })),
+      }),
+      found,
+    );
+    expect(d.kind).toBe('answer');
+    if (d.kind !== 'answer') return;
+    expect(d.text).toBe(
+      'Annual plans can be refunded in full within 14 days of the first payment. To request a refund, open Billing and select "Request refund". Card refunds take 5 to 10 business days to appear on your statement.',
+    );
+    // What the judge checked and the evals read is the model's wording, unchanged.
+    expect(d.sentenceTexts).toEqual(open);
+  });
+
   it('signals map to fixed reasons', () => {
     const base = chatOutputSchema.parse(ANSWER);
     const topics = DEFAULT_SENSITIVE_TOPICS;
