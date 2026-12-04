@@ -7,7 +7,7 @@ import {
   signal,
 } from '@angular/core';
 import { ButtonDirective } from '../../ui/button/button.directive';
-import { type LiveState, WorkspaceEvents } from './data/workspace-events';
+import { type LiveState, WorkspaceEvents } from '../../core/realtime/workspace-events';
 
 const LABELS: Record<LiveState, string> = {
   idle: 'Connecting',

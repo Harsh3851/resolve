@@ -6,7 +6,7 @@ import { AuthService } from '../../core/identity/auth.service';
 import { ToastService } from '../../ui/toast/toast.service';
 import { makeTicket } from '../tickets/data/fixtures.spec';
 import { TicketApi } from '../tickets/data/ticket-api';
-import { WorkspaceEvents } from '../tickets/data/workspace-events';
+import { WorkspaceEvents } from '../../core/realtime/workspace-events';
 import { AiPanelComponent } from './ai-panel.component';
 import { AiApi } from './data/ai-api';
 import { makeChat } from './data/ai-chat.spec';

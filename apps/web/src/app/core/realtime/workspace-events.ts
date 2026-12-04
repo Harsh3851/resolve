@@ -10,18 +10,21 @@ import {
   BehaviorSubject,
   EMPTY,
   Observable,
+  ReplaySubject,
+  type Subscription,
   catchError,
   mergeMap,
   of,
   share,
   switchMap,
+  takeUntil,
   timer,
 } from 'rxjs';
-import { SessionTokens } from '../../../core/auth/session-tokens';
-import { endpoint } from '../../../core/identity/endpoints';
-import { NetworkStatusService } from '../../../core/network/network-status.service';
-import { type SseConnection, SseClient } from '../../../core/realtime/sse-client';
-import { type SseMessage } from '../../../core/realtime/sse-parser';
+import { SessionTokens } from '../auth/session-tokens';
+import { endpoint } from '../identity/endpoints';
+import { NetworkStatusService } from '../network/network-status.service';
+import { type SseConnection, SseClient } from './sse-client';
+import { type SseMessage } from './sse-parser';
 
 export type DomainEvent = {
   [T in SseEventType]: {
@@ -69,12 +72,17 @@ interface Stream {
   readonly workspaceId: string;
   readonly events: Observable<LiveEvent>;
   readonly restarts: BehaviorSubject<number>;
+  /** Ends the stream at once (workspace switch, sign-out): no linger, subscribers complete. */
+  readonly retire: ReplaySubject<void>;
 }
 
 /**
- * One realtime stream per workspace (ADR-0008), shared by every page that subscribes.
- * The SSE client resumes with `Last-Event-ID` on reconnect, so the server replays what was
- * missed; `reset` (and a manual restart after the stream stopped) tells pages to refetch.
+ * The tab's realtime hub (ADR-0008, ADR-0024): one stream for the active workspace, shared
+ * by the shell (notification centre, counts) and every page that subscribes. The shell
+ * `activate`s the active workspace, which keeps the stream open while signed in; switching
+ * workspace or signing out retires the old stream at once. The SSE client resumes with
+ * `Last-Event-ID` on reconnect, so the server replays what was missed; `reset` (and a manual
+ * restart after the stream stopped) tells subscribers to refetch.
  */
 @Injectable({ providedIn: 'root' })
 export class WorkspaceEvents {
@@ -82,6 +90,7 @@ export class WorkspaceEvents {
   private readonly tokens = inject(SessionTokens);
   private readonly network = inject(NetworkStatusService);
   private stream: Stream | null = null;
+  private held: { readonly workspaceId: string; readonly subscription: Subscription } | null = null;
   private readonly connection = signal<SseConnection | null>(null);
 
   readonly state = computed<LiveState>(() => {
@@ -118,9 +127,28 @@ export class WorkspaceEvents {
     });
   }
 
+  /**
+   * Holds the stream of the active workspace open (null: signed out or no workspace). A
+   * different workspace retires the previous stream immediately, so a tab never keeps two.
+   */
+  activate(workspaceId: string | null): void {
+    if (this.held?.workspaceId === workspaceId) return;
+    this.held?.subscription.unsubscribe();
+    this.held = null;
+    if (!workspaceId) {
+      this.retireCurrent();
+      return;
+    }
+    // Errors are swallowed inside the stream; the hold only keeps the connection open.
+    this.held = { workspaceId, subscription: this.events(workspaceId).subscribe() };
+  }
+
   /** Events of one workspace; the connection opens on the first subscriber. */
   events(workspaceId: string): Observable<LiveEvent> {
-    if (this.stream?.workspaceId !== workspaceId) this.stream = this.open(workspaceId);
+    if (this.stream?.workspaceId !== workspaceId) {
+      this.retireCurrent();
+      this.stream = this.open(workspaceId);
+    }
     return this.stream.events;
   }
 
@@ -130,8 +158,19 @@ export class WorkspaceEvents {
     if (stream) stream.restarts.next(stream.restarts.value + 1);
   }
 
+  private retireCurrent(): void {
+    const stream = this.stream;
+    if (!stream) return;
+    this.stream = null;
+    stream.retire.next();
+    stream.retire.complete();
+    this.connection.set(null);
+  }
+
   private open(workspaceId: string): Stream {
     const restarts = new BehaviorSubject(0);
+    // Replays, so a late subscriber holding the old observable completes instead of reopening.
+    const retire = new ReplaySubject<void>(1);
     const url = endpoint('streamEvents', { workspaceId });
     const events = restarts.pipe(
       switchMap((attempt) => {
@@ -165,8 +204,9 @@ export class WorkspaceEvents {
             })
           : frames;
       }),
+      takeUntil(retire),
       share({ resetOnRefCountZero: () => timer(LINGER_MS) }),
     );
-    return { workspaceId, events, restarts };
+    return { workspaceId, events, restarts, retire };
   }
 }

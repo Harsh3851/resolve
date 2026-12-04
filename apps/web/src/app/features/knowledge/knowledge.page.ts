@@ -34,7 +34,7 @@ import { SkeletonComponent } from '../../ui/skeleton/skeleton.component';
 import { ConfirmService } from '../../ui/dialog/confirm.service';
 import { ToastService } from '../../ui/toast/toast.service';
 import { AiApi } from '../ai/data/ai-api';
-import { WorkspaceEvents } from '../tickets/data/workspace-events';
+import { WorkspaceEvents } from '../../core/realtime/workspace-events';
 import { KbApi } from './data/kb-api';
 import { INDEX_STATE, formatBytes, indexLabel } from './data/kb-ui';
 

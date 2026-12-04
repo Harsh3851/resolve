@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
-import { SSE_FETCH } from '../../../core/realtime/sse-client';
-import { SessionTokens } from '../../../core/auth/session-tokens';
-import { makeTicket } from './fixtures.spec';
+import { SSE_FETCH } from './sse-client';
+import { SessionTokens } from '../auth/session-tokens';
+import { makeTicket } from '../../features/tickets/data/fixtures.spec';
 import { type LiveEvent, WorkspaceEvents, parseFrame } from './workspace-events';
 
 const WS = '01JDQZ0000000000000000000W';
@@ -19,9 +19,14 @@ function frame(type: string, data: unknown, seq = 1): string {
 
 /** A fetch whose body the test writes to, one response per call. */
 function streamingFetch() {
-  const calls: { headers: Record<string, string>; push: (s: string) => void; end: () => void }[] =
-    [];
-  const fn = ((_url: string, init: RequestInit) => {
+  const calls: {
+    url: string;
+    headers: Record<string, string>;
+    signal: AbortSignal | null;
+    push: (s: string) => void;
+    end: () => void;
+  }[] = [];
+  const fn = ((url: string, init: RequestInit) => {
     let controller!: ReadableStreamDefaultController<Uint8Array>;
     const body = new ReadableStream<Uint8Array>({
       start: (c) => {
@@ -30,7 +35,9 @@ function streamingFetch() {
     });
     const enc = new TextEncoder();
     calls.push({
+      url,
       headers: init.headers as Record<string, string>,
+      signal: init.signal ?? null,
       push: (s) => {
         controller.enqueue(enc.encode(s));
       },
@@ -111,5 +118,68 @@ describe('WorkspaceEvents', () => {
     expect(stream.calls.length).toBe(2);
     subA.unsubscribe();
     subB.unsubscribe();
+  });
+
+  it('activate holds one stream for the active workspace and retires it on a switch or sign-out', async () => {
+    const stream = streamingFetch();
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: SSE_FETCH, useValue: stream.fn },
+        { provide: SessionTokens, useValue: { token: 'tok-1' } },
+      ],
+    });
+    const live = TestBed.inject(WorkspaceEvents);
+    const OTHER = '01JDQZ0000000000000000000X';
+    live.activate(WS);
+    live.activate(WS); // idempotent
+    await until(() => live.state() === 'live');
+    expect(stream.calls.length).toBe(1);
+    expect(stream.calls[0]?.url).toContain(WS);
+
+    // A page joins the held stream instead of opening its own.
+    const seen: LiveEvent[] = [];
+    let completed = false;
+    const sub = live.events(WS).subscribe({
+      next: (e) => seen.push(e),
+      complete: () => (completed = true),
+    });
+    expect(stream.calls.length).toBe(1);
+    stream.calls[0]?.push(frame('ticket.created', { ticket: makeTicket() }, 5));
+    await until(() => seen.length > 0);
+
+    // Switching closes the old connection at once (no linger) and opens the new one.
+    live.activate(OTHER);
+    await until(() => stream.calls.length === 2 && live.state() === 'live');
+    expect(stream.calls[0]?.signal?.aborted).toBeTrue();
+    expect(completed).toBeTrue();
+    expect(stream.calls[1]?.url).toContain(OTHER);
+    sub.unsubscribe();
+
+    // Signing out closes it and reports idle; nothing reconnects.
+    live.activate(null);
+    await until(() => stream.calls[1]?.signal?.aborted === true);
+    expect(live.state()).toBe('idle');
+    await new Promise((r) => setTimeout(r, 30));
+    expect(stream.calls.length).toBe(2);
+  });
+
+  it('a late subscriber of a retired stream completes instead of reopening it', async () => {
+    const stream = streamingFetch();
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: SSE_FETCH, useValue: stream.fn },
+        { provide: SessionTokens, useValue: { token: 'tok-1' } },
+      ],
+    });
+    const live = TestBed.inject(WorkspaceEvents);
+    const old = live.events(WS);
+    live.activate('01JDQZ0000000000000000000X');
+    await until(() => stream.calls.length === 1);
+    let completed = false;
+    old.subscribe({ complete: () => (completed = true) });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(completed).toBeTrue();
+    expect(stream.calls.length).toBe(1);
+    live.activate(null);
   });
 });
