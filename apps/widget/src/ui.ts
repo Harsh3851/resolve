@@ -700,7 +700,9 @@ export class ChatWidget {
       );
     }
     // A message may be only files (no empty bubble); the old automatic caption is left out.
-    const text = displayMessageText(m.text, m.attachments);
+    // An older API may send files without ids or types (or no list): see normaliseFile.
+    const files = Array.isArray(m.attachments) ? m.attachments : [];
+    const text = displayMessageText(m.text, files);
     let body: HTMLElement | null = null;
     if (text) {
       body = h(doc, 'div', { className: m.author === 'agent' ? 'md' : '' });
@@ -713,7 +715,7 @@ export class ChatWidget {
       { className: body ? `msg ${m.author}` : `msg ${m.author} files-only` },
       h(doc, 'span', { className: 'sr' }, `${m.author === 'agent' ? t.support : t.you}: `),
       body,
-      this.files.render(m.id, m.attachments),
+      this.files.render(m.id, files),
       this.timeEl(m),
     );
   }

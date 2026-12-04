@@ -996,6 +996,26 @@ describe('ChatWidget files (ADR-0023)', () => {
       expect(s.api.reads).toEqual([]);
     });
 
+    it('an API from before file display ({ name, size } only) gives metadata-only chips, no crash', async () => {
+      const s = setup();
+      await s.start();
+      const old = [{ name: 'shot.png', size: 2_048 }] as unknown as WidgetMessage['attachments'];
+      await teamSends(s, old, 'see the screenshot');
+      const chip = must(s.root.querySelector('[data-testid="file-chip"]'));
+      expect(chip.textContent).toContain('shot.png');
+      expect(chip.textContent).toContain(t.fileUnavailable);
+      expect(chip.querySelector('button')).toBeNull();
+      expect(s.api.reads).toEqual([]);
+      expect(must(s.root.querySelectorAll('.msg.agent').at(-1)).textContent).toContain(
+        'see the screenshot',
+      );
+      // A message from an API that sent no file list at all still renders its text.
+      await teamSends(s, undefined as unknown as WidgetMessage['attachments'], 'no files field');
+      expect(must(s.root.querySelectorAll('.msg.agent').at(-1)).textContent).toContain(
+        'no files field',
+      );
+    });
+
     it('keeps a caption, and hides the old automatic "Attached <name>" caption', async () => {
       const s = setup();
       await s.start();

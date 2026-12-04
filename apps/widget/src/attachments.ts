@@ -51,6 +51,21 @@ export function downloadName(name: string, contentType: string): string {
     : safeFileName(name);
 }
 
+/**
+ * A file as this widget understands it, whatever the API sent: an API from before ADR-0023 lists
+ * only `{ name, size }`, so a missing id, type or preview flag makes a metadata-only chip (no
+ * download) instead of a crash.
+ */
+export function normaliseFile(raw: Partial<WidgetAttachment>): WidgetAttachment {
+  return {
+    id: typeof raw.id === 'string' && raw.id.length > 0 ? raw.id : null,
+    name: typeof raw.name === 'string' && raw.name.length > 0 ? raw.name : 'attachment',
+    size: typeof raw.size === 'number' && Number.isFinite(raw.size) ? Math.max(0, raw.size) : 0,
+    contentType: typeof raw.contentType === 'string' ? raw.contentType : '',
+    previewable: raw.previewable === true && typeof raw.contentType === 'string',
+  };
+}
+
 export interface FileViewOptions {
   doc: Document;
   t: Strings;
@@ -84,13 +99,13 @@ export class FileViews {
   constructor(private readonly opts: FileViewOptions) {}
 
   /** The files of one message, or null when it has none. */
-  render(messageId: string, files: readonly WidgetAttachment[]): HTMLElement | null {
-    if (files.length === 0) return null;
+  render(messageId: string, files: readonly Partial<WidgetAttachment>[]): HTMLElement | null {
+    if (!Array.isArray(files) || files.length === 0) return null;
     return h(
       this.opts.doc,
       'ul',
       { className: 'files', attrs: { 'aria-label': this.opts.t.files } },
-      ...files.map((a) =>
+      ...files.map(normaliseFile).map((a) =>
         a.id !== null && a.previewable
           ? this.thumbnail(messageId, { ...a, id: a.id })
           : this.chip(messageId, a),
