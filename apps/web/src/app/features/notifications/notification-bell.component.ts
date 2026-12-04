@@ -23,6 +23,8 @@ import {
   notificationDetail,
   notificationTitle,
 } from '@resolve/shared';
+import { NavigationStart, Router } from '@angular/router';
+import { filter } from 'rxjs';
 import { formatDateTime, formatRelative } from '../../core/format/date';
 import { IconComponent } from '../../ui/icon/icon.component';
 import { type IconName } from '../../ui/icon/icons';
@@ -113,7 +115,21 @@ export class NotificationBellComponent {
         this.show();
       });
     });
+    // Any navigation (a keyboard shortcut, the back button, a link elsewhere) closes the list,
+    // and so does crossing the mobile breakpoint (the dropdown and the sheet differ).
+    const nav = inject(Router)
+      .events.pipe(filter((e) => e instanceof NavigationStart))
+      .subscribe(() => {
+        this.close(false);
+      });
+    const query = this.doc.defaultView?.matchMedia(MOBILE_QUERY);
+    const onBreakpoint = (): void => {
+      if (this.ref && query && query.matches !== this.sheet()) this.close(false);
+    };
+    query?.addEventListener('change', onBreakpoint);
     inject(DestroyRef).onDestroy(() => {
+      nav.unsubscribe();
+      query?.removeEventListener('change', onBreakpoint);
       this.close(false);
     });
   }

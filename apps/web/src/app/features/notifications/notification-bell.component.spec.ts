@@ -1,5 +1,6 @@
 import { OverlayContainer } from '@angular/cdk/overlay';
-import { computed, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, signal } from '@angular/core';
+import { Router, provideRouter } from '@angular/router';
 import { TestBed } from '@angular/core/testing';
 import { type Notification } from '@resolve/shared';
 import { NotificationBellComponent } from './notification-bell.component';
@@ -138,6 +139,37 @@ describe('NotificationBellComponent', () => {
     expect(t.overlay.querySelector('[role="dialog"]')).toBeNull();
     expect(t.trigger.getAttribute('aria-expanded')).toBe('false');
     expect(document.activeElement).toBe(t.trigger);
+  });
+
+  it('closes on any navigation (keyboard shortcuts included) and when crossing the breakpoint', async () => {
+    @Component({ template: '', changeDetection: ChangeDetectionStrategy.OnPush })
+    class BlankComponent {}
+    TestBed.configureTestingModule({
+      providers: [provideRouter([{ path: '**', component: BlankComponent }])],
+    });
+    const listeners: (() => void)[] = [];
+    const media = {
+      matches: false,
+      addEventListener: (_t: string, fn: () => void) => listeners.push(fn),
+      removeEventListener: () => undefined,
+    };
+    spyOn(window, 'matchMedia').and.returnValue(media as unknown as MediaQueryList);
+    const t = setup();
+    t.trigger.click();
+    t.render();
+    expect(t.overlay.querySelector('[role="dialog"]')).not.toBeNull();
+    await TestBed.inject(Router).navigateByUrl('/analytics');
+    t.render();
+    expect(t.overlay.querySelector('[role="dialog"]')).toBeNull();
+
+    t.trigger.click();
+    t.render();
+    expect(t.overlay.querySelector('[role="dialog"]')).not.toBeNull();
+    // Resized to a phone: the dropdown would be the wrong shape, so it closes.
+    media.matches = true;
+    for (const fn of listeners) fn();
+    t.render();
+    expect(t.overlay.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it('closes on an outside click', () => {

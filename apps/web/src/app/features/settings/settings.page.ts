@@ -60,12 +60,17 @@ export class SettingsPageComponent {
 
   protected toggleSound(event: Event): void {
     const on = (event.target as HTMLInputElement).checked;
-    if (on) {
-      // This click is the user gesture browsers require before a page may play sound.
-      this.sound.unlock();
-      this.sound.play();
-    }
     this.alerts.set('sound', on);
+    if (!on) return;
+    // This click is the gesture browsers require before a page may start audio: create or
+    // resume the context here, then play a sample once it is actually running.
+    void this.sound.unlock().then((running) => {
+      if (running) this.sound.play();
+    });
+  }
+
+  protected togglePreview(event: Event): void {
+    this.alerts.set('preview', (event.target as HTMLInputElement).checked);
   }
 
   protected async toggleDesktop(event: Event): Promise<void> {

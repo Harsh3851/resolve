@@ -1,3 +1,4 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { signal } from '@angular/core';
 import {
   type MarkNotificationReadResponse,
@@ -5,7 +6,7 @@ import {
   type Notification,
   type NotificationListResponse,
 } from '@resolve/shared';
-import { Observable, Subject, of, throwError } from 'rxjs';
+import { Observable, Subject, isObservable, of, throwError } from 'rxjs';
 import { type LiveEvent, type LiveState } from '../../core/realtime/workspace-events';
 
 export const WS = '01JDQZ0000000000000000000W';
@@ -56,17 +57,23 @@ export class FakeHub {
   }
 }
 
-/** API stand-in: a queue of list answers (or errors) and recorded mark calls. */
+/**
+ * API stand-in: a queue of list answers (an answer, an error, or an observable the test
+ * completes later, for requests in flight) and recorded mark calls.
+ */
 export class FakeApi {
-  lists: (NotificationListResponse | Error)[] = [];
+  lists: (NotificationListResponse | Error | Observable<NotificationListResponse>)[] = [];
   listCalls: { before?: string; limit?: number }[] = [];
   marks: string[] = [];
   failMarks = false;
+  /** Marks answer 404 (the item expired, was trimmed or its ticket purged). */
+  goneMarks = false;
   unreadAfterMark = 0;
 
   list(_ws: string, options: { before?: string; limit?: number } = {}) {
     this.listCalls.push(options);
     const next = this.lists.shift() ?? { notifications: [], unreadCount: 0, nextBefore: null };
+    if (isObservable(next)) return next;
     return next instanceof Error ? throwError(() => next) : of(next);
   }
   markRead(_ws: string, id: string) {
@@ -88,6 +95,7 @@ export class FakeApi {
     });
   }
   private answer<T>(value: T): Observable<T> {
+    if (this.goneMarks) return throwError(() => new HttpErrorResponse({ status: 404 }));
     return this.failMarks ? throwError(() => new Error('offline')) : of(value);
   }
 }

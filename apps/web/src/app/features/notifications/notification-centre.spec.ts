@@ -1,6 +1,8 @@
 import { ChangeDetectionStrategy, Component, signal } from '@angular/core';
 import { TestBed, discardPeriodicTasks, fakeAsync, tick } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
+import { type NotificationListResponse } from '@resolve/shared';
+import { Subject } from 'rxjs';
 import { AuthService } from '../../core/identity/auth.service';
 import { WorkspaceEvents } from '../../core/realtime/workspace-events';
 import { ToastService } from '../../ui/toast/toast.service';
@@ -10,9 +12,12 @@ import {
   HIDDEN_CLAIM_DELAY_MS,
   NotificationCentre,
   POLL_VISIBLE_MS,
+  RECONCILE_MS,
   announcedKey,
   announcement,
   badgeLabel,
+  desktopAnnouncement,
+  neutralTitle,
 } from './notification-centre';
 import { notificationPrefKey } from './notification-preferences';
 import { NotificationSound } from './notification-sound';
@@ -42,7 +47,7 @@ describe('NotificationCentre', () => {
   let shown: Shown[];
   let errors: string[];
   let chimes: number;
-  let desktopShown: { title: string; tag: string; onClick: () => void }[];
+  let desktopShown: { title: string; body: string; tag: string; onClick: () => void }[];
   let visibility: DocumentVisibilityState;
 
   const setHidden = (hidden: boolean): void => {
@@ -98,12 +103,13 @@ describe('NotificationCentre', () => {
               chimes++;
               return true;
             },
+            armUnlock: () => undefined,
           },
         },
         {
           provide: DesktopNotifications,
           useValue: {
-            show: (a: { title: string; tag: string; onClick: () => void }) => {
+            show: (a: { title: string; body: string; tag: string; onClick: () => void }) => {
               desktopShown.push(a);
               return true;
             },
@@ -168,7 +174,7 @@ describe('NotificationCentre', () => {
     expect(shown.length).toBe(1);
     expect(shown[0]?.title).toBe('New ticket #5 from Website visitor');
     expect(shown[0]?.action?.label).toBe('Open');
-    expect(Number(localStorage.getItem(announcedKey(USER, WS)))).toBe(Date.parse(fresh.createdAt));
+    expect(JSON.parse(localStorage.getItem(announcedKey(USER, WS)) ?? '[]')).toContain(fresh.id);
     finish();
   }));
 
@@ -187,9 +193,9 @@ describe('NotificationCentre', () => {
     finish();
   }));
 
-  it('never re-announces after a reload: the shared mark already covers it', fakeAsync(() => {
+  it('never re-announces after a reload: the shared list already has it', fakeAsync(() => {
     const old = makeNotification(4);
-    localStorage.setItem(announcedKey(USER, WS), String(Date.parse(old.createdAt)));
+    localStorage.setItem(announcedKey(USER, WS), JSON.stringify([old.id]));
     // The stream connects before the first load answers and replays the item.
     api.lists.push(page([old], 1));
     const centre = TestBed.inject(NotificationCentre);
@@ -206,8 +212,8 @@ describe('NotificationCentre', () => {
     const centre = started();
     const fresh = makeNotification(6);
     hub.subject.next(created(fresh));
-    // Another tab announced it meanwhile and moved the shared mark.
-    localStorage.setItem(announcedKey(USER, WS), String(Date.parse(fresh.createdAt)));
+    // Another tab announced it meanwhile and added it to the shared list.
+    localStorage.setItem(announcedKey(USER, WS), JSON.stringify([fresh.id]));
     tick(ANNOUNCE_BURST_MS);
     expect(shown).toEqual([]);
     expect(centre.unread()).toBe(1);
@@ -392,10 +398,157 @@ describe('NotificationCentre', () => {
     hub.subject.next(created(makeNotification(16)));
     tick(ANNOUNCE_BURST_MS + HIDDEN_CLAIM_DELAY_MS);
     expect(desktopShown.length).toBe(1);
-    expect(desktopShown[0]?.title).toBe('New ticket #16 from Website visitor');
+    // Neutral by default: nothing about the customer or the message on a system notification.
+    expect(desktopShown[0]).toEqual(
+      jasmine.objectContaining({ title: 'New ticket #16', body: '' }),
+    );
     const navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
     desktopShown[0]?.onClick();
     expect(navigate).toHaveBeenCalledWith(['/tickets', makeNotification(16).ticketId]);
+
+    // With previews on, the same text as the toast.
+    localStorage.setItem(notificationPrefKey(USER, 'preview'), 'on');
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: notificationPrefKey(USER, 'preview') }),
+    );
+    hub.subject.next(created(makeNotification(18)));
+    tick(ANNOUNCE_BURST_MS + HIDDEN_CLAIM_DELAY_MS);
+    expect(desktopShown[1]).toEqual(
+      jasmine.objectContaining({
+        title: 'New ticket #18 from Website visitor',
+        body: 'Snippet 18',
+      }),
+    );
+    finish();
+  }));
+
+  it('desktop text names only what happened unless previews are on', () => {
+    const reply = makeNotification(3, { type: 'customer_reply', actorLabel: 'Casey' });
+    expect(desktopAnnouncement([reply], false)).toEqual({ title: 'New reply on #3', body: '' });
+    expect(desktopAnnouncement([reply, makeNotification(4)], false)).toEqual({
+      title: '2 new notifications',
+      body: '',
+    });
+    expect(desktopAnnouncement([reply], true)).toEqual({
+      title: 'New reply on #3 from Casey',
+      body: 'Snippet 3',
+    });
+    expect(neutralTitle(makeNotification(9, { type: 'sla_breached' }))).toBe('SLA breached on #9');
+    expect(neutralTitle(makeNotification(9, { type: 'ai_handover' }))).toBe('#9 needs a person');
+  });
+
+  it('a deep link or reload onto a ticket reads its notifications once the feed is known', fakeAsync(() => {
+    const item = makeNotification(9);
+    document.title = 'Ticket · Resolve';
+    void TestBed.inject(Router).navigateByUrl(`/tickets/${item.ticketId}`);
+    tick();
+    api.unreadAfterMark = 1;
+    const centre = started(page([item, makeNotification(10)], 2));
+    expect(api.marks).toEqual([`ticket:${item.ticketId}`]);
+    expect(centre.items().find((n) => n.id === item.id)?.readAt).not.toBeNull();
+    expect(centre.unread()).toBe(1);
+    finish();
+  }));
+
+  it('items found by polling for the ticket on screen are read, not announced', fakeAsync(() => {
+    hub.state.set('reconnecting');
+    const fresh = makeNotification(19);
+    void TestBed.inject(Router).navigateByUrl(`/tickets/${fresh.ticketId}`);
+    tick();
+    const centre = started(page([], 0));
+    api.lists.push(page([fresh], 1));
+    tick(POLL_VISIBLE_MS);
+    tick(ANNOUNCE_BURST_MS);
+    expect(api.marks).toEqual([`ticket:${fresh.ticketId}`]);
+    expect(shown).toEqual([]);
+    expect(centre.items()[0]?.readAt).not.toBeNull();
+    finish();
+  }));
+
+  it('starts polling as soon as the stream drops and reconciles once when it is back', fakeAsync(() => {
+    started();
+    expect(api.listCalls.length).toBe(1);
+    hub.state.set('reconnecting');
+    TestBed.flushEffects();
+    tick(POLL_VISIBLE_MS);
+    expect(api.listCalls.length).toBe(2);
+    tick(POLL_VISIBLE_MS);
+    expect(api.listCalls.length).toBe(3);
+    // Back: one catch-up fetch (receipts are never replayed), then only the slow reconcile.
+    hub.state.set('live');
+    TestBed.flushEffects();
+    tick();
+    expect(api.listCalls.length).toBe(4);
+    tick(POLL_VISIBLE_MS * 3);
+    expect(api.listCalls.length).toBe(4);
+    tick(RECONCILE_MS);
+    expect(api.listCalls.length).toBe(5);
+    finish();
+  }));
+
+  it('announces a retried item even though it is older than what was announced before', fakeAsync(() => {
+    started(page([makeNotification(40)], 1));
+    // A re-run job keeps its event time: older than the newest item, yet never announced.
+    hub.subject.next(created(makeNotification(21)));
+    tick(ANNOUNCE_BURST_MS);
+    expect(shown.map((t) => t.title)).toEqual(['New ticket #21 from Website visitor']);
+    finish();
+  }));
+
+  it('the unread count keeps live arrivals that the feed answer predates', fakeAsync(() => {
+    const first = new Subject<NotificationListResponse>();
+    api.lists.push(first);
+    const centre = TestBed.inject(NotificationCentre);
+    centre.start(WS, USER);
+    // Arrives before the first answer, which was counted without it.
+    hub.subject.next(created(makeNotification(22)));
+    first.next(page([makeNotification(1)], 1));
+    first.complete();
+    tick();
+    expect(centre.unread()).toBe(2);
+    // Same while primed: a reconcile in flight when a new item arrives.
+    const second = new Subject<NotificationListResponse>();
+    api.lists.push(second);
+    hub.subject.next({ kind: 'reset' });
+    tick();
+    hub.subject.next(created(makeNotification(23)));
+    expect(centre.unread()).toBe(3);
+    second.next(page([makeNotification(22), makeNotification(1)], 2));
+    second.complete();
+    tick();
+    expect(centre.unread()).toBe(3);
+    finish();
+  }));
+
+  it('drops items the server no longer has: on reconcile and when marking one answers 404', fakeAsync(() => {
+    const a = makeNotification(1);
+    const b = makeNotification(2);
+    const c = makeNotification(3);
+    const centre = started(page([c, b, a], 3));
+    api.lists.push(page([c, a], 2));
+    hub.subject.next({ kind: 'reset' });
+    tick();
+    expect(centre.items().map((n) => n.id)).toEqual([c.id, a.id]);
+    api.goneMarks = true;
+    api.lists.push(page([a], 1));
+    void centre.markRead(c);
+    tick();
+    expect(centre.items().map((n) => n.id)).toEqual([a.id]);
+    finish();
+  }));
+
+  it('a late toast click after a workspace switch does nothing', fakeAsync(() => {
+    const centre = started();
+    hub.subject.next(created(makeNotification(24)));
+    tick(ANNOUNCE_BURST_MS);
+    expect(shown.length).toBe(1);
+    api.lists.push(page([]));
+    centre.start('01JDQZ0000000000000000000X', USER);
+    tick();
+    const navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+    shown[0]?.action?.run();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(api.marks).toEqual([]);
     finish();
   }));
 

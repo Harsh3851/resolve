@@ -112,7 +112,7 @@
       <div class="panel">
         <rs-card
           heading="Alerts"
-          description="The bell and the Inbox badge always show what is new. These extras are off until you turn them on, and apply to your account in this browser only."
+          description="The bell and the Inbox badge always show what is new. These extras are off until you turn them on, apply to your account in this browser only, and are cleared when you sign out."
         >
           <div class="rows">
             <label class="switch-row">
@@ -173,6 +173,27 @@
                 (change)="toggleDesktop($event)"
               />
             </label>
+
+            @if (desktopOn()) {
+              <label class="switch-row">
+                <span>
+                  <span class="row-title">Show message previews</span>
+                  <span class="row-desc">
+                    Include the customer and the start of the message. Off, a desktop notification
+                    only says what happened, such as "New ticket #12", so nothing shows on a locked
+                    or shared screen.
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  class="switch"
+                  data-testid="notification-preview-toggle"
+                  [checked]="alerts.prefs().preview"
+                  (change)="togglePreview($event)"
+                />
+              </label>
+            }
           </div>
         </rs-card>
       </div>
