@@ -3,7 +3,7 @@ import { computed, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { type Notification } from '@resolve/shared';
 import { NotificationBellComponent } from './notification-bell.component';
-import { type FeedStatus, type NotificationCentre } from './notification-centre';
+import { type FeedStatus } from './notification-centre';
 import { makeNotification } from './notification-fixtures.spec';
 
 /** The parts of the centre the bell reads, driven by the test. */
@@ -35,20 +35,26 @@ function fakeCentre() {
   return { centre, items, unread, status, nextBefore, panelRequests, calls };
 }
 
+/** The element, or a failed test naming the selector. */
+function find(root: ParentNode, selector: string): HTMLElement {
+  const el = root.querySelector<HTMLElement>(selector);
+  if (!el) throw new Error(`missing ${selector}`);
+  return el;
+}
+
 describe('NotificationBellComponent', () => {
   function setup() {
     const fake = fakeCentre();
     const fixture = TestBed.createComponent(NotificationBellComponent);
-    fixture.componentRef.setInput('centre', fake.centre as unknown as NotificationCentre);
+    fixture.componentRef.setInput('centre', fake.centre);
     fixture.detectChanges();
     const overlay = TestBed.inject(OverlayContainer).getContainerElement();
-    const trigger = fixture.nativeElement.querySelector(
-      '[data-testid="notification-bell"]',
-    ) as HTMLButtonElement;
+    const host = fixture.nativeElement as HTMLElement;
+    const trigger = find(host, '[data-testid="notification-bell"]') as HTMLButtonElement;
     const render = () => {
       fixture.detectChanges();
     };
-    return { ...fake, fixture, overlay, trigger, render };
+    return { ...fake, fixture, host, overlay, trigger, render };
   }
 
   afterEach(() => {
@@ -62,13 +68,13 @@ describe('NotificationBellComponent', () => {
   it('labels the bell with the unread count and caps the badge at 99+', () => {
     const t = setup();
     expect(t.trigger.getAttribute('aria-label')).toBe('Notifications');
-    expect(t.fixture.nativeElement.querySelector('[data-testid="notification-badge"]')).toBeNull();
+    expect(t.host.querySelector('[data-testid="notification-badge"]')).toBeNull();
     t.unread.set(3);
     t.render();
     expect(t.trigger.getAttribute('aria-label')).toBe('Notifications, 3 unread');
     t.unread.set(250);
     t.render();
-    const badge = t.fixture.nativeElement.querySelector('[data-testid="notification-badge"]');
+    const badge = t.host.querySelector('[data-testid="notification-badge"]');
     expect(badge?.textContent?.trim()).toBe('99+');
     expect(badge?.getAttribute('aria-hidden')).toBe('true');
     expect(t.trigger.getAttribute('aria-label')).toBe('Notifications, more than 99 unread');
@@ -104,24 +110,29 @@ describe('NotificationBellComponent', () => {
     const items = Array.from(
       t.overlay.querySelectorAll<HTMLElement>('[data-testid="notification-item"]'),
     );
-    items[0]?.focus();
-    key(items[0] as HTMLElement, 'ArrowDown');
-    expect(document.activeElement).toBe(items[1] as HTMLElement);
-    key(items[1] as HTMLElement, 'End');
-    expect(document.activeElement).toBe(items[2] as HTMLElement);
-    key(items[2] as HTMLElement, 'ArrowDown'); // wraps
-    expect(document.activeElement).toBe(items[0] as HTMLElement);
-    key(items[0] as HTMLElement, 'ArrowUp'); // wraps back
-    expect(document.activeElement).toBe(items[2] as HTMLElement);
-    key(items[2] as HTMLElement, 'Home');
-    expect(document.activeElement).toBe(items[0] as HTMLElement);
+    const at = (list: HTMLElement[], i: number): HTMLElement => {
+      const el = list[i];
+      if (!el) throw new Error(`missing item ${String(i)}`);
+      return el;
+    };
+    at(items, 0).focus();
+    key(at(items, 0), 'ArrowDown');
+    expect(document.activeElement).toBe(at(items, 1));
+    key(at(items, 1), 'End');
+    expect(document.activeElement).toBe(at(items, 2));
+    key(at(items, 2), 'ArrowDown'); // wraps
+    expect(document.activeElement).toBe(at(items, 0));
+    key(at(items, 0), 'ArrowUp'); // wraps back
+    expect(document.activeElement).toBe(at(items, 2));
+    key(at(items, 2), 'Home');
+    expect(document.activeElement).toBe(at(items, 0));
   });
 
   it('closes on Escape and returns focus to the bell', () => {
     const t = setup();
     t.trigger.click();
     t.render();
-    const panel = t.overlay.querySelector('[role="dialog"]') as HTMLElement;
+    const panel = find(t.overlay, '[role="dialog"]');
     key(panel, 'Escape');
     t.render();
     expect(t.overlay.querySelector('[role="dialog"]')).toBeNull();
@@ -133,7 +144,7 @@ describe('NotificationBellComponent', () => {
     const t = setup();
     t.trigger.click();
     t.render();
-    (t.overlay.querySelector('.cdk-overlay-backdrop') as HTMLElement).click();
+    find(t.overlay, '.cdk-overlay-backdrop').click();
     t.render();
     expect(t.overlay.querySelector('[role="dialog"]')).toBeNull();
   });
@@ -145,12 +156,12 @@ describe('NotificationBellComponent', () => {
     t.nextBefore.set(makeNotification(4).id);
     t.trigger.click();
     t.render();
-    (t.overlay.querySelector('[data-testid="notification-mark-all"]') as HTMLElement).click();
+    find(t.overlay, '[data-testid="notification-mark-all"]').click();
     const older = Array.from(t.overlay.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Show older'),
     );
     older?.click();
-    (t.overlay.querySelector('[data-testid="notification-item"]') as HTMLElement).click();
+    find(t.overlay, '[data-testid="notification-item"]').click();
     t.render();
     expect(t.calls).toEqual(['all', 'more', 'open:4']);
     expect(t.overlay.querySelector('[role="dialog"]')).toBeNull();
@@ -173,7 +184,7 @@ describe('NotificationBellComponent', () => {
     t.render();
     const error = t.overlay.querySelector('[data-testid="notification-error"]');
     expect(error?.getAttribute('role')).toBe('alert');
-    (error?.querySelector('button') as HTMLElement).click();
+    find(t.overlay, '[data-testid="notification-error"] button').click();
     expect(t.calls).toEqual(['retry']);
   });
 

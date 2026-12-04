@@ -39,7 +39,7 @@ export function created(n: Notification, seq = counter): LiveEvent {
     data: { notification: n },
     actor: { type: 'system', id: null },
     seq,
-  } as LiveEvent;
+  };
 }
 
 /** Hub stand-in: tests push events and set the connection state. */

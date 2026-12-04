@@ -139,7 +139,7 @@ export class NotificationBellComponent {
             { originX: 'end', originY: 'top', overlayX: 'end', overlayY: 'bottom', offsetY: -6 },
           ]);
     this.ref = this.overlay.create(
-      new OverlayConfig({
+      Object.assign(new OverlayConfig(), {
         positionStrategy: position,
         scrollStrategy: this.overlay.scrollStrategies.reposition(),
         hasBackdrop: true,
