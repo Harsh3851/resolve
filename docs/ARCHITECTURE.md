@@ -536,11 +536,13 @@ ADR-0008 holds the rationale.
   compose stack is HTTP/1.1 (dev only; HTTP/1.1 allows 6 connections per origin).
 - Notification centre (ADR-0024, 04-12-2026): the web app holds one stream per tab for the
   active workspace (a root hub shared by the shell, the notification centre and the pages; a
-  workspace switch or sign-out closes it at once). `notification.created` and
-  `notification.read` are recipient-scoped: they sit in `events` with a server-only recipient
-  list, and the hub projects each one to its recipient (live and on replay). Fan-out to the
-  per-member `notifications` collection runs as an outbox job (`notifications.fanout`), never in
-  the request.
+  workspace switch or sign-out closes it at once; a tab hidden for 5 minutes lets its stream go).
+  `notification.created` is recipient-scoped: it sits in `events` with a server-only recipient
+  list, and the hub projects it to each recipient (live and on replay). `notification.read`
+  receipts stay off the log: they go over the system bus to that member's own streams as
+  unsequenced frames (no `id:`), so they never take a seq. Fan-out to the per-member
+  `notifications` collection runs as an outbox job (`notifications.fanout`, `notify` lane),
+  never in the request.
 
 ### 7.5 Phase 3 implementation notes (amendments, 29-11-2026)
 
