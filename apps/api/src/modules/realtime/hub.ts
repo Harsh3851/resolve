@@ -5,6 +5,7 @@ import {
   SSE_EVENT_PERMISSIONS,
   SSE_RECIPIENT_EVENT_TYPES,
   type Role,
+  type SseActor,
 } from '@resolve/shared';
 import type { Logger } from 'pino';
 import type { EventDoc } from '../../infra/mongo/outbox.js';
@@ -59,6 +60,8 @@ export class Subscriber {
   /** Highest seq already handled for this client (sent, or filtered out by permission). */
   lastSeq = 0;
   private replayBuffer: EventDoc[] | null = [];
+  /** Off-log frames that arrived during replay (sent by goLive). */
+  private heldFrames: string[] = [];
   private pending: string[] = [];
   private pendingBytes = 0;
   private blocked = false;
@@ -186,11 +189,32 @@ export class Subscriber {
     return Buffer.byteLength(frame);
   }
 
+  /**
+   * An off-log frame (ADR-0024 read receipts): no `id:` line, so Last-Event-ID is untouched and
+   * it is never replayed; envelope seq 0. Held (a few at most) while replay runs and sent once
+   * live; skipped when the role may not read the type.
+   */
+  sendUnsequenced(type: 'notification.read', data: unknown, actor: SseActor): void {
+    if (this.closed) return;
+    if (!hasPermission(this.role, SSE_EVENT_PERMISSIONS[type])) return;
+    const envelope = { seq: 0, type, data, actor, createdAt: new Date().toISOString() };
+    const frame = `event: ${type}\ndata: ${JSON.stringify(envelope)}\n\n`;
+    if (this.replayBuffer) {
+      // The client reconciles its feed after reconnecting, so dropping beyond this is safe.
+      if (this.heldFrames.length < 20) this.heldFrames.push(frame);
+      return;
+    }
+    this.write(frame);
+  }
+
   /** Ends replay mode: buffered live events newer than the replayed history are sent in order. */
   goLive(): void {
     const buffered = this.replayBuffer ?? [];
     this.replayBuffer = null;
     for (const e of buffered.sort((a, b) => a.seq - b.seq)) this.deliver(e);
+    const held = this.heldFrames;
+    this.heldFrames = [];
+    for (const frame of held) this.write(frame);
   }
 
   close(reason: CloseReason): void {
@@ -393,6 +417,17 @@ export class RealtimeHub {
         return;
       case 'workspace.deleted':
         for (const s of [...(this.byWorkspace.get(event.workspaceId) ?? [])]) s.close('revoked');
+        return;
+      case 'notification.read':
+        // Only the member's own streams in that workspace (ADR-0024); nobody else's.
+        for (const s of this.byUser.get(event.userId) ?? []) {
+          if (s.workspaceId === event.workspaceId) {
+            s.sendUnsequenced('notification.read', event.change, {
+              type: 'user',
+              id: event.userId,
+            });
+          }
+        }
         return;
       default:
         return;

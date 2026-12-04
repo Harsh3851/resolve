@@ -3,7 +3,9 @@ import type { ServerResponse } from 'node:http';
 import type { Role, SseActor, SseEventType } from '@resolve/shared';
 import { describe, expect, it } from 'vitest';
 import type { EventDoc } from '../../src/infra/mongo/outbox.js';
+import { notificationsHook } from '../../src/modules/notifications/compose.js';
 import {
+  capRecipients,
   clip,
   customerLabel,
   NOTIFICATION_FANOUT_JOB,
@@ -61,7 +63,8 @@ describe('notification outbox hook (which events notify)', () => {
     const [job] = jobs;
     expect(job?.type).toBe(NOTIFICATION_FANOUT_JOB);
     expect(job?.workspaceId).toBe(WS);
-    expect(job?.priorityClass).toBe('interactive');
+    // Its own lane: a burst of fan-outs never queues ahead of mail.send (interactive).
+    expect(job?.priorityClass).toBe('notify');
     const p = job?.payload as FanoutPayload;
     expect(p).toMatchObject({
       kind: 'ticket_created',
@@ -242,6 +245,32 @@ describe('notification recipients', () => {
       ids(selectRecipients({ ...base, kind: 'ticket_created' }, null, withGuest)),
     ).not.toContain('01JGUEST000000000000000000');
   });
+
+  it('beyond the cap: the assignee, then owners, admins, agents, viewers, each in join order', () => {
+    const roles: Role[] = ['viewer', 'agent', 'owner', 'viewer', 'admin', 'agent'];
+    const team = roles.map((role, i) => ({ userId: `U${String(i)}`, role, displayName: '' }));
+    expect(ids(capRecipients(team, null, 3))).toEqual(['U2', 'U4', 'U1']);
+    // The assignee is never the one dropped, whatever their role.
+    expect(ids(capRecipients(team, 'U3', 3))).toEqual(['U3', 'U2', 'U4']);
+    expect(ids(capRecipients(team, null, 10))).toEqual(ids(team));
+  });
+});
+
+describe('notification hook guard', () => {
+  it('a fault in the notification code is logged and never aborts the ticket write', () => {
+    const errors: unknown[] = [];
+    const logger = { error: (o: unknown) => errors.push(o) } as unknown as typeof silentLogger;
+    const poisoned = {
+      ...ev('ticket.created', ticket(T1)),
+      get data(): unknown {
+        throw new Error('boom');
+      },
+    };
+    expect(() => NotificationsService.jobsFor(WS, [poisoned])).toThrow('boom');
+    expect(notificationsHook(logger)(WS, [poisoned])).toEqual([]);
+    expect(errors).toHaveLength(1);
+    expect(notificationsHook(logger)(WS, [ev('ticket.created', ticket(T1))])).toHaveLength(1);
+  });
 });
 
 describe('notification labels', () => {
@@ -381,6 +410,43 @@ describe('recipient-scoped realtime events (hub)', () => {
       unreadCount: 0,
     });
     expect(frames(bob).map((f) => f.type)).toEqual(['ticket.created']);
+  });
+
+  it('live read receipts are off-log frames for the member’s own streams in that workspace', () => {
+    const h = hub();
+    const alice = sub(h, ALICE);
+    const aliceElsewhere = sub(h, ALICE, '01JOTHERWORKSPACE000000000');
+    const bob = sub(h, BOB);
+    const change = { scope: 'one' as const, id: 'a'.repeat(24), ticketId: T1, unreadCount: 2 };
+    h.onSystemEvent({ type: 'notification.read', workspaceId: WS, userId: ALICE, change });
+    const [frame] = alice.chunks.filter((c) => c.includes('event: notification.read'));
+    // No id line: the client's Last-Event-ID does not move and nothing is replayed later.
+    expect(frame?.startsWith('event: notification.read\n')).toBe(true);
+    const envelope = JSON.parse(/\ndata: (.*)\n/.exec(frame ?? '')?.[1] ?? 'null') as {
+      seq: number;
+      data: unknown;
+    };
+    expect(envelope).toMatchObject({ seq: 0, data: change });
+    expect(aliceElsewhere.chunks.join('')).not.toContain('notification.read');
+    expect(bob.chunks.join('')).not.toContain('notification.read');
+  });
+
+  it('holds off-log receipts while a stream replays and sends them once live', () => {
+    const h = hub();
+    const res = new FakeRes();
+    const s = h.register({
+      workspaceId: WS,
+      userId: ALICE,
+      sessionId: 's',
+      role: 'agent',
+      res: res as unknown as ServerResponse,
+      expiresAt: Date.now() + 60_000,
+    });
+    const change = { scope: 'all' as const, id: null, ticketId: null, unreadCount: 0 };
+    h.onSystemEvent({ type: 'notification.read', workspaceId: WS, userId: ALICE, change });
+    expect(res.chunks).toEqual([]);
+    s.goLive();
+    expect(res.chunks.join('')).toContain('event: notification.read');
   });
 
   it('drops malformed recipient events for everyone', () => {

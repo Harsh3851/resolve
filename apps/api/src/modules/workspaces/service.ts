@@ -215,13 +215,15 @@ export class WorkspacesService {
   // ---------------------------------------------------------------- tenancy lookups
 
   /**
-   * Members of a workspace with their roles and names, for notification fan-out (tenant scope;
-   * MySQL is the source of truth for membership).
+   * Members who can be notified, in join order, with their roles and names (notification fan-out;
+   * tenant scope; MySQL is the source of truth for membership). Disabled accounts are left out:
+   * they cannot sign in. Unverified ones stay: they sign in and work tickets (only emailing
+   * customers needs a verified address), so a new owner hears about their first ticket.
    */
   async recipients(
     workspaceId: string,
   ): Promise<{ userId: string; role: Role; displayName: string }[]> {
-    const rows = await repo.listMembers(this.db, workspaceId);
+    const rows = await repo.listMembers(this.db, workspaceId, undefined, { activeOnly: true });
     return rows.map((r) => ({ userId: r.user_id, role: r.role, displayName: r.display_name }));
   }
 

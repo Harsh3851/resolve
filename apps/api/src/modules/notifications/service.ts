@@ -13,10 +13,9 @@ import {
   type NotificationListResponse,
   type NotificationReadEvent,
   type Role,
-  type SseActor,
   type SseEventData,
 } from '@resolve/shared';
-import mongoose, { type Connection } from 'mongoose';
+import mongoose, { type ClientSession, type Connection } from 'mongoose';
 import type { Logger } from 'pino';
 import * as z from 'zod';
 import { AppError } from '../../http/errors.js';
@@ -25,25 +24,34 @@ import { PermanentJobError, type JobQueue, type JobSpec } from '../../infra/jobs
 import { notificationModel, type NotificationDoc } from '../../infra/mongo/models/notifications.js';
 import { ticketingModels, type TicketDoc } from '../../infra/mongo/models/ticketing.js';
 import { runOutboxTransaction, type EventDoc } from '../../infra/mongo/outbox.js';
+import type { SystemEvent } from '../../infra/mongo/system-events.js';
 import { op } from '../../infra/mongo/trusted.js';
 import type { TenantContext } from '../context.js';
 import {
   RECIPIENTS_PER_EVENT,
   type StoredNotificationCreated,
-  type StoredNotificationRead,
 } from '../realtime/recipient-events.js';
 import { SYSTEM_ACTOR } from '../realtime/publisher.js';
 
 /*
  * Notification feed (ADR-0024). Committed ticket events become `notifications.fanout` jobs in the
- * same outbox transaction (a pure hook, so nothing runs on the request path); the job reads the
- * ticket and the members, writes one notification per recipient and emits them live in one
- * transaction, then trims each recipient's feed to the cap.
+ * same outbox transaction (a pure hook, so nothing runs on the request path). The job runs in the
+ * queue's own `notify` lane, so fan-outs never wait behind bulk work nor delay a reply's mail. It
+ * reads the ticket and the members, then writes one notification per recipient and emits them
+ * live in one transaction (re-reading the ticket inside it), re-checks the ticket and the
+ * membership after the commit (a purge or removal that raced it wins), and trims feeds that grew
+ * past the cap plus a margin. Read receipts never touch the workspace event log: they go to the
+ * member's own open streams through the system event bus.
  */
 
 export const NOTIFICATION_FANOUT_JOB = 'notifications.fanout';
-/** Upper bound of recipients per event (members beyond it are not notified, and it is logged). */
+/**
+ * Upper bound of recipients per event. Beyond it the rule is explicit (`capRecipients`): the
+ * ticket's assignee, then owners, admins, agents and viewers, each in join order; it is logged.
+ */
 export const MAX_RECIPIENTS = 500;
+/** A feed is trimmed back to the cap only once it is this far past it (hysteresis). */
+export const TRIM_MARGIN = 50;
 /** Label of anonymous widget visitors (their typed name is unverified and never shown here). */
 export const WEBSITE_VISITOR = 'Website visitor';
 
@@ -73,8 +81,10 @@ export interface NotificationsServiceDeps {
   queue: JobQueue;
   clock: Clock;
   logger: Logger;
-  /** Live members of a workspace with their roles (tenant scope). */
+  /** Members who can be notified (not disabled), in join order, with their roles (tenant scope). */
   members: (workspaceId: string) => Promise<Recipient[]>;
+  /** Cluster-wide signal bus: read receipts reach the member's streams on every instance. */
+  publish?: (event: SystemEvent) => Promise<void>;
 }
 
 /** Collapses whitespace and cuts to `max` characters (with an ellipsis when cut). */
@@ -133,7 +143,36 @@ export function selectRecipients(
   return p.actorType === 'user' ? out.filter((r) => r.userId !== p.actorId) : out;
 }
 
+const ROLE_ORDER: Readonly<Record<Role, number>> = { owner: 0, admin: 1, agent: 2, viewer: 3 };
+
+/**
+ * The cap rule for very large teams: the ticket's assignee first, then owners, admins, agents and
+ * viewers, each group in the members' order (join order). Stable, so it never reshuffles.
+ */
+export function capRecipients(
+  recipients: readonly Recipient[],
+  assigneeId: string | null,
+  max = MAX_RECIPIENTS,
+): Recipient[] {
+  if (recipients.length <= max) return [...recipients];
+  const rank = (r: Recipient) => (r.userId === assigneeId ? -1 : ROLE_ORDER[r.role]);
+  return recipients
+    .map((r, i) => ({ r, i }))
+    .sort((a, b) => rank(a.r) - rank(b.r) || a.i - b.i)
+    .slice(0, max)
+    .map(({ r }) => r);
+}
+
 const AI_HELD = new Set(['ai_active', 'ai_resolved']);
+
+/** Whether the ticket's current state still makes the event worth telling (AI hold, reassigned). */
+function stillNews(p: FanoutPayload, ticket: TicketDoc): boolean {
+  const aiState = ticket.aiChat?.state ?? null;
+  if (p.kind === 'ticket_created' && aiState === 'ai_active') return false;
+  if (p.kind === 'customer_reply' && aiState && AI_HELD.has(aiState)) return false;
+  if (p.kind === 'ticket_assigned' && ticket.assigneeId !== p.assigneeId) return false;
+  return true;
+}
 
 interface TicketEventData {
   ticket?: { id?: string; assigneeId?: string | null; aiChat?: { state?: string } | null };
@@ -189,7 +228,8 @@ export class NotificationsService {
         type: NOTIFICATION_FANOUT_JOB,
         workspaceId,
         payload,
-        priorityClass: 'interactive',
+        // Own lane and runner slot: a fan-out burst never queues ahead of mail.send.
+        priorityClass: 'notify',
         maxAttempts: 5,
         idempotencyKey: `ntf:${workspaceId}:${String(e.seq)}`,
       });
@@ -262,20 +302,9 @@ export class NotificationsService {
     const parsed = fanoutPayloadSchema.safeParse(raw);
     if (!parsed.success) throw new PermanentJobError('invalid notifications.fanout payload');
     const p = parsed.data;
-    const ticket = await ticketingModels(this.deps.connection)
-      .tickets.findOne({
-        workspaceId,
-        _id: op({ $eq: new mongoose.Types.ObjectId(p.ticketId) }),
-        deletedAt: null,
-      })
-      .lean<TicketDoc>()
-      .exec();
+    const ticket = await this.liveTicket(workspaceId, p.ticketId);
     // Deleted, purged or merged away meanwhile: nothing to tell anyone.
-    if (!ticket || ticket.mergedIntoId) return 0;
-    const aiState = ticket.aiChat?.state ?? null;
-    if (p.kind === 'ticket_created' && aiState === 'ai_active') return 0;
-    if (p.kind === 'customer_reply' && aiState && AI_HELD.has(aiState)) return 0;
-    if (p.kind === 'ticket_assigned' && ticket.assigneeId !== p.assigneeId) return 0;
+    if (!ticket || !stillNews(p, ticket)) return 0;
 
     const members = await this.deps.members(workspaceId);
     const byId = new Map(members.map((m) => [m.userId, m]));
@@ -285,7 +314,7 @@ export class NotificationsService {
         { workspaceId, members: recipients.length, max: MAX_RECIPIENTS },
         'notification recipients capped',
       );
-      recipients = recipients.slice(0, MAX_RECIPIENTS);
+      recipients = capRecipients(recipients, ticket.assigneeId);
     }
     if (recipients.length === 0) return 0;
 
@@ -293,25 +322,29 @@ export class NotificationsService {
       p.kind === 'ticket_assigned'
         ? this.memberActorLabel(p, byId)
         : clip(customerLabel(ticket), NOTIFICATION_LIMITS.actorLabel);
-    const common: Omit<Notification, 'id' | 'readAt'> = {
-      type: p.kind,
-      ticketId: p.ticketId,
-      ticketNumber: ticket.number,
-      subject: clip(ticket.subject, NOTIFICATION_LIMITS.subject),
-      snippet:
-        p.kind === 'ticket_created' || p.kind === 'customer_reply'
-          ? clip(p.preview ?? '', NOTIFICATION_LIMITS.snippet)
-          : '',
-      actorLabel,
-      slaKind: p.kind === 'sla_breached' ? p.slaKind : null,
-      handoverReason: p.kind === 'ai_handover' ? p.handoverReason : null,
-      createdAt: p.at,
-    };
     const sourceKey = `seq:${String(p.seq)}`;
     const created = await runOutboxTransaction(
       this.deps.connection,
       this.deps.queue,
       async (tx) => {
+        // Re-read inside the transaction (snapshot): a ticket trashed, purged or merged since the
+        // first read is never announced, and its subject is never written.
+        const current = await this.liveTicket(workspaceId, p.ticketId, tx.session);
+        if (!current || !stillNews(p, current)) return [];
+        const common: Omit<Notification, 'id' | 'readAt'> = {
+          type: p.kind,
+          ticketId: p.ticketId,
+          ticketNumber: current.number,
+          subject: clip(current.subject, NOTIFICATION_LIMITS.subject),
+          snippet:
+            p.kind === 'ticket_created' || p.kind === 'customer_reply'
+              ? clip(p.preview ?? '', NOTIFICATION_LIMITS.snippet)
+              : '',
+          actorLabel,
+          slaKind: p.kind === 'sla_breached' ? p.slaKind : null,
+          handoverReason: p.kind === 'ai_handover' ? p.handoverReason : null,
+          createdAt: p.at,
+        };
         const existing = await this.model()
           .find({
             workspaceId,
@@ -357,8 +390,55 @@ export class NotificationsService {
       },
       { now: () => this.deps.clock.now() },
     );
-    await this.trim(workspaceId, created.result);
-    return created.result.length;
+    if (created.result.length === 0) return 0;
+    const kept = await this.settle(workspaceId, p, sourceKey, created.result);
+    await this.trim(workspaceId, kept);
+    return kept.length;
+  }
+
+  /** The ticket if it still exists, is not in the trash and was not merged away. */
+  private async liveTicket(
+    workspaceId: string,
+    ticketId: string,
+    session?: ClientSession,
+  ): Promise<TicketDoc | null> {
+    const q = ticketingModels(this.deps.connection).tickets.findOne({
+      workspaceId,
+      _id: op({ $eq: new mongoose.Types.ObjectId(ticketId) }),
+      deletedAt: null,
+    });
+    if (session) q.session(session);
+    const ticket = await q.lean<TicketDoc>().exec();
+    return ticket && !ticket.mergedIntoId ? ticket : null;
+  }
+
+  /**
+   * After the commit: a ticket purge (which trashes first, then deletes the notifications) or a
+   * member removal (MySQL first, then `forgetMember`) that raced this job is seen here, so what
+   * it erased is never re-created. Returns the recipients whose notification stays.
+   */
+  private async settle(
+    workspaceId: string,
+    p: FanoutPayload,
+    sourceKey: string,
+    written: readonly string[],
+  ): Promise<string[]> {
+    const ticket = await this.liveTicket(workspaceId, p.ticketId);
+    const current = ticket
+      ? new Set((await this.deps.members(workspaceId)).map((m) => m.userId))
+      : null;
+    const kept = current ? written.filter((u) => current.has(u)) : [];
+    const gone = written.filter((u) => !kept.includes(u));
+    if (gone.length > 0) {
+      await this.model()
+        .deleteMany({ workspaceId, userId: op({ $in: gone }), sourceKey })
+        .exec();
+      this.log.info(
+        { workspaceId, removed: gone.length, reason: ticket ? 'member_removed' : 'ticket_gone' },
+        'notifications withdrawn after a concurrent erasure',
+      );
+    }
+    return kept;
   }
 
   private memberActorLabel(p: FanoutPayload, byId: Map<string, Recipient>): string {
@@ -368,33 +448,43 @@ export class NotificationsService {
     return clip(name === '' ? 'A teammate' : name, NOTIFICATION_LIMITS.actorLabel);
   }
 
-  /** Keeps each member's newest NOTIFICATION_CAP_PER_USER notifications in this workspace. */
+  /**
+   * Keeps each member's newest NOTIFICATION_CAP_PER_USER notifications in this workspace, with
+   * hysteresis: only feeds past the cap plus TRIM_MARGIN are cut, back to the cap. A constant
+   * number of round trips however many recipients: one covered count and, only when a feed is
+   * over, one boundary query and one bulk write (one bounded `deleteMany` per member).
+   */
   async trim(workspaceId: string, userIds: readonly string[]): Promise<number> {
     if (userIds.length === 0) return 0;
     const over = await this.model()
       .aggregate<{ _id: string }>([
         { $match: { workspaceId, userId: op({ $in: [...userIds] }) } },
         { $group: { _id: '$userId', n: { $sum: 1 } } },
-        { $match: { n: op({ $gt: NOTIFICATION_CAP_PER_USER }) } },
+        { $match: { n: op({ $gt: NOTIFICATION_CAP_PER_USER + TRIM_MARGIN }) } },
       ])
       .exec();
-    let removed = 0;
-    for (const { _id: userId } of over) {
-      const [boundary] = await this.model()
-        .find({ workspaceId, userId })
-        .sort({ _id: -1 })
-        .skip(NOTIFICATION_CAP_PER_USER - 1)
-        .limit(1)
-        .select({ _id: 1 })
-        .lean<Pick<NotificationDoc, '_id'>[]>()
-        .exec();
-      if (!boundary) continue;
-      const r = await this.model()
-        .deleteMany({ workspaceId, userId, _id: op({ $lt: boundary._id }) })
-        .exec();
-      removed += r.deletedCount;
-    }
-    return removed;
+    if (over.length === 0) return 0;
+    const bounds = await this.model()
+      .aggregate<{ _id: string; boundary: mongoose.Types.ObjectId }>([
+        { $match: { workspaceId, userId: op({ $in: over.map((o) => o._id) }) } },
+        { $sort: { userId: 1, _id: -1 } },
+        {
+          $group: {
+            _id: '$userId',
+            keep: { $firstN: { input: '$_id', n: NOTIFICATION_CAP_PER_USER } },
+          },
+        },
+        { $project: { boundary: { $arrayElemAt: ['$keep', -1] } } },
+      ])
+      .exec();
+    if (bounds.length === 0) return 0;
+    const r = await this.model().bulkWrite(
+      bounds.map((b) => ({
+        deleteMany: { filter: { workspaceId, userId: b._id, _id: op({ $lt: b.boundary }) } },
+      })),
+      { ordered: false },
+    );
+    return r.deletedCount;
   }
 
   // ---------------------------------------------------------------- member routes
@@ -435,40 +525,31 @@ export class NotificationsService {
   async markRead(ctx: TenantContext, id: string): Promise<MarkNotificationReadResponse> {
     const userId = this.requireMember(ctx);
     const ws = ctx.workspaceId;
-    const oid = new mongoose.Types.ObjectId(id);
-    const { result } = await runOutboxTransaction(
-      this.deps.connection,
-      this.deps.queue,
-      async (tx) => {
-        const own = { workspaceId: ws, userId, _id: op({ $eq: oid }) };
-        const doc = await this.model()
-          .findOneAndUpdate(
-            { ...own, readAt: null },
-            { $set: { readAt: this.deps.clock.now() } },
-            { new: true, session: tx.session },
-          )
-          .lean<NotificationDoc>()
-          .exec();
-        const unreadCount = await this.model()
-          .countDocuments({ workspaceId: ws, userId, readAt: null })
-          .session(tx.session)
-          .exec();
-        if (doc) {
-          this.emitRead(tx, ctx, { scope: 'one', id, ticketId: String(doc.ticketId), unreadCount });
-          return { notification: toNotification(doc), unreadCount };
-        }
-        // Already read, or not this member's: another member's id is a plain 404.
-        const read = await this.model()
-          .findOne(own)
-          .session(tx.session)
-          .lean<NotificationDoc>()
-          .exec();
-        if (!read) throw AppError.notFound('Notification not found');
-        return { notification: toNotification(read), unreadCount };
-      },
-      { now: () => this.deps.clock.now() },
-    );
-    return result;
+    const own = { workspaceId: ws, userId, _id: op({ $eq: new mongoose.Types.ObjectId(id) }) };
+    // A plain conditional update: read state is the member's own, so it takes no workspace
+    // transaction and no seq, and never contends with ticket writes on the event counter.
+    const doc = await this.model()
+      .findOneAndUpdate(
+        { ...own, readAt: null },
+        { $set: { readAt: this.deps.clock.now() } },
+        { new: true },
+      )
+      .lean<NotificationDoc>()
+      .exec();
+    if (doc) {
+      const unreadCount = await this.unread(ws, userId);
+      await this.publishRead(ws, userId, {
+        scope: 'one',
+        id,
+        ticketId: String(doc.ticketId),
+        unreadCount,
+      });
+      return { notification: toNotification(doc), unreadCount };
+    }
+    // Already read, or not this member's: another member's id is a plain 404.
+    const read = await this.model().findOne(own).lean<NotificationDoc>().exec();
+    if (!read) throw AppError.notFound('Notification not found');
+    return { notification: toNotification(read), unreadCount: await this.unread(ws, userId) };
   }
 
   markAllRead(ctx: TenantContext): Promise<MarkNotificationsReadResponse> {
@@ -488,49 +569,39 @@ export class NotificationsService {
     const ticketFilter = ticketId
       ? { ticketId: op({ $eq: new mongoose.Types.ObjectId(ticketId) }) }
       : {};
-    // Nothing unread: answer without a write (opening a ticket calls this every time).
-    const pending = await this.model()
-      .countDocuments({ workspaceId: ws, userId, readAt: null, ...ticketFilter })
+    const r = await this.model()
+      .updateMany(
+        { workspaceId: ws, userId, readAt: null, ...ticketFilter },
+        { $set: { readAt: this.deps.clock.now() } },
+      )
       .exec();
-    if (pending === 0) return { updated: 0, unreadCount: await this.unread(ws, userId) };
-    const { result } = await runOutboxTransaction(
-      this.deps.connection,
-      this.deps.queue,
-      async (tx) => {
-        const r = await this.model()
-          .updateMany(
-            { workspaceId: ws, userId, readAt: null, ...ticketFilter },
-            { $set: { readAt: this.deps.clock.now() } },
-            { session: tx.session },
-          )
-          .exec();
-        const unreadCount = await this.model()
-          .countDocuments({ workspaceId: ws, userId, readAt: null })
-          .session(tx.session)
-          .exec();
-        if (r.modifiedCount > 0) {
-          this.emitRead(tx, ctx, {
-            scope: ticketId ? 'ticket' : 'all',
-            id: null,
-            ticketId,
-            unreadCount,
-          });
-        }
-        return { updated: r.modifiedCount, unreadCount };
-      },
-      { now: () => this.deps.clock.now() },
-    );
-    return result;
+    const unreadCount = await this.unread(ws, userId);
+    if (r.modifiedCount > 0) {
+      await this.publishRead(ws, userId, {
+        scope: ticketId ? 'ticket' : 'all',
+        id: null,
+        ticketId,
+        unreadCount,
+      });
+    }
+    return { updated: r.modifiedCount, unreadCount };
   }
 
-  private emitRead(
-    tx: { emit: (type: 'notification.read', data: unknown, actor: SseActor) => void },
-    ctx: TenantContext,
+  /**
+   * The member's other tabs and devices hear of it through the system event bus (every instance)
+   * as an off-log frame on their own streams. Best effort: the client's reconcile heals a loss.
+   */
+  private async publishRead(
+    workspaceId: string,
+    userId: string,
     change: NotificationReadEvent,
-  ): void {
-    const userId = this.requireMember(ctx);
-    const data: StoredNotificationRead = { ...change, userId };
-    tx.emit('notification.read', data, { type: 'user', id: userId });
+  ): Promise<void> {
+    if (!this.deps.publish) return;
+    try {
+      await this.deps.publish({ type: 'notification.read', workspaceId, userId, change });
+    } catch (err) {
+      this.log.warn({ err, workspaceId }, 'notification read receipt not published');
+    }
   }
 
   // ---------------------------------------------------------------- erasure

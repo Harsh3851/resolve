@@ -72,9 +72,11 @@ export const SSE_EVENT_PERMISSIONS: Readonly<Record<SseEventType, Permission>> =
 };
 
 /**
- * Events addressed to one member (ADR-0024). The stored event names its recipients; the stream
- * sends each subscriber only its own part and skips the event for everyone else, on live
- * delivery and on replay alike. Other members never learn that the event exists.
+ * Events addressed to one member (ADR-0024). `notification.created` is stored in the event log
+ * naming its recipients; the stream sends each subscriber only its own part and skips the event
+ * for everyone else, on live delivery and on replay alike. `notification.read` never enters the
+ * log: it goes to the member's own open streams as an off-log frame (seq 0). Other members never
+ * learn that either event exists.
  */
 export const SSE_RECIPIENT_EVENT_TYPES: ReadonlySet<SseEventType> = new Set<SseEventType>([
   'notification.created',
@@ -175,9 +177,13 @@ export const sseActorSchema = z.object({
 });
 export type SseActor = z.infer<typeof sseActorSchema>;
 
-/** JSON carried in the `data:` line of every domain event. */
+/**
+ * JSON carried in the `data:` line of every domain event. `seq` 0 marks an off-log frame
+ * (ADR-0024: a member's own read receipts): it has no `id:` line, is never replayed, and the
+ * client reconciles its feed on reconnect instead.
+ */
 export const sseEventEnvelopeSchema = z.object({
-  seq: z.number().int().positive(),
+  seq: z.number().int().nonnegative(),
   type: sseEventTypeSchema,
   data: z.unknown(),
   actor: sseActorSchema,

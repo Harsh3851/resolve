@@ -442,6 +442,7 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
     runner: ticketing.runner,
     clock: ticketing.clock,
     workspaces,
+    systemEvents: events,
     ...(opts.notifications ? { limits: opts.notifications } : {}),
   });
   notifications.register(bind);

@@ -2,11 +2,12 @@ import type { Connection } from 'mongoose';
 import type { Logger } from 'pino';
 import type { Bind } from '../../http/contract-route.js';
 import type { Clock } from '../../infra/clock.js';
-import { PermanentJobError, type JobQueue } from '../../infra/jobs/queue.js';
+import { PermanentJobError, type JobQueue, type JobSpec } from '../../infra/jobs/queue.js';
 import type { JobRunner } from '../../infra/jobs/runner.js';
 import { ensureIndexes } from '../../infra/mongo/indexes.js';
 import { notificationModel } from '../../infra/mongo/models/notifications.js';
-import { registerOutboxJobHook } from '../../infra/mongo/outbox.js';
+import { registerOutboxJobHook, type EventDoc } from '../../infra/mongo/outbox.js';
+import type { SystemEvent, SystemEventBus } from '../../infra/mongo/system-events.js';
 import { runInTenant, toWorkspaceId } from '../../infra/tenancy/context.js';
 import type { WorkspacesService } from '../workspaces/service.js';
 import {
@@ -26,6 +27,23 @@ export interface NotificationsModule {
   forgetUser(userId: string): Promise<void>;
 }
 
+/**
+ * The outbox hook, guarded: it runs inside every ticket write's transaction, so a fault in the
+ * notification code is logged and costs only the notification, never the ticket write.
+ */
+export function notificationsHook(
+  logger: Logger,
+): (workspaceId: string, events: readonly EventDoc[]) => JobSpec[] {
+  return (workspaceId, events) => {
+    try {
+      return NotificationsService.jobsFor(workspaceId, events);
+    } catch (err) {
+      logger.error({ err, workspaceId }, 'notification hook failed; the ticket write is kept');
+      return [];
+    }
+  };
+}
+
 /** Notification centre (ADR-0024) on the shared job queue, runner and outbox. */
 export function composeNotifications(deps: {
   mongo: Connection;
@@ -34,15 +52,19 @@ export function composeNotifications(deps: {
   runner: JobRunner;
   clock: Clock;
   workspaces: WorkspacesService;
+  /** Read receipts reach the member's open streams on every instance (off the event log). */
+  systemEvents?: SystemEventBus;
   limits?: Partial<NotificationLimits>;
 }): NotificationsModule {
   const logger = deps.logger.child({ module: 'notifications' });
+  const bus = deps.systemEvents;
   const service = new NotificationsService({
     connection: deps.mongo,
     queue: deps.queue,
     clock: deps.clock,
     logger,
     members: (ws) => deps.workspaces.recipients(ws),
+    ...(bus ? { publish: (e: SystemEvent) => bus.publish(e) } : {}),
   });
 
   deps.runner.register(NOTIFICATION_FANOUT_JOB, async (job) => {
@@ -50,7 +72,7 @@ export function composeNotifications(deps: {
     await service.fanout(job.workspaceId, job.payload);
   });
   // Committed ticket events queue their fan-out in the same transaction (no request-path work).
-  registerOutboxJobHook('notifications', (ws, events) => NotificationsService.jobsFor(ws, events));
+  registerOutboxJobHook('notifications', notificationsHook(logger));
 
   deps.workspaces.onMemberRemoved(async (workspaceId, userId) => {
     try {

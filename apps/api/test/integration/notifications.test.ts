@@ -16,8 +16,13 @@ import { purgeWorkspace } from '../../src/infra/retention/purge.js';
 import { runAsSystem, runInTenant, toWorkspaceId } from '../../src/infra/tenancy/context.js';
 import {
   NOTIFICATION_FANOUT_JOB,
+  NotificationsService,
+  TRIM_MARGIN,
   type FanoutPayload,
+  type Recipient,
 } from '../../src/modules/notifications/service.js';
+import { REPLAY_LIMIT } from '../../src/modules/realtime/router.js';
+import type { TenantContext } from '../../src/modules/context.js';
 import {
   addMember,
   API,
@@ -31,6 +36,7 @@ import {
   type TestUser,
 } from '../helpers/api-harness.js';
 import { HashEmbeddings } from '../helpers/kb-harness.js';
+import { silentLogger } from '../helpers/test-app.js';
 import {
   createTicket,
   listen,
@@ -409,9 +415,45 @@ describe('feeds and read state', () => {
           .set(bearer(owner.accessToken));
       expect((await mark()).status).toBe(200);
       expect((await mark()).status).toBe(429);
+      // Another member of the same workspace has their own buckets.
+      const agent = await addMember(limited, owner, owner.workspaceId, 'agent');
+      const agentGet = await request(limited.app)
+        .get(`${ws(agent)}/notifications`)
+        .set(bearer(agent.accessToken));
+      expect(agentGet.status).toBe(200);
+      const agentMark = await request(limited.app)
+        .post(`${ws(agent)}/notifications/read-all`)
+        .set(bearer(agent.accessToken));
+      expect(agentMark.status).toBe(200);
+      expect((await get()).status).toBe(429);
     } finally {
       await limited.api.stop();
     }
+  });
+
+  it('disabled accounts are not recipients and do not count toward the cap', async () => {
+    const { owner, agent, viewer } = await team();
+    await runAsSystem('test: disable an account', () =>
+      stores.db
+        .updateTable('users')
+        .set({ disabled_at: new Date() })
+        .where('id', '=', viewer.userId)
+        .execute(),
+    );
+    const recipients = await runInTenant({ workspaceId: toWorkspaceId(owner.workspaceId) }, () =>
+      inst.api.services.workspaces.recipients(owner.workspaceId),
+    );
+    expect(recipients.map((r) => r.userId)).toEqual([owner.userId, agent.userId]);
+    await createTicket(inst, owner);
+    await settleFanout();
+    expect((await feed(agent)).unreadCount).toBe(1);
+    const count = await runInTenant({ workspaceId: toWorkspaceId(owner.workspaceId) }, () =>
+      notificationModel(conn()).countDocuments({
+        workspaceId: owner.workspaceId,
+        userId: viewer.userId,
+      }),
+    );
+    expect(count).toBe(0);
   });
 });
 
@@ -443,6 +485,7 @@ describe('live delivery (recipient-only events)', () => {
       .expect(200);
     const reads = (s: SseStream) => s.events().filter((e) => e.type === 'notification.read');
     await sa.waitFor(() => reads(sa).length === 1);
+    expect(sa.frames.find((f) => f.event === 'notification.read')?.id).toBeNull();
     expect(reads(sa)[0]?.data).toEqual({
       scope: 'one',
       id: agentItem.id,
@@ -472,6 +515,77 @@ describe('live delivery (recipient-only events)', () => {
     ).toContain(viewerItem.id);
     expect(JSON.stringify(replay.frames)).not.toContain(agentItem.id);
   });
+
+  it('read receipts take no seq: another member’s receipts never push a stream into reset', async () => {
+    const { owner, agent, viewer } = await team();
+    const t = await createTicket(inst, owner);
+    await settleFanout();
+    const sa = await sse(agent);
+    const sv = await sse(viewer);
+    const head = Number(sv.frames.find((f) => f.event === 'ready')?.id ?? '0');
+    const scope = { workspaceId: toWorkspaceId(owner.workspaceId) };
+    const countEvents = () =>
+      runInTenant(scope, () =>
+        eventModel(conn()).countDocuments({ workspaceId: owner.workspaceId }),
+      );
+    const eventsBefore = await countEvents();
+    // More receipts than one reconnect may replay events.
+    const n = REPLAY_LIMIT + 5;
+    const now = inst.clock.now().getTime();
+    await runInTenant(scope, () =>
+      notificationModel(conn()).insertMany(
+        Array.from({ length: n }, (_, i) => ({
+          workspaceId: owner.workspaceId,
+          userId: agent.userId,
+          type: 'customer_reply',
+          ticketId: new mongoose.Types.ObjectId(t.id),
+          ticketNumber: t.number,
+          subject: 'receipt',
+          snippet: '',
+          actorLabel: 'Casey',
+          slaKind: null,
+          handoverReason: null,
+          sourceKey: `receipt:${String(i)}`,
+          createdAt: new Date(now - i * 1000),
+          readAt: null,
+        })),
+      ),
+    );
+    const ids = await runInTenant(scope, () =>
+      notificationModel(conn())
+        .find({ workspaceId: owner.workspaceId, userId: agent.userId, subject: 'receipt' })
+        .select({ _id: 1 })
+        .lean()
+        .exec(),
+    );
+    const ctx: TenantContext = {
+      workspaceId: toWorkspaceId(owner.workspaceId),
+      principal: { kind: 'user', userId: agent.userId, sessionId: 'test', emailVerified: true },
+      role: 'agent',
+      meta: { ip: null, userAgent: null },
+    };
+    for (let i = 0; i < ids.length; i += 50) {
+      await Promise.all(
+        ids
+          .slice(i, i + 50)
+          .map((d) =>
+            runInTenant(scope, () => inst.api.notifications.service.markRead(ctx, String(d._id))),
+          ),
+      );
+    }
+    expect(await countEvents()).toBe(eventsBefore);
+    // The agent's own stream got them as off-log frames (no id: Last-Event-ID is untouched).
+    await sa.waitFor((f) => f.filter((x) => x.event === 'notification.read').length >= n, 15_000);
+    const receipts = sa.frames.filter((x) => x.event === 'notification.read');
+    expect(receipts.every((x) => x.id === null)).toBe(true);
+    expect(sv.frames.some((x) => x.event === 'notification.read')).toBe(false);
+    // The viewer reconnects from where it was: a plain replay, no reset.
+    const again = await openSse(base, viewer.workspaceId, viewer.accessToken, String(head));
+    streams.push(again);
+    await again.waitFor((f) => f.some((x) => x.event === 'ready' || x.event === 'reset'));
+    expect(again.frames.map((f) => f.event)).not.toContain('reset');
+    expect(again.frames.find((f) => f.event === 'ready')?.id).toBe(String(head));
+  });
 });
 
 describe('retention and erasure', () => {
@@ -482,31 +596,45 @@ describe('retention and erasure', () => {
     const { owner, agent } = await team();
     const t = await createTicket(inst, owner);
     await settleFanout();
-    const extra = NOTIFICATION_CAP_PER_USER + 5;
     const now = inst.clock.now().getTime();
-    await runInTenant({ workspaceId: toWorkspaceId(owner.workspaceId) }, () =>
-      notificationModel(conn()).insertMany(
-        Array.from({ length: extra }, (_, i) => ({
-          _id: mongoose.Types.ObjectId.createFromTime(Math.floor(now / 1000) + i),
-          workspaceId: owner.workspaceId,
-          userId: agent.userId,
-          type: 'customer_reply',
-          ticketId: new mongoose.Types.ObjectId(t.id),
-          ticketNumber: t.number,
-          subject: `bulk ${String(i)}`,
-          snippet: '',
-          actorLabel: 'Casey',
-          slaKind: null,
-          handoverReason: null,
-          sourceKey: `bulk:${String(i)}`,
-          createdAt: new Date(now + i * 1000),
-          readAt: null,
-        })),
-      ),
+    const insert = (from: number, to: number) =>
+      runInTenant({ workspaceId: toWorkspaceId(owner.workspaceId) }, () =>
+        notificationModel(conn()).insertMany(
+          Array.from({ length: to - from }, (_, k) => {
+            const i = from + k;
+            return {
+              _id: mongoose.Types.ObjectId.createFromTime(Math.floor(now / 1000) + i),
+              workspaceId: owner.workspaceId,
+              userId: agent.userId,
+              type: 'customer_reply',
+              ticketId: new mongoose.Types.ObjectId(t.id),
+              ticketNumber: t.number,
+              subject: `bulk ${String(i)}`,
+              snippet: '',
+              actorLabel: 'Casey',
+              slaKind: null,
+              handoverReason: null,
+              sourceKey: `bulk:${String(i)}`,
+              createdAt: new Date(now + i * 1000),
+              readAt: null,
+            };
+          }),
+        ),
+      );
+    const trim = () =>
+      runInTenant({ workspaceId: toWorkspaceId(owner.workspaceId) }, () =>
+        inst.api.notifications.service.trim(owner.workspaceId, [agent.userId]),
+      );
+    // Hysteresis: up to the cap plus the margin nothing is deleted (no work on every fan-out).
+    await insert(0, NOTIFICATION_CAP_PER_USER + TRIM_MARGIN - 1);
+    expect(await trim()).toBe(0);
+    expect((await feed(agent, '?limit=1')).unreadCount).toBe(
+      NOTIFICATION_CAP_PER_USER + TRIM_MARGIN,
     );
-    const removed = await runInTenant({ workspaceId: toWorkspaceId(owner.workspaceId) }, () =>
-      inst.api.notifications.service.trim(owner.workspaceId, [agent.userId]),
-    );
+    // One past the margin: cut back to the cap in one bounded delete, newest kept.
+    const extra = NOTIFICATION_CAP_PER_USER + TRIM_MARGIN + 5;
+    await insert(NOTIFICATION_CAP_PER_USER + TRIM_MARGIN - 1, extra);
+    const removed = await trim();
     expect(removed).toBe(extra + 1 - NOTIFICATION_CAP_PER_USER);
     const f = await feed(agent, '?limit=1');
     expect(f.unreadCount).toBe(NOTIFICATION_CAP_PER_USER);
@@ -515,6 +643,7 @@ describe('retention and erasure', () => {
 
   it('a removed member’s feed goes; a purged ticket takes its notifications and events', async () => {
     const { owner, agent, viewer } = await team();
+    const leaver = await addMember(inst, owner, owner.workspaceId, 'agent');
     const t = await createTicket(inst, owner);
     const keep = await createTicket(inst, owner, { subject: 'keep' });
     await settleFanout();
@@ -528,6 +657,13 @@ describe('retention and erasure', () => {
       .set(bearer(owner.accessToken))
       .expect(204);
     expect(await count({ userId: viewer.userId })).toBe(0);
+    // Leaving on one's own takes the feed too.
+    expect(await count({ userId: leaver.userId })).toBe(2);
+    await request(inst.app)
+      .post(`${ws(leaver)}/leave`)
+      .set(bearer(leaver.accessToken))
+      .expect(204);
+    expect(await count({ userId: leaver.userId })).toBe(0);
 
     await request(inst.app)
       .delete(`${ws(owner)}/tickets/${t.id}`)
@@ -549,6 +685,89 @@ describe('retention and erasure', () => {
     );
     expect(events).toBe(0);
     expect((await feed(agent)).notifications.map((n) => n.ticketId)).toEqual([keep.id]);
+  });
+
+  it('a fan-out racing a ticket purge or a member removal never re-creates what they erased', async () => {
+    const { owner, agent, viewer } = await team();
+    const t = await createTicket(inst, owner);
+    await settleFanout();
+    const scope = { workspaceId: toWorkspaceId(owner.workspaceId) };
+    const real = (w: string) => inst.api.services.workspaces.recipients(w);
+    /** A job whose first members() read is followed by `meanwhile` (the racing erasure). */
+    const racing = (meanwhile: () => Promise<void>) => {
+      let raced = false;
+      return new NotificationsService({
+        connection: conn(),
+        queue: inst.api.ticketing.queue,
+        clock: inst.clock,
+        logger: silentLogger,
+        members: async (w): Promise<Recipient[]> => {
+          const list = await real(w);
+          if (!raced) {
+            raced = true;
+            await meanwhile();
+          }
+          return list;
+        },
+      });
+    };
+    const payload = (seq: number): FanoutPayload => ({
+      kind: 'customer_reply',
+      ticketId: t.id,
+      seq,
+      at: inst.clock.now().toISOString(),
+      actorType: 'system',
+      actorId: null,
+      preview: 'a secret detail',
+      slaKind: null,
+      handoverReason: null,
+      assigneeId: null,
+    });
+    const bySource = (seq: number) =>
+      runInTenant(scope, () =>
+        notificationModel(conn())
+          .find({ workspaceId: owner.workspaceId, sourceKey: `seq:${String(seq)}` })
+          .lean()
+          .exec(),
+      );
+
+    // Removal between the members read and the write: the removed member's item is withdrawn.
+    const removal = racing(async () => {
+      await request(inst.app)
+        .delete(`${ws(owner)}/members/${viewer.userId}`)
+        .set(bearer(owner.accessToken))
+        .expect(204);
+    });
+    expect(
+      await runInTenant(scope, () => removal.fanout(owner.workspaceId, payload(920_001))),
+    ).toBe(2);
+    expect((await bySource(920_001)).map((d) => d.userId).sort()).toEqual(
+      [owner.userId, agent.userId].sort(),
+    );
+
+    // Purge between the first ticket read and the transaction: nothing is written at all.
+    const purge = racing(async () => {
+      await request(inst.app)
+        .delete(`${ws(owner)}/tickets/${t.id}`)
+        .set(bearer(owner.accessToken))
+        .expect(200);
+      await request(inst.app)
+        .delete(`${ws(owner)}/ticket-trash/${t.id}`)
+        .set(bearer(owner.accessToken))
+        .send({ confirmNumber: t.number })
+        .expect(204);
+    });
+    expect(await runInTenant(scope, () => purge.fanout(owner.workspaceId, payload(920_002)))).toBe(
+      0,
+    );
+    expect(await bySource(920_002)).toEqual([]);
+    const leftovers = await runInTenant(scope, () =>
+      notificationModel(conn()).countDocuments({
+        workspaceId: owner.workspaceId,
+        ticketId: new mongoose.Types.ObjectId(t.id),
+      }),
+    );
+    expect(leftovers).toBe(0);
   });
 
   it('account deletion and workspace purge erase the feeds', async () => {

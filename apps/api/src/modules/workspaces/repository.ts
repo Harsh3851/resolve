@@ -169,7 +169,13 @@ export const workspacesRepository = {
       .execute();
   },
 
-  listMembers(db: Kysely<Database>, workspaceId: string, userId?: string): Promise<MemberRow[]> {
+  listMembers(
+    db: Kysely<Database>,
+    workspaceId: string,
+    userId?: string,
+    /** `activeOnly`: leave out disabled accounts (notification recipients). */
+    opts: { activeOnly?: boolean } = {},
+  ): Promise<MemberRow[]> {
     let q = db
       .selectFrom('memberships as m')
       .innerJoin('users as u', 'u.id', 'm.user_id')
@@ -183,6 +189,7 @@ export const workspacesRepository = {
       ])
       .where('m.workspace_id', '=', workspaceId);
     if (userId) q = q.where('m.user_id', '=', userId);
+    if (opts.activeOnly) q = q.where('u.disabled_at', 'is', null);
     return q.orderBy('m.created_at').orderBy('m.user_id').execute();
   },
 
