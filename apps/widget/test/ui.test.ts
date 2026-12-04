@@ -839,6 +839,22 @@ describe('ChatWidget files (ADR-0023)', () => {
       expect(card.textContent).toContain('Image · 485 KB');
     });
 
+    it('a decoded thumbnail keeps the latest message in view, unless the visitor scrolled up', async () => {
+      const s = setup();
+      await s.start();
+      await teamSends(s, [image()]);
+      const log = must(s.root.querySelector('[role="log"]'));
+      // Near the end: the log follows the taller thumbnail.
+      Object.assign(log, { scrollHeight: 900, clientHeight: 400, scrollTop: 400 });
+      must(s.root.querySelector('[data-testid="file-thumb-img"]')).dispatch('load');
+      expect(log.scrollTop).toBe(900);
+      // Reading older messages: left where it is.
+      await teamSends(s, [image({ id: 'd'.repeat(24) })]);
+      Object.assign(log, { scrollHeight: 2_000, clientHeight: 400, scrollTop: 100 });
+      must(s.root.querySelectorAll('[data-testid="file-thumb-img"]')[1]).dispatch('load');
+      expect(log.scrollTop).toBe(100);
+    });
+
     it('the viewer: a modal dialog over the panel, focus on Close, Escape closes it, not the chat', async () => {
       const s = setup();
       await s.start();

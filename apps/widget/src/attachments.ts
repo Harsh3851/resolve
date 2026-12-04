@@ -59,6 +59,8 @@ export interface FileViewOptions {
   layer: HTMLElement;
   /** Shows a short message to the visitor (the panel's status line). */
   notify: (text: string) => void;
+  /** A thumbnail decoded and took its full height (the log may keep the latest message in view). */
+  previewShown: () => void;
 }
 
 interface OpenViewer {
@@ -184,6 +186,7 @@ export class FileViews {
     img.addEventListener('load', () => {
       open.disabled = false;
       card.className = 'file-card';
+      this.opts.previewShown();
     });
     // Not decodable, or the host page's CSP refuses blob: images: the chip still downloads it.
     img.addEventListener('error', fallback);

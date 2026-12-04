@@ -419,6 +419,9 @@ export class ChatWidget {
       notify: (text) => {
         this.setStatus(text);
       },
+      previewShown: () => {
+        this.keepLatestInView();
+      },
     });
 
     opts.api.onSessionReset = () => {
@@ -606,6 +609,15 @@ export class ChatWidget {
     }
     if (added) this.refreshAi();
     this.log.scrollTop = this.log.scrollHeight;
+  }
+
+  /**
+   * After content above the end grows (a thumbnail decoded), scroll to the end again, unless the
+   * visitor had scrolled up to read older messages.
+   */
+  private keepLatestInView(): void {
+    const log = this.log;
+    if (log.scrollHeight - log.scrollTop - log.clientHeight < 240) log.scrollTop = log.scrollHeight;
   }
 
   private timeEl(m: WidgetMessage): HTMLElement {
@@ -1264,6 +1276,8 @@ export class ChatWidget {
       remove,
     );
     this.stagedEl.hidden = false;
+    // The staged row takes room from the log: keep the latest message visible.
+    this.log.scrollTop = this.log.scrollHeight;
     this.announcer.textContent = fill(t.fileReady, { name: file.name });
     this.composer.focus();
   }

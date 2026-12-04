@@ -60,6 +60,7 @@ export class FakeElement {
   value = '';
   scrollTop = 0;
   scrollHeight = 0;
+  clientHeight = 0;
   shadow: FakeElement | null = null;
   adoptedStyleSheets: unknown[] = [];
 
