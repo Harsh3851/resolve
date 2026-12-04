@@ -43,6 +43,24 @@ export function h<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/** A 24 x 24 icon from one SVG path, hidden from assistive technology (its button is labelled). */
+export function icon(doc: Pick<Document, 'createElementNS'>, path: string): SVGSVGElement {
+  const svg = doc.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  const p = doc.createElementNS(SVG_NS, 'path');
+  p.setAttribute('d', path);
+  svg.appendChild(p);
+  return svg;
+}
+
+let idSeq = 0;
+/** A unique element id inside the widget (labels, aria-labelledby). */
+export const uid = (name: string): string => `rs-${name}-${String(++idSeq)}`;
+
 /** Appends the parsed tree under `parent`; only allowlisted tags and attributes exist in it. */
 export function appendTree(doc: DocLike, parent: Node, nodes: readonly MdNode[]): void {
   for (const n of nodes) {

@@ -1,5 +1,6 @@
 // Static server for the demo host page (a different origin than the API, like a customer site).
 // GET /?key=rs_pk_...&api=http://127.0.0.1:3310[&e2e=1][&email=&name=&signature=&expires=]
+// [&noblob=1]: a host CSP without blob: images (the widget then shows files as chips).
 // DEMO_PORT (default 4320), WIDGET_API_URL (default API origin when `api` is not given).
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -31,7 +32,8 @@ async function page(url) {
     "script-src 'self'",
     "style-src 'self'",
     `connect-src ${api}`,
-    "img-src 'self' data:",
+    // The widget shows file previews through blob: URLs (docs/widget-embed.md).
+    url.searchParams.get('noblob') === '1' ? "img-src 'self' data:" : "img-src 'self' data: blob:",
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",

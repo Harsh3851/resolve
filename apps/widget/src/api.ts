@@ -325,6 +325,32 @@ export class WidgetApi {
     }
   }
 
+  /**
+   * The bytes of one file of the visitor's own conversation (ADR-0023), for a thumbnail, the
+   * viewer or a download. A blob, never a URL: the route needs the bearer token, which a plain
+   * <img src> or <a href> cannot send. One retry with a rotated token after a 401.
+   */
+  async attachment(
+    messageId: string,
+    attachmentId: string,
+    disposition: 'inline' | 'attachment',
+  ): Promise<Blob> {
+    const url =
+      `${this.base}/api/v1/widget/messages/${encodeURIComponent(messageId)}` +
+      `/attachments/${encodeURIComponent(attachmentId)}?disposition=${disposition}`;
+    const get = (token: string) =>
+      fetch(url, {
+        mode: 'cors',
+        credentials: 'omit',
+        cache: 'no-store',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    let res = await get(await this.token());
+    if (res.status === 401) res = await get(await this.token(true));
+    if (!res.ok) throw await parseError(res);
+    return res.blob();
+  }
+
   async typing(): Promise<void> {
     await this.visitor('POST', '/widget/typing');
   }

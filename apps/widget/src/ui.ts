@@ -1,8 +1,9 @@
-import type {
-  WidgetArticleSuggestion,
-  WidgetConversation,
-  WidgetMessage,
-  WidgetPublicConfig,
+import {
+  displayMessageText,
+  type WidgetArticleSuggestion,
+  type WidgetConversation,
+  type WidgetMessage,
+  type WidgetPublicConfig,
 } from '@resolve/shared';
 import {
   announcementFor,
@@ -20,7 +21,8 @@ import {
   subtitleFor,
 } from './ai.js';
 import { ApiError, type Identity, type WidgetApi } from './api.js';
-import { h, renderMarkdown, renderText, textOn } from './dom.js';
+import { CLOSE_ICON, DOC_ICON, fileLabel, FileViews, IMAGE_ICON } from './attachments.js';
+import { h, icon, renderMarkdown, renderText, textOn, uid } from './dom.js';
 import { captionTooLong, fileErrorMessage } from './file-errors.js';
 import { fill, strings, type Strings } from './i18n.js';
 import type { SseFrame } from './sse.js';
@@ -36,10 +38,7 @@ import { WIDGET_CSS } from './styles.js';
  * visitors). Every AI or system wording comes from the server or from i18n, never from a model.
  */
 
-const SVG_NS = 'http://www.w3.org/2000/svg';
 const CHAT_ICON = 'M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2z';
-const CLOSE_ICON =
-  'M6.4 5 5 6.4 10.6 12 5 17.6 6.4 19l5.6-5.6 5.6 5.6 1.4-1.4-5.6-5.6L19 6.4 17.6 5 12 10.6z';
 /** Material "attach_file" (Apache-2.0). */
 const ATTACH_ICON =
   'M16.5 6v11.5c0 2.21-1.79 4-4 4s-4-1.79-4-4V5c0-1.38 1.12-2.5 2.5-2.5s2.5 1.12 2.5 2.5v10.5c0 .55-.45 1-1 1s-1-.45-1-1V6H10v9.5c0 1.38 1.12 2.5 2.5 2.5s2.5-1.12 2.5-2.5V5c0-2.21-1.79-4-4-4S7 2.79 7 5v12.5c0 3.04 2.46 5.5 5.5 5.5s5.5-2.46 5.5-5.5V6h-1.5z';
@@ -53,26 +52,6 @@ const STREAM_RETRY_WHILE_POLLING_MS = 60_000;
 const TYPING_SIGNAL_MS = 3_000;
 const TYPING_SHOWN_MS = 6_000;
 const SUGGEST_DEBOUNCE_MS = 400;
-
-function icon(doc: Document, path: string): SVGSVGElement {
-  const svg = doc.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('aria-hidden', 'true');
-  svg.setAttribute('focusable', 'false');
-  const p = doc.createElementNS(SVG_NS, 'path');
-  p.setAttribute('d', path);
-  svg.appendChild(p);
-  return svg;
-}
-
-function formatSize(n: number): string {
-  if (n < 1024) return `${String(n)} B`;
-  if (n < 1024 * 1024) return `${String(Math.round(n / 1024))} KB`;
-  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-let idSeq = 0;
-const uid = (name: string) => `rs-${name}-${String(++idSeq)}`;
 
 export interface WidgetOptions {
   doc: Document;
@@ -105,6 +84,10 @@ export class ChatWidget {
   private readonly composerSend: HTMLButtonElement;
   private readonly fileInput: HTMLInputElement;
   private readonly attachButton: HTMLButtonElement;
+  /** The picked file waiting to be sent, shown above the composer with a remove button. */
+  private readonly stagedEl: HTMLElement;
+  private staged: { file: File; url: string | null } | null = null;
+  private readonly files: FileViews;
   private readonly announcer: HTMLElement;
   private readonly subtitleEl: HTMLElement;
   private readonly talkBtn: HTMLButtonElement;
@@ -277,7 +260,9 @@ export class ChatWidget {
       className: 'sr',
       attrs: { type: 'file', accept: FILE_TYPES.join(','), tabindex: '-1', 'aria-hidden': 'true' },
       on: {
-        change: () => void this.sendFile(),
+        change: () => {
+          this.stageFile();
+        },
       },
     });
     this.attachButton = h(
@@ -321,6 +306,11 @@ export class ChatWidget {
       className: 'err action-status',
       attrs: { role: 'status', 'data-testid': 'action-status' },
     });
+    this.stagedEl = h(doc, 'div', {
+      className: 'staged',
+      attrs: { role: 'group', 'aria-label': t.fileToSend, 'data-testid': 'staged-file' },
+    });
+    this.stagedEl.hidden = true;
     this.chatView = h(
       doc,
       'div',
@@ -330,6 +320,7 @@ export class ChatWidget {
       this.actionStatus,
       this.followUpEl,
       this.typingEl,
+      this.stagedEl,
       h(
         doc,
         'div',
@@ -420,6 +411,15 @@ export class ChatWidget {
     this.root.style.setProperty('--rs-accent', config.accentColor);
     this.root.style.setProperty('--rs-on-accent', textOn(config.accentColor));
     shadow.appendChild(this.root);
+    this.files = new FileViews({
+      doc,
+      t,
+      api: opts.api,
+      layer: this.panel,
+      notify: (text) => {
+        this.setStatus(text);
+      },
+    });
 
     opts.api.onSessionReset = () => {
       this.resetConversation();
@@ -497,6 +497,8 @@ export class ChatWidget {
   }
 
   private onPanelKey(e: KeyboardEvent): void {
+    // The image viewer is a dialog of its own: Escape closes it, Tab stays inside it.
+    if (this.files.onKey(e)) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       // In an article, Escape goes back to where it was opened from (and its button).
@@ -563,6 +565,8 @@ export class ChatWidget {
     this.followUpEditing = false;
     this.followUpNotice = '';
     this.clearSlow();
+    this.files.clear();
+    this.clearStaged();
     this.log.replaceChildren();
     this.refreshAi();
     this.show('home');
@@ -683,19 +687,21 @@ export class ChatWidget {
         this.timeEl(m),
       );
     }
-    const body = h(doc, 'div', { className: m.author === 'agent' ? 'md' : '' });
-    if (m.author === 'agent') renderMarkdown(doc, body, m.text);
-    else renderText(doc, body, m.text);
-    const files = m.attachments.map((a) =>
-      h(doc, 'li', {}, `${t.attachment}: ${a.name} (${formatSize(a.size)})`),
-    );
+    // A message may be only files (no empty bubble); the old automatic caption is left out.
+    const text = displayMessageText(m.text, m.attachments);
+    let body: HTMLElement | null = null;
+    if (text) {
+      body = h(doc, 'div', { className: m.author === 'agent' ? 'md' : '' });
+      if (m.author === 'agent') renderMarkdown(doc, body, text);
+      else renderText(doc, body, text);
+    }
     return h(
       doc,
       'div',
-      { className: `msg ${m.author}` },
+      { className: body ? `msg ${m.author}` : `msg ${m.author} files-only` },
       h(doc, 'span', { className: 'sr' }, `${m.author === 'agent' ? t.support : t.you}: `),
       body,
-      files.length ? h(doc, 'ul', { className: 'files' }, ...files) : null,
+      this.files.render(m.id, m.attachments),
       this.timeEl(m),
     );
   }
@@ -1138,6 +1144,10 @@ export class ChatWidget {
   }
 
   private async sendReply(): Promise<void> {
+    if (this.staged) {
+      await this.sendStaged();
+      return;
+    }
     const text = this.composer.value.trim();
     if (!text) {
       this.setStatus(this.t.emptyMessage);
@@ -1183,8 +1193,11 @@ export class ChatWidget {
     }
   }
 
-  /** Sends the picked file, with the composer text as its caption. */
-  private async sendFile(): Promise<void> {
+  /**
+   * The picked file waits above the composer (thumbnail or type glyph, name, size, remove) until
+   * the visitor sends it, with or without a caption. Type and size are checked here.
+   */
+  private stageFile(): void {
     const file = this.fileInput.files?.[0];
     this.fileInput.value = '';
     if (!file || this.sending) return;
@@ -1196,6 +1209,77 @@ export class ChatWidget {
       this.setStatus(this.t.fileType);
       return;
     }
+    this.clearStaged();
+    this.setStatus('');
+    const image = file.type.startsWith('image/');
+    const url = image ? URL.createObjectURL(file) : null;
+    this.staged = { file, url };
+    const doc = this.doc;
+    const t = this.t;
+    const glyph = () =>
+      h(doc, 'span', { className: 'file-glyph' }, icon(doc, image ? IMAGE_ICON : DOC_ICON));
+    let preview: HTMLElement = glyph();
+    if (url) {
+      const img = h(doc, 'img', {
+        className: 'staged-thumb',
+        attrs: { src: url, alt: fill(t.previewOf, { name: file.name }) },
+      });
+      // A host page whose CSP refuses blob: images still gets the name and size.
+      img.addEventListener('error', () => {
+        img.replaceWith(glyph());
+      });
+      preview = img;
+    }
+    const removeLabel = fill(t.removeFile, { name: file.name });
+    const remove = h(
+      doc,
+      'button',
+      {
+        className: 'icon-btn',
+        attrs: {
+          type: 'button',
+          'aria-label': removeLabel,
+          title: removeLabel,
+          'data-testid': 'staged-remove',
+        },
+        on: {
+          click: () => {
+            this.clearStaged();
+            this.announcer.textContent = fill(t.fileRemoved, { name: file.name });
+            this.attachButton.focus();
+          },
+        },
+      },
+      icon(doc, CLOSE_ICON),
+    );
+    this.stagedEl.replaceChildren(
+      preview,
+      h(
+        doc,
+        'span',
+        { className: 'file-text' },
+        h(doc, 'span', { className: 'file-name', attrs: { title: file.name } }, file.name),
+        h(doc, 'span', { className: 'file-size' }, fileLabel(file.type, file.size, t)),
+      ),
+      remove,
+    );
+    this.stagedEl.hidden = false;
+    this.announcer.textContent = fill(t.fileReady, { name: file.name });
+    this.composer.focus();
+  }
+
+  private clearStaged(): void {
+    if (this.staged?.url) URL.revokeObjectURL(this.staged.url);
+    this.staged = null;
+    this.stagedEl.replaceChildren();
+    this.stagedEl.hidden = true;
+  }
+
+  /** Sends the staged file, with the composer text (possibly empty) as its caption. */
+  private async sendStaged(): Promise<void> {
+    const staged = this.staged;
+    if (!staged || this.sending) return;
+    const { file } = staged;
     const caption = this.composer.value.trim();
     if (captionTooLong(caption)) {
       this.setStatus(this.t.captionTooLong);
@@ -1204,6 +1288,8 @@ export class ChatWidget {
     this.sending = true;
     this.attachButton.disabled = true;
     this.composerSend.disabled = true;
+    this.composerSend.textContent = this.t.sending;
+    let sent = false;
     try {
       const send = () => this.opts.api.sendFile(file, file.name, caption);
       let res: { conversation: WidgetConversation; message: WidgetMessage };
@@ -1215,8 +1301,10 @@ export class ChatWidget {
         if (!(await this.resync())) throw err;
         res = await send();
       }
+      sent = true;
       this.setStatus('');
       this.composer.value = '';
+      if (this.staged === staged) this.clearStaged();
       const first = !this.conversation;
       // A file always reaches the team (the server hands an AI chat over first).
       this.setConversation(res.conversation);
@@ -1224,12 +1312,14 @@ export class ChatWidget {
       this.refreshAi();
       if (first) this.startLive();
     } catch (err) {
+      // The file stays staged: the visitor can try again or remove it.
       this.setStatus(fileErrorMessage(err, this.t));
     } finally {
       this.sending = false;
       this.attachButton.disabled = false;
       this.composerSend.disabled = false;
-      this.attachButton.focus();
+      this.composerSend.textContent = this.t.send;
+      if (sent) this.composer.focus();
     }
   }
 
