@@ -1,6 +1,6 @@
 import { type Page, type Request } from '@playwright/test';
 import { anonymousTest as test, expect } from './support/fixtures.js';
-import { freshPreferences, trackConsole } from './support/app.js';
+import { freshPreferences, setHidden, trackConsole } from './support/app.js';
 import { createAccount, randomIp, signIn, uniqueEmail } from './support/identity.js';
 import {
   addMember,
@@ -141,6 +141,46 @@ test('a reply delivered before its own response arrives still ends as Sent', asy
   // No reload and no further event: what is shown now is what stays.
   await expect(reply.getByTestId('delivery')).toContainText('Sent');
   await page.unroute('**/tickets/*/replies');
+  await desk.api.dispose();
+});
+
+test('a reply made while this tab was in the background shows as Sent once the stream resumes', async ({
+  page,
+}) => {
+  // The tab has one event stream (the hub). Hidden for five minutes it lets the stream go, and
+  // resumes with Last-Event-ID when shown again. A reply made meanwhile in another session, and
+  // its delivery, then arrive as a replay: the page must end on "Sent", with no reload.
+  const owner = await createAccount({ workspaceName: 'Background Tab Desk' });
+  const desk = await openDesk(owner);
+  const customer = uniqueEmail('background-customer');
+  const ticket = await createTicket(desk, { email: customer });
+  await signIn(page, owner);
+  // The browser clock is under test control (the five minutes); the server keeps real time.
+  await page.clock.install();
+  await page.goto(`/tickets/${ticket.id}`);
+  const live = page.getByTestId('live-indicator');
+  await expect(live).toHaveAttribute('data-state', 'live');
+  await expect(page.getByTestId('thread-message')).toHaveCount(1);
+
+  await setHidden(page, true);
+  await page.clock.fastForward('05:01');
+  await expect(live).toHaveAttribute('data-state', 'paused');
+
+  const text = `Sent from another session (${Date.now().toString(36)})`;
+  const sent = await desk.api.post(
+    `/api/v1/workspaces/${desk.workspaceId}/tickets/${ticket.id}/replies`,
+    { headers: bearer(desk), data: { text } },
+  );
+  expect(sent.status(), await sent.text()).toBe(201);
+  await expectMail('ticket_reply', customer, text);
+  // The stream is released: nothing of this has reached the page.
+  await expect(page.getByTestId('thread-message')).toHaveCount(1);
+
+  await setHidden(page, false);
+  await expect(live).toHaveAttribute('data-state', 'live');
+  const reply = page.getByTestId('thread-message').filter({ hasText: text });
+  await expect(reply).toHaveCount(1);
+  await expect(reply.getByTestId('delivery')).toContainText('Sent');
   await desk.api.dispose();
 });
 

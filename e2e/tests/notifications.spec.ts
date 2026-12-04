@@ -1,6 +1,6 @@
 import { type Browser, type Page, chromium, devices } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
-import { EXTERNAL, freshPreferences, openPage } from './support/app.js';
+import { EXTERNAL, freshPreferences, openPage, setHidden } from './support/app.js';
 import { anonymousTest as test, expect } from './support/fixtures.js';
 import { type TestAccount, createAccount, randomIp, signIn } from './support/identity.js';
 import { type Desk, addMember, createTicket, openDesk } from './support/ticketing.js';
@@ -139,18 +139,6 @@ test('Mark all read, keyboard and Esc in the bell; the empty state when nothing 
     await context.close();
   }
 });
-
-/** Makes the page report itself as a background tab (or back), the way a tab switch does. */
-async function setHidden(page: Page, hidden: boolean): Promise<void> {
-  await page.evaluate((h) => {
-    Object.defineProperty(document, 'visibilityState', {
-      configurable: true,
-      get: () => (h ? 'hidden' : 'visible'),
-    });
-    Object.defineProperty(document, 'hidden', { configurable: true, get: () => h });
-    document.dispatchEvent(new Event('visibilitychange'));
-  }, hidden);
-}
 
 test('a deep link or reload onto a ticket reads its notifications: badge, dot and title clear', async ({
   browser,
