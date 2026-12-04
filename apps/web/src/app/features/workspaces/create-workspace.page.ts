@@ -45,9 +45,19 @@ const SLUG = /^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){2,47}$/;
         </rs-callout>
       }
       @if (noWorkspaces()) {
-        <rs-callout class="notice" tone="info"
-          >You are not a member of any workspace right now. Create one to continue.</rs-callout
-        >
+        <rs-callout class="notice" tone="info" data-testid="no-workspace">
+          You are not a member of any workspace right now. Create one to continue, or open your
+          account to change your password, sign out or delete the account.
+          <a
+            rsCalloutActions
+            rsButton
+            size="sm"
+            variant="secondary"
+            routerLink="/settings/account"
+            data-testid="no-workspace-account"
+            >Account and security</a
+          >
+        </rs-callout>
       }
       <form class="card" [formGroup]="form" (ngSubmit)="create()" novalidate>
         <rs-text-field formControlName="name" label="Workspace name" placeholder="Acme Support" />

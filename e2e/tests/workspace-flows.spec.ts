@@ -269,3 +269,55 @@ test('deleting a workspace needs the exact URL name and the password', async ({ 
   await expect(page).toHaveURL(/\/workspaces\/new$/);
   await expect(page.getByText('You are not a member of any workspace')).toBeVisible();
 });
+
+// Production QA finding F6: after deleting the only workspace every URL led to /workspaces/new,
+// so the account could not be deleted (nor the password changed).
+test('someone with no workspace left can still open their account and delete it', async ({
+  page,
+}) => {
+  const owner = await createAccount({ displayName: 'Lena Lastdesk', workspaceName: 'Only Desk' });
+  await signIn(page, owner);
+  await page.goto('/settings/workspace');
+  const slug = await page.getByLabel('Workspace URL name').inputValue();
+
+  await page.goto('/settings/danger');
+  const form = page.getByTestId('delete-form');
+  await form.getByLabel(`Type ${slug} to confirm`).fill(slug);
+  await form.getByRole('textbox', { name: 'Your password', exact: true }).fill(owner.password);
+  await form.getByRole('button', { name: 'Delete workspace' }).click();
+  await confirmDialog(page, 'Delete workspace');
+  await expect(page).toHaveURL(/\/workspaces\/new$/);
+
+  // Pages that work on a workspace still lead to workspace creation.
+  await page.goto('/settings/danger');
+  await expect(page).toHaveURL(/\/workspaces\/new$/);
+  await page.goto('/inbox');
+  await expect(page).toHaveURL(/\/workspaces\/new$/);
+
+  // The notice links to the account page, which opens and stays open on a reload.
+  await page
+    .getByTestId('no-workspace')
+    .getByRole('link', { name: 'Account and security' })
+    .click();
+  await expect(page).toHaveURL(/\/settings\/account$/);
+  await expect(page.getByRole('heading', { level: 1, name: 'Account and security' })).toBeVisible();
+  await page.reload();
+  await expect(page).toHaveURL(/\/settings\/account$/);
+  const menu = page.getByRole('navigation', { name: 'Settings' });
+  await expect(menu.getByRole('link')).toHaveText(['Account and security', 'Create a workspace']);
+  await expect(page.getByTestId('session-row').first()).toContainText('This device');
+  await expect(page.getByRole('button', { name: 'Change password' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Sign out everywhere' })).toBeVisible();
+
+  const section = page.getByTestId('delete-account');
+  await section.getByLabel('Your email address').fill(owner.email);
+  await section.getByLabel('Your password').fill(owner.password);
+  await section.getByTestId('delete-account-submit').click();
+  await confirmDialog(page, 'Delete my account');
+  await expect(page).toHaveURL(/\/\?account=deleted$/);
+  await expect(page.getByTestId('account-deleted')).toContainText('Your account was deleted');
+  const login = await page.request.post('/api/v1/auth/login', {
+    data: { email: owner.email, password: owner.password },
+  });
+  expect(login.status()).toBe(401);
+});

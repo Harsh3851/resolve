@@ -10,6 +10,19 @@ import { AuthService } from './auth.service';
 
 type GuardResult = Promise<boolean | UrlTree>;
 
+/**
+ * Shell pages that need no workspace: creating one, and the account page (change password, sign
+ * out, delete the account). Someone who deleted their only workspace must still be able to delete
+ * their account. Everything else in the shell works on a workspace.
+ */
+const WORKSPACE_FREE_PATHS: readonly string[] = ['/workspaces/new', '/settings/account'];
+
+/** True when the URL (query and fragment ignored) is a page that works without a workspace. */
+export function reachableWithoutWorkspace(url: string): boolean {
+  const path = (url.split(/[?#]/, 1)[0] ?? '').replace(/\/+$/, '');
+  return WORKSPACE_FREE_PATHS.includes(path);
+}
+
 /** Shell routes: restore the session first; signed-out visitors go to sign-in and come back. */
 export async function authGuard(
   _route: ActivatedRouteSnapshot,
@@ -21,8 +34,9 @@ export async function authGuard(
   if (auth.status() !== 'authenticated') {
     return router.createUrlTree(['/auth/login'], { queryParams: { returnUrl: state.url } });
   }
-  // Someone who left or deleted every workspace has nowhere to work: create one first.
-  if (auth.workspaces().length === 0 && !state.url.startsWith('/workspaces/new')) {
+  // Someone who left or deleted every workspace has nowhere to work: create one first. Their
+  // account page stays open (reachableWithoutWorkspace).
+  if (auth.workspaces().length === 0 && !reachableWithoutWorkspace(state.url)) {
     return router.createUrlTree(['/workspaces/new']);
   }
   return true;
