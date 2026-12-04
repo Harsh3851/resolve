@@ -24,7 +24,6 @@ import type { TicketsService } from '../tickets/service.js';
 import type { AiGateway } from './gateway.js';
 import {
   checkGrounding,
-  draftUnits,
   editDistance,
   editRatio,
   entailmentPairs,
@@ -32,6 +31,7 @@ import {
   type GroundingOptions,
   type GroundingResult,
   type SentenceIssue,
+  verdictsForText,
 } from './grounding.js';
 import { type EntailmentPair, type EntailmentVerdict } from './entailment.js';
 import { judgePairs, retrieveSources } from './pipeline.js';
@@ -613,15 +613,16 @@ export class DraftService {
       detail.ticket.subject,
       ...detail.messages.filter((m) => m.direction === 'in').map((m) => m.text),
     ].join('\n');
-    const known = new Map<string, EntailmentVerdict>();
-    for (const e of draft.entailment ?? []) known.set(e.text, e.verdict as EntailmentVerdict);
-    for (const i of stored)
-      if (i.reasons.includes('contradicted')) known.set(i.text, 'contradicted');
-    const verdicts = new Map<number, EntailmentVerdict>();
-    draftUnits(text).forEach((u, index) => {
-      const v = known.get(u.text);
-      if (v) verdicts.set(index, v);
-    });
+    // Found by sentence, with or without the full stop the body gained (sentenceKey).
+    const verdicts = verdictsForText(text, [
+      ...(draft.entailment ?? []).map((e) => ({
+        text: e.text,
+        verdict: e.verdict as EntailmentVerdict,
+      })),
+      ...stored
+        .filter((i) => i.reasons.includes('contradicted'))
+        .map((i) => ({ text: i.text, verdict: 'contradicted' as const })),
+    ]);
     const checked = checkGrounding(text, sources, customerText, {
       linkDomains: await this.deps.settings.allowedLinkDomains(ws),
       verifiedSources: new Set(draft.citations.filter((c) => c.verified).map((c) => c.n)),

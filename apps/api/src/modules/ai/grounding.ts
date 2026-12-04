@@ -71,13 +71,29 @@ export function splitSentences(text: string): string[] {
 
 /** A list item ("- step", "2. step"): kept on its own line, in its own style. */
 const LIST_ITEM = /^(?:[-*\u2022\u2013]|\d{1,2}[.)])\s+\S/u;
-/** Closing quotes and brackets that may follow a sentence's own final punctuation. */
-const CLOSERS = /["'\u201D\u2019\u00BB)\]]+$/u;
 /**
- * The text already ends a sentence (full stop, "!", "?", ellipsis, in any script) or is written
- * to run on into what follows (":", ";", ","): nothing is added.
+ * Closing quotes and brackets that may follow a sentence's own final punctuation, Latin and CJK
+ * (\u300D \u300F corner brackets, fullwidth parenthesis and square bracket, \u3011 \u300B \u3009).
  */
-const ENDS = /[.!?\u2026:;,\u3002\uFF01\uFF1F\uFF0E\u0964\u0965\u061F\u06D4]$/u;
+const CLOSERS = /["'\u201D\u2019\u00BB)\]\u300D\u300F\uFF09\uFF3D\u3011\u300B\u3009]+$/u;
+/**
+ * Marks that end a sentence: ".", "!", "?", the ellipsis, and their forms in other scripts (CJK
+ * \u3002 \uFF01 \uFF1F \uFF0E, Devanagari danda, Arabic question mark and full stop, Armenian
+ * \u0589, Ethiopic \u1362 \u1367 \u1368).
+ */
+const TERMINATORS =
+  '.!?\u2026\u3002\uFF01\uFF1F\uFF0E\u0964\u0965\u061F\u06D4\u0589\u1362\u1367\u1368';
+/**
+ * Marks after which the text runs on into what follows: ":", ";", "," and their fullwidth, CJK
+ * (\u3001) and Arabic (\u060C \u061B) forms.
+ */
+const CONTINUERS = ':;,\uFF1A\uFF1B\uFF0C\u3001\u060C\u061B';
+/** The text already ends a sentence or is written to run on: nothing is added. */
+const ENDS = new RegExp(`[${TERMINATORS}${CONTINUERS}]$`, 'u');
+/** Ends in an emoji (also a keycap or one with a variation selector): no stop after it. */
+const ENDS_IN_EMOJI = /(?:\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F|\u20E3)$/u;
+/** A sentence's final marks, which citation markers go in front of (withMarkers). */
+const FINAL_MARKS = new RegExp(`^(.*?)([${TERMINATORS}:\uFF1A]*)$`, 'su');
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 /** Scripts written without a sentence-final mark: a space separates sentences. */
 const UNPUNCTUATED = /[\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
@@ -87,43 +103,80 @@ const UNPUNCTUATED = /[\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=My
  * `sentences` list without the final mark now and then ("... of the first payment", `select
  * "Request refund"`), and joined with spaces such items run into each other. The words are
  * never changed: the stop goes after any closing quote or bracket (`"Request refund".`), a
- * sentence that already ends in ".", "!", "?", ":", ";", "," or an ellipsis (also inside the
- * closing quote: `"Request refund."`) is returned as it is, and so is a list item.
+ * sentence that already ends in ".", "!", "?", ":", ";", "," or an ellipsis, in any script (also
+ * inside the closing quote: `"Request refund."`), is returned as it is, and so are a list item
+ * and a sentence that ends in an emoji ("Thanks! 🎉").
  */
 export function withFullStop(sentence: string): string {
   const text = sentence.trimEnd();
   const core = text.replace(CLOSERS, '').trimEnd();
-  if (core === '' || ENDS.test(core) || LIST_ITEM.test(text)) return text;
+  if (core === '' || ENDS.test(core) || ENDS_IN_EMOJI.test(core) || LIST_ITEM.test(text)) {
+    return text;
+  }
   const letters = core.match(/\p{L}/gu);
   const last = letters?.at(-1) ?? '';
   if (UNPUNCTUATED.test(last)) return text;
   return `${text}${CJK.test(last) ? '\u3002' : '.'}`;
 }
 
-/**
- * What goes between two sentences of a reply: a greeting line ("Hi Priya,") stands alone, list
- * items keep their lines, and everything else flows as one paragraph.
- */
+/** List items keep their lines; everything else flows as one paragraph. */
 function separator(before: string, after: string): string {
-  if (before.endsWith(',')) return '\n\n';
   return LIST_ITEM.test(before) || LIST_ITEM.test(after) ? '\n' : ' ';
 }
 
-/** Finished sentences as one text (see `separator`). */
-function flow(sentences: readonly string[]): string {
+/**
+ * Finished sentences as one text (see `separator`). With `greeting`, an opening line that ends
+ * in a comma ("Hi Priya,") stands alone above the rest: that is how a mail starts. Only the
+ * first sentence is ever treated so; a later clause that ends in a comma runs on.
+ */
+function flow(sentences: readonly string[], opts: { greeting?: boolean } = {}): string {
   let out = '';
   let previous = '';
+  let count = 0;
   for (const sentence of sentences) {
     if (sentence === '') continue;
-    out += previous === '' ? sentence : `${separator(previous, sentence)}${sentence}`;
+    const afterGreeting = opts.greeting === true && count === 1 && /[,\uFF0C]$/u.test(previous);
+    const gap = afterGreeting ? '\n\n' : separator(previous, sentence);
+    out += count === 0 ? sentence : `${gap}${sentence}`;
     previous = sentence;
+    count += 1;
   }
   return out;
 }
 
-/** Sentences as one text: each closed with a full stop where it lacks one (withFullStop). */
+/**
+ * Sentences as one text: each closed with a full stop where it lacks one (withFullStop). For
+ * chat answers: no greeting paragraph, a unit that ends in a comma runs on into the next.
+ */
 export function joinSentences(sentences: readonly string[]): string {
   return flow(sentences.map((s) => withFullStop(s.trim())));
+}
+
+/**
+ * The form of a sentence under which a judge verdict is stored and found again. The reply body
+ * carries the sentence closed with a full stop (withFullStop), so the sentence as the model
+ * wrote it and the same sentence read back from an edited body must give the same key.
+ */
+export function sentenceKey(sentence: string): string {
+  return withFullStop(sentence.trim());
+}
+
+/**
+ * Judge verdicts for the sentences of `text` (an edited reply), by sentence index: a sentence
+ * the judge already saw keeps its verdict, whether or not it gained its full stop since.
+ */
+export function verdictsForText(
+  text: string,
+  known: Iterable<{ text: string; verdict: EntailmentVerdict }>,
+): Map<number, EntailmentVerdict> {
+  const byKey = new Map<string, EntailmentVerdict>();
+  for (const k of known) byKey.set(sentenceKey(k.text), k.verdict);
+  const verdicts = new Map<number, EntailmentVerdict>();
+  draftUnits(text).forEach((u, index) => {
+    const verdict = byKey.get(sentenceKey(u.text));
+    if (verdict) verdicts.set(index, verdict);
+  });
+  return verdicts;
 }
 
 /**
@@ -196,7 +249,7 @@ function normalise(sentence: DraftSentence): DraftSentence {
 function withMarkers(text: string, sources: readonly number[]): string {
   if (sources.length === 0) return text;
   const marks = sources.map((n) => `[${String(n)}]`).join('');
-  const m = /^(.*?)([.!?:]*)$/s.exec(text);
+  const m = FINAL_MARKS.exec(text);
   return `${m?.[1] ?? text} ${marks}${m?.[2] ?? ''}`;
 }
 
@@ -357,7 +410,7 @@ export function checkGrounding(
     kept.push(withMarkers(withFullStop(u.text), valid));
   });
   // A greeting line ("Hi Priya,") stays on its own line; the rest flows as one paragraph.
-  const body = flow(kept).trim();
+  const body = flow(kept, { greeting: true }).trim();
   if (validMarkers < citationMarkers) flags.add('invalid_citations');
   return {
     body,
