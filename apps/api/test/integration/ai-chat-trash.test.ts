@@ -473,7 +473,15 @@ describe('visitor files and the AI assistant', () => {
     });
     expect(body.messages.filter((m: any) => m.author === 'ai')).toHaveLength(1);
     const last = body.messages.filter((m: any) => m.author === 'visitor').at(-1);
-    expect(last.attachments).toEqual([{ name: 'screenshot.png', size: expect.any(Number) }]);
+    expect(last.attachments).toEqual([
+      {
+        id: expect.stringMatching(/^[0-9a-f]{24}$/),
+        name: 'screenshot.png',
+        size: expect.any(Number),
+        contentType: 'image/png',
+        previewable: true,
+      },
+    ]);
     expect((await rawTicket(id)).aiChat.handover).toMatchObject({
       reason: 'attachment_sent',
       gate: 'rules',
