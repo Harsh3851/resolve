@@ -7,7 +7,14 @@ import { BrandMarkComponent } from '../../ui/brand/brand-mark.component';
 import { IconButtonDirective } from '../../ui/button/button.directive';
 import { IconComponent } from '../../ui/icon/icon.component';
 import { KbdComponent } from '../../ui/kbd/kbd.component';
-import { GROUP_LABELS, NAV_ITEMS, type NavCounts, type NavItem } from '../navigation';
+import {
+  GROUP_LABELS,
+  NAV_ITEMS,
+  type NavAlert,
+  type NavCounts,
+  type NavItem,
+} from '../navigation';
+import { NavAlertComponent } from './nav-alert.component';
 import {
   type WorkspaceSummary,
   WorkspaceSwitcherComponent,
@@ -24,6 +31,7 @@ import { type SessionUser, UserMenuComponent, type UserMenuAction } from './user
     IconButtonDirective,
     IconComponent,
     KbdComponent,
+    NavAlertComponent,
     WorkspaceSwitcherComponent,
     UserMenuComponent,
   ],
@@ -39,6 +47,8 @@ export class SidebarComponent {
   readonly collapsed = input(false);
   readonly mobile = input(false);
   readonly counts = input<NavCounts>({});
+  /** Unread notifications on the Inbox item (ADR-0024); null before the centre loads. */
+  readonly alert = input<NavAlert | null>(null);
   readonly workspace = input<WorkspaceSummary | null>(null);
   readonly workspaces = input<readonly WorkspaceSummary[]>([]);
   readonly user = input<SessionUser | null>(null);
@@ -75,6 +85,12 @@ export class SidebarComponent {
         return 'API unreachable';
     }
   });
+
+  /** The collapsed rail names items by aria-label, so the unread count goes there too. */
+  protected railLabel(item: NavItem): string {
+    const unread = item.id === 'inbox' ? (this.alert()?.unread ?? 0) : 0;
+    return unread > 0 ? `${item.label}, ${String(unread)} unread notifications` : item.label;
+  }
 
   protected countFor(item: NavItem): number | null {
     const n = this.counts()[item.id];

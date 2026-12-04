@@ -23,6 +23,12 @@ export const GROUP_LABELS: Record<NavItem['group'], string> = {
 /** Badge counts per nav item, fed by the realtime layer from Phase 3. Absent = no badge. */
 export type NavCounts = Partial<Record<NavId, number>>;
 
+/** The Inbox's red dot: unread notifications, and a key that changes on each real arrival. */
+export interface NavAlert {
+  readonly unread: number;
+  readonly pulse: number;
+}
+
 const ITEMS: readonly NavItem[] = [
   {
     id: 'inbox',

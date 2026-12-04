@@ -67,6 +67,76 @@
       </div>
     </rs-tab>
 
+    <rs-tab id="notifications" label="Notifications">
+      <div class="panel">
+        <rs-card
+          heading="Alerts"
+          description="The bell and the Inbox badge always show what is new. These extras are off until you turn them on, and apply to your account in this browser only."
+        >
+          <div class="rows">
+            <label class="switch-row">
+              <span>
+                <span class="row-title">Play a sound</span>
+                <span class="row-desc">
+                  @if (sound.supported) {
+                    A short chime when something new arrives, at most once every
+                    {{ cooldownSeconds }} seconds.
+                  } @else {
+                    This browser cannot play sounds from web pages.
+                  }
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                role="switch"
+                class="switch"
+                data-testid="notification-sound-toggle"
+                [checked]="alerts.prefs().sound"
+                [disabled]="!sound.supported"
+                (change)="toggleSound($event)"
+              />
+            </label>
+
+            <label class="switch-row">
+              <span>
+                <span class="row-title">Desktop notifications</span>
+                <span class="row-desc" data-testid="notification-desktop-state">
+                  @switch (desktop.permission()) {
+                    @case ('unsupported') {
+                      This browser does not support desktop notifications.
+                    }
+                    @case ('denied') {
+                      Notifications are blocked for this site. Allow them in your browser's site
+                      settings, then turn this on.
+                    }
+                    @default {
+                      Shown while Resolve is in a background tab. Clicking one opens the ticket.
+                      @if (desktop.permission() === 'default') {
+                        Your browser asks for permission when you turn this on.
+                      }
+                    }
+                  }
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                role="switch"
+                class="switch"
+                data-testid="notification-desktop-toggle"
+                [checked]="desktopOn()"
+                [disabled]="
+                  requesting() ||
+                  desktop.permission() === 'unsupported' ||
+                  desktop.permission() === 'denied'
+                "
+                (change)="toggleDesktop($event)"
+              />
+            </label>
+          </div>
+        </rs-card>
+      </div>
+    </rs-tab>
+
     <rs-tab id="shortcuts" label="Shortcuts">
       <div class="panel">
         <rs-card

@@ -1,0 +1,141 @@
+<button
+  #trigger
+  type="button"
+  class="rs-btn rs-btn--icon rs-btn--ghost bell"
+  data-testid="notification-bell"
+  aria-haspopup="dialog"
+  [attr.aria-expanded]="open()"
+  [attr.aria-label]="label()"
+  (click)="toggle()"
+>
+  <rs-icon name="bell" />
+  @if (unread() > 0) {
+    <span class="badge" aria-hidden="true" data-testid="notification-badge">{{ badge() }}</span>
+  }
+</button>
+
+<ng-template #panel>
+  @let c = centre();
+  <section
+    class="panel"
+    [class.sheet]="sheet()"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="rs-notifications-heading"
+    data-testid="notification-panel"
+    cdkTrapFocus
+    [cdkTrapFocusAutoCapture]="true"
+  >
+    <header class="head">
+      <h2 id="rs-notifications-heading">Notifications</h2>
+      @if (c.unread() > 0) {
+        <button
+          type="button"
+          class="rs-btn rs-btn--ghost rs-btn--sm"
+          data-testid="notification-mark-all"
+          (click)="markAll()"
+        >
+          <rs-icon name="check" [size]="14" />
+          <span>Mark all read</span>
+        </button>
+      }
+      <button
+        type="button"
+        class="rs-btn rs-btn--icon rs-btn--ghost rs-btn--sm close"
+        aria-label="Close notifications"
+        (click)="close(true)"
+      >
+        <rs-icon name="x" />
+      </button>
+    </header>
+
+    <div class="body">
+      @switch (c.status()) {
+        @case ('loading') {
+          <div class="state" role="status">
+            <span class="rs-visually-hidden">Loading notifications</span>
+            @for (i of [1, 2, 3]; track i) {
+              <div class="skeleton" aria-hidden="true">
+                <span class="sk-icon"></span>
+                <span class="sk-lines"><span></span><span></span></span>
+              </div>
+            }
+          </div>
+        }
+        @case ('error') {
+          <div class="state message" role="alert" data-testid="notification-error">
+            <rs-icon name="cloud-off" [size]="20" />
+            <p>Notifications could not be loaded.</p>
+            <button type="button" class="rs-btn rs-btn--secondary rs-btn--sm" (click)="retry()">
+              Try again
+            </button>
+          </div>
+        }
+        @default {
+          @if (rows().length === 0) {
+            <div class="state message" data-testid="notification-empty">
+              <span class="empty-icon"><rs-icon name="bell" [size]="20" /></span>
+              <p class="strong">You are all caught up</p>
+              <p>
+                New tickets, customer replies, AI handovers, assignments and SLA breaches show up
+                here.
+              </p>
+            </div>
+          } @else {
+            <ul class="list" role="list" (keydown)="onListKeydown($event)">
+              @for (row of rows(); track row.n.id) {
+                <li>
+                  <button
+                    type="button"
+                    class="item"
+                    data-notification
+                    data-testid="notification-item"
+                    [class.unread]="row.n.readAt === null"
+                    (click)="select(row)"
+                  >
+                    <span class="type" [attr.data-type]="row.n.type">
+                      <rs-icon [name]="row.icon" [size]="16" />
+                    </span>
+                    <span class="text">
+                      <span class="title">
+                        @if (row.n.readAt === null) {
+                          <span class="rs-visually-hidden">Unread: </span>
+                        }
+                        {{ row.title }}
+                      </span>
+                      @if (row.detail) {
+                        <span class="detail">{{ row.detail }}</span>
+                      }
+                      <time
+                        class="when"
+                        [attr.datetime]="row.n.createdAt"
+                        [attr.title]="row.whenTitle"
+                        >{{ row.when }}</time
+                      >
+                    </span>
+                    @if (row.n.readAt === null) {
+                      <span class="dot" aria-hidden="true"></span>
+                    }
+                  </button>
+                </li>
+              }
+            </ul>
+            @if (c.hasMore()) {
+              <div class="foot">
+                <button
+                  type="button"
+                  class="rs-btn rs-btn--ghost rs-btn--sm"
+                  [attr.aria-busy]="c.loadingMore() ? 'true' : null"
+                  [disabled]="c.loadingMore()"
+                  (click)="loadMore()"
+                >
+                  {{ c.loadingMore() ? 'Loading…' : 'Show older' }}
+                </button>
+              </div>
+            }
+          }
+        }
+      }
+    </div>
+  </section>
+</ng-template>
