@@ -1574,6 +1574,23 @@ Status: In review. ADR-0024.
   run and on rerun). Visual baselines pass unchanged (the bell stays inside the 1 % tolerance).
   Web initial bundle 398.31 kB (budget warning 400 kB); the bell and its overlay are a deferred
   chunk.
-- **Open items:** the API answers 503 to a sixth stream per user, so extra tabs rely on polling;
-  desktop notifications use the page Notification API only (no service worker, so some mobile
-  browsers report it unsupported).
+- **Review fixes (04-12-2026):** `notify` job lane with its own slot; trim with a 50-item
+  margin; read receipts off the seq log (unsequenced frames to the member's own streams);
+  fan-out re-checks ticket and membership after writing (purge / removal races); disabled
+  accounts excluded, stated cap order; deep link or reload onto a ticket marks it read; polling
+  follows the hub state; hidden tabs release the stream after 5 min; refused streams honour
+  `Retry-After` with backoff and poll every 30 s with a calm indicator; announced ids instead of
+  a time mark; unread count keeps arrivals newer than the feed answer; reconcile and 404 drop
+  gone items; workspace-bound toast actions; neutral desktop text plus "Show message previews";
+  chime unlocks only in a gesture; bell closes on navigation and breakpoint change; preference
+  keys cleared on sign-out. Visual baselines regenerated with the bell (8 shell views; the 6
+  public views are unchanged).
+- **Verified after the review fixes (private ports and schemas):** lint + header check,
+  typecheck, Prettier; unit: shared 35, API 910, web Karma 385, widget 74; integration 1 293 passed, 5
+  skipped (58 files); e2e 185 passed, 42 skipped, 0 failed (includes the deep-link test and a full-Chromium check that a background
+  tab's desktop notification fires with neutral text, its click opens the ticket, and the audio
+  context is running after the sound switch). Web initial bundle 398.32 kB against 392.09 kB on
+  main (+6.23 kB, all in the Angular framework chunk for the deferred bell; no notification
+  contract or schema is in the initial bundle).
+- **Open items:** desktop notifications use the page Notification API only (no service worker,
+  so some mobile browsers report it unsupported).
