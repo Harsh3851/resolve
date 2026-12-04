@@ -24,7 +24,7 @@ import { AiApi } from '../ai/data/ai-api';
 import { TicketApi } from '../tickets/data/ticket-api';
 import { DemoApi } from './demo-session';
 import { type DemoSession, TOUR_KEY, clearDemoSession } from './demo-storage';
-import { findTourTicket } from './tour-ticket';
+import { tourTicketLookup } from './tour-ticket';
 
 interface TourStep {
   readonly title: string;
@@ -195,7 +195,11 @@ const MINUTE = 60_000;
         <p class="count">Step {{ (step() ?? 0) + 1 }} of {{ steps.length }}</p>
         <h2 id="tour-title" class="tour-title" tabindex="-1">{{ s.title }}</h2>
         <p id="tour-text" class="tour-text">{{ s.text }}</p>
-        @if (step() === openTicketStep && tourTicket() === null) {
+        @if (step() === openTicketStep && lookupFailed()) {
+          <p class="hint" role="alert" data-testid="demo-tour-lookup-failed">
+            The tickets could not be loaded. Check your connection and try again.
+          </p>
+        } @else if (step() === openTicketStep && tourTicket() === null) {
           <p class="hint" data-testid="demo-tour-no-draft">
             No ticket has an AI draft waiting right now. Open any ticket and choose "Draft a reply"
             in the AI panel to see one written.
@@ -215,7 +219,7 @@ const MINUTE = 60_000;
           @if ((step() ?? 0) > 0) {
             <button type="button" rsButton size="sm" variant="ghost" (click)="go(-1)">Back</button>
           }
-          @if (step() === openTicketStep && tourTicket() !== null) {
+          @if (step() === openTicketStep && (tourTicket() !== null || lookupFailed())) {
             <button
               type="button"
               rsButton
@@ -225,7 +229,7 @@ const MINUTE = 60_000;
               (click)="openTourTicket()"
               data-testid="demo-tour-open-ticket"
             >
-              Open a ticket with an AI draft
+              {{ lookupFailed() ? 'Try again' : 'Open a ticket with an AI draft' }}
             </button>
           }
           <button
@@ -262,7 +266,19 @@ export class DemoOverlayComponent {
    * null when no draft is waiting.
    */
   protected readonly tourTicket = signal<string | null | undefined>(undefined);
+  /** The last lookup ended in a request error (not the same as "no draft is waiting"). */
+  protected readonly lookupFailed = signal(false);
   protected readonly opening = signal(false);
+  /** One lookup at a time: a click during the step's own lookup waits for it (tour-ticket.ts). */
+  private readonly lookup = tourTicketLookup(
+    async () =>
+      (
+        await firstValueFrom(
+          this.ticketApi.list(this.session().workspaceId, { status: 'open', limit: '50' }),
+        )
+      ).tickets,
+    (id) => firstValueFrom(this.aiApi.ticket(this.session().workspaceId, id)),
+  );
   protected readonly kindLabel = {
     ticket_reply: 'reply',
     csat_request: 'CSAT survey',
@@ -334,18 +350,9 @@ export class DemoOverlayComponent {
 
   /** Looks the tour ticket up and outlines its row when the step is still on screen. */
   private async findTicket(): Promise<string | null> {
-    const workspaceId = this.session().workspaceId;
-    let found: string | null = null;
-    try {
-      const list = await firstValueFrom(
-        this.ticketApi.list(workspaceId, { status: 'open', limit: '50' }),
-      );
-      found = await findTourTicket(list.tickets, (id) =>
-        firstValueFrom(this.aiApi.ticket(workspaceId, id)),
-      );
-    } catch {
-      // The list could not be read: the card says that no draft is waiting.
-    }
+    const result = await this.lookup();
+    const found = result.kind === 'found' ? result.ticketId : null;
+    this.lookupFailed.set(result.kind === 'failed');
     this.tourTicket.set(found);
     if (this.step() === OPEN_TICKET_STEP) this.highlight();
     return found;
@@ -466,6 +473,7 @@ export class DemoOverlayComponent {
     if (index === OPEN_TICKET_STEP) {
       // Looked up each time the step opens: the visitor may have approved a draft meanwhile.
       this.tourTicket.set(undefined);
+      this.lookupFailed.set(false);
       void this.findTicket();
     }
   }

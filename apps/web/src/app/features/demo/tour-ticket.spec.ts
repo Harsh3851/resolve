@@ -1,6 +1,11 @@
 import type { AiDraft, AiTriage, TicketAiResponse } from '@resolve/shared';
 import { makeTicket } from '../tickets/data/fixtures.spec';
-import { TOUR_TICKET_LOOKUPS, findTourTicket, showsTriageAndDraft } from './tour-ticket';
+import {
+  TOUR_TICKET_LOOKUPS,
+  findTourTicket,
+  showsTriageAndDraft,
+  tourTicketLookup,
+} from './tour-ticket';
 
 /*
  * The demo tour opens a ticket whose AI panel really shows a triage result and a proposed draft
@@ -90,5 +95,58 @@ describe('findTourTicket', () => {
     });
     expect(none).toBeNull();
     expect(lookups).toBe(TOUR_TICKET_LOOKUPS);
+  });
+});
+
+describe('tourTicketLookup', () => {
+  it('a call during a running lookup shares it instead of repeating the requests', async () => {
+    const ticket = makeTicket({ aiStatus: 'triaged' });
+    let lists = 0;
+    let lookups = 0;
+    let release: (tickets: (typeof ticket)[]) => void = () => undefined;
+    const lookup = tourTicketLookup(
+      () => {
+        lists += 1;
+        return new Promise((resolve) => {
+          release = resolve;
+        });
+      },
+      () => {
+        lookups += 1;
+        return Promise.resolve(ai());
+      },
+    );
+    const fromStep = lookup();
+    const fromClick = lookup(); // the visitor clicks while the step's lookup is on its way
+    expect(fromClick).toBe(fromStep);
+    release([ticket]);
+    expect(await fromStep).toEqual({ kind: 'found', ticketId: ticket.id });
+    expect(await fromClick).toEqual({ kind: 'found', ticketId: ticket.id });
+    expect(lists).toBe(1);
+    expect(lookups).toBe(1);
+
+    // Nothing is cached: opening the step again looks again.
+    const again = lookup();
+    release([]);
+    expect(await again).toEqual({ kind: 'none' });
+    expect(lists).toBe(2);
+  });
+
+  it('tells a failed request apart from "no draft is waiting", and can be retried', async () => {
+    let fail = true;
+    const ticket = makeTicket({ aiStatus: 'triaged' });
+    const lookup = tourTicketLookup(
+      () => (fail ? Promise.reject(new Error('offline')) : Promise.resolve([ticket])),
+      () => Promise.resolve(ai()),
+    );
+    expect(await lookup()).toEqual({ kind: 'failed' });
+    fail = false;
+    expect(await lookup()).toEqual({ kind: 'found', ticketId: ticket.id });
+
+    const none = tourTicketLookup(
+      () => Promise.resolve([ticket]),
+      () => Promise.resolve(ai({ drafts: [] })),
+    );
+    expect(await none()).toEqual({ kind: 'none' });
   });
 });
