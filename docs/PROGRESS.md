@@ -1640,3 +1640,42 @@ test that failed before it.
   - Verified again: lint, format, typecheck clean; shared 28, API unit 939, web Karma 362,
     widget 74; integration 56 files, 1 284 passed (5 skipped as before); web e2e 182 passed,
     40 skipped by design; widget e2e 22 passed.
+
+## Integration of the 04-12 branches, phase 1 (04-12-2026, `integ/dec04`)
+
+- **Merged** (merge commits, in this order): `fix/prod-qa-findings` (`fafacf0`) and
+  `fix/attachment-display` (`a473cb7`). `feat/notifications` follows in phase 2.
+- **Conflicts.** One in text, `ai-panel.component.spec.ts`: both sides' tests are kept (the
+  replaced-draft 409 block and `customerMessagesSince`). `openapi.json` was regenerated with
+  `npm run openapi -w @resolve/api`; the result equals the automatic merge.
+- **Conflict in meaning** (`93d379f`): the smoke script now requires `img-src blob:`, and the
+  stand-in edge of `smoke-prod.test.ts` sent a CSP without `img-src`, so 3 of its 8 tests failed
+  on the merged tree. The stand-in sends `img-src` as production does and a new test proves the
+  check. Looked at and found independent: sentence punctuation (model output) and
+  `[Sent a file: X]` (model input); mail threading (ids) and body-less mail (text); ADR numbers
+  (0023 is taken, notifications bring 0024).
+- **Test reliability, each fixed at its cause:**
+  - e2e sign-in right after sign-up answered 401 now and then (`75a3bc8`): sign-up answers 202
+    and writes the account in the background on purpose (ARCHITECTURE 5), and the e2e helper
+    returned before that write. The helper waits for the user row (15 s at most). The API is
+    unchanged.
+  - "limits file reads per visitor" served the 121st read now and then (`8f25f61`): a test
+    artefact. The counters are fixed 10-minute windows of the wall clock and the 121 reads take
+    about 20 s on a loaded machine, so a run that crosses a boundary starts a new count
+    (reproduced by moving the boundary into the loop). The limiter is atomic: a new test fires 12
+    reads at once against a limit of 3 and exactly 3 are served. `holdQuotaWindow()` keeps these
+    tests in one window.
+  - e2e "Sent" after a reply timed out at 45 s (`ffb102f`): a real fault in the ticket page, not
+    load. When the live `message.updated` (sent) arrived before the response that first brought
+    the message, or before the page's single-message fetch, the newer state was dropped or
+    overwritten and the reply showed "Queued" until a reload. The page keeps the delivery states
+    it heard (`DeliveryLog`) and applies them to responses whose request started earlier. With
+    the fix the reply step takes 0.9 to 1.4 s at load average 12 to 16 (5 runs). The job runner
+    (woken by the enqueue), its lanes and the event stream (replay with Last-Event-ID) showed no
+    stall.
+- **Verified:** lint with the header check and typecheck clean; shared unit 36, API unit 955,
+  web Karma 381, widget 101; integration `widget`, `mail-threading`, `widget-file-access` and
+  `attachments` 100 passed; the three e2e tests above 15 of 15 (5 runs each). The full
+  integration and e2e suites run in phase 2.
+- **Open for phase 2:** someone with no workspace on `/settings/account` still sees the full
+  shell sidebar; the notifications branch rewrites the shell, so the minimal shell comes with it.
