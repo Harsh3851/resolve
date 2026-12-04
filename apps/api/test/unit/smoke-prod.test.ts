@@ -58,10 +58,14 @@ interface EdgeBehaviour {
   memberships: WorkspaceListResponse;
   /** `Link` header on HTML responses (what Cloudflare Pages derives from index.html). */
   htmlLink: string | null;
+  /** `Content-Security-Policy` on HTML responses. */
+  csp: string;
 }
 
-const CSP =
+/** The directives the smoke script checks; `img-src` as production sends it (`_headers`). */
+const CSP_WITHOUT_IMG =
   "default-src 'self'; script-src 'self'; object-src 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'";
+const CSP = `${CSP_WITHOUT_IMG}; img-src 'self' data: blob:`;
 
 let edge: Server;
 let base = '';
@@ -81,7 +85,7 @@ function html(): Reply {
     status: 200,
     headers: {
       'content-type': 'text/html; charset=utf-8',
-      'content-security-policy': CSP,
+      'content-security-policy': behaviour.csp,
       'x-content-type-options': 'nosniff',
       'x-frame-options': 'DENY',
       'referrer-policy': 'strict-origin-when-cross-origin',
@@ -197,7 +201,7 @@ function runSmoke(
   args: string[],
   over: Partial<EdgeBehaviour> = {},
 ): Promise<{ code: number | null; stdout: string }> {
-  behaviour = { memberships: MEMBERSHIPS, htmlLink: null, ...over };
+  behaviour = { memberships: MEMBERSHIPS, htmlLink: null, csp: CSP, ...over };
   seen.length = 0;
   return new Promise((resolve) => {
     const child = spawn(process.execPath, ['scripts/smoke-prod.mjs', '--base', base, ...args], {
@@ -217,6 +221,7 @@ const line = (stdout: string, name: string) =>
 const LOGIN = ['--email', 'smoke@example.com', '--password', 'correct-password'];
 const SSE = 'optional: SSE streams through the proxy';
 const HINTS = 'deep links carry no relative preload Link header';
+const HEADERS = 'web shell is served with the security headers';
 
 describe('scripts/smoke-prod.mjs', () => {
   it('passes every check against an edge that answers with the real contracts', async () => {
@@ -249,6 +254,19 @@ describe('scripts/smoke-prod.mjs', () => {
     expect(line(r.stdout, 'optional: login sets first-party')).toMatch(/^FAIL.*status 401/);
     expect(line(r.stdout, SSE)).toMatch(/^SKIP/);
     expect(r.code).toBe(1);
+  });
+
+  it('fails when the shell CSP does not allow blob: images (attachment thumbnails, ADR-0023)', async () => {
+    // What production sent before the fix: every thumbnail in the dashboard was a broken image.
+    const old = await runSmoke([], { csp: `${CSP_WITHOUT_IMG}; img-src 'self' data:` });
+    expect(line(old.stdout, HEADERS)).toMatch(/^FAIL.*CSP img-src lacks blob: \('self' data:\)/);
+    expect(old.code).toBe(1);
+    // "blob:" under another directive does not count.
+    const other = await runSmoke([], {
+      csp: `${CSP_WITHOUT_IMG}; img-src 'self'; media-src blob:`,
+    });
+    expect(line(other.stdout, HEADERS)).toMatch(/^FAIL.*CSP img-src lacks blob:/);
+    expect(other.code).toBe(1);
   });
 
   it('fails when a deep link answers with a relative preload Link header (production finding F7)', async () => {
