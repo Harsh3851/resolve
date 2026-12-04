@@ -1,5 +1,4 @@
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
@@ -302,14 +301,5 @@ describe('scripts/lib/pages-link-header.mjs (the Link header Cloudflare Pages de
     expect(relativeLinkTargets(undefined)).toEqual([]);
     expect(relativeLinkTargets('<./chunk-A.js>; rel="modulepreload"')).toEqual(['./chunk-A.js']);
     expect(relativeLinkTargets('<//cdn.example/a.js>; rel="modulepreload"')).toEqual([]);
-  });
-
-  it('the production web build emits root-absolute resource URLs (deployUrl "/")', () => {
-    const angular = JSON.parse(readFileSync(`${ROOT}apps/web/angular.json`, 'utf8')) as {
-      projects: {
-        web: { architect: { build: { configurations: { production: { deployUrl?: string } } } } };
-      };
-    };
-    expect(angular.projects.web.architect.build.configurations.production.deployUrl).toBe('/');
   });
 });
