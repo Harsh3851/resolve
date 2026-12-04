@@ -301,11 +301,21 @@ export class AiPanelComponent {
       await task();
     } catch (err: unknown) {
       const error = toAppError(err);
+      this.reloadIfDecided(error);
       if (error.status === 429) this.quotaError.set(this.quotaMessage(error));
       else this.toast.error(failTitle, { description: error.message });
     } finally {
       this.busy.set(null);
     }
+  }
+
+  /**
+   * 409 `DRAFT_NOT_PENDING`: the draft on screen was replaced by a newer one, or sent or
+   * discarded elsewhere (a teammate, another tab), and this page missed the live event. The
+   * panel reloads so the current draft takes its place instead of a button that can only fail.
+   */
+  private reloadIfDecided(error: AppError): void {
+    if (error.reason === 'DRAFT_NOT_PENDING') this.scheduleRefetch();
   }
 
   protected runTriage(): void {
@@ -432,6 +442,7 @@ export class AiPanelComponent {
       }
       if (error.reason === 'DRAFT_NEEDS_REVIEW') return this.needsReview(error);
       if (error.reason === 'DRAFT_CONTRADICTS_SOURCE') return this.contradicts(error);
+      this.reloadIfDecided(error);
       return `Not sent. ${error.message}`;
     }
   }

@@ -77,7 +77,8 @@ export const REASON_MESSAGES: Partial<Record<ErrorReason, string>> = {
     'The conversation changed since this draft was written. Review the new messages or regenerate it.',
   DRAFT_CONTRADICTS_SOURCE:
     'A sentence in this reply contradicts the article it cites. Remove or rewrite it, then send again.',
-  DRAFT_NOT_PENDING: 'This draft was already sent or discarded.',
+  DRAFT_NOT_PENDING:
+    'This draft is no longer waiting: it was replaced by a newer one, or already sent or discarded.',
   ACTION_NOT_PENDING: 'This action was already approved or rejected.',
   UNVERIFIED_SENDER_CONFIRMATION_REQUIRED:
     'The sender of this ticket is unverified. Confirm that you checked it, then try again.',
