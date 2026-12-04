@@ -568,6 +568,16 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
       to: ObjectId,
       session?: ClientSession,
     ): Promise<number> {
+      // Each message remembers the ticket it was first written on (a message moved twice keeps
+      // its first origin), so visitor file access can tell merged-in files apart (ADR-0023).
+      // One update per source: the tenancy plugin rejects pipeline updates.
+      for (const source of from) {
+        await m.messages.updateMany(
+          { ...ws, ticketId: source, mergedFromTicketId: null },
+          { $set: { mergedFromTicketId: source } },
+          opts(session),
+        );
+      }
       const r = await m.messages.updateMany(
         { ...ws, ticketId: op({ $in: [...from] }) },
         { $set: { ticketId: to } },

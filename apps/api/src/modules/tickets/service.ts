@@ -237,7 +237,8 @@ export interface WidgetThreadMessage {
   citations: { documentId: string; title: string; anchor: string | null }[];
 }
 
-function toWidgetThreadMessage(m: MessageDoc): WidgetThreadMessage {
+/** `withholdFiles`: merged in from another customer's ticket, so its files are metadata only. */
+function toWidgetThreadMessage(m: MessageDoc, withholdFiles = false): WidgetThreadMessage {
   const out = m.direction === 'out';
   return {
     id: String(m._id),
@@ -245,11 +246,11 @@ function toWidgetThreadMessage(m: MessageDoc): WidgetThreadMessage {
     author: !out ? 'visitor' : m.ai ? (m.ai.kind === 'answer' ? 'ai' : 'system') : 'agent',
     text: m.text,
     attachments: m.attachments.map((a) => ({
-      id: a.fileId ? String(a.fileId) : null,
+      id: a.fileId && !withholdFiles ? String(a.fileId) : null,
       name: a.name,
       size: a.size,
       contentType: a.contentType,
-      previewable: isPreviewable(a),
+      previewable: !withholdFiles && isPreviewable(a),
     })),
     createdAt: m.createdAt,
     kind: m.ai?.kind ?? null,
@@ -626,6 +627,8 @@ export class TicketsService {
     if (message.direction !== 'in' && message.direction !== 'out') throw missing();
     const ticket = await repo.findTicket(message.ticketId);
     if (ticket?.channel !== 'widget') throw missing();
+    // Merged in from another ticket: only files of this visitor's own customer (ADR-0023).
+    if ((await this.foreignOrigins(repo, ticket, [message])).size > 0) throw missing();
     const hit = await attachments.forMessage(
       workspaceId,
       messageId,
@@ -2114,7 +2117,41 @@ export class TicketsService {
       ...(opts.afterId ? { afterId: this.parseId(opts.afterId) } : {}),
       limit: opts.limit,
     });
-    return rows.map(toWidgetThreadMessage);
+    const ticket = rows.some((m) => m.mergedFromTicketId)
+      ? await repo.findTicket(this.parseId(ticketId))
+      : null;
+    const foreign = ticket ? await this.foreignOrigins(repo, ticket, rows) : new Set<string>();
+    return rows.map((m) =>
+      toWidgetThreadMessage(
+        m,
+        m.mergedFromTicketId ? foreign.has(String(m.mergedFromTicketId)) || !ticket : false,
+      ),
+    );
+  }
+
+  /**
+   * Origins of merged-in messages that belong to another customer than `ticket` (or no longer
+   * exist): their files are listed to the widget visitor as metadata only and never served, so a
+   * merge cannot hand one customer's files to another (ADR-0023).
+   */
+  private async foreignOrigins(
+    repo: TicketsRepository,
+    ticket: TicketDoc,
+    messages: readonly Pick<MessageDoc, 'mergedFromTicketId'>[],
+  ): Promise<Set<string>> {
+    const ids = [
+      ...new Set(
+        messages.flatMap((m) => (m.mergedFromTicketId ? [String(m.mergedFromTicketId)] : [])),
+      ),
+    ];
+    if (ids.length === 0) return new Set();
+    const origins = await repo.findTickets(ids.map((id) => this.parseId(id)));
+    const own = new Set(
+      origins
+        .filter((o) => String(o.customer.id) === String(ticket.customer.id))
+        .map((o) => String(o._id)),
+    );
+    return new Set(ids.filter((id) => !own.has(id)));
   }
 
   /**

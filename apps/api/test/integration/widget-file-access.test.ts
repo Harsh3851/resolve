@@ -248,6 +248,66 @@ describe('a conversation that is no longer live', () => {
   });
 });
 
+describe('merged conversations (ADR-0023)', () => {
+  const c = () => widgetClient(inst.app);
+
+  async function mergeInto(u: TestUser, targetId: string, sourceId: string) {
+    const res = await request(inst.app)
+      .post(`${wsPath(u)}/tickets/${targetId}/merge`)
+      .set(bearer(u.accessToken))
+      .send({ sourceTicketIds: [sourceId] });
+    expect(res.status, res.text).toBe(200);
+  }
+
+  it("another customer's files merged into a visitor's conversation are listed without a download id and never served", async () => {
+    const u = await createUser(inst);
+    const key = await c().site(u);
+    const mine = await c().session(key);
+    const own = await c().upload(mine, 'mine.png');
+    const theirs = await c().session(key);
+    const other = await c().upload(theirs, 'their-invoice.png');
+    await mergeInto(u, own.ticketId, other.ticketId);
+
+    const thread = (await c().thread(mine)).body.messages as {
+      id: string;
+      attachments: { id: string | null; name: string; previewable: boolean }[];
+    }[];
+    const merged = thread.find((m) => m.id === other.messageId);
+    expect(merged?.attachments).toEqual([
+      expect.objectContaining({ id: null, name: 'their-invoice.png', previewable: false }),
+    ]);
+    expect((await c().read(mine, other.messageId, other.fileId)).status).toBe(404);
+    // The visitor's own files are untouched by the merge.
+    expect(thread.find((m) => m.id === own.messageId)?.attachments[0]?.id).toBe(own.fileId);
+    expect((await c().read(mine, own.messageId, own.fileId)).status).toBe(200);
+    // The merged-away visitor's conversation is closed and its files moved: nothing for them.
+    expect((await c().read(theirs, other.messageId, other.fileId)).status).toBe(404);
+  });
+
+  it("files of the same customer's merged conversation stay readable", async () => {
+    const u = await createUser(inst);
+    const key = await c().site(u);
+    const mine = await c().session(key);
+    const own = await c().upload(mine);
+    const earlier = await c().session(key);
+    const before = await c().upload(earlier, 'earlier.png');
+    // The same customer (as a verified identity would make them): copy the customer over.
+    const target = await db()
+      .collection('tickets')
+      .findOne({ _id: oid(own.ticketId) });
+    await db()
+      .collection('tickets')
+      .updateOne({ _id: oid(before.ticketId) }, { $set: { customer: target?.['customer'] } });
+    await mergeInto(u, own.ticketId, before.ticketId);
+    const thread = (await c().thread(mine)).body.messages as {
+      id: string;
+      attachments: { id: string | null }[];
+    }[];
+    expect(thread.find((m) => m.id === before.messageId)?.attachments[0]?.id).toBe(before.fileId);
+    expect((await c().read(mine, before.messageId, before.fileId)).status).toBe(200);
+  });
+});
+
 describe('each check of the visitor file route', () => {
   const c = () => widgetClient(inst.app);
 

@@ -370,6 +370,12 @@ export interface MessageDoc {
   attachments: AttachmentDoc[];
   attachmentsOmitted: number;
   /**
+   * The ticket this message was first written on, when a merge moved it to another ticket
+   * (ADR-0023): a widget visitor only gets download ids for files that come from their own
+   * customer. Absent or null on messages that never moved (and on moves before 04-12-2026).
+   */
+  mergedFromTicketId?: ObjectId | null;
+  /**
    * Payment card data masked before storage (infra/privacy/card-mask.ts): how many card numbers
    * and security codes were replaced. Absent when nothing was masked (and on older messages).
    */
@@ -459,6 +465,7 @@ const messageSchema = new Schema<MessageDoc>(
       default: [],
     },
     attachmentsOmitted: { type: Number, default: 0 },
+    mergedFromTicketId: { type: Schema.Types.ObjectId, default: undefined },
     redactions: {
       type: new Schema({ cards: Number, cvv: Number }, { _id: false }),
       default: undefined,
