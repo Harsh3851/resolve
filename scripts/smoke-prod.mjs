@@ -16,6 +16,7 @@
  * Exit code 0 when every check passes, 1 otherwise. Each check prints PASS/FAIL/SKIP.
  */
 import { randomUUID } from 'node:crypto';
+import { linkTargets, relativeLinkTargets } from './lib/pages-link-header.mjs';
 
 const args = process.argv.slice(2);
 const opt = (name) => {
@@ -101,6 +102,24 @@ await check('SPA deep link falls back to index.html', async () => {
     r.status === 200 && (r.headers.get('content-type') ?? '').includes('text/html'),
     `status ${r.status}`,
   );
+});
+
+await check('deep links carry no relative preload Link header (Early Hints)', async () => {
+  // Cloudflare Pages copies index.html's preload links into a Link header; browsers resolve a
+  // header against the requested path, so "chunk-X.js" on /auth/login is /auth/chunk-X.js.
+  let targets = 0;
+  for (const path of ['/auth/login', '/settings/account']) {
+    const r = await req(`${base}${path}`);
+    assert(r.status === 200, `${path}: status ${r.status}`);
+    const link = r.headers.get('link');
+    const relative = relativeLinkTargets(link);
+    assert(
+      relative.length === 0,
+      `${path}: ${relative.length} relative Link target(s), first <${relative[0]}> (the build must emit absolute hrefs)`,
+    );
+    targets += linkTargets(link).length;
+  }
+  return targets === 0 ? 'no Link header' : `${targets} absolute targets`;
 });
 
 await check('widget.js is hosted on the web host with a short cache', async () => {

@@ -146,6 +146,11 @@ The smoke script checks:
 - request-id echo;
 - CSP, frame, nosniff, referrer and COOP headers on the shell;
 - SPA deep links;
+- deep links (`/auth/login`, `/settings/account`) carry no relative target in a `Link` header:
+  Cloudflare Pages copies index.html's `modulepreload` links into that header (Early Hints), and
+  browsers resolve it against the requested path, ignoring `<base href>`, so the production build
+  emits root-absolute URLs (`"deployUrl": "/"` in `apps/web/angular.json`; `build-pages.mjs`
+  refuses a build with relative ones);
 - `widget.js` hosting and cache;
 - API JSON and headers;
 - spoofed forwarding headers stripped;

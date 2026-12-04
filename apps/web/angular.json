@@ -51,6 +51,7 @@
                 }
               ],
               "outputHashing": "all",
+              "deployUrl": "/",
               "fileReplacements": [
                 {
                   "replace": "src/app/dev-routes.ts",

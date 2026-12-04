@@ -10,6 +10,7 @@
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { linkHeaderFromHtml, relativeLinkTargets } from './lib/pages-link-header.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const out = `${root}apps/web/dist/web/browser`;
@@ -28,6 +29,14 @@ for (const f of ['index.html', '_headers', '_routes.json', 'widget.js']) {
 const headers = readFileSync(`${out}/_headers`, 'utf8');
 if (!headers.includes('Content-Security-Policy') || !headers.includes('/widget.js')) {
   throw new Error('Pages _headers lacks the CSP or the widget rule');
+}
+// Pages copies index.html's preload links into a Link header, which browsers resolve against the
+// requested path (a deep link), not <base href>: every such href must be absolute.
+const relative = relativeLinkTargets(linkHeaderFromHtml(readFileSync(`${out}/index.html`, 'utf8')));
+if (relative.length > 0) {
+  throw new Error(
+    `index.html has ${relative.length} relative preload href(s), first "${relative[0]}": keep "deployUrl": "/" in apps/web/angular.json`,
+  );
 }
 // Only the API proxy may invoke the Function (each invocation counts against the free daily
 // Functions quota; static files are free). Release security RS-M5.

@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +10,11 @@ import {
   type SessionResponse,
   type WorkspaceListResponse,
 } from '@resolve/shared';
+import {
+  linkHeaderFromHtml,
+  linkTargets,
+  relativeLinkTargets,
+} from '../../../../scripts/lib/pages-link-header.mjs';
 
 /*
  * scripts/smoke-prod.mjs against a stand-in for the production edge (Pages + proxied API). The
@@ -211,6 +217,7 @@ const line = (stdout: string, name: string) =>
   stdout.split('\n').find((l) => l.includes(name)) ?? '';
 const LOGIN = ['--email', 'smoke@example.com', '--password', 'correct-password'];
 const SSE = 'optional: SSE streams through the proxy';
+const HINTS = 'deep links carry no relative preload Link header';
 
 describe('scripts/smoke-prod.mjs', () => {
   it('passes every check against an edge that answers with the real contracts', async () => {
@@ -243,5 +250,66 @@ describe('scripts/smoke-prod.mjs', () => {
     expect(line(r.stdout, 'optional: login sets first-party')).toMatch(/^FAIL.*status 401/);
     expect(line(r.stdout, SSE)).toMatch(/^SKIP/);
     expect(r.code).toBe(1);
+  });
+
+  it('fails when a deep link answers with a relative preload Link header (production finding F7)', async () => {
+    // What Cloudflare Pages sent for index.html before the build emitted absolute hrefs.
+    const r = await runSmoke([], {
+      htmlLink:
+        '<chunk-6BPAVQWA.js>; rel="modulepreload", </chunk-O7YQ7ER4.js>; rel="modulepreload"',
+    });
+    expect(line(r.stdout, HINTS)).toMatch(
+      /^FAIL.*\/auth\/login: 1 relative Link target\(s\), first <chunk-6BPAVQWA\.js>/,
+    );
+    expect(r.code).toBe(1);
+  });
+
+  it('passes when every preload Link target is root-absolute or a full URL', async () => {
+    const r = await runSmoke([], {
+      htmlLink:
+        '</chunk-6BPAVQWA.js>; rel="modulepreload", <https://fonts.example/>; rel="preconnect"',
+    });
+    expect(line(r.stdout, HINTS)).toMatch(/^PASS.*4 absolute targets/);
+    expect(r.code).toBe(0);
+    expect(seen).toContain('GET /auth/login');
+    expect(seen).toContain('GET /settings/account');
+  });
+});
+
+describe('scripts/lib/pages-link-header.mjs (the Link header Cloudflare Pages derives)', () => {
+  const page = (links: string) =>
+    `<!doctype html><html><head><base href="/"><link rel="icon" href="favicon.svg">${links}</head></html>`;
+
+  it('lists preload, preconnect and modulepreload links with their hrefs verbatim', () => {
+    const header = linkHeaderFromHtml(
+      page(
+        '<link rel="modulepreload" href="chunk-A.js"><link rel="stylesheet" href="styles.css">' +
+          "<link href='/font.woff2' rel=preload as=font crossorigin>" +
+          '<link rel="preconnect" href="https://cdn.example">',
+      ),
+    );
+    expect(header).toBe(
+      '<chunk-A.js>; rel="modulepreload", </font.woff2>; rel="preload"; as=font, <https://cdn.example>; rel="preconnect"',
+    );
+    expect(linkTargets(header)).toEqual(['chunk-A.js', '/font.woff2', 'https://cdn.example']);
+    // <base href> does not apply to a header: only the bare file name depends on the path.
+    expect(relativeLinkTargets(header)).toEqual(['chunk-A.js']);
+  });
+
+  it('yields no header for a page without such links, and no targets for a missing header', () => {
+    expect(linkHeaderFromHtml(page('<link rel="stylesheet" href="styles.css">'))).toBeNull();
+    expect(linkTargets(null)).toEqual([]);
+    expect(relativeLinkTargets(undefined)).toEqual([]);
+    expect(relativeLinkTargets('<./chunk-A.js>; rel="modulepreload"')).toEqual(['./chunk-A.js']);
+    expect(relativeLinkTargets('<//cdn.example/a.js>; rel="modulepreload"')).toEqual([]);
+  });
+
+  it('the production web build emits root-absolute resource URLs (deployUrl "/")', () => {
+    const angular = JSON.parse(readFileSync(`${ROOT}apps/web/angular.json`, 'utf8')) as {
+      projects: {
+        web: { architect: { build: { configurations: { production: { deployUrl?: string } } } } };
+      };
+    };
+    expect(angular.projects.web.architect.build.configurations.production.deployUrl).toBe('/');
   });
 });
