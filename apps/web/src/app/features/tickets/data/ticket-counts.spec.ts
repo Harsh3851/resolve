@@ -1,6 +1,8 @@
 import { TestBed, discardPeriodicTasks, fakeAsync, tick } from '@angular/core/testing';
 import { type TicketCountsResponse } from '@resolve/shared';
-import { of } from 'rxjs';
+import { Subject, of } from 'rxjs';
+import { type LiveEvent, WorkspaceEvents } from '../../../core/realtime/workspace-events';
+import { makeTicket } from './fixtures.spec';
 import { TicketApi } from './ticket-api';
 import { TicketCounts } from './ticket-counts';
 
@@ -20,12 +22,15 @@ function counts(views: Record<string, number>): TicketCountsResponse {
 describe('TicketCounts', () => {
   let responses: TicketCountsResponse[];
   let calls: number;
+  let live: Subject<LiveEvent>;
 
   beforeEach(() => {
     calls = 0;
     responses = [];
+    live = new Subject<LiveEvent>();
     TestBed.configureTestingModule({
       providers: [
+        { provide: WorkspaceEvents, useValue: { events: () => live.asObservable() } },
         {
           provide: TicketApi,
           useValue: {
@@ -66,6 +71,38 @@ describe('TicketCounts', () => {
     tick(54_000);
     expect(calls).toBe(2);
     service.stop();
+    discardPeriodicTasks();
+  }));
+
+  it('refreshes after ticket events on the shared stream (any page), once per burst', fakeAsync(() => {
+    const service = TestBed.inject(TicketCounts);
+    service.start(WS);
+    tick();
+    expect(calls).toBe(1);
+    const ticket = makeTicket();
+    const created = {
+      kind: 'event',
+      type: 'ticket.created',
+      data: { ticket },
+      actor: { type: 'user', id: null },
+      seq: 1,
+    } as LiveEvent;
+    live.next(created);
+    live.next({ ...created, seq: 2 } as LiveEvent);
+    live.next({
+      kind: 'event',
+      type: 'conversation.typing',
+      data: { ticketId: ticket.id, author: 'visitor' },
+      actor: { type: 'system', id: null },
+      seq: 3,
+    } as unknown as LiveEvent);
+    tick(6_000);
+    expect(calls).toBe(2);
+    // Stopped: the subscription is gone.
+    service.stop();
+    live.next({ kind: 'reset' });
+    tick(6_000);
+    expect(calls).toBe(2);
     discardPeriodicTasks();
   }));
 });

@@ -37,7 +37,7 @@
               ariaCurrentWhenActive="page"
               [matTooltip]="collapsed() ? item.label : ''"
               matTooltipPosition="right"
-              [attr.aria-label]="collapsed() ? item.label : null"
+              [attr.aria-label]="collapsed() ? railLabel(item) : null"
               [attr.data-nav]="item.id"
               [attr.aria-keyshortcuts]="
                 singleKey() && item.shortcut ? item.shortcut.toLowerCase() : null
@@ -46,6 +46,9 @@
             >
               <rs-icon class="link-icon" [name]="item.icon" />
               <span class="link-label">{{ item.label }}</span>
+              @if (item.id === 'inbox' && alert(); as a) {
+                <rs-nav-alert [unread]="a.unread" [pulse]="a.pulse" [collapsed]="collapsed()" />
+              }
               @if (countFor(item); as n) {
                 <span class="count">{{ n }}<span class="rs-visually-hidden"> open</span></span>
               } @else if (item.shortcut && singleKey() && !mobile()) {

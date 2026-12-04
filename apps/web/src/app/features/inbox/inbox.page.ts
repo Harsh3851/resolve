@@ -45,7 +45,6 @@ import { type MenuItem, MenuComponent } from '../../ui/menu/menu.component';
 import { SkeletonComponent } from '../../ui/skeleton/skeleton.component';
 import { ToastService } from '../../ui/toast/toast.service';
 import { AiChatBadgeComponent } from '../tickets/ai-chat-badge.component';
-import { AiHandoverNotifier } from '../tickets/data/ai-handover-notifier';
 import { LiveIndicatorComponent } from '../tickets/live-indicator.component';
 import {
   type LoadedPage,
@@ -74,7 +73,7 @@ import {
   filterToQuery,
   sameFilter,
 } from '../tickets/data/ticket-filters';
-import { type LiveEvent, WorkspaceEvents } from '../tickets/data/workspace-events';
+import { type LiveEvent, WorkspaceEvents } from '../../core/realtime/workspace-events';
 import { CHANNEL_LABELS, InboxFiltersComponent } from './inbox-filters.component';
 import { InboxReturnState } from './inbox-return';
 
@@ -314,7 +313,6 @@ export class InboxPageComponent {
   /** Last event seq applied per ticket: same-millisecond versions are ordered by seq. */
   private readonly lastSeq = new Map<string, number>();
   private readonly returnState = inject(InboxReturnState);
-  private readonly handovers = inject(AiHandoverNotifier);
   private readonly confirm = inject(ConfirmService);
 
   constructor() {
@@ -456,8 +454,8 @@ export class InboxPageComponent {
         this.directory.rename(event.data.userId, event.data.displayName);
         break;
       case 'ai.chat.handover':
-        // The ticket itself arrives as ticket.updated; this is the "needs a person" nudge.
-        this.handovers.notify(event.data);
+        // The ticket itself arrives as ticket.updated; the "needs a person" nudge comes from
+        // the notification centre (the member's feed), on every page.
         this.ticketCounts.schedule();
         break;
       case 'sla.breached': {

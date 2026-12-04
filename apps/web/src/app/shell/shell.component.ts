@@ -27,7 +27,7 @@ import { ShortcutPreferencesService } from '../core/shortcuts/shortcut-preferenc
 import { ButtonDirective } from '../ui/button/button.directive';
 import { CalloutComponent } from '../ui/callout/callout.component';
 import { CommandPaletteService } from './command-palette/command-palette.service';
-import { GROUP_LABELS, NAV_ITEMS, type NavCounts } from './navigation';
+import { GROUP_LABELS, NAV_ITEMS, type NavAlert, type NavCounts } from './navigation';
 import { ShellStateService } from './shell-state.service';
 import { SidebarComponent } from './sidebar/sidebar.component';
 import { type SessionUser, type UserMenuAction } from './sidebar/user-menu.component';
@@ -42,6 +42,8 @@ import { AuthService } from '../core/identity/auth.service';
 import { ROLE_LABELS } from '../core/identity/roles';
 import { ConfirmService } from '../ui/dialog/confirm.service';
 import type { TicketCounts } from '../features/tickets/data/ticket-counts';
+import type { NotificationCentre } from '../features/notifications/notification-centre';
+import type { WorkspaceEvents } from '../core/realtime/workspace-events';
 import type { DemoOverlayComponent } from '../features/demo/demo-overlay.component';
 import { readDemoSession } from '../features/demo/demo-storage';
 import { ToastService } from '../ui/toast/toast.service';
@@ -133,6 +135,16 @@ export class ShellComponent {
   protected readonly counts = computed<NavCounts>(() => {
     const c = this.ticketCounts()?.counts();
     return c ? { inbox: c.status.open + c.status.pending } : {};
+  });
+
+  /** The tab's realtime hub and the member's notification centre (ADR-0024), loaded on demand. */
+  private hub: WorkspaceEvents | null = null;
+  protected readonly notifications = signal<NotificationCentre | null>(null);
+  private realtimeSeq = 0;
+  /** Red dot on the Inbox: unread notifications, pulsing on each real arrival. */
+  protected readonly alert = computed<NavAlert | null>(() => {
+    const centre = this.notifications();
+    return centre ? { unread: centre.unread(), pulse: centre.arrival() } : null;
   });
 
   protected readonly pageTitle = toSignal(
@@ -232,6 +244,15 @@ export class ShellComponent {
       untracked(() => void this.startCounts(workspaceId));
     });
 
+    // One event stream per tab for the active workspace, and the member's notifications.
+    effect(() => {
+      const ws = this.auth.activeWorkspace()?.id ?? null;
+      const userId = this.auth.user()?.id ?? null;
+      this.auth.role();
+      const feed = ws && userId && this.auth.can('tickets.read');
+      untracked(() => void this.startRealtime(ws, feed ? userId : null));
+    });
+
     // Demo workspaces get a "resets in X min" banner and the guided tour (loaded on demand).
     effect(() => {
       const ws = this.auth.activeWorkspace()?.id ?? null;
@@ -242,6 +263,9 @@ export class ShellComponent {
     inject(DestroyRef).onDestroy(() => {
       this.palette.close();
       this.ticketCounts()?.stop();
+      this.realtimeSeq++;
+      this.notifications()?.stop();
+      this.hub?.activate(null);
     });
   }
 
@@ -277,6 +301,30 @@ export class ShellComponent {
       counts.start(workspaceId);
     } catch {
       // A failed chunk load only costs the badge.
+    }
+  }
+
+  private async startRealtime(workspaceId: string | null, userId: string | null): Promise<void> {
+    const seq = ++this.realtimeSeq;
+    if (!workspaceId) {
+      // Signed out or no workspace: close the stream and clear the feed at once.
+      this.notifications()?.stop();
+      this.hub?.activate(null);
+      return;
+    }
+    try {
+      const [{ WorkspaceEvents }, { NotificationCentre }] = await Promise.all([
+        import('../core/realtime/workspace-events'),
+        import('../features/notifications/notification-centre'),
+      ]);
+      if (seq !== this.realtimeSeq) return;
+      this.hub = this.injector.get(WorkspaceEvents);
+      this.hub.activate(workspaceId);
+      const centre = this.injector.get(NotificationCentre);
+      centre.start(userId ? workspaceId : null, userId);
+      this.notifications.set(userId ? centre : null);
+    } catch {
+      // A failed chunk load costs live updates outside the pages and the bell; pages still work.
     }
   }
 

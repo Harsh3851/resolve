@@ -1,3 +1,4 @@
+import type { NotificationLimits } from '../../src/modules/notifications/router.js';
 import type { RetentionPolicy } from '../../src/infra/retention/sweeper.js';
 import type { StorageGovernanceOptions } from '../../src/infra/storage/governance.js';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -154,6 +155,8 @@ export function startInstance(
     storage?: StorageGovernanceOptions;
     /** The composed retention sweeper (tests call runOnce; its timers start only with start()). */
     retention?: Partial<RetentionPolicy>;
+    /** Notification centre rate limits (ADR-0024). */
+    notifications?: Partial<NotificationLimits>;
   } = {},
 ): Instance {
   const outbox = join(s.outboxDir, `outbox-${String(++instanceCounter)}.jsonl`);
@@ -188,6 +191,7 @@ export function startInstance(
     ...(opts.quotas ? { quotas: opts.quotas } : {}),
     ...(opts.storage ? { storage: opts.storage } : {}),
     ...(opts.retention ? { retention: opts.retention } : {}),
+    ...(opts.notifications ? { notifications: opts.notifications } : {}),
     // Production per-recipient caps; a large global budget so suites never share it by accident.
     // No reply reserve unless a suite asks for one: budget tests use tiny daily budgets.
     mailLimits: {

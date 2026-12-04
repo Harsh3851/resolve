@@ -93,6 +93,11 @@
   font: var(--rs-text-body-strong);
 }
 
+.rows {
+  display: grid;
+  gap: var(--rs-space-4);
+}
+
 .switch-row {
   display: flex;
   align-items: center;

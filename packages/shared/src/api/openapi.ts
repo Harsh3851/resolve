@@ -181,6 +181,7 @@ export function buildOpenApiDocument(
       { name: 'analytics' },
       { name: 'ops' },
       { name: 'demo' },
+      { name: 'notifications' },
     ],
     paths,
     components: {

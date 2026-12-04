@@ -45,6 +45,12 @@ export interface RunnerOptions {
   /** Slots only interactive jobs may use, so bulk work never starves triage (default 1). */
   interactiveReserve?: number;
   /**
+   * Extra slots for the `notify` lane (notification fan-out, default 1). They come on top of
+   * `concurrency` and run nothing else, so fan-outs never wait behind bulk work and never take a
+   * slot an interactive job (a reply's mail) could use.
+   */
+  notifyConcurrency?: number;
+  /**
    * Poll interval while there is work (default 500 ms). Enqueues in this process and finished
    * jobs wake the runner at once, so this only bounds the latency of delayed jobs (retries,
    * runAt) and of jobs enqueued by another process.
@@ -85,8 +91,9 @@ export class JobRunner {
   readonly workerId = `w-${randomUUID()}`;
   private readonly handlers = new Map<string, JobHandler>();
   private readonly inFlight = new Set<Promise<void>>();
-  private readonly running = { interactive: 0, bulk: 0 };
+  private readonly running: Record<PriorityClass, number> = { interactive: 0, bulk: 0, notify: 0 };
   private readonly concurrency: number;
+  private readonly notifyConcurrency: number;
   private readonly reserve: number;
   private readonly pollMs: number;
   private readonly maxIdlePollMs: number;
@@ -109,6 +116,7 @@ export class JobRunner {
   ) {
     this.concurrency = Math.max(1, opts.concurrency ?? 2);
     this.reserve = Math.min(this.concurrency - 1, Math.max(0, opts.interactiveReserve ?? 1));
+    this.notifyConcurrency = Math.max(0, opts.notifyConcurrency ?? 1);
     this.pollMs = opts.pollMs ?? 500;
     this.maxIdlePollMs = Math.max(this.pollMs, opts.maxIdlePollMs ?? this.pollMs * 16);
     this.nextPollMs = this.pollMs;
@@ -192,10 +200,8 @@ export class JobRunner {
       do {
         this.pumpAgain = false;
         while (!this.stopped) {
-          const total = this.running.interactive + this.running.bulk;
-          if (total >= this.concurrency) break;
-          const bulkAllowed = this.running.bulk < this.concurrency - this.reserve;
-          const classes: PriorityClass[] = bulkAllowed ? ['interactive', 'bulk'] : ['interactive'];
+          const classes = this.claimableClasses();
+          if (classes.length === 0) break;
           const job = await asSystem(() =>
             this.queue.claim(this.workerId, classes, [...this.handlers.keys()]),
           );
@@ -212,6 +218,22 @@ export class JobRunner {
       this.nextPollMs = claimed ? this.pollMs : Math.min(this.maxIdlePollMs, this.nextPollMs * 2);
       this.schedule();
     }
+  }
+
+  /**
+   * Classes a free slot may take, in claim order. Interactive and bulk share `concurrency` (bulk
+   * never takes the reserved slots); `notify` has its own slots, never used by the others, and
+   * is tried before bulk so a long bulk backlog does not hold notifications back.
+   */
+  private claimableClasses(): PriorityClass[] {
+    const regularFree = this.running.interactive + this.running.bulk < this.concurrency;
+    const bulkAllowed = regularFree && this.running.bulk < this.concurrency - this.reserve;
+    const notifyFree = this.running.notify < this.notifyConcurrency;
+    const classes: PriorityClass[] = [];
+    if (regularFree) classes.push('interactive');
+    if (notifyFree) classes.push('notify');
+    if (bulkAllowed) classes.push('bulk');
+    return classes;
   }
 
   /** Read through a method: `pump()` resets the flag, so narrowing would assume it stays false. */

@@ -8,7 +8,7 @@ import { ConfirmService } from '../../ui/dialog/confirm.service';
 import { ToastService } from '../../ui/toast/toast.service';
 import { MembersDirectory } from '../tickets/data/members-directory';
 import { TicketTrashApi } from '../tickets/data/trash-api';
-import { WorkspaceEvents } from '../tickets/data/workspace-events';
+import { WorkspaceEvents } from '../../core/realtime/workspace-events';
 import { TrashPageComponent } from './trash.page';
 
 const ticket = (n: number): Ticket =>

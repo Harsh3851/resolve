@@ -39,7 +39,7 @@ import { ToastService } from '../../ui/toast/toast.service';
 import { AiApi } from '../ai/data/ai-api';
 import { hardenLinks } from '../tickets/data/message-html';
 import { MembersDirectory } from '../tickets/data/members-directory';
-import { WorkspaceEvents } from '../tickets/data/workspace-events';
+import { WorkspaceEvents } from '../../core/realtime/workspace-events';
 import { KbApi } from './data/kb-api';
 import { INDEX_STATE, formatBytes, indexLabel, isStale } from './data/kb-ui';
 

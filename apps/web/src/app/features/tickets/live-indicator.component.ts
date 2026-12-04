@@ -7,13 +7,16 @@ import {
   signal,
 } from '@angular/core';
 import { ButtonDirective } from '../../ui/button/button.directive';
-import { type LiveState, WorkspaceEvents } from './data/workspace-events';
+import { type LiveState, WorkspaceEvents } from '../../core/realtime/workspace-events';
 
 const LABELS: Record<LiveState, string> = {
   idle: 'Connecting',
   connecting: 'Connecting',
   live: 'Live',
   reconnecting: 'Reconnecting',
+  // Calm on purpose: the page still refreshes, just on a timer instead of instantly.
+  polling: 'Refreshing every 30 s',
+  paused: 'Paused in the background',
   offline: 'Offline',
   stopped: 'Live updates paused',
 };
@@ -58,6 +61,8 @@ const LABELS: Record<LiveState, string> = {
       background: var(--rs-success-solid);
     }
     [data-state='offline'] .dot,
+    [data-state='polling'] .dot,
+    [data-state='paused'] .dot,
     [data-state='stopped'] .dot {
       background: var(--rs-text-subtle);
     }
@@ -89,9 +94,16 @@ export class LiveIndicatorComponent {
     let degraded = false;
     effect(() => {
       const state = this.state();
-      if (state === 'reconnecting' || state === 'offline' || state === 'stopped') {
+      if (
+        state === 'reconnecting' ||
+        state === 'offline' ||
+        state === 'stopped' ||
+        state === 'polling'
+      ) {
         degraded = true;
-        this.announcement.set(LABELS[state]);
+        this.announcement.set(
+          state === 'polling' ? 'Live updates limited; refreshing every 30 seconds' : LABELS[state],
+        );
       } else if (state === 'live' && degraded) {
         degraded = false;
         this.announcement.set('Live updates resumed');

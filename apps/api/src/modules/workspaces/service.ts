@@ -196,7 +196,36 @@ export class WorkspacesService {
     });
   }
 
+  /** Late-bound: modules that keep per-member data in a workspace (notification feeds). */
+  private readonly memberRemovedHooks: ((workspaceId: string, userId: string) => Promise<void>)[] =
+    [];
+
+  /**
+   * Called after a member left or was removed (the membership is gone and the change is
+   * published). Hooks handle and log their own failures; the removal itself already stands.
+   */
+  onMemberRemoved(hook: (workspaceId: string, userId: string) => Promise<void>): void {
+    this.memberRemovedHooks.push(hook);
+  }
+
+  private async memberRemoved(workspaceId: string, userId: string): Promise<void> {
+    for (const hook of this.memberRemovedHooks) await hook(workspaceId, userId);
+  }
+
   // ---------------------------------------------------------------- tenancy lookups
+
+  /**
+   * Members who can be notified, in join order, with their roles and names (notification fan-out;
+   * tenant scope; MySQL is the source of truth for membership). Disabled accounts are left out:
+   * they cannot sign in. Unverified ones stay: they sign in and work tickets (only emailing
+   * customers needs a verified address), so a new owner hears about their first ticket.
+   */
+  async recipients(
+    workspaceId: string,
+  ): Promise<{ userId: string; role: Role; displayName: string }[]> {
+    const rows = await repo.listMembers(this.db, workspaceId, undefined, { activeOnly: true });
+    return rows.map((r) => ({ userId: r.user_id, role: r.role, displayName: r.display_name }));
+  }
 
   /** Role of a user in a live workspace (cached 30 s); undefined for non-members. Tenant scope. */
   async membershipRole(workspaceId: string, userId: string): Promise<Role | undefined> {
@@ -548,6 +577,7 @@ export class WorkspacesService {
     });
     await this.publishMembership(ctx.workspaceId, [targetUserId]);
     await this.publishKeys(ctx.workspaceId, revokedKeys);
+    await this.memberRemoved(ctx.workspaceId, targetUserId);
   }
 
   async leave(ctx: TenantContext): Promise<void> {
@@ -580,6 +610,7 @@ export class WorkspacesService {
     });
     await this.publishMembership(ctx.workspaceId, [userId]);
     await this.publishKeys(ctx.workspaceId, revokedKeys);
+    await this.memberRemoved(ctx.workspaceId, userId);
   }
 
   private publishKeys(workspaceId: string, keyIds: readonly string[]): Promise<void> {

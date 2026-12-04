@@ -1,6 +1,7 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { type TicketCountsResponse } from '@resolve/shared';
-import { firstValueFrom } from 'rxjs';
+import { type Subscription, firstValueFrom } from 'rxjs';
+import { type LiveEvent, WorkspaceEvents } from '../../../core/realtime/workspace-events';
 import { TicketApi } from './ticket-api';
 
 /**
@@ -10,14 +11,28 @@ import { TicketApi } from './ticket-api';
 const EVENT_DEBOUNCE_MS = 6_000;
 const POLL_MS = 60_000;
 
+/** Events that can change a count. */
+const COUNTED = new Set<string>([
+  'ticket.created',
+  'ticket.updated',
+  'ticket.deleted',
+  'ticket.restored',
+  'ticket.merged',
+  'ai.chat.handover',
+]);
+
+const changesCounts = (e: LiveEvent): boolean => e.kind === 'reset' || COUNTED.has(e.type);
+
 /**
  * Inbox badge counts (`/ticket-counts`) for the active workspace: loaded once, refreshed every
- * minute, and soon after ticket events seen by the inbox or ticket page (`schedule()`). It never
- * opens an event stream itself: streams are capped per account, and other pages need none.
+ * minute, and soon after ticket events on the tab's shared stream (the hub, ADR-0024) or a
+ * local change (`schedule()`). It never opens a stream of its own.
  */
 @Injectable({ providedIn: 'root' })
 export class TicketCounts {
   private readonly api = inject(TicketApi);
+  private readonly hub = inject(WorkspaceEvents);
+  private events: Subscription | null = null;
   private readonly _counts = signal<TicketCountsResponse | null>(null);
   readonly counts = this._counts.asReadonly();
 
@@ -37,10 +52,15 @@ export class TicketCounts {
     if (!workspaceId) return;
     void this.refresh();
     this.poll = setInterval(() => void this.refresh(), POLL_MS);
+    this.events = this.hub.events(workspaceId).subscribe((e) => {
+      if (changesCounts(e)) this.schedule();
+    });
     if (pending) this.schedule();
   }
 
   stop(): void {
+    this.events?.unsubscribe();
+    this.events = null;
     if (this.poll) clearInterval(this.poll);
     if (this.debounce) clearTimeout(this.debounce);
     this.poll = null;

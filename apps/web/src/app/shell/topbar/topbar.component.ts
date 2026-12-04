@@ -5,12 +5,20 @@ import { IconComponent } from '../../ui/icon/icon.component';
 import { type IconName } from '../../ui/icon/icons';
 import { KbdComponent } from '../../ui/kbd/kbd.component';
 import { MenuComponent, type MenuItem } from '../../ui/menu/menu.component';
+import type { NotificationCentre } from '../../features/notifications/notification-centre';
+import { NotificationBellComponent } from '../../features/notifications/notification-bell.component';
 
 const THEME_ICON: Record<'light' | 'dark', IconName> = { light: 'sun', dark: 'moon' };
 
 @Component({
   selector: 'rs-topbar',
-  imports: [IconButtonDirective, IconComponent, KbdComponent, MenuComponent],
+  imports: [
+    IconButtonDirective,
+    IconComponent,
+    KbdComponent,
+    MenuComponent,
+    NotificationBellComponent,
+  ],
   template: `
     <button
       type="button"
@@ -50,6 +58,12 @@ const THEME_ICON: Record<'light' | 'dark', IconName> = { light: 'sun', dark: 'mo
     </button>
 
     <div class="end">
+      @if (notifications(); as centre) {
+        <!-- Its own chunk: the overlay and the list stay out of the initial bundle. -->
+        @defer (on immediate) {
+          <rs-notification-bell [centre]="centre" />
+        }
+      }
       <rs-menu
         variant="ghost"
         [iconOnly]="true"
@@ -72,6 +86,8 @@ export class TopbarComponent {
   readonly collapsed = input(false);
   readonly mobile = input(false);
   readonly drawerOpen = input(false);
+  /** The member's notification centre, once the shell has loaded it. */
+  readonly notifications = input<NotificationCentre | null>(null);
   readonly toggleSidebar = output();
   readonly openPalette = output();
 

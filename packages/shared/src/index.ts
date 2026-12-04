@@ -17,5 +17,6 @@ export * from './api/ai-chat.js';
 export * from './api/widget.js';
 export * from './api/integrations.js';
 export * from './api/demo.js';
+export * from './api/notifications.js';
 export * from './api/sse-events.js';
 export * from './api/openapi.js';

@@ -186,6 +186,7 @@ const JOB_TYPES = [
   'analytics.rollup',
   'csat.request',
   'webhook.fanout',
+  'notifications.fanout',
   'demo.expire',
 ];
 

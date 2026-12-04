@@ -1,4 +1,5 @@
 import { clearComposerDrafts } from '../storage/composer-drafts';
+import { clearNotificationKeys } from '../storage/notification-keys';
 import { DOCUMENT } from '@angular/common';
 import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import {
@@ -415,6 +416,8 @@ export class AuthService {
 
   private clear(): void {
     clearComposerDrafts();
+    const userId = this._user()?.id;
+    if (userId) clearNotificationKeys(userId);
     this.clearTimer();
     this.epoch++;
     // Stops any reconnect loop and discards refreshes still in flight (N1): a signed-out tab

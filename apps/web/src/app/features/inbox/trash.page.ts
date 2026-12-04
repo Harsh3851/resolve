@@ -25,7 +25,7 @@ import { SkeletonComponent } from '../../ui/skeleton/skeleton.component';
 import { ToastService } from '../../ui/toast/toast.service';
 import { MembersDirectory } from '../tickets/data/members-directory';
 import { TicketTrashApi } from '../tickets/data/trash-api';
-import { WorkspaceEvents } from '../tickets/data/workspace-events';
+import { WorkspaceEvents } from '../../core/realtime/workspace-events';
 
 /**
  * Deleted tickets (owners and admins, `tickets.delete`). A deleted ticket stays here for

@@ -1,0 +1,237 @@
+:host {
+  display: inline-flex;
+}
+
+.bell {
+  position: relative;
+}
+
+.badge {
+  position: absolute;
+  top: 0.125rem;
+  inset-inline-end: 0.125rem;
+  min-width: 1rem;
+  height: 1rem;
+  padding: 0 0.25rem;
+  border-radius: var(--rs-radius-full);
+  background: var(--rs-danger-solid);
+  box-shadow: 0 0 0 2px var(--rs-surface-base);
+  color: #fff;
+  font: 600 0.625rem/1rem var(--rs-font-sans);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  width: min(24rem, calc(100vw - 1rem));
+  max-height: min(34rem, calc(100dvh - var(--rs-topbar-height) - 1rem));
+  border: 1px solid var(--rs-border);
+  border-radius: var(--rs-radius-lg);
+  background: var(--rs-surface-overlay);
+  color: var(--rs-text);
+  box-shadow: var(--rs-shadow-3);
+  overflow: hidden;
+
+  &.sheet {
+    width: 100vw;
+    max-height: calc(100dvh - var(--rs-topbar-height));
+    border-width: 0 0 1px;
+    border-radius: 0 0 var(--rs-radius-lg) var(--rs-radius-lg);
+  }
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: var(--rs-space-1);
+  padding: var(--rs-space-2) var(--rs-space-2) var(--rs-space-2) var(--rs-space-4);
+  border-bottom: 1px solid var(--rs-border);
+
+  h2 {
+    flex: 1;
+    margin: 0;
+    font: var(--rs-text-body-strong);
+  }
+}
+
+.body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.list {
+  margin: 0;
+  padding: var(--rs-space-1);
+  list-style: none;
+}
+
+.item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--rs-space-3);
+  width: 100%;
+  padding: var(--rs-space-2-5) var(--rs-space-3);
+  border: 0;
+  border-radius: var(--rs-radius-md);
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--rs-surface-hover);
+  }
+
+  &:focus-visible {
+    outline: none;
+    box-shadow: var(--rs-focus-ring);
+  }
+}
+
+.type {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  border-radius: var(--rs-radius-full);
+  background: var(--rs-neutral-bg);
+  color: var(--rs-neutral-fg);
+
+  &[data-type='ticket_created'],
+  &[data-type='customer_reply'] {
+    background: var(--rs-info-bg);
+    color: var(--rs-info-fg);
+  }
+
+  &[data-type='ai_handover'] {
+    background: var(--rs-accent-soft);
+    color: var(--rs-accent-text);
+  }
+
+  &[data-type='sla_breached'] {
+    background: var(--rs-danger-bg);
+    color: var(--rs-danger-fg);
+  }
+}
+
+.text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.125rem;
+  min-width: 0;
+}
+
+.title {
+  color: var(--rs-text-muted);
+  font: var(--rs-text-body-sm);
+  overflow-wrap: anywhere;
+
+  .unread & {
+    color: var(--rs-text);
+    font-weight: 600;
+  }
+}
+
+.detail {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--rs-text-subtle);
+  font: var(--rs-text-body-sm);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.when {
+  color: var(--rs-text-subtle);
+  font: var(--rs-text-caption);
+}
+
+.dot {
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-top: 0.375rem;
+  border-radius: var(--rs-radius-full);
+  background: var(--rs-accent);
+}
+
+.state {
+  padding: var(--rs-space-2) var(--rs-space-4);
+}
+
+.message {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--rs-space-2);
+  padding: var(--rs-space-8) var(--rs-space-6);
+  color: var(--rs-text-subtle);
+  font: var(--rs-text-body-sm);
+  text-align: center;
+
+  p {
+    margin: 0;
+  }
+
+  .strong {
+    color: var(--rs-text);
+    font: var(--rs-text-body-strong);
+  }
+}
+
+.empty-icon {
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: var(--rs-radius-full);
+  background: var(--rs-surface-sunken);
+}
+
+.skeleton {
+  display: flex;
+  gap: var(--rs-space-3);
+  padding: var(--rs-space-2-5) 0;
+
+  .sk-icon,
+  .sk-lines span {
+    border-radius: var(--rs-radius-sm);
+    background: var(--rs-skeleton);
+  }
+
+  .sk-icon {
+    width: 2rem;
+    height: 2rem;
+    border-radius: var(--rs-radius-full);
+  }
+
+  .sk-lines {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--rs-space-1-5);
+
+    span {
+      height: 0.625rem;
+    }
+
+    span:last-child {
+      width: 60%;
+    }
+  }
+}
+
+.foot {
+  display: flex;
+  justify-content: center;
+  padding: var(--rs-space-1) 0 var(--rs-space-2);
+}

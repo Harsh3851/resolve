@@ -1641,6 +1641,60 @@ test that failed before it.
     widget 74; integration 56 files, 1 284 passed (5 skipped as before); web e2e 182 passed,
     40 skipped by design; widget e2e 22 passed.
 
+## Notification centre (04-12-2026, branch `feat/notifications`)
+
+Status: In review. ADR-0024.
+
+- **Problem:** agents had no sign of new work outside the inbox and ticket pages.
+- **API:** per-member Mongo feed (`notifications`, 30-day TTL, newest 200 per member) written by
+  `notifications.fanout` jobs queued in the outbox transaction of the ticket event (new ticket,
+  customer reply, AI handover, assigned to you, SLA breach; never the actor; at most 500
+  recipients). `notification.created` / `notification.read` are recipient-scoped SSE events (the
+  hub projects them per subscriber, live and on replay). REST: list (cursor + unread count), mark
+  one / all / a ticket's notifications read; per-member limits 60 reads and 120 marks a minute;
+  allowed in a demo without spending its write budget. Feeds go with member removal, account
+  deletion, ticket purge and workspace or demo purge.
+- **Web:** one realtime hub per tab (`core/realtime/workspace-events.ts`, `activate()` from the
+  shell; a switch or sign-out closes the old stream at once). Topbar bell (99+) with a CDK overlay
+  list, keyboard support and a full-width sheet on phones; burst-batched toasts with Open; the
+  ticket on screen is marked read instead of announced; Inbox red count pulsing 3 times on a real
+  arrival (none with reduced motion); "(N) " title prefix while hidden; primed baseline plus a
+  shared "announced up to" mark so reloads and other tabs never re-toast; polling only while the
+  stream is down. Settings > Preferences > Notifications: opt-in chime (10 s cooldown) and desktop
+  notifications (permission asked from the switch only), per member in this browser.
+- **API changes for clients:** new contracts `listNotifications`, `markNotificationRead`,
+  `markAllNotificationsRead`, `markTicketNotificationsRead`; new SSE types `notification.created`
+  and `notification.read` (a member only ever receives their own). AI handover toasts off the
+  current ticket now come from the feed.
+- **Verified (04-12-2026, private ports, schemas `resolve_test_ntfint` / `resolve_test_ntf_web`):**
+  lint + header check, typecheck, Prettier; unit: shared 35, API 906, web Karma 368, widget 74;
+  integration 1 289 passed, 5 skipped (58 files); e2e 182 passed, 42 skipped, 1 failed on the
+  final full run (`ticketing-flows` "a ticket created through the API…": the reply's "Sent"
+  status took over 45 s on a machine shared with two other suites; it passed in the earlier full
+  run and on rerun). Visual baselines pass unchanged (the bell stays inside the 1 % tolerance).
+  Web initial bundle 398.31 kB (budget warning 400 kB); the bell and its overlay are a deferred
+  chunk.
+- **Review fixes (04-12-2026):** `notify` job lane with its own slot; trim with a 50-item
+  margin; read receipts off the seq log (unsequenced frames to the member's own streams);
+  fan-out re-checks ticket and membership after writing (purge / removal races); disabled
+  accounts excluded, stated cap order; deep link or reload onto a ticket marks it read; polling
+  follows the hub state; hidden tabs release the stream after 5 min; refused streams honour
+  `Retry-After` with backoff and poll every 30 s with a calm indicator; announced ids instead of
+  a time mark; unread count keeps arrivals newer than the feed answer; reconcile and 404 drop
+  gone items; workspace-bound toast actions; neutral desktop text plus "Show message previews";
+  chime unlocks only in a gesture; bell closes on navigation and breakpoint change; preference
+  keys cleared on sign-out. Visual baselines regenerated with the bell (8 shell views; the 6
+  public views are unchanged).
+- **Verified after the review fixes (private ports and schemas):** lint + header check,
+  typecheck, Prettier; unit: shared 35, API 910, web Karma 385, widget 74; integration 1 293 passed, 5
+  skipped (58 files); e2e 185 passed, 42 skipped, 0 failed (includes the deep-link test and a full-Chromium check that a background
+  tab's desktop notification fires with neutral text, its click opens the ticket, and the audio
+  context is running after the sound switch). Web initial bundle 398.32 kB against 392.09 kB on
+  main (+6.23 kB, all in the Angular framework chunk for the deferred bell; no notification
+  contract or schema is in the initial bundle).
+- **Open items:** desktop notifications use the page Notification API only (no service worker,
+  so some mobile browsers report it unsupported).
+
 ## Integration of the 04-12 branches, phase 1 (04-12-2026, `integ/dec04`)
 
 - **Merged** (merge commits, in this order): `fix/prod-qa-findings` (`fafacf0`) and

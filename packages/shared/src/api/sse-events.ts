@@ -4,6 +4,7 @@ import { isoDateTimeSchema, ulidSchema } from '../common/primitives.js';
 import { kbIndexStateSchema } from '../kb/kb.schemas.js';
 import { aiActionEventSchema, aiDraftEventSchema, aiTriageEventSchema } from './ai.js';
 import { aiHandoverReasonSchema } from './ai-chat.js';
+import { notificationCreatedEventSchema, notificationReadEventSchema } from './notifications.js';
 import {
   messageDeliverySchema,
   messageSummarySchema,
@@ -40,6 +41,8 @@ export const SSE_EVENT_TYPES = [
   'conversation.typing',
   'csat.received',
   'member.updated',
+  'notification.created',
+  'notification.read',
 ] as const;
 export const sseEventTypeSchema = z.enum(SSE_EVENT_TYPES);
 export type SseEventType = z.infer<typeof sseEventTypeSchema>;
@@ -64,7 +67,21 @@ export const SSE_EVENT_PERMISSIONS: Readonly<Record<SseEventType, Permission>> =
   'conversation.typing': 'tickets.read',
   'csat.received': 'tickets.read',
   'member.updated': 'members.read',
+  'notification.created': 'tickets.read',
+  'notification.read': 'tickets.read',
 };
+
+/**
+ * Events addressed to one member (ADR-0024). `notification.created` is stored in the event log
+ * naming its recipients; the stream sends each subscriber only its own part and skips the event
+ * for everyone else, on live delivery and on replay alike. `notification.read` never enters the
+ * log: it goes to the member's own open streams as an off-log frame (seq 0). Other members never
+ * learn that either event exists.
+ */
+export const SSE_RECIPIENT_EVENT_TYPES: ReadonlySet<SseEventType> = new Set<SseEventType>([
+  'notification.created',
+  'notification.read',
+]);
 
 export const SSE_EVENT_DATA = {
   'ticket.created': z.object({ ticket: ticketSchema }),
@@ -146,6 +163,10 @@ export const SSE_EVENT_DATA = {
   }),
   /** A member changed their display name (Settings > Account); lists rename them in place. */
   'member.updated': z.object({ userId: ulidSchema, displayName: z.string() }),
+  /** A new item in the receiving member's notification feed (only ever their own). */
+  'notification.created': notificationCreatedEventSchema,
+  /** The receiving member marked notifications read, possibly on another device. */
+  'notification.read': notificationReadEventSchema,
 } as const satisfies Record<SseEventType, z.ZodType>;
 
 export type SseEventData<T extends SseEventType> = z.infer<(typeof SSE_EVENT_DATA)[T]>;
@@ -156,9 +177,13 @@ export const sseActorSchema = z.object({
 });
 export type SseActor = z.infer<typeof sseActorSchema>;
 
-/** JSON carried in the `data:` line of every domain event. */
+/**
+ * JSON carried in the `data:` line of every domain event. `seq` 0 marks an off-log frame
+ * (ADR-0024: a member's own read receipts): it has no `id:` line, is never replayed, and the
+ * client reconciles its feed on reconnect instead.
+ */
 export const sseEventEnvelopeSchema = z.object({
-  seq: z.number().int().positive(),
+  seq: z.number().int().nonnegative(),
   type: sseEventTypeSchema,
   data: z.unknown(),
   actor: sseActorSchema,

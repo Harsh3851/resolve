@@ -20,6 +20,7 @@
       [collapsed]="state.collapsed()"
       [mobile]="state.isMobile()"
       [counts]="counts()"
+      [alert]="alert()"
       [workspace]="workspace()"
       [workspaces]="workspaces()"
       [user]="user()"
@@ -43,6 +44,7 @@
       [collapsed]="state.collapsed()"
       [mobile]="state.isMobile()"
       [drawerOpen]="state.drawerOpen()"
+      [notifications]="notifications()"
       (toggleSidebar)="state.toggleSidebar()"
       (openPalette)="palette.open()"
     />

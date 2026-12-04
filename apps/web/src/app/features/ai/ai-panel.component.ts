@@ -39,7 +39,7 @@ import { IconComponent } from '../../ui/icon/icon.component';
 import { SkeletonComponent } from '../../ui/skeleton/skeleton.component';
 import { ToastService } from '../../ui/toast/toast.service';
 import { TicketApi } from '../tickets/data/ticket-api';
-import { WorkspaceEvents } from '../tickets/data/workspace-events';
+import { WorkspaceEvents } from '../../core/realtime/workspace-events';
 import { type ActionDecision, AiActionsComponent } from './ai-actions.component';
 import { AiChatCardComponent } from './ai-chat-card.component';
 import { AiDraftComponent, type DraftApproval } from './ai-draft.component';

@@ -56,7 +56,7 @@ import { domainOf, senderLabel, senderRisk } from './data/sender-risk';
 import { TicketApi } from './data/ticket-api';
 import { TicketCounts } from './data/ticket-counts';
 import { TicketTrashApi } from './data/trash-api';
-import { type LiveEvent, WorkspaceEvents } from './data/workspace-events';
+import { type LiveEvent, WorkspaceEvents } from '../../core/realtime/workspace-events';
 import { AiChatBadgeComponent } from './ai-chat-badge.component';
 import { AiHandoverNotifier } from './data/ai-handover-notifier';
 import { LiveIndicatorComponent } from './live-indicator.component';

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import mongoose, { Schema, type Connection, type Model } from 'mongoose';
 import type { Logger } from 'pino';
+import type { NotificationReadEvent } from '@resolve/shared';
 import { runAsSystem } from '../tenancy/context.js';
 import { markSystemSchema } from './tenancy-plugin.js';
 
@@ -16,7 +17,17 @@ export type SystemEvent =
   | { type: 'user.changed'; userId: string }
   | { type: 'sessions.revoked'; userId: string; familyIds: string[] | 'all' }
   | { type: 'workspace.deleted'; workspaceId: string }
-  | { type: 'api_key.revoked'; workspaceId: string; keyId: string };
+  | { type: 'api_key.revoked'; workspaceId: string; keyId: string }
+  /**
+   * A member's own read receipt (ADR-0024), for their open event streams on every instance. It
+   * stays out of the workspace event log: no seq, no replay, no write on the shared counter.
+   */
+  | {
+      type: 'notification.read';
+      workspaceId: string;
+      userId: string;
+      change: NotificationReadEvent;
+    };
 
 interface SystemEventDoc {
   origin: string;

@@ -18,6 +18,7 @@ import type { Permission } from '../auth/rbac.js';
 import { AI_CONTRACTS } from './ai.js';
 import { DEMO_CONTRACTS } from './demo.js';
 import { KB_CONTRACTS } from './knowledge.js';
+import { NOTIFICATION_CONTRACTS } from './notifications.js';
 import { auditLogQuerySchema, auditLogResponseSchema } from '../audit/audit.schemas.js';
 import { acceptedResponseSchema, listPageQuerySchema } from '../common/primitives.js';
 import { INTEGRATIONS_CONTRACTS } from './integrations.js';
@@ -90,7 +91,8 @@ export interface ApiContract {
     | 'webhooks'
     | 'analytics'
     | 'ops'
-    | 'demo';
+    | 'demo'
+    | 'notifications';
   readonly auth: AuthMode;
   /** Workspace permission required (workspace-scoped routes only). */
   readonly permission?: Permission;
@@ -543,6 +545,7 @@ export const CONTRACTS = {
   ...WIDGET_CONTRACTS,
   ...INTEGRATIONS_CONTRACTS,
   ...DEMO_CONTRACTS,
+  ...NOTIFICATION_CONTRACTS,
 } as const satisfies Record<string, ApiContract>;
 
 export type ContractName = keyof typeof CONTRACTS;
