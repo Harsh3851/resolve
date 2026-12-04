@@ -15,6 +15,15 @@ Dates DD-MM-YYYY.
   rate limited). `WidgetMessage.attachments` now carry `id`, `contentType` and `previewable`.
 - Host pages that embed the widget should add `blob:` to `img-src` (docs/widget-embed.md);
   without it files show as chips. Agents still cannot attach files to replies.
+- Review fixes (04-12-2026): visitor file reads gain a per-prefix daily cap per workspace
+  (2 000, a tenth of the workspace's day; 404s stay charged); a trashed conversation lists no
+  messages to its visitor (restore brings them back); files merged in from another customer's
+  ticket are listed without a download id and refused (new `Message.mergedFromTicketId`, set by
+  merges from now on; older merges count as the visitor's own); a body-less mail whose files were
+  all left out names them in its text; images over 16 384 px a side or 25 megapixels are not
+  stored; the widget loads thumbnails as they near the view, keeps no file bytes, closes the
+  viewer with the panel and treats files from an older API as metadata-only chips; the dashboard
+  fetches each preview once and names file-only messages in the out-of-date draft note.
 
 ## API changes from the Phase 2 review fixes (29-11-2026, all backward compatible)
 
