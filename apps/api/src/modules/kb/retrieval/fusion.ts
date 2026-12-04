@@ -73,7 +73,10 @@ export function snippet(text: string, max = 280): string {
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/^\s*[-*+]\s+/gm, '')
-    .replace(/[*_`~>|]/g, '')
+    // Block quote markers only: a ">" inside a line is text ("Settings > Billing > Cancel plan").
+    .replace(/^[ \t]*(?:>[ \t]?)+/gm, '')
+    .replace(/\\>/g, '>')
+    .replace(/[*_`~|]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
   if (plain.length <= max) return plain;

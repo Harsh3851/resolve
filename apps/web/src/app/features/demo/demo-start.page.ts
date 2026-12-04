@@ -8,6 +8,7 @@ import { CalloutComponent } from '../../ui/callout/callout.component';
 import { IconComponent } from '../../ui/icon/icon.component';
 import { demoEnabled } from './demo-flag';
 import { DemoApi } from './demo-session';
+import { demoStartErrorMessage } from './demo-start-error';
 import { saveDemoSession } from './demo-storage';
 
 type State = 'ready' | 'starting' | 'unavailable';
@@ -120,20 +121,7 @@ export class DemoStartPageComponent {
         this.state.set('unavailable');
         return;
       }
-      const wait = e.retryAfterSeconds;
-      const retry =
-        wait === null
-          ? 'Try again in a few minutes.'
-          : wait < 90
-            ? `Try again in ${String(Math.max(1, Math.ceil(wait)))} seconds.`
-            : `Try again in ${String(Math.ceil(wait / 60))} minutes.`;
-      this.error.set(
-        e.status === 429
-          ? `Too many demos were started from your network today. ${retry}`
-          : e.status === 503
-            ? `All demo workspaces are in use right now. ${retry}`
-            : `The demo could not start. ${e.message}`,
-      );
+      this.error.set(demoStartErrorMessage(e));
       this.state.set('ready');
     }
   }
