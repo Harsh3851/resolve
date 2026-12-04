@@ -886,6 +886,22 @@ describe('ChatWidget files (ADR-0023)', () => {
       expect(others.some((c) => (c as FakeElement).hasAttribute('inert'))).toBe(false);
     });
 
+    it('closing the panel closes the viewer; reopening shows the conversation', async () => {
+      const s = setup();
+      await s.start();
+      await teamSends(s, [image()]);
+      const thumb = must(s.root.querySelector('[data-testid="file-thumb"]'));
+      must(thumb.querySelector('img')).dispatch('load');
+      thumb.click();
+      expect(s.root.querySelector('[data-testid="file-viewer"]')).not.toBeNull();
+      s.widget.close();
+      expect(s.root.querySelector('[data-testid="file-viewer"]')).toBeNull();
+      s.widget.open();
+      const panel = must(s.root.querySelector('.panel'));
+      expect(panel.children.some((c) => (c as FakeElement).hasAttribute('inert'))).toBe(false);
+      expect(s.root.querySelector('[data-testid="file-thumb"]')).toBe(thumb);
+    });
+
     it('Tab and Shift+Tab stay inside the viewer', async () => {
       const s = setup();
       await s.start();

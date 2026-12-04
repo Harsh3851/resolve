@@ -455,6 +455,8 @@ export class ChatWidget {
   close(): void {
     if (!this.isOpen) return;
     this.isOpen = false;
+    // The viewer is part of the panel: reopening shows the conversation, not a stale image.
+    this.files.dismissViewer();
     this.panel.hidden = true;
     this.launcher.setAttribute('aria-expanded', 'false');
     this.stopPolling();

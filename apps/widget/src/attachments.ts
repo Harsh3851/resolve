@@ -123,6 +123,11 @@ export class FileViews {
     this.downloading.clear();
   }
 
+  /** Closes the image viewer, if open, without moving focus (the panel is closing). */
+  dismissViewer(): void {
+    this.closeViewer(false);
+  }
+
   get viewerOpen(): boolean {
     return this.viewer !== null;
   }
