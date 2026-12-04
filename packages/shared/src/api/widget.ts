@@ -15,13 +15,9 @@ import {
   widgetAiAnswersSettingsSchema,
   widgetTextSchema,
 } from './ai-chat.js';
+import { ATTACHMENT_LIMITS } from './attachment-text.js';
 import type { ApiContract } from './contracts.js';
-import {
-  ATTACHMENT_LIMITS,
-  attachmentDownloadQuerySchema,
-  objectIdSchema,
-  ticketStatusSchema,
-} from './tickets.js';
+import { attachmentDownloadQuerySchema, objectIdSchema, ticketStatusSchema } from './tickets.js';
 
 /*
  * Phase 7: the embeddable chat widget. Two surfaces:
