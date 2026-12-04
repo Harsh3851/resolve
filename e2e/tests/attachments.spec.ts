@@ -137,6 +137,10 @@ test('a visitor attaches images and a PDF; the agent previews, views and downloa
     const pending = page.waitForEvent('download');
     await dialog.getByRole('button', { name: 'Download' }).click();
     expect((await pending).suggestedFilename()).toBe('checkout-error.png');
+    // The zoom button's hover tooltip may still be open: Esc dismisses a tooltip before the
+    // dialog (Material overlays, WCAG 1.4.13), so let it go first.
+    await page.mouse.move(0, 0);
+    await expect(page.locator('.mat-mdc-tooltip')).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
     await expect(open).toBeFocused();
