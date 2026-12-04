@@ -1540,3 +1540,61 @@ docs/PERFORMANCE.md holds the numbers and how to reproduce them.
     app password.
   - Keep-warm through the `keep-warm.yml` workflow (`KEEP_WARM_URL`).
 - Share-preview tags (`og:url`, `og:image`) point at `resolveit.pages.dev`.
+
+## Production QA fixes (03-12-2026)
+
+Findings of the first QA run against production (`resolveit.pages.dev`), fixed on
+`fix/prod-qa-findings`. Each root cause was confirmed in the code before the fix; each fix has a
+test that failed before it.
+
+- **F1 smoke script.** `scripts/smoke-prod.mjs` read the workspace id from the login response,
+  which has none, so the SSE check always failed with "no workspace". It now reads
+  `GET /workspaces` (`workspaces[0].workspace.id`). New `apps/api/test/unit/smoke-prod.test.ts`
+  runs the script against a stub edge whose bodies are checked with the shared schemas.
+- **F2 Message-ID.** The Gmail API replaces the Message-ID we mint and it cannot be read back
+  with `gmail.send`. Threading no longer depends on the stored id of our own mail: outbound
+  References carry the ids the customer's mail quoted, the CSAT survey replies to the customer's
+  latest mail, and inbound mail that quotes only Gmail's id threads once an earlier reply of the
+  same customer has quoted it (`threadTarget` step 3, same-customer and authenticated only).
+  SMTP and the outbox are unchanged. Not covered, and written down in ADR-0020 "Threading": a
+  tokenless first reply to an agent-opened conversation, and two of our mails in a row in such
+  a conversation. No Sent-folder reader and no Gmail `threadId` (reasons in the ADR). No new
+  index, no migration. Tests: `apps/api/test/integration/mail-threading.test.ts`.
+- **F3 punctuation.** Nothing stripped punctuation: the model sometimes leaves a sentence or
+  list item without a final mark and the units were joined with a space. `joinSentences`
+  (`ai/grounding.ts`) closes an open sentence before joining, for chat answers and ticket drafts,
+  without doubling marks (quotes, brackets, `?`, `!`, `:`, list items, CJK). The eval gates
+  (`--only ai`, `--only chat`) pass unchanged; they do not assert on the joined text, so no
+  fixture was added.
+- **F5 demo tour.** "Open the first ticket" opened the newest row, a chat with no triage and no
+  draft. The tour now looks up an open ticket whose AI panel shows a triage result and a
+  proposed draft (`features/demo/tour-ticket.ts`), outlines that row and opens it; with none
+  waiting it says so.
+- **F6 account without a workspace.** The auth guard sent a user with no workspace to
+  `/workspaces/new` from every URL. `/settings/account` now stays reachable
+  (`reachableWithoutWorkspace`), the settings menu then lists only that page and "Create a
+  workspace", and the notice on `/workspaces/new` links to it. Preferences stays behind a
+  workspace for now.
+- **F7 deep-link preloads.** Cloudflare Pages turns `<link rel="modulepreload">` into a `Link`
+  header; relative hrefs were resolved against the deep-link path and answered with the SPA
+  page. The production build sets `deployUrl: "/"`, `scripts/build-pages.mjs` refuses a build
+  with relative preload hrefs, `scripts/pages-local.mjs` emits the same header as Pages, and the
+  smoke script checks two deep links. Verified in Chromium against the local stand-in (10
+  module errors before, 0 after); not yet against Cloudflare itself. `_headers` untouched.
+- **F8.** (a) KB snippets dropped every ">" ("Settings > Billing"); only block-quote markers
+  are removed now. (b) The demo 429 said "today" for the hourly limit: the API names the limit
+  (`DEMO_LIMIT_HOUR`, `DEMO_LIMIT_DAY`, `DEMO_LIMIT_PLATFORM_DAY`, `DEMO_LIMIT_OPEN`) and the page
+  words it with the retry time.
+- **Stale draft 409 (checked, real).** Approve or Discard on a draft that had been replaced
+  answered 409 `DRAFT_NOT_PENDING`; the toast said "already sent or discarded" and the old
+  draft stayed on screen when the live event was missed. The message names the replacement
+  and the panel reloads.
+- **Verification** (private schemas `resolve_test_qafix*`, own ports): lint with the header
+  check, format and typecheck clean; shared unit 28, API unit 907, web Karma 357, widget 74;
+  integration 56 files, 1 281 tests passed (2 files and 5 tests skipped, as in the run recorded
+  above); web e2e 182 passed, 40 skipped by design (36 opt-in docs screenshots, 3 that need the
+  external stack or the slow flag, 1 `fixme` already on main), visual snapshots unchanged;
+  widget e2e 22 passed.
+- **Deploy notes.** API and web ship together (the web reads the new `DEMO_LIMIT_*` reasons; an
+  older web shows its generic 429 text). After the Pages deploy run
+  `node scripts/smoke-prod.mjs` for the deep-link `Link` header check.
