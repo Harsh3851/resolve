@@ -315,6 +315,55 @@ describe('inbound mail attachments', () => {
     expect(message.text).toBe('');
     expect(message.attachments[0]).toMatchObject({ name: 'scan.pdf', previewable: false });
   });
+
+  /** A body-less mail; `huge` files are listed by Postmark with a size over the 10 MB cap. */
+  const bodyless = (files: ReturnType<typeof pm>[], huge: string[]) =>
+    request(inst.app)
+      .post(`${API}/inbound/email/postmark/${channel.routeKey ?? ''}`)
+      .set(
+        'Authorization',
+        `Basic ${Buffer.from(`${channel.basicAuth?.username ?? ''}:${channel.basicAuth?.password ?? ''}`).toString('base64')}`,
+      )
+      .send({
+        MessageID: `pm-dropped-${String(++seq)}`,
+        FromFull: { Email: `dropped${String(seq)}@example.com`, Name: 'Cust' },
+        ToFull: [{ Email: 'support@inbound.example.com', Name: '' }],
+        Subject: `Big ${String(seq)}`,
+        TextBody: '',
+        Headers: [{ Name: 'Message-ID', Value: `<dropped${String(seq)}@example.com>` }],
+        Attachments: [
+          ...files,
+          ...huge.map((name) => ({
+            Name: name,
+            ContentType: 'video/mp4',
+            ContentLength: 11 * 1024 * 1024,
+          })),
+        ],
+      });
+
+  it('a mail with no body whose files were all left out says so and names them', async () => {
+    const res = await bodyless([], ['walkthrough.mp4']);
+    expect(res.status, res.text).toBe(200);
+    const { message } = await latest(owner);
+    expect(message.attachments).toEqual([]);
+    expect(message.attachmentsOmitted).toBe(1);
+    expect(message.text).toBe('(Attachment not kept, over the size limit: walkthrough.mp4)');
+
+    const two = await bodyless([], ['a.mp4', 'b.mp4']);
+    expect(two.status, two.text).toBe(200);
+    expect((await latest(owner)).message.text).toBe(
+      '(2 attachments not kept, over the size limit: a.mp4, b.mp4)',
+    );
+  });
+
+  it('a mail with no body that kept one of its files keeps an empty text', async () => {
+    const res = await bodyless([pm('scan.pdf', 'application/pdf', file('pdf', 200))], ['big.mp4']);
+    expect(res.status, res.text).toBe(200);
+    const { message } = await latest(owner);
+    expect(message.text).toBe('');
+    expect(message.attachments.map((a) => a.name)).toEqual(['scan.pdf']);
+    expect(message.attachmentsOmitted).toBe(1);
+  });
 });
 
 describe('download', () => {

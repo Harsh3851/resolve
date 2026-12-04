@@ -97,6 +97,7 @@ describe('inbound email normalisation', () => {
     const capped = capAttachments([big(1), big(2), big(3)]);
     expect(capped.kept.map((a) => a.name)).toEqual(['f1', 'f2']);
     expect(capped.omitted).toBe(1);
+    expect(capped.omittedNames).toEqual(['f3']);
   });
 
   it('parses raw MIME (multipart, attachments, threading headers)', async () => {
