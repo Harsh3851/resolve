@@ -26,7 +26,6 @@ anonymousTest(
     await freshPreferences(page);
     const owner = await createAccount({ workspaceName: 'Analytics Desk' });
     const desk = await openDesk(owner);
-    await createTicket(desk, { subject: 'Where is my invoice?', priority: 'high' });
     await signIn(page, owner);
     await page.goto('/analytics');
     await expect(page.getByRole('heading', { level: 1, name: 'Analytics' })).toBeVisible();
@@ -34,7 +33,11 @@ anonymousTest(
     await expect(page.getByTestId('analytics-range-text')).toContainText('days counted in UTC');
 
     await test.step('the empty range offers a recount; the numbers then come from the API', async () => {
+      // The ticket comes after the empty page is on screen. The scheduler rolls workspaces up at
+      // every quarter hour of the wall clock: a ticket created just before one was counted
+      // before the page loaded, and the empty state this step starts from never showed.
       await expect(page.getByTestId('analytics-empty')).toContainText('No activity in this range');
+      await createTicket(desk, { subject: 'Where is my invoice?', priority: 'high' });
       await page
         .getByTestId('analytics-empty')
         .getByRole('button', { name: /Recount/ })
