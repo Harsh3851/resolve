@@ -1598,3 +1598,23 @@ test that failed before it.
 - **Deploy notes.** API and web ship together (the web reads the new `DEMO_LIMIT_*` reasons; an
   older web shows its generic 429 text). After the Pages deploy run
   `node scripts/smoke-prod.mjs` for the deep-link `Link` header check.
+- **Review follow-ups (04-12-2026)**, independent review APPROVE WITH FIXES, all fixed:
+  - H1: the quoted-id step of inbound threading counted unauthenticated mail, so a spoofed mail
+    quoting an id pulled the real customer's later mail onto the spoof's ticket. Only
+    authenticated mail of the sender counts now (`inboundQuotingFilter`).
+  - L1/L2: the newest quoting mail whose ticket is not in the trash wins; the lookup is bounded
+    to 180 days (`QUOTED_ID_LOOKBACK_MS`) and runs on the messages index
+    `{ workspaceId, authorId, createdAt }` (plan asserted in `mail-threading.test.ts`). The
+    References window keeps the conversation's own ids ahead of ids quoted from other threads.
+  - M1: judge verdicts were lost on edit-and-approve once the body carried the added full stop;
+    stored and looked up under one key now (`sentenceKey`, `verdictsForText`).
+  - L3/L4: no stop after an emoji, CJK and Arabic commas, closing CJK brackets, Armenian and
+    Ethiopic stops; citation markers before the final mark in every script; the greeting
+    paragraph only after the first line of a draft, never in chat answers.
+  - L5: the auth guard is also `canActivateChild` on the shell, so someone with no workspace
+    cannot walk from the account page to pages that need one.
+  - Nits: the tour tells a failed ticket lookup from "no draft" and runs one lookup at a time;
+    the smoke test's echo of `angular.json` is gone; ADR-0020 states the SMTP difference.
+  - Verified again: lint, format, typecheck clean; shared 28, API unit 939, web Karma 362,
+    widget 74; integration 56 files, 1 284 passed (5 skipped as before); web e2e 182 passed,
+    40 skipped by design; widget e2e 22 passed.
