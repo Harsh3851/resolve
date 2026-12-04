@@ -192,6 +192,62 @@ describe('visitor file reads are limited', () => {
   });
 });
 
+describe('a conversation that is no longer live', () => {
+  const c = () => widgetClient(inst.app);
+
+  it('a trashed conversation lists no messages for its visitor; restoring brings them back', async () => {
+    const u = await createUser(inst);
+    const token = await c().session(await c().site(u));
+    const f = await c().upload(token);
+    expect((await c().thread(token, '/messages')).body.messages).toHaveLength(1);
+    // Trashed while the visitor is still linked to it (the delete detaches visitors in a
+    // callback after the commit; this is the state in between, or any path without it).
+    await db()
+      .collection('tickets')
+      .updateOne({ _id: oid(f.ticketId) }, { $set: { deletedAt: new Date() } });
+    const listed = await c().thread(token, '/messages');
+    expect(listed.status).toBe(200);
+    expect(listed.body.messages).toEqual([]);
+    expect((await c().thread(token)).body).toEqual({ conversation: null, messages: [] });
+    expect((await c().read(token, f.messageId, f.fileId)).status).toBe(404);
+    await db()
+      .collection('tickets')
+      .updateOne({ _id: oid(f.ticketId) }, { $set: { deletedAt: null } });
+    expect((await c().thread(token, '/messages')).body.messages).toHaveLength(1);
+  });
+
+  it('deleted through the API and restored: the thread and its files come back', async () => {
+    const u = await createUser(inst);
+    const token = await c().session(await c().site(u));
+    const f = await c().upload(token);
+    const del = await request(inst.app)
+      .delete(`${wsPath(u)}/tickets/${f.ticketId}`)
+      .set(bearer(u.accessToken));
+    expect(del.status, del.text).toBe(200);
+    expect((await c().thread(token, '/messages')).body.messages).toEqual([]);
+    expect((await c().read(token, f.messageId, f.fileId)).status).toBe(404);
+    const restored = await request(inst.app)
+      .post(`${wsPath(u)}/ticket-trash/${f.ticketId}/restore`)
+      .set(bearer(u.accessToken));
+    expect(restored.status, restored.text).toBe(200);
+    expect((await c().thread(token, '/messages')).body.messages).toHaveLength(1);
+    expect((await c().read(token, f.messageId, f.fileId)).status).toBe(200);
+  });
+
+  it('a closed conversation keeps its thread and files for its visitor', async () => {
+    const u = await createUser(inst);
+    const token = await c().session(await c().site(u));
+    const f = await c().upload(token);
+    const closed = await request(inst.app)
+      .patch(`${wsPath(u)}/tickets/${f.ticketId}`)
+      .set(bearer(u.accessToken))
+      .send({ status: 'closed' });
+    expect(closed.status, closed.text).toBe(200);
+    expect((await c().thread(token)).body.conversation.status).toBe('closed');
+    expect((await c().read(token, f.messageId, f.fileId)).status).toBe(200);
+  });
+});
+
 describe('each check of the visitor file route', () => {
   const c = () => widgetClient(inst.app);
 

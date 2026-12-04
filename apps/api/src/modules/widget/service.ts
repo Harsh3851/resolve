@@ -1065,6 +1065,8 @@ export class WidgetService {
       }),
       this.deps.tickets.widgetConversation(v.workspaceId, ticketId),
     ]);
+    // Not live any more (trashed, purged, not a widget ticket): nothing, like conversation().
+    if (!state) return [];
     return thread.map((m) => toMessage(m, state));
   }
 
