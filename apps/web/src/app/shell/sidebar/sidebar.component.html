@@ -1,5 +1,5 @@
 <div class="head">
-  <a class="brand" routerLink="/inbox" (click)="navigated.emit()">
+  <a class="brand" [routerLink]="home()" (click)="navigated.emit()">
     <rs-brand-mark [size]="26" />
     <span class="wordmark" [class.rs-visually-hidden]="collapsed()">Resolve</span>
   </a>
@@ -10,14 +10,16 @@
   }
 </div>
 
-<div class="workspace">
-  <rs-workspace-switcher
-    [current]="workspace()"
-    [workspaces]="workspaces()"
-    [collapsed]="collapsed()"
-    (switchTo)="switchWorkspace.emit($event)"
-  />
-</div>
+@if (hasWorkspace()) {
+  <div class="workspace">
+    <rs-workspace-switcher
+      [current]="workspace()"
+      [workspaces]="workspaces()"
+      [collapsed]="collapsed()"
+      (switchTo)="switchWorkspace.emit($event)"
+    />
+  </div>
+}
 
 <nav class="nav" aria-label="Main">
   @for (group of groups(); track group.id) {
@@ -79,5 +81,10 @@
     <span class="api-dot" aria-hidden="true"></span>
     <span class="api-label" [class.rs-visually-hidden]="collapsed()">{{ apiLabel() }}</span>
   </div>
-  <rs-user-menu [user]="user()" [collapsed]="collapsed()" (action)="userAction.emit($event)" />
+  <rs-user-menu
+    [user]="user()"
+    [collapsed]="collapsed()"
+    [hasWorkspace]="hasWorkspace()"
+    (action)="userAction.emit($event)"
+  />
 </div>

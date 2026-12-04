@@ -27,7 +27,7 @@ import { ShortcutPreferencesService } from '../core/shortcuts/shortcut-preferenc
 import { ButtonDirective } from '../ui/button/button.directive';
 import { CalloutComponent } from '../ui/callout/callout.component';
 import { CommandPaletteService } from './command-palette/command-palette.service';
-import { GROUP_LABELS, NAV_ITEMS, type NavAlert, type NavCounts } from './navigation';
+import { GROUP_LABELS, type NavAlert, type NavCounts, navItemsFor } from './navigation';
 import { ShellStateService } from './shell-state.service';
 import { SidebarComponent } from './sidebar/sidebar.component';
 import { type SessionUser, type UserMenuAction } from './sidebar/user-menu.component';
@@ -112,6 +112,13 @@ export class ShellComponent {
   private readonly confirm = inject(ConfirmService);
   private readonly toast = inject(ToastService);
 
+  /**
+   * False for someone who left or deleted their last workspace (the auth guard's own test). The
+   * shell is then minimal: their account, creating a workspace, the legal pages and signing out.
+   * No bell, no event stream, no polling, and no link to a page that needs a workspace.
+   */
+  protected readonly hasWorkspace = computed(() => this.auth.workspaces().length > 0);
+
   /** Session-fed slots for the sidebar. */
   protected readonly workspace = computed<WorkspaceSummary | null>(() => {
     const ws = this.auth.activeWorkspace();
@@ -165,9 +172,11 @@ export class ShellComponent {
 
   /** Breadcrumb section: the nav group of the current area (tickets live under the inbox). */
   protected readonly section = computed(() => {
+    // Without a workspace there are two pages and no areas to group them under.
+    if (!this.hasWorkspace()) return null;
     const path = this.url().split(/[?#]/)[0] ?? '';
     const area = path.startsWith('/tickets/') ? '/inbox' : path;
-    const item = NAV_ITEMS.find((i) => area === i.path || area.startsWith(`${i.path}/`));
+    const item = navItemsFor(true).find((i) => area === i.path || area.startsWith(`${i.path}/`));
     return item ? GROUP_LABELS[item.group] : null;
   });
 
@@ -307,8 +316,10 @@ export class ShellComponent {
   private async startRealtime(workspaceId: string | null, userId: string | null): Promise<void> {
     const seq = ++this.realtimeSeq;
     if (!workspaceId) {
-      // Signed out or no workspace: close the stream and clear the feed at once.
+      // Signed out or no workspace: close the stream, clear the feed and take the bell away at
+      // once (a stopped centre left in place would still show an empty bell).
       this.notifications()?.stop();
+      this.notifications.set(null);
       this.hub?.activate(null);
       return;
     }
@@ -444,7 +455,9 @@ export class ShellComponent {
     const now = Date.now();
     if (this.pendingGoAt && now - this.pendingGoAt < SEQUENCE_TIMEOUT_MS) {
       this.pendingGoAt = 0;
-      const target = NAV_ITEMS.find((i) => i.shortcut === `G ${key.toUpperCase()}`);
+      const target = navItemsFor(this.hasWorkspace()).find(
+        (i) => i.shortcut === `G ${key.toUpperCase()}`,
+      );
       if (target) {
         event.preventDefault();
         void this.router.navigateByUrl(target.path);

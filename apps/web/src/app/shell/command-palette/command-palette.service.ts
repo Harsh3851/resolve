@@ -5,9 +5,12 @@ import { Router } from '@angular/router';
 import { AuthService } from '../../core/identity/auth.service';
 import { ShortcutPreferencesService } from '../../core/shortcuts/shortcut-preferences.service';
 import { ThemeService } from '../../core/theme/theme.service';
-import { NAV_ITEMS } from '../navigation';
+import { navItemsFor } from '../navigation';
 import { ShellStateService } from '../shell-state.service';
 import { type Command } from './commands';
+
+/** Commands that open a page of the active workspace: not offered when there is none. */
+const WORKSPACE_COMMANDS: ReadonlySet<string> = new Set(['members']);
 
 type CommandPaletteComponentType = import('./command-palette.component').CommandPaletteComponent;
 
@@ -26,7 +29,10 @@ export class CommandPaletteService {
   readonly commands = computed<readonly Command[]>(() => {
     const pref = this.theme.preference();
     const singleKey = this.shortcuts.singleKeyEnabled();
-    const nav: Command[] = NAV_ITEMS.map((item) => ({
+    // Without a workspace the two pages left are already below ("Create workspace", "Account and
+    // security"), so there is nothing to add under Navigate.
+    const hasWorkspace = this.auth.workspaces().length > 0;
+    const nav: Command[] = (hasWorkspace ? navItemsFor(true) : []).map((item) => ({
       id: `go-${item.id}`,
       label: `Go to ${item.label}`,
       group: 'Navigate',
@@ -35,7 +41,7 @@ export class CommandPaletteService {
       shortcut: singleKey ? item.shortcut : null,
       run: () => void this.router.navigateByUrl(item.path),
     }));
-    return [
+    const commands: Command[] = [
       ...nav,
       {
         id: 'theme-light',
@@ -114,6 +120,7 @@ export class CommandPaletteService {
         run: () => void this.auth.logout(),
       },
     ];
+    return hasWorkspace ? commands : commands.filter((c) => !WORKSPACE_COMMANDS.has(c.id));
   });
 
   isOpen(): boolean {

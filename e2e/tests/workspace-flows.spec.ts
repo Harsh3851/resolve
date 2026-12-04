@@ -270,6 +270,98 @@ test('deleting a workspace needs the exact URL name and the password', async ({ 
   await expect(page.getByText('You are not a member of any workspace')).toBeVisible();
 });
 
+// Someone with no workspace gets a minimal shell: their account, "Create a workspace", the legal
+// pages and signing out. No bell, no event stream, no polling, no link that needs a workspace.
+test('with no workspace left the shell is minimal and asks the API for nothing of a workspace', async ({
+  page,
+}) => {
+  const owner = await createAccount({ displayName: 'Mina Minimal', workspaceName: 'Last Desk' });
+  await signIn(page, owner);
+  await page.goto('/settings/workspace');
+  const slug = await page.getByLabel('Workspace URL name').inputValue();
+  // In a workspace the bell is there, so its absence below means something.
+  await expect(page.getByTestId('notification-bell')).toBeVisible();
+  await page.goto('/settings/danger');
+  const form = page.getByTestId('delete-form');
+  await form.getByLabel(`Type ${slug} to confirm`).fill(slug);
+  await form.getByRole('textbox', { name: 'Your password', exact: true }).fill(owner.password);
+  await expect(page.getByTestId('notification-bell')).toBeVisible();
+  await form.getByRole('button', { name: 'Delete workspace' }).click();
+  await confirmDialog(page, 'Delete workspace');
+  await expect(page).toHaveURL(/\/workspaces\/new$/);
+  // The bell goes with the workspace, without a reload.
+  await expect(page.getByTestId('notification-bell')).toHaveCount(0);
+
+  // From here on: no event stream, no notification request, no request to any workspace.
+  const forbidden: string[] = [];
+  page.on('request', (r) => {
+    const path = new URL(r.url()).pathname;
+    if (!path.startsWith('/api/')) return;
+    if (/\/(events|notifications)(\/|$)/.test(path) || /\/workspaces\/[^/]+/.test(path)) {
+      forbidden.push(`${r.method()} ${path}`);
+    }
+  });
+
+  const sidebar = page.getByTestId('sidebar');
+  const minimal = ['Resolve', 'Account', 'Create a workspace'];
+  await expect(sidebar.getByRole('link')).toHaveText(minimal);
+  await sidebar.getByRole('link', { name: 'Account', exact: true }).click();
+  await expect(page).toHaveURL(/\/settings\/account$/);
+  await expect(page.getByRole('heading', { level: 1, name: 'Account and security' })).toBeVisible();
+
+  // The same on a fresh load, with the browser clock under test control: six minutes pass, more
+  // than every polling interval of the shell (counts 60 s, notifications 30 s to 5 min).
+  await page.clock.install();
+  await page.reload();
+  await expect(page.getByRole('heading', { level: 1, name: 'Account and security' })).toBeVisible();
+  await expect(sidebar.getByRole('link')).toHaveText(minimal);
+  await expect(sidebar.getByRole('link', { name: 'Resolve' })).toHaveAttribute(
+    'href',
+    '/settings/account',
+  );
+  await expect(page.getByTestId('workspace-switcher')).toHaveCount(0);
+  await expect(page.getByTestId('notification-bell')).toHaveCount(0);
+  await expect(page.getByRole('navigation', { name: 'Breadcrumb' })).toHaveText('Account');
+
+  await page.getByTestId('user-menu').click();
+  await expect(page.getByRole('menuitem')).toHaveText([
+    'Account and security',
+    'Privacy notice',
+    'Terms of service',
+    'Sign out',
+    'Sign out everywhere',
+  ]);
+  await page.keyboard.press('Escape');
+
+  // The palette offers the same: nothing under Navigate, no member management.
+  await page.getByTestId('search-trigger').click();
+  const palette = page.getByRole('dialog', { name: 'Command palette' });
+  await expect(palette.getByRole('option', { name: 'Create workspace' })).toBeVisible();
+  await expect(palette.getByRole('option', { name: 'Account and security' })).toBeVisible();
+  await expect(palette.getByRole('option', { name: 'Sign out' })).toBeVisible();
+  await expect(palette.getByRole('option', { name: /^Go to / })).toHaveCount(0);
+  await expect(palette.getByRole('option', { name: 'Manage members' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(palette).toBeHidden();
+
+  // "Go to inbox" (G then I) has nowhere to go.
+  await page.keyboard.press('g');
+  await page.keyboard.press('i');
+  await page.clock.fastForward('06:00');
+  await expect(page).toHaveURL(/\/settings\/account$/);
+  expect(forbidden).toEqual([]);
+
+  // Creating a workspace brings the full shell back, bell included.
+  await sidebar.getByRole('link', { name: 'Create a workspace' }).click();
+  await expect(page).toHaveURL(/\/workspaces\/new$/);
+  expect(forbidden).toEqual([]);
+  await page.getByLabel('Workspace name').fill('Second Desk');
+  await page.getByRole('button', { name: 'Create workspace' }).click();
+  await expect(page.getByTestId('workspace-switcher')).toContainText('Second Desk');
+  await expect(sidebar.getByRole('link', { name: 'Inbox' })).toBeVisible();
+  await expect(page.getByTestId('notification-bell')).toBeVisible();
+});
+
 // Production QA finding F6: after deleting the only workspace every URL led to /workspaces/new,
 // so the account could not be deleted (nor the password changed).
 test('someone with no workspace left can still open their account and delete it', async ({
@@ -309,10 +401,18 @@ test('someone with no workspace left can still open their account and delete it'
   await expect(page.getByRole('button', { name: 'Change password' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Sign out everywhere' })).toBeVisible();
 
-  // In-app navigation is checked too (not only a page load): the sidebar's Inbox link leads to
-  // workspace creation instead of an inbox that cannot load.
-  await page.getByTestId('sidebar').getByRole('link', { name: 'Inbox' }).first().click();
+  // In-app navigation is checked too (not only a page load): the guard also runs between pages
+  // of the shell. The minimal shell no longer links to the inbox, so the router is driven the
+  // way a stale link or the Back button would: a history entry and a popstate, no page load.
+  await page.evaluate(() => {
+    (window as unknown as { __sameDocument?: boolean }).__sameDocument = true;
+    history.pushState(null, '', '/inbox');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
   await expect(page).toHaveURL(/\/workspaces\/new$/);
+  expect(
+    await page.evaluate(() => (window as unknown as { __sameDocument?: boolean }).__sameDocument),
+  ).toBe(true);
   await page.getByTestId('no-workspace-account').click();
   await expect(page).toHaveURL(/\/settings\/account$/);
 

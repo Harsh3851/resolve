@@ -9,10 +9,10 @@ import { IconComponent } from '../../ui/icon/icon.component';
 import { KbdComponent } from '../../ui/kbd/kbd.component';
 import {
   GROUP_LABELS,
-  NAV_ITEMS,
   type NavAlert,
   type NavCounts,
   type NavItem,
+  navItemsFor,
 } from '../navigation';
 import { NavAlertComponent } from './nav-alert.component';
 import {
@@ -52,6 +52,11 @@ export class SidebarComponent {
   readonly workspace = input<WorkspaceSummary | null>(null);
   readonly workspaces = input<readonly WorkspaceSummary[]>([]);
   readonly user = input<SessionUser | null>(null);
+  /**
+   * False for someone with no workspace: the sidebar then offers only what still works (their
+   * account, creating a workspace, the legal pages and signing out).
+   */
+  readonly hasWorkspace = input(true);
 
   readonly closeDrawer = output();
   readonly navigated = output();
@@ -63,7 +68,7 @@ export class SidebarComponent {
 
   protected readonly groups = computed(() => {
     const groups: { id: NavItem['group']; label: string; items: NavItem[] }[] = [];
-    for (const item of NAV_ITEMS) {
+    for (const item of navItemsFor(this.hasWorkspace())) {
       let g = groups.find((x) => x.id === item.group);
       if (!g) {
         g = { id: item.group, label: GROUP_LABELS[item.group], items: [] };
@@ -73,6 +78,9 @@ export class SidebarComponent {
     }
     return groups;
   });
+
+  /** The brand links home: the inbox, or the account page when there is no workspace. */
+  protected readonly home = computed(() => (this.hasWorkspace() ? '/inbox' : '/settings/account'));
 
   protected readonly apiLabel = computed(() => {
     const s = this.apiStatus();

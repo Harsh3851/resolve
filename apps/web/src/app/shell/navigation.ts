@@ -1,7 +1,14 @@
 import { DEV_TOOLS_ENABLED } from '../dev-routes';
 import { type IconName } from '../ui/icon/icons';
 
-export type NavId = 'inbox' | 'knowledge' | 'analytics' | 'settings' | 'design-system';
+export type NavId =
+  | 'inbox'
+  | 'knowledge'
+  | 'analytics'
+  | 'settings'
+  | 'design-system'
+  | 'account'
+  | 'create-workspace';
 
 export interface NavItem {
   readonly id: NavId;
@@ -10,7 +17,7 @@ export interface NavItem {
   readonly path: string;
   /** Two-key "go to" sequence, e.g. "G I". */
   readonly shortcut: string | null;
-  readonly group: 'workspace' | 'configure' | 'develop';
+  readonly group: 'workspace' | 'configure' | 'develop' | 'no-workspace';
   readonly keywords: readonly string[];
 }
 
@@ -18,6 +25,7 @@ export const GROUP_LABELS: Record<NavItem['group'], string> = {
   workspace: 'Workspace',
   configure: 'Configure',
   develop: 'Develop',
+  'no-workspace': 'No workspace',
 };
 
 /** Badge counts per nav item, fed by the realtime layer from Phase 3. Absent = no badge. */
@@ -80,3 +88,34 @@ const ITEMS: readonly NavItem[] = [
 export const NAV_ITEMS: readonly NavItem[] = ITEMS.filter(
   (i) => i.group !== 'develop' || DEV_TOOLS_ENABLED,
 );
+
+/**
+ * Everything the shell links to for someone with no workspace (they left or deleted their last
+ * one): their account, and a way to start again. Every other page works on a workspace, and the
+ * auth guard sends it to workspace creation, so linking to it would be a dead link.
+ */
+export const NO_WORKSPACE_NAV_ITEMS: readonly NavItem[] = [
+  {
+    id: 'account',
+    label: 'Account',
+    icon: 'user',
+    path: '/settings/account',
+    shortcut: null,
+    group: 'no-workspace',
+    keywords: ['password', 'sessions', 'security', 'delete'],
+  },
+  {
+    id: 'create-workspace',
+    label: 'Create a workspace',
+    icon: 'plus',
+    path: '/workspaces/new',
+    shortcut: null,
+    group: 'no-workspace',
+    keywords: ['workspace', 'new', 'team'],
+  },
+];
+
+/** The navigation for the session: the full set in a workspace, the short one without. */
+export function navItemsFor(hasWorkspace: boolean): readonly NavItem[] {
+  return hasWorkspace ? NAV_ITEMS : NO_WORKSPACE_NAV_ITEMS;
+}

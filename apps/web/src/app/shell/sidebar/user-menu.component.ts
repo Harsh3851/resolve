@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, input, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
 import { MatTooltip } from '@angular/material/tooltip';
 import { RouterLink } from '@angular/router';
 import { AvatarComponent } from '../../ui/avatar/avatar.component';
@@ -24,7 +24,7 @@ export type UserMenuAction =
         triggerClass="user-trigger"
         triggerTestId="user-menu"
         [header]="u.email"
-        [items]="items"
+        [items]="items()"
         (selected)="action.emit($event)"
       >
         <rs-avatar [name]="u.name" [size]="24" aria-hidden="true" />
@@ -109,14 +109,19 @@ export type UserMenuAction =
 export class UserMenuComponent {
   readonly user = input<SessionUser | null>(null);
   readonly collapsed = input(false);
+  /** False for someone with no workspace: Preferences sits behind one, so it is not offered. */
+  readonly hasWorkspace = input(true);
   readonly action = output<UserMenuAction>();
 
-  protected readonly items: MenuItem<UserMenuAction>[] = [
-    { id: 'account', label: 'Account and security', icon: 'user' },
-    { id: 'preferences', label: 'Preferences', icon: 'palette' },
-    { id: 'privacy', label: 'Privacy notice', icon: 'eye-off', separatorBefore: true },
-    { id: 'terms', label: 'Terms of service', icon: 'file-text' },
-    { id: 'sign-out', label: 'Sign out', icon: 'log-out', separatorBefore: true },
-    { id: 'sign-out-everywhere', label: 'Sign out everywhere', icon: 'shield-check' },
-  ];
+  protected readonly items = computed<MenuItem<UserMenuAction>[]>(() => {
+    const all: MenuItem<UserMenuAction>[] = [
+      { id: 'account', label: 'Account and security', icon: 'user' },
+      { id: 'preferences', label: 'Preferences', icon: 'palette' },
+      { id: 'privacy', label: 'Privacy notice', icon: 'eye-off', separatorBefore: true },
+      { id: 'terms', label: 'Terms of service', icon: 'file-text' },
+      { id: 'sign-out', label: 'Sign out', icon: 'log-out', separatorBefore: true },
+      { id: 'sign-out-everywhere', label: 'Sign out everywhere', icon: 'shield-check' },
+    ];
+    return this.hasWorkspace() ? all : all.filter((i) => i.id !== 'preferences');
+  });
 }
