@@ -14,8 +14,12 @@ import {
  * 587), so production sends over HTTPS instead:
  *
  * - The RFC 822 message is built by nodemailer (stream transport: MailComposer plus the same
- *   Mailer pipeline the SMTP transport uses), so Message-ID, Date, In-Reply-To/References,
- *   From/Reply-To plus-addressing and the loop marker are byte-for-byte what SMTP would send.
+ *   Mailer pipeline the SMTP transport uses), so Date, In-Reply-To/References, From/Reply-To
+ *   plus-addressing and the loop marker are byte-for-byte what SMTP would send.
+ * - Gmail REPLACES the Message-ID on messages.send with its own (`<CA...@mail.gmail.com>`), and
+ *   with the gmail.send scope the new id cannot be read back (the response carries Gmail's
+ *   internal message and thread ids only). The id stored with a reply is therefore not the one
+ *   the customer's mailbox holds; threading never depends on it (ADR-0020 "Threading").
  * - It is posted base64url-encoded to `users/me/messages/send` with an OAuth 2.0 access token.
  *   The token comes from the refresh-token grant (client id + secret + refresh token, scope
  *   gmail.send only), is cached until shortly before it expires, refreshed once on a 401, and
@@ -26,8 +30,8 @@ import {
  *   or the last failure, is thrown so the job queue's own backoff takes over (ADR-0009).
  * - A failure after the request may have reached Gmail (timeout, connection reset or closed
  *   mid-request, 500/502/504) is `outcomeUnknown`: never retried here, so one send() posts the
- *   message at most once for those. The queue's later attempt resends the same Message-ID;
- *   Gmail recipients see one message, other mailboxes may show a duplicate.
+ *   message at most once for those. The queue's later attempt resends it; if Gmail had accepted
+ *   the first one, the recipient gets a duplicate (each accepted send gets its own Message-ID).
  * - Failures are classified (MailTransportError.kind): a message Gmail refuses (400
  *   invalidArgument/badRequest, 413) is permanent and dead-lettered at once; auth, scope and
  *   account-level refusals (401, 403, other 4xx) are `auth`, logged at error and deferred.
@@ -219,7 +223,7 @@ export class GmailApiMailer implements Mailer {
   async send(message: MailMessage): Promise<void> {
     let raw: string;
     try {
-      // Composed once: every retry posts the same bytes, so the Message-ID never changes.
+      // Composed once: every retry posts the same bytes.
       raw = (await this.compose(message)).toString('base64url');
     } catch (err) {
       const reason = 'mail delivery failed: message could not be built';

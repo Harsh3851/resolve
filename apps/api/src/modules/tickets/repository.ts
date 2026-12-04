@@ -586,7 +586,34 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
         .exec();
     },
 
-    /** Message-IDs of the thread, oldest first (for References), and the latest inbound one. */
+    /**
+     * The newest mail from this customer that quoted one of `ids` in its In-Reply-To/References.
+     * A transport may replace the Message-ID we mint (the Gmail API does, ADR-0020): the id the
+     * customer's mailbox holds for our mail is then known only from what their replies quote.
+     * Only the sender's own mail is searched (the customer index bounds it): a mail continues a
+     * conversation of its own sender or none.
+     */
+    findInboundQuoting(customerId: string, ids: readonly string[]): Promise<MessageDoc | null> {
+      if (ids.length === 0) return Promise.resolve(null);
+      const quoted = op({ $in: [...ids] });
+      return m.messages
+        .findOne({
+          ...ws,
+          authorId: customerId,
+          direction: 'in',
+          $or: [{ 'email.references': quoted }, { 'email.inReplyTo': quoted }],
+        })
+        .sort({ createdAt: -1 })
+        .lean<MessageDoc>()
+        .exec();
+    },
+
+    /**
+     * Message-IDs of the thread, oldest first (for References), and the latest inbound one.
+     * Besides the stored ids this includes what the customer's mail quoted: the ids of our own
+     * mail as their mailbox holds them, which differ from the stored ones when the transport
+     * replaced our Message-ID (ADR-0020). With a transport that keeps it, both are the same ids.
+     */
     async threadEmailIds(
       ticketId: ObjectId,
       session?: ClientSession,
@@ -598,9 +625,17 @@ export function ticketsRepository(connection: Connection, workspaceId: string) {
         .session(session ?? null)
         .lean<Pick<MessageDoc, 'email' | 'direction'>[]>()
         .exec();
-      const ids = rows.flatMap((r) => (r.email ? [r.email.messageId] : []));
+      const ids = new Set<string>();
+      for (const { email, direction } of rows) {
+        if (!email) continue;
+        if (direction === 'in') {
+          for (const quoted of email.references) ids.add(quoted);
+          if (email.inReplyTo) ids.add(email.inReplyTo);
+        }
+        ids.add(email.messageId);
+      }
       const lastInbound = rows.filter((r) => r.direction === 'in').at(-1)?.email?.messageId ?? null;
-      return { references: ids.slice(-20), lastInbound };
+      return { references: [...ids].slice(-20), lastInbound };
     },
 
     /** Inbound messages of a customer since `since`; `verifiedOnly` counts authenticated ones (RM1). */
