@@ -242,7 +242,6 @@ await check(
 );
 
 let accessToken;
-let workspaceId;
 await check('optional: login sets first-party, secure cookies', async () => {
   const email = opt('email');
   const password = opt('password');
@@ -255,7 +254,7 @@ await check('optional: login sets first-party, secure cookies', async () => {
   assert(r.status === 200, `status ${r.status}`);
   const body = await r.json();
   accessToken = body.accessToken;
-  workspaceId = body.workspaces?.[0]?.id ?? body.user?.defaultWorkspaceId;
+  assert(typeof accessToken === 'string' && accessToken.length > 0, 'no access token in the body');
   const cookies = r.headers.getSetCookie?.() ?? [];
   const refresh = cookies.find((c) => c.startsWith('__Secure-rs_rt='));
   const csrf = cookies.find((c) => c.startsWith('__Host-rs_csrf='));
@@ -272,13 +271,17 @@ await check(
   'optional: SSE streams through the proxy (retry + heartbeat or ready frame)',
   async () => {
     if (!accessToken) return 'skip';
-    if (!workspaceId) {
-      const ws = await req(`${base}/api/v1/workspaces`, {
-        headers: { authorization: `Bearer ${accessToken}` },
-      });
-      workspaceId = (await ws.json()).workspaces?.[0]?.id;
-    }
-    assert(workspaceId, 'no workspace');
+    // The login response carries no workspaces (sessionResponseSchema); the list does, as
+    // { workspaces: [{ workspace: { id, ... }, role }] } (workspaceListResponseSchema).
+    const ws = await req(`${base}/api/v1/workspaces`, {
+      headers: { authorization: `Bearer ${accessToken}` },
+    });
+    assert(ws.status === 200, `workspace list: status ${ws.status}`);
+    const workspaceId = (await ws.json()).workspaces?.[0]?.workspace?.id;
+    assert(
+      workspaceId,
+      'the account has no workspace (use a test account that is a member of one)',
+    );
     const controller = new AbortController();
     const r = await fetch(`${base}/api/v1/workspaces/${workspaceId}/events`, {
       headers: { authorization: `Bearer ${accessToken}`, accept: 'text/event-stream' },
