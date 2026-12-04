@@ -309,6 +309,13 @@ test('someone with no workspace left can still open their account and delete it'
   await expect(page.getByRole('button', { name: 'Change password' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Sign out everywhere' })).toBeVisible();
 
+  // In-app navigation is checked too (not only a page load): the sidebar's Inbox link leads to
+  // workspace creation instead of an inbox that cannot load.
+  await page.getByTestId('sidebar').getByRole('link', { name: 'Inbox' }).first().click();
+  await expect(page).toHaveURL(/\/workspaces\/new$/);
+  await page.getByTestId('no-workspace-account').click();
+  await expect(page).toHaveURL(/\/settings\/account$/);
+
   const section = page.getByTestId('delete-account');
   await section.getByLabel('Your email address').fill(owner.email);
   await section.getByLabel('Your password').fill(owner.password);
