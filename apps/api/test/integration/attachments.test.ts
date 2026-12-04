@@ -28,6 +28,7 @@ import {
   type CreatedChannel,
   type TicketingInstance,
 } from '../helpers/ticketing.js';
+import { holdQuotaWindow } from '../helpers/quota-window.js';
 
 /**
  * Attachment content (ADR-0022): small PNG/JPEG/WebP/PDF files from inbound mail and the chat
@@ -1312,12 +1313,18 @@ describe('chat widget attachments', () => {
     const sent = await upload(token, 'tiny.png', file('png', 64), 'image/png');
     const messageId = sent.body.message.id as string;
     const fileId = (sent.body.message.attachments[0] as { id: string }).id;
-    for (let i = 0; i < 120; i++) {
-      expect((await fetchFile(token, messageId, fileId)).status).toBe(200);
+    // All 121 reads in one 10-minute window: they take long enough to cross a boundary.
+    const release = holdQuotaWindow();
+    try {
+      for (let i = 0; i < 120; i++) {
+        expect((await fetchFile(token, messageId, fileId)).status).toBe(200);
+      }
+      const over = await fetchFile(token, messageId, fileId);
+      expect(over.status).toBe(429);
+      expect(errorCode(over)).toBe('RATE_LIMITED');
+    } finally {
+      release();
     }
-    const over = await fetchFile(token, messageId, fileId);
-    expect(over.status).toBe(429);
-    expect(errorCode(over)).toBe('RATE_LIMITED');
   });
 
   it('an expired visitor token reads nothing (401)', async () => {

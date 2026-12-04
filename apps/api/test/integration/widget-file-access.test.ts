@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-member-access -- supertest response bodies are untyped JSON; each value is asserted with expect() */
 import mongoose from 'mongoose';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   API,
   bearer,
@@ -12,6 +12,7 @@ import {
   type Stores,
   type TestUser,
 } from '../helpers/api-harness.js';
+import { holdQuotaWindow } from '../helpers/quota-window.js';
 import { startTicketingInstance, type TicketingInstance } from '../helpers/ticketing.js';
 
 /**
@@ -128,6 +129,14 @@ afterAll(async () => {
 
 describe('visitor file reads are limited', () => {
   const c = () => widgetClient(tight.app);
+  // Each count stays in one quota window, whenever the test happens to run.
+  let release: () => void = () => undefined;
+  beforeEach(() => {
+    release = holdQuotaWindow();
+  });
+  afterEach(() => {
+    release();
+  });
 
   it('per visitor: the 4th read in 10 minutes is refused, whatever the address', async () => {
     const key = await c().site(await createUser(tight));
@@ -135,6 +144,19 @@ describe('visitor file reads are limited', () => {
     const f = await c().upload(token);
     for (let i = 0; i < 3; i++)
       expect((await c().read(token, f.messageId, f.fileId)).status).toBe(200);
+    expect((await c().read(token, f.messageId, f.fileId)).status).toBe(429);
+  });
+
+  it('parallel reads never pass the limit: 3 of 12 at once are served', async () => {
+    const key = await c().site(await createUser(tight));
+    const token = await c().session(key);
+    const f = await c().upload(token);
+    const statuses = await Promise.all(
+      Array.from({ length: 12 }, async () => (await c().read(token, f.messageId, f.fileId)).status),
+    );
+    expect(statuses.filter((s) => s === 200)).toHaveLength(3);
+    expect(statuses.filter((s) => s === 429)).toHaveLength(9);
+    // The refused reads took nothing and gave nothing back: the window stays full.
     expect((await c().read(token, f.messageId, f.fileId)).status).toBe(429);
   });
 
