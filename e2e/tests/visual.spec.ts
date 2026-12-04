@@ -31,6 +31,8 @@ for (const theme of ['light', 'dark'] as const) {
       if (!isPublic(view.path)) {
         await expect(page.getByTestId('api-status')).toContainText('API online');
         await expect(page.getByTestId('offline-banner')).toBeHidden();
+        // The bell loads in its own chunk once the notification feed has started.
+        await expect(page.getByTestId('notification-bell')).toBeVisible();
       }
       if (view.path === '/inbox') {
         // The realtime indicator settles on "Live" once the event stream is open.

@@ -67,6 +67,47 @@
       </div>
     </rs-tab>
 
+    <rs-tab id="shortcuts" label="Shortcuts">
+      <div class="panel">
+        <rs-card
+          heading="Single-key shortcuts"
+          description="Shortcuts made of one character can be triggered by accident, for example by speech input."
+        >
+          <label class="switch-row">
+            <span>
+              <span class="row-title">Use single-key shortcuts</span>
+              <span class="row-desc">
+                <rs-kbd keys="/" />, <rs-kbd keys="[" /> and <rs-kbd keys="G" /> sequences.
+                <rs-kbd keys="Mod+K" /> always works.
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              role="switch"
+              class="switch"
+              data-testid="single-key-toggle"
+              [checked]="shortcutPrefs.singleKeyEnabled()"
+              (change)="shortcutPrefs.setSingleKeyEnabled($any($event.target).checked)"
+            />
+          </label>
+        </rs-card>
+        <rs-card
+          heading="Keyboard shortcuts"
+          description="Single-key shortcuts are ignored while you type in a field."
+          padding="none"
+        >
+          <dl class="shortcuts">
+            @for (s of shortcuts; track s.keys) {
+              <div class="shortcut" [class.off]="s.singleKey && !shortcutPrefs.singleKeyEnabled()">
+                <dt>{{ s.label }}</dt>
+                <dd><rs-kbd [keys]="s.keys" /></dd>
+              </div>
+            }
+          </dl>
+        </rs-card>
+      </div>
+    </rs-tab>
+
     <rs-tab id="notifications" label="Notifications">
       <div class="panel">
         <rs-card
@@ -133,47 +174,6 @@
               />
             </label>
           </div>
-        </rs-card>
-      </div>
-    </rs-tab>
-
-    <rs-tab id="shortcuts" label="Shortcuts">
-      <div class="panel">
-        <rs-card
-          heading="Single-key shortcuts"
-          description="Shortcuts made of one character can be triggered by accident, for example by speech input."
-        >
-          <label class="switch-row">
-            <span>
-              <span class="row-title">Use single-key shortcuts</span>
-              <span class="row-desc">
-                <rs-kbd keys="/" />, <rs-kbd keys="[" /> and <rs-kbd keys="G" /> sequences.
-                <rs-kbd keys="Mod+K" /> always works.
-              </span>
-            </span>
-            <input
-              type="checkbox"
-              role="switch"
-              class="switch"
-              data-testid="single-key-toggle"
-              [checked]="shortcutPrefs.singleKeyEnabled()"
-              (change)="shortcutPrefs.setSingleKeyEnabled($any($event.target).checked)"
-            />
-          </label>
-        </rs-card>
-        <rs-card
-          heading="Keyboard shortcuts"
-          description="Single-key shortcuts are ignored while you type in a field."
-          padding="none"
-        >
-          <dl class="shortcuts">
-            @for (s of shortcuts; track s.keys) {
-              <div class="shortcut" [class.off]="s.singleKey && !shortcutPrefs.singleKeyEnabled()">
-                <dt>{{ s.label }}</dt>
-                <dd><rs-kbd [keys]="s.keys" /></dd>
-              </div>
-            }
-          </dl>
         </rs-card>
       </div>
     </rs-tab>
