@@ -40,6 +40,21 @@ describe('attachment wording (ADR-0023)', () => {
     expect(isAutoAttachmentCaption('Attached a.png', [])).toBe(false);
     expect(displayMessageText('See the screenshot', one)).toBe('See the screenshot');
   });
+
+  it('also hides the old caption when the stored name had its extension corrected', () => {
+    // Sent as "shot" (or "shot.html") holding a PNG: stored as "shot.png", caption kept the original.
+    const png = [{ name: 'shot.png', contentType: 'image/png' }];
+    expect(isAutoAttachmentCaption('Attached shot', png)).toBe(true);
+    expect(isAutoAttachmentCaption('Attached shot.html', png)).toBe(true);
+    expect(isAutoAttachmentCaption('Attached shot.png', png)).toBe(true);
+    // Another name, or a type that is not stored: still the sender's words.
+    expect(isAutoAttachmentCaption('Attached other', png)).toBe(false);
+    expect(isAutoAttachmentCaption('Attached ', png)).toBe(false);
+    expect(
+      isAutoAttachmentCaption('Attached shot', [{ name: 'shot.png', contentType: 'video/mp4' }]),
+    ).toBe(false);
+    expect(isAutoAttachmentCaption('Attached shot', [{ name: 'shot.png' }])).toBe(false);
+  });
 });
 
 describe('widget attachments contract', () => {

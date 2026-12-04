@@ -74,23 +74,37 @@ export function messagePreview(text: string, attachmentCount: number): string {
   return attachmentCount > 0 ? attachmentCountLabel(attachmentCount) : '';
 }
 
+/** The caption the widget stored for a file sent without one, before 03-12-2026. */
+const AUTO_CAPTION = 'Attached ';
+
 /**
  * Before captions became optional (03-12-2026) the widget stored `Attached <file name>` as the
  * text of a file sent without one. True for exactly that stored text on a message with that one
- * file, so displays can leave it out; any other text is the sender's own words.
+ * file, so displays can leave it out; any other text is the sender's own words. The caption
+ * kept the name as sent while the stored name may have had its extension corrected to the
+ * verified type ("Attached shot" for `shot.png`), so both names match.
  */
 export function isAutoAttachmentCaption(
   text: string,
-  attachments: readonly { readonly name: string }[],
+  attachments: readonly { readonly name: string; readonly contentType?: string }[],
 ): boolean {
   const only = attachments.length === 1 ? attachments[0] : undefined;
-  return only !== undefined && text === `Attached ${only.name}`;
+  if (only === undefined || !text.startsWith(AUTO_CAPTION)) return false;
+  if (text === `${AUTO_CAPTION}${only.name}`) return true;
+  const sent = text.slice(AUTO_CAPTION.length);
+  const type = only.contentType;
+  return (
+    sent.trim().length > 0 &&
+    type !== undefined &&
+    isAttachmentContentType(type) &&
+    attachmentFileName(sent, type) === only.name
+  );
 }
 
 /** The text to show for a message: empty when it is only the old automatic caption. */
 export function displayMessageText(
   text: string,
-  attachments: readonly { readonly name: string }[],
+  attachments: readonly { readonly name: string; readonly contentType?: string }[],
 ): string {
   return isAutoAttachmentCaption(text, attachments) ? '' : text;
 }
