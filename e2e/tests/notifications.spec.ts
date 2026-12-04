@@ -222,7 +222,7 @@ test('real browser: the desktop notification fires in a background tab and its c
         w.__notes.push({ title, body: options?.body ?? '', instance: this });
       }
     }
-    window.Notification = RecordedNotification as typeof Notification;
+    window.Notification = RecordedNotification;
     const RealAudio = window.AudioContext;
     class RecordedAudio extends RealAudio {
       constructor() {
@@ -230,9 +230,10 @@ test('real browser: the desktop notification fires in a background tab and its c
         w.__audio.push(this);
       }
     }
-    window.AudioContext = RecordedAudio as typeof AudioContext;
-    const start = OscillatorNode.prototype.start;
-    OscillatorNode.prototype.start = function (when?: number) {
+    window.AudioContext = RecordedAudio;
+    const proto = OscillatorNode.prototype;
+    const start: (this: OscillatorNode, when?: number) => void = Reflect.get(proto, 'start');
+    proto.start = function (this: OscillatorNode, when?: number) {
       w.__tones += 1;
       start.call(this, when);
     };
