@@ -38,7 +38,7 @@ export function formatBytes(n: number): string {
 /** Why a file has no content, in words (ADR-0022 notes). */
 export const ATTACHMENT_NOTE_TEXT: Record<AttachmentNote, string> = {
   unsupported_type: 'Not kept: only PNG, JPEG, WebP and PDF files are stored',
-  too_large: 'Not kept: over the 2 MB limit',
+  too_large: 'Not kept: over the 2 MB or image size limit',
   too_many: 'Not kept: only the first 5 files of a message are stored',
   quota_exceeded: 'Not kept: the workspace storage allowance is used up',
   not_stored: 'Content not stored',

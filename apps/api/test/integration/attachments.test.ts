@@ -65,6 +65,17 @@ function file(kind: 'png' | 'jpeg' | 'webp' | 'pdf' | 'html', size = 64): Buffer
   return Buffer.concat([head, body]).subarray(0, Math.max(size, head.length));
 }
 
+/** A PNG whose header says `w` x `h` pixels (the body is filler; only the header is read). */
+function pngOfSize(w: number, h: number): Buffer {
+  const head = Buffer.alloc(33);
+  Buffer.from(PNG_MAGIC).copy(head, 0);
+  head.writeUInt32BE(13, 8);
+  head.write('IHDR', 12, 'latin1');
+  head.writeUInt32BE(w, 16);
+  head.writeUInt32BE(h, 20);
+  return Buffer.concat([head, Buffer.alloc(200, 0x41)]);
+}
+
 const pm = (name: string, contentType: string, data: Buffer) => ({
   Name: name,
   ContentType: contentType,
@@ -354,6 +365,19 @@ describe('inbound mail attachments', () => {
     expect((await latest(owner)).message.text).toBe(
       '(2 attachments not kept, over the size limit: a.mp4, b.mp4)',
     );
+  });
+
+  it('a mailed image with too many pixels is kept as metadata, noted too_large', async () => {
+    const res = await mail([
+      pm('huge.png', 'image/png', pngOfSize(20_000, 20_000)),
+      pm('ok.png', 'image/png', pngOfSize(800, 600)),
+    ]);
+    expect(res.status, res.text).toBe(200);
+    const { message } = await latest(owner);
+    expect(message.attachments.map((a) => [a.name, a.note, a.id === null])).toEqual([
+      ['huge.png', 'too_large', true],
+      ['ok.png', null, false],
+    ]);
   });
 
   it('a mail with no body that kept one of its files keeps an empty text', async () => {
@@ -821,6 +845,18 @@ describe('chat widget attachments', () => {
       .attach('file', file('png', 100), { filename: 'x.png', contentType: 'image/png' });
     expect(anon.status).toBe(401);
     expect((await filesOf(owner.workspaceId)).length).toBe(before);
+  });
+
+  it('refuses an image whose header says it is too many pixels (413), storing nothing', async () => {
+    const token = await session();
+    const before = (await filesOf(owner.workspaceId)).length;
+    const wide = await upload(token, 'wide.png', pngOfSize(30_000, 30_000), 'image/png');
+    expect(wide.status, wide.text).toBe(413);
+    expect(wide.body.error.reason).toBe('ATTACHMENT_TOO_LARGE');
+    expect(wide.body.error.message).toContain('pixels');
+    expect((await filesOf(owner.workspaceId)).length).toBe(before);
+    const fine = await upload(token, 'fine.png', pngOfSize(1_920, 1_080), 'image/png');
+    expect(fine.status, fine.text).toBe(201);
   });
 
   it('limits files per visitor (429 after 5 in 10 minutes)', async () => {

@@ -11,6 +11,8 @@ import {
   type AttachmentStore,
   RASTER_TYPES,
   sha256Of,
+  imageTooLarge,
+  IMAGE_LIMITS,
   sniffAttachmentType,
   type StoredFile,
 } from '../../infra/storage/attachment-store.js';
@@ -90,6 +92,15 @@ export const unsupportedType = () =>
     'UNSUPPORTED_MEDIA_TYPE',
     'ATTACHMENT_TYPE_NOT_ALLOWED',
     'Only PNG, JPEG and WebP images and PDF files can be attached',
+  );
+
+/** An image over IMAGE_LIMITS (its header); kept as metadata with the `too_large` note. */
+export const imageTooBig = () =>
+  AppError.withReason(
+    413,
+    'PAYLOAD_TOO_LARGE',
+    'ATTACHMENT_TOO_LARGE',
+    `Images may be at most ${IMAGE_LIMITS.maxSide.toLocaleString('en-IN')} pixels on a side and ${String(IMAGE_LIMITS.maxPixels / 1_000_000)} megapixels`,
   );
 
 export const tooLarge = () =>
@@ -191,6 +202,7 @@ export class AttachmentService {
     if (!content || content.byteLength === 0) return refuse('not_stored', unsupportedType);
     const type = sniffAttachmentType(content);
     if (!type) return refuse('unsupported_type', unsupportedType);
+    if (imageTooLarge(content, type)) return refuse('too_large', imageTooBig);
     const length = content.byteLength;
     if (ctx.quota && !(await this.reserveContent(workspaceId, length, ctx.quota))) {
       return refuse('quota_exceeded', attachmentStorageFull);

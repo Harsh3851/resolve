@@ -241,7 +241,7 @@ describe('MessageAttachmentsComponent', () => {
     );
     expect(notes).toEqual([
       'Not kept: only PNG, JPEG, WebP and PDF files are stored',
-      'Not kept: over the 2 MB limit',
+      'Not kept: over the 2 MB or image size limit',
     ]);
     expect(el.querySelector('[data-testid="attachment-download"]')).toBeNull();
     expect(el.querySelectorAll('[data-testid="attachment"]').length).toBe(3);

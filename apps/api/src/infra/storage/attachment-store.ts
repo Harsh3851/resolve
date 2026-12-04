@@ -69,6 +69,84 @@ function rasterType(data: Uint8Array): AttachmentType | null {
 }
 
 /**
+ * Pixel limits of a stored image (ADR-0023): a small file can still decode to a huge bitmap (a
+ * 2 MB PNG of 30 000 x 30 000 pixels needs gigabytes), which would stall the visitor's browser
+ * and the agent's. Wider than any screenshot or phone photo that fits in 2 MB.
+ */
+export const IMAGE_LIMITS = { maxSide: 16_384, maxPixels: 25_000_000 } as const;
+
+/**
+ * Width and height of a PNG, JPEG or WebP from its header, or null when the header cannot be
+ * read (such a file is stored; a browser that cannot decode it shows the file card instead).
+ */
+export function imageDimensions(
+  data: Uint8Array,
+  type: AttachmentType,
+): { width: number; height: number } | null {
+  const b = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  if (type === 'image/png') {
+    if (b.length < 24 || b.toString('latin1', 12, 16) !== 'IHDR') return null;
+    return { width: b.readUInt32BE(16), height: b.readUInt32BE(20) };
+  }
+  if (type === 'image/webp') {
+    if (b.length < 30) return null;
+    const chunk = b.toString('latin1', 12, 16);
+    if (chunk === 'VP8X')
+      return { width: b.readUIntLE(24, 3) + 1, height: b.readUIntLE(27, 3) + 1 };
+    if (chunk === 'VP8L') {
+      const bits = b.readUInt32LE(21);
+      return { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 };
+    }
+    if (chunk === 'VP8 ')
+      return { width: b.readUInt16LE(26) & 0x3fff, height: b.readUInt16LE(28) & 0x3fff };
+    return null;
+  }
+  if (type === 'image/jpeg') {
+    // Walk the marker segments to the first start-of-frame (SOF0-SOF15 except DHT, JPG, DAC).
+    let i = 2;
+    while (i + 9 < b.length) {
+      if (b[i] !== 0xff) return null;
+      const marker = b[i + 1] ?? 0;
+      if (marker === 0xff) {
+        i++;
+        continue;
+      }
+      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+        i += 2;
+        continue;
+      }
+      if (marker === 0xd9 || marker === 0xda) return null;
+      const len = b.readUInt16BE(i + 2);
+      if (
+        marker >= 0xc0 &&
+        marker <= 0xcf &&
+        marker !== 0xc4 &&
+        marker !== 0xc8 &&
+        marker !== 0xcc
+      ) {
+        return { width: b.readUInt16BE(i + 7), height: b.readUInt16BE(i + 5) };
+      }
+      if (len < 2) return null;
+      i += 2 + len;
+    }
+    return null;
+  }
+  return null;
+}
+
+/** True for an image whose header says it is wider, taller or larger than IMAGE_LIMITS. */
+export function imageTooLarge(data: Uint8Array, type: AttachmentType): boolean {
+  if (!RASTER_TYPES.has(type)) return false;
+  const d = imageDimensions(data, type);
+  if (!d) return false;
+  return (
+    d.width > IMAGE_LIMITS.maxSide ||
+    d.height > IMAGE_LIMITS.maxSide ||
+    d.width * d.height > IMAGE_LIMITS.maxPixels
+  );
+}
+
+/**
  * A page behind image magic bytes (a polyglot such as PNG signature + `<html><script>`): markup
  * in the first KiB. Real images do not carry it there; it is refused even though every download is
  * already sandboxed and saved under an image extension. (PDFs may legitimately contain anything.)
