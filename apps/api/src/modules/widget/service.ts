@@ -1129,7 +1129,11 @@ export class WidgetService {
         windowMs: 10 * MINUTE,
         limit: L.attachmentReadsPerVisitorTenMinutes,
       },
-      { key: `wfread:ip:${prefix}`, windowMs: 10 * MINUTE, limit: L.attachmentReadsPerIpTenMinutes },
+      {
+        key: `wfread:ip:${prefix}`,
+        windowMs: 10 * MINUTE,
+        limit: L.attachmentReadsPerIpTenMinutes,
+      },
       { key: `wfread:pd:${ws}:${prefix}`, windowMs: DAY, limit: L.attachmentReadsPerPrefixDay },
       { key: `wfread:ws:${ws}`, windowMs: DAY, limit: L.attachmentReadsPerWorkspaceDay },
     ]);

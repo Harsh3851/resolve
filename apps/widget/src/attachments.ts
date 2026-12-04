@@ -111,11 +111,13 @@ export class FileViews {
       this.opts.doc,
       'ul',
       { className: 'files', attrs: { 'aria-label': this.opts.t.files } },
-      ...files.map(normaliseFile).map((a) =>
-        a.id !== null && a.previewable
-          ? this.thumbnail(messageId, { ...a, id: a.id })
-          : this.chip(messageId, a),
-      ),
+      ...files
+        .map(normaliseFile)
+        .map((a) =>
+          a.id !== null && a.previewable
+            ? this.thumbnail(messageId, { ...a, id: a.id })
+            : this.chip(messageId, a),
+        ),
     );
   }
 
