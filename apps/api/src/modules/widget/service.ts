@@ -102,10 +102,16 @@ export interface WidgetLimits {
   /**
    * Visitor file reads (thumbnails, the viewer, downloads; ADR-0023) per visitor and per client
    * prefix per 10 minutes, and per workspace per day: each read streams up to 2 MB from GridFS.
+   * Reads are charged before the lookup, so refused ids (404) count too.
    */
   attachmentReadsPerVisitorTenMinutes: number;
   attachmentReadsPerIpTenMinutes: number;
   attachmentReadsPerWorkspaceDay: number;
+  /**
+   * Daily reads of one client prefix on one workspace: well below the workspace cap, so one
+   * address (or one visitor rotating tokens) can never use up a site's day for everyone else.
+   */
+  attachmentReadsPerPrefixDay: number;
   messagesPerWorkspaceDay: number;
   conversationsPerIpHour: number;
   conversationsPerNetworkHour: number;
@@ -164,6 +170,8 @@ export const DEFAULT_WIDGET_LIMITS: WidgetLimits = {
   attachmentReadsPerVisitorTenMinutes: 120,
   attachmentReadsPerIpTenMinutes: 300,
   attachmentReadsPerWorkspaceDay: 20_000,
+  // A tenth of the workspace's day: ten addresses at full tilt before real visitors are refused.
+  attachmentReadsPerPrefixDay: 2_000,
   messagesPerWorkspaceDay: 5_000,
   conversationsPerIpHour: 10,
   conversationsPerNetworkHour: 40,
@@ -1111,17 +1119,16 @@ export class WidgetService {
     if (!ticketId) throw AppError.notFound('Attachment not found');
     const L = this.limits;
     const ws = v.workspaceId;
+    const prefix = ipBuckets(v.ip).prefix;
+    // Charged before the lookup on purpose: guessing ids (404s) costs the same as reading.
     await this.reserveAll([
       {
         key: `wfread:v:${ws}:${v.visitor._id}`,
         windowMs: 10 * MINUTE,
         limit: L.attachmentReadsPerVisitorTenMinutes,
       },
-      {
-        key: `wfread:ip:${ipBuckets(v.ip).prefix}`,
-        windowMs: 10 * MINUTE,
-        limit: L.attachmentReadsPerIpTenMinutes,
-      },
+      { key: `wfread:ip:${prefix}`, windowMs: 10 * MINUTE, limit: L.attachmentReadsPerIpTenMinutes },
+      { key: `wfread:pd:${ws}:${prefix}`, windowMs: DAY, limit: L.attachmentReadsPerPrefixDay },
       { key: `wfread:ws:${ws}`, windowMs: DAY, limit: L.attachmentReadsPerWorkspaceDay },
     ]);
     return this.deps.tickets.openWidgetAttachment(ws, ticketId, messageId, attachmentId);
