@@ -4,6 +4,7 @@ import { ManualClock } from '../../src/infra/clock.js';
 import { JobQueue, PermanentJobError } from '../../src/infra/jobs/queue.js';
 import { JobRunner } from '../../src/infra/jobs/runner.js';
 import { createMongo, type MongoHandle } from '../../src/infra/mongo/connection.js';
+import { op } from '../../src/infra/mongo/trusted.js';
 import { runAsSystem } from '../../src/infra/tenancy/context.js';
 import { silentLogger } from '../helpers/test-app.js';
 
@@ -153,5 +154,61 @@ describe('job queue', () => {
     const again = await sys(() => queue.claim('w-new', ['interactive'], ['fence.t']));
     expect(again?.lockedBy).toBe('w-new');
     await expect(sys(() => queue.complete(claimed))).rejects.toThrow(/lease lost/);
+  });
+
+  it('a burst of notification fan-outs never delays mail: the notify lane has its own slot', async () => {
+    // Production shape: 2 slots, 1 reserved for interactive work, plus the notify slot.
+    const queue = new JobQueue(mongo.connection);
+    const runner = new JobRunner(queue, silentLogger, { pollMs: 20, concurrency: 2 });
+    const order: string[] = [];
+    let runningNotify = 0;
+    let maxNotify = 0;
+    runner.register('lane.fanout', async () => {
+      order.push('fanout');
+      runningNotify++;
+      maxNotify = Math.max(maxNotify, runningNotify);
+      await new Promise((r) => setTimeout(r, 10));
+      runningNotify--;
+    });
+    runner.register('lane.mail', () => {
+      order.push('mail');
+      return Promise.resolve();
+    });
+    const now = new Date();
+    await sys(() =>
+      queue.model.insertMany(
+        Array.from({ length: 300 }, (_, i) => ({
+          type: 'lane.fanout',
+          priorityClass: 'notify',
+          workspaceId: WS_A,
+          payload: {},
+          status: 'queued',
+          runAt: new Date(now.getTime() - 60_000 + i),
+          attempts: 0,
+          maxAttempts: 3,
+          idempotencyKey: `lane:${String(i)}`,
+          createdAt: now,
+          updatedAt: now,
+        })),
+      ),
+    );
+    runner.start();
+    try {
+      await waitFor(() => Promise.resolve(order.length >= 5));
+      // Queued after hundreds of fan-outs of the same workspace, and still the next job to start.
+      const before = order.length;
+      await sys(() => queue.enqueue({ type: 'lane.mail', workspaceId: WS_A }));
+      await waitFor(() => Promise.resolve(order.includes('mail')));
+      expect(order.indexOf('mail') - before).toBeLessThanOrEqual(1);
+      const left = await sys(() =>
+        queue.model.countDocuments({ type: 'lane.fanout', status: 'queued' }),
+      );
+      expect(left).toBeGreaterThan(200);
+      // The notify lane is bounded to its slot: fan-outs never take the mail slots.
+      expect(maxNotify).toBe(1);
+    } finally {
+      await runner.stop();
+      await sys(() => queue.model.deleteMany({ type: op({ $in: ['lane.fanout', 'lane.mail'] }) }));
+    }
   });
 });

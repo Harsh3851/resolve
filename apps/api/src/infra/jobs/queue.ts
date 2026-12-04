@@ -22,7 +22,12 @@ import { runAsSystem } from '../tenancy/context.js';
  * fenced on (lockedBy, leaseToken, status=running); reclaimExpired requeues lost leases.
  */
 
-export type PriorityClass = 'interactive' | 'bulk';
+/**
+ * `interactive`: people wait on it (mail, AI triage). `bulk`: may wait (ingestion, exports).
+ * `notify`: notification fan-out (ADR-0024), short and frequent; it runs in its own runner slot
+ * and is never claimed by the other lanes, so a burst of fan-outs cannot delay a reply's mail.
+ */
+export type PriorityClass = 'interactive' | 'bulk' | 'notify';
 export type JobStatus = 'queued' | 'running' | 'done' | 'dead';
 
 export interface JobDoc {
@@ -51,7 +56,7 @@ const schema = markSystemSchema(
   new Schema<JobDoc>(
     {
       type: { type: String, required: true },
-      priorityClass: { type: String, enum: ['interactive', 'bulk'], required: true },
+      priorityClass: { type: String, enum: ['interactive', 'bulk', 'notify'], required: true },
       workspaceId: { type: String, default: null },
       payload: { type: Schema.Types.Mixed, default: {} },
       runAt: { type: Date, required: true },
