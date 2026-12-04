@@ -1,5 +1,6 @@
 import { makeMessage, makeTicket } from './fixtures.spec';
 import {
+  DeliveryLog,
   PatchSet,
   appendPage,
   mergeMessages,
@@ -144,5 +145,64 @@ describe('live list', () => {
     expect(merged[0]).toBe(a);
     expect(merged[1]).not.toBe(b);
     expect(merged[2]).toBe(local);
+  });
+});
+
+/*
+ * A reply is delivered by the job queue as soon as it commits, so its "sent" event can reach the
+ * page before a response that still shows it queued (e2e ticketing-flows: the reply stayed
+ * "Queued" until a reload).
+ */
+describe('DeliveryLog', () => {
+  const queued = { status: 'queued' as const, attempts: 0, lastError: null, sentAt: null };
+  const sent = { status: 'sent' as const, attempts: 1, lastError: null, sentAt: at(9) };
+  const failed = { status: 'failed' as const, attempts: 5, lastError: 'refused', sentAt: null };
+  const reply = makeMessage({ direction: 'out', delivery: queued });
+
+  it('keeps a state heard before the message was on screen (the event beat the response)', () => {
+    const log = new DeliveryLog();
+    log.record(reply.id, sent);
+    // The response of the request that created the message arrives last, in its first state.
+    expect(log.settle(reply).delivery).toEqual(sent);
+  });
+
+  it('a fetch that was read before the event does not undo it', () => {
+    const log = new DeliveryLog();
+    const started = log.mark();
+    log.record(reply.id, sent);
+    expect(log.settle(reply, started).delivery).toEqual(sent);
+  });
+
+  it('a response to a request started after the event stands (retry after a failure)', () => {
+    const log = new DeliveryLog();
+    log.record(reply.id, failed);
+    const started = log.mark();
+    const retried = { ...reply, delivery: queued };
+    expect(log.settle(retried, started)).toBe(retried);
+    // The retry is then delivered while a refetch from before it is still in flight.
+    log.record(reply.id, sent);
+    expect(log.settle({ ...reply, delivery: failed }, started).delivery).toEqual(sent);
+  });
+
+  it('the latest state heard wins; other messages and notes are returned as they are', () => {
+    const log = new DeliveryLog();
+    log.record(reply.id, { ...queued, attempts: 1, lastError: 'timeout' });
+    log.record(reply.id, sent);
+    expect(log.settle(reply).delivery).toEqual(sent);
+    const other = makeMessage({ direction: 'out', delivery: queued });
+    expect(log.settle(other)).toBe(other);
+    const note = makeMessage({ id: reply.id, direction: 'internal', delivery: null });
+    expect(log.settle(note)).toBe(note);
+  });
+
+  it('forgets what it heard when another ticket is opened', () => {
+    const log = new DeliveryLog();
+    log.record(reply.id, sent);
+    log.clear();
+    expect(log.settle(reply)).toBe(reply);
+    // Marks taken before the clear stay valid: later events are still newer than them.
+    const started = log.mark();
+    log.record(reply.id, sent);
+    expect(log.settle(reply, started).delivery).toEqual(sent);
   });
 });

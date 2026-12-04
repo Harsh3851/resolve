@@ -43,7 +43,13 @@ import { ErrorStateComponent } from '../../ui/error-state/error-state.component'
 import { IconComponent } from '../../ui/icon/icon.component';
 import { SkeletonComponent } from '../../ui/skeleton/skeleton.component';
 import { ToastService } from '../../ui/toast/toast.service';
-import { PatchSet, type TicketChanges, isNewer, mergeMessages } from './data/live-list';
+import {
+  DeliveryLog,
+  PatchSet,
+  type TicketChanges,
+  isNewer,
+  mergeMessages,
+} from './data/live-list';
 import { MembersDirectory } from './data/members-directory';
 import { SlaClock } from './data/sla';
 import { domainOf, senderLabel, senderRisk } from './data/sender-risk';
@@ -216,6 +222,8 @@ export class TicketDetailPageComponent {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
   private threadRefresh: ReturnType<typeof setTimeout> | null = null;
+  /** Delivery states heard from live events: a response read earlier must not undo them. */
+  private readonly deliveries = new DeliveryLog();
 
   protected readonly sendDraft = (draft: ComposerDraft): Promise<string | null> =>
     draft.mode === 'reply' ? this.reply(draft.text, draft.status) : this.note(draft.text);
@@ -314,6 +322,7 @@ export class TicketDetailPageComponent {
     if (!quiet) {
       this.base.set(null);
       this.messages.set([]);
+      this.deliveries.clear();
       this.customerTickets.set(null);
       this.duplicateOf.set(null);
       this.patches.set(new PatchSet());
@@ -322,17 +331,19 @@ export class TicketDetailPageComponent {
       this.notFound.set(true);
       return;
     }
+    const heard = this.deliveries.mark();
     try {
       const res = await firstValueFrom(this.api.get(workspaceId, id));
       if (seq !== this.loadSeq) return;
+      const messages = res.messages.map((m) => this.deliveries.settle(m, heard));
       if (quiet) {
         // A refetch may have started before a reply or a change landed: newer wins, and
         // messages merge by id so nothing shown is dropped (review M2).
         this.applyServer(res.ticket);
-        this.messages.update((list) => mergeMessages(list, res.messages));
+        this.messages.update((list) => mergeMessages(list, messages));
       } else {
         this.base.set(res.ticket);
-        this.messages.set(res.messages);
+        this.messages.set(messages);
         void this.loadCustomerTickets(workspaceId, res.ticket);
         void this.loadDuplicateOf(workspaceId, res.ticket);
         this.focusHeading();
@@ -432,6 +443,11 @@ export class TicketDetailPageComponent {
       }
       return;
     }
+    // Heard also while the ticket is loading or the message is not on screen yet: the response
+    // that brings the message may have been read before this state was recorded.
+    if (event.type === 'message.updated' && event.data.ticketId === this.id()) {
+      this.deliveries.record(event.data.messageId, event.data.delivery);
+    }
     if (!current || !ws) return;
     switch (event.type) {
       case 'ticket.created':
@@ -527,9 +543,10 @@ export class TicketDetailPageComponent {
     const current = this.base();
     if (!ws || !current || this.messages().some((m) => m.id === messageId)) return;
     const ticketId = current.id;
+    const heard = this.deliveries.mark();
     firstValueFrom(this.api.message(ws, ticketId, messageId))
       .then(({ message }) => {
-        if (this.base()?.id === ticketId) this.addMessage(message);
+        if (this.base()?.id === ticketId) this.addMessage(this.deliveries.settle(message, heard));
       })
       .catch(() => {
         this.scheduleThreadRefresh();
@@ -629,7 +646,8 @@ export class TicketDetailPageComponent {
     if (!ws || !current) return 'This ticket is not loaded.';
     try {
       const res = await firstValueFrom(this.api.reply(ws, current.id, { text, status }));
-      this.addMessage(res.message);
+      // Its delivery may have finished, and been heard, before this response arrived.
+      this.addMessage(this.deliveries.settle(res.message));
       this.applyServer(res.ticket);
       void this.announcer.announce('Reply queued for sending', 'polite');
       return null;
@@ -681,7 +699,7 @@ export class TicketDetailPageComponent {
 
   /** An approved AI draft was sent through the reply path: show it like any reply. */
   protected onAiSent(result: MessageResult): void {
-    this.addMessage(result.message);
+    this.addMessage(this.deliveries.settle(result.message));
     this.applyServer(result.ticket);
   }
 
@@ -690,9 +708,10 @@ export class TicketDetailPageComponent {
     const current = this.base();
     if (!ws || !current) return;
     this.retrying.set(message.id);
+    const heard = this.deliveries.mark();
     try {
       const res = await firstValueFrom(this.api.retryDelivery(ws, current.id, message.id));
-      this.addMessage(res.message);
+      this.addMessage(this.deliveries.settle(res.message, heard));
       this.applyServer(res.ticket);
       this.toast.info('Sending again');
     } catch (err: unknown) {

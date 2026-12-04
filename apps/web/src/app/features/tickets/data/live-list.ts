@@ -1,4 +1,4 @@
-import { type Message, type Ticket } from '@resolve/shared';
+import { type Message, type MessageDelivery, type Ticket } from '@resolve/shared';
 import { type TicketFilter, matchesFilter, ticketComparator } from './ticket-filters';
 
 export interface LoadedPage {
@@ -190,4 +190,45 @@ export function mergeMessages(current: readonly Message[], fetched: readonly Mes
     return same ? known : m;
   });
   return [...merged, ...mine.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+/**
+ * Delivery states of messages as live events reported them, in the order they were heard.
+ *
+ * A response is a snapshot taken no earlier than its request started, so it can be older than an
+ * event heard since. A reply is delivered by the job queue as soon as it commits: its
+ * `message.updated` (sent) can reach the page before the response that first brings the message
+ * (still queued), or before a single-message fetch that was read just before the delivery was
+ * recorded. Showing such a response as it is leaves the reply "Queued" for good, because no
+ * further event follows. So a state heard since the request started is kept (`settle`); anything
+ * newer than that state still has its own event on the way, and the page converges.
+ */
+export class DeliveryLog {
+  private ticks = 0;
+  private readonly heard = new Map<string, { delivery: MessageDelivery; tick: number }>();
+
+  /** Taken before a request starts and passed to `settle` with the messages of its response. */
+  mark(): number {
+    return this.ticks;
+  }
+
+  /** A `message.updated` event, whether or not its message is on screen yet. */
+  record(messageId: string, delivery: MessageDelivery): void {
+    this.heard.set(messageId, { delivery, tick: ++this.ticks });
+  }
+
+  /**
+   * The message of a response, with the delivery state heard after `mark` when there is one.
+   * Without a mark any state heard counts: right for a message the request itself created.
+   */
+  settle(message: Message, mark = 0): Message {
+    const known = this.heard.get(message.id);
+    if (!known || known.tick <= mark || !message.delivery) return message;
+    return { ...message, delivery: known.delivery };
+  }
+
+  /** Another ticket is being opened: nothing heard so far applies to it. */
+  clear(): void {
+    this.heard.clear();
+  }
 }

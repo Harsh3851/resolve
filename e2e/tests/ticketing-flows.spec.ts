@@ -1,7 +1,7 @@
 import { type Page, type Request } from '@playwright/test';
 import { anonymousTest as test, expect } from './support/fixtures.js';
 import { freshPreferences, trackConsole } from './support/app.js';
-import { createAccount, randomIp, signIn } from './support/identity.js';
+import { createAccount, randomIp, signIn, uniqueEmail } from './support/identity.js';
 import {
   addMember,
   bearer,
@@ -109,6 +109,38 @@ test('a ticket created through the API appears live; reply, note, assign, tag an
   });
 
   expect(console.errors).toEqual([]);
+  await desk.api.dispose();
+});
+
+test('a reply delivered before its own response arrives still ends as Sent', async ({ page }) => {
+  // A reply is handed to the job queue when it commits, so on a loaded machine its mail can be
+  // out, and the "sent" event on the page, before the response to the request that created the
+  // message. The page then learns of the message last, in the state it was created in (queued).
+  const owner = await createAccount({ workspaceName: 'Delivery Race Desk' });
+  const desk = await openDesk(owner);
+  const customer = uniqueEmail('race-customer');
+  const ticket = await createTicket(desk, { email: customer });
+  await signIn(page, owner);
+  await page.goto(`/tickets/${ticket.id}`);
+  await expect(page.getByTestId('live-indicator')).toHaveAttribute('data-state', 'live');
+  await expect(page.getByTestId('thread-message')).toHaveCount(1);
+
+  const text = `Sent before the response (${Date.now().toString(36)})`;
+  await page.route('**/tickets/*/replies', async (route) => {
+    const response = await route.fetch();
+    // Hold the response until the mail is out and its event has had time to reach the page.
+    await expectMail('ticket_reply', customer, text);
+    await new Promise((r) => setTimeout(r, 1_500));
+    await route.fulfill({ response });
+  });
+  await page.getByTestId('composer-text').fill(text);
+  await page.getByTestId('composer-send').click();
+  const reply = page.getByTestId('thread-message').filter({ hasText: text });
+  await expect(reply).toHaveCount(1, { timeout: 30_000 });
+  await expect(page.getByTestId('composer-text')).toHaveValue('', { timeout: 30_000 });
+  // No reload and no further event: what is shown now is what stays.
+  await expect(reply.getByTestId('delivery')).toContainText('Sent');
+  await page.unroute('**/tickets/*/replies');
   await desk.api.dispose();
 });
 
