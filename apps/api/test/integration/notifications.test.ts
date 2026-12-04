@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment -- supertest response bodies are untyped JSON; each value is asserted with expect() */
 import type { Server } from 'node:http';
 import {
+  attachmentCountLabel,
   NOTIFICATION_CAP_PER_USER,
   NOTIFICATION_RETENTION_DAYS,
   notificationListResponseSchema,
@@ -54,6 +55,10 @@ import {
 
 const SHOP = 'https://shop.example';
 const MIN = 60_000;
+const PNG = Buffer.concat([
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  Buffer.alloc(120, 0x41),
+]);
 
 let stores: Stores;
 let inst: TicketingInstance;
@@ -216,6 +221,57 @@ describe('who is notified', () => {
     expect((await feed(agent)).notifications[0]?.snippet).toBe('Any news?');
     expect((await feed(viewer)).notifications.map((n) => n.type)).toEqual(['ticket_created']);
     expect((await feed(owner)).notifications.map((n) => n.type)).toEqual(['ticket_created']);
+  });
+
+  it('a file sent without text is announced by the attachment label, never an empty snippet', async () => {
+    const { owner, agent } = await team();
+    const settings = await request(inst.app)
+      .patch(`${ws(owner)}/widget`)
+      .set(bearer(owner.accessToken))
+      .send({ enabled: true, allowedOrigins: [SHOP] });
+    expect(settings.status).toBe(200);
+    const ip = nextIp();
+    const session = await request(inst.app)
+      .post(`${API}/widget/sessions`)
+      .set('Origin', SHOP)
+      .set('X-Forwarded-For', ip)
+      .send({ key: settings.body.publicKey });
+    expect(session.status).toBe(201);
+    const sendFile = async (name: string) => {
+      const res = await request(inst.app)
+        .post(`${API}/widget/attachments`)
+        .set({ Authorization: `Bearer ${String(session.body.token)}`, Origin: SHOP })
+        .set('X-Forwarded-For', ip)
+        .attach('file', PNG, { filename: name, contentType: 'image/png' });
+      expect(res.status, res.text).toBe(201);
+      // The message itself carries no text: the label exists only in previews.
+      expect(res.body.message.text).toBe('');
+    };
+
+    // The conversation opens with a file and nothing else.
+    await sendFile('broken-screen.png');
+    await settleFanout();
+    const [created] = (await feed(owner)).notifications;
+    expect(created).toMatchObject({ type: 'ticket_created', actorLabel: 'Website visitor' });
+    expect(created?.snippet).toBe(attachmentCountLabel(1));
+    expect(created?.snippet).not.toContain('broken-screen.png');
+
+    // A later file-only message to the assignee reads the same way.
+    await assign(owner, created?.ticketId ?? '', agent.userId);
+    await sendFile('second.png');
+    await settleFanout();
+    const [reply] = (await feed(agent)).notifications;
+    expect(reply).toMatchObject({ type: 'customer_reply', ticketId: created?.ticketId });
+    expect(reply?.snippet).toBe(attachmentCountLabel(1));
+
+    // No notification of either kind was stored with an empty snippet.
+    const stored = await runAsSystem('test: read notification snippets', () =>
+      notificationModel(conn())
+        .find({ type: op({ $in: ['ticket_created', 'customer_reply'] }) })
+        .lean(),
+    );
+    expect(stored.length).toBeGreaterThanOrEqual(3);
+    expect(stored.every((n) => n.snippet.trim().length > 0)).toBe(true);
   });
 
   it('taking a ticket yourself is not news; reassigning by someone else is', async () => {
