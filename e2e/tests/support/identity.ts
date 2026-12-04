@@ -6,7 +6,7 @@ import {
   test,
 } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
-import { markVerifiedInTestDatabase } from './test-database.js';
+import { markVerifiedInTestDatabase, waitForAccountInTestDatabase } from './test-database.js';
 import { fileURLToPath } from 'node:url';
 
 /** Where the e2e API writes mail (playwright.config.ts sets MAIL_OUTBOX_PATH to the same file). */
@@ -86,7 +86,10 @@ export async function apiContext(): Promise<APIRequestContext> {
   });
 }
 
-/** Signs up through the API, confirms the email from the outbox, and returns the account. */
+/**
+ * Signs up through the API, waits until the account is written, confirms the email (unless
+ * `verified: false`) and returns the account.
+ */
 export async function createAccount(
   overrides: Partial<TestAccount> & { verified?: boolean } = {},
 ): Promise<TestAccount> {
@@ -102,7 +105,13 @@ export async function createAccount(
     const since = Date.now() - 1000;
     const res = await api.post('/api/v1/auth/signup', { data: account });
     expect(res.status(), await res.text()).toBe(202);
-    if (overrides.verified !== false && !(await markVerifiedInTestDatabase(account.email))) {
+    // The 202 comes before the account exists (the sign-up is written in the background so the
+    // answer discloses nothing): wait for it, or the caller's first sign-in can answer 401.
+    const written = await waitForAccountInTestDatabase(account.email);
+    if (overrides.verified === false) {
+      // No test database: the verification mail is sent only after the account is written.
+      if (!written) await mailToken(account.email, 'verify_email', since);
+    } else if (!(written && (await markVerifiedInTestDatabase(account.email)))) {
       // No test database (for example a dev stack on another schema): use the emailed link.
       const token = await mailToken(account.email, 'verify_email', since);
       const verified = await api.post('/api/v1/auth/email/verify', { data: { token } });
