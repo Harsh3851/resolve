@@ -12,9 +12,18 @@ admins find the publishable key under Settings, Widget.
 - `data-api`: the Resolve API origin, when it differs from the script's origin.
 - The page's origin must be in the widget's **allowed origins** (exact `https://host[:port]`).
   Any other site gets no widget.
-- Content Security Policy on your page: allow the script host in `script-src` and the API origin
-  in `connect-src`. The widget needs no `unsafe-inline` or `unsafe-eval`, and it works with
-  Trusted Types: it never writes HTML strings into the page.
+- Content Security Policy on your page: allow the script host in `script-src`, the API origin
+  in `connect-src`, and `blob:` in `img-src`. The widget needs no `unsafe-inline` or
+  `unsafe-eval`, and it works with Trusted Types: it never writes HTML strings into the page.
+- Why `blob:`: images in the conversation (and a picked file before it is sent) are fetched from
+  the API with the visitor's token and shown through `blob:` URLs, because a plain image URL
+  cannot carry the token. Without `blob:` in `img-src` the widget still lists every file, as a
+  chip with its name, size and a download button, just without the preview. For example:
+
+  ```text
+  script-src 'self' https://<your Resolve host>; connect-src https://<Resolve API origin>;
+  img-src 'self' data: blob:
+  ```
 
 ## 2. Signed-in customers (identity verification)
 

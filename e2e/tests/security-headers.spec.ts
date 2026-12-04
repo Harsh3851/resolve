@@ -30,6 +30,8 @@ test('security headers on the SPA shell, a deep link and a hashed asset (H1)', a
     expect(headers['content-security-policy'], path).toContain(
       "require-trusted-types-for 'script'",
     );
+    // Attachment thumbnails are blob: URLs (ADR-0022).
+    expect(headers['content-security-policy'], path).toMatch(/(^|; )img-src [^;]*\bblob:/);
   }
 });
 

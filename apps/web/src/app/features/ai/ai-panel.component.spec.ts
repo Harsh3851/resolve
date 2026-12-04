@@ -1,14 +1,14 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import type { AiChatDetail, AiDraft, Ticket, TicketAiResponse } from '@resolve/shared';
+import type { AiChatDetail, AiDraft, Message, Ticket, TicketAiResponse } from '@resolve/shared';
 import { NEVER, of, throwError } from 'rxjs';
 import { AuthService } from '../../core/identity/auth.service';
 import { ToastService } from '../../ui/toast/toast.service';
 import { makeTicket } from '../tickets/data/fixtures.spec';
 import { TicketApi } from '../tickets/data/ticket-api';
 import { WorkspaceEvents } from '../tickets/data/workspace-events';
-import { AiPanelComponent } from './ai-panel.component';
+import { AiPanelComponent, customerMessagesSince } from './ai-panel.component';
 import { AiApi } from './data/ai-api';
 import { makeChat } from './data/ai-chat.spec';
 
@@ -306,5 +306,40 @@ describe('AI panel: a decision on a draft that was replaced (409)', () => {
     expect(t.errors.map((e) => e.title)).toEqual(['The draft was not sent']);
     expect(t.gets()).toBe(1);
     expect(t.shown()).toContain('5 business days');
+  });
+});
+
+describe('customerMessagesSince (out-of-date draft)', () => {
+  const since = Date.parse('2026-12-04T10:00:00.000Z');
+  const file = { name: 'shot.png' } as Message['attachments'][number];
+  const msg = (over: Partial<Message>) =>
+    ({
+      direction: 'in',
+      createdAt: '2026-12-04T10:05:00.000Z',
+      text: '',
+      attachments: [],
+      ...over,
+    }) as Message;
+
+  it('names a file-only message by its files instead of an empty entry', () => {
+    expect(customerMessagesSince([msg({ attachments: [file] })], since)).toEqual([
+      '📎 1 attachment',
+    ]);
+    expect(
+      customerMessagesSince([msg({ text: 'Attached shot.png', attachments: [file] })], since),
+    ).toEqual(['📎 1 attachment']);
+  });
+
+  it('keeps text (cut at 400 characters) and skips older and outgoing messages', () => {
+    const out = customerMessagesSince(
+      [
+        msg({ text: 'Still broken', attachments: [file] }),
+        msg({ text: 'x'.repeat(401) }),
+        msg({ text: 'before', createdAt: '2026-12-04T09:00:00.000Z' }),
+        msg({ text: 'agent', direction: 'out' }),
+      ],
+      since,
+    );
+    expect(out).toEqual(['Still broken', `${'x'.repeat(400)}…`]);
   });
 });

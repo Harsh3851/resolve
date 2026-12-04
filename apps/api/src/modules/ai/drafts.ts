@@ -56,6 +56,7 @@ import {
   type AiRepository,
 } from './repository.js';
 import type { AiSettingsService } from './settings.js';
+import { messageTextForModel } from './message-text.js';
 
 /*
  * Cited reply drafts (ARCHITECTURE 9.2, 10): retrieve public KB passages for the latest customer
@@ -322,12 +323,13 @@ export class DraftService {
     });
     const recent = thread.slice(-THREAD_MESSAGES);
     const conversation = recent.map(
-      (m) => `[${m.direction === 'in' ? 'customer' : 'agent'}] ${redactor.redact(m.text, 4_000)}`,
+      (m) =>
+        `[${m.direction === 'in' ? 'customer' : 'agent'}] ${redactor.redact(messageTextForModel(m), 4_000)}`,
     );
     // The customer's own words (subject included): tool proposals and links must come from here.
     const customerText = [
       t.subject,
-      ...recent.filter((m) => m.direction === 'in').map((m) => m.text),
+      ...recent.filter((m) => m.direction === 'in').map(messageTextForModel),
     ].join('\n');
     // Two independent signals: the rule detector and the triage model's own injection verdict.
     const triage = await this.deps.repo.findTriage(ws, t.id);

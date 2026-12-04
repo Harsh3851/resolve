@@ -6,7 +6,8 @@
  *    event handlers, `style` attributes and unsafe URLs. Its output is re-serialised with
  *    every `<`, `>` and `"` inside attribute values entity-encoded.
  * 2. `blockRemoteImages` (below) replaces every `<img>` with a text marker: remote images are
- *    tracking pixels and break the CSP (`img-src 'self' data:`).
+ *    tracking pixels and break the CSP (`img-src 'self' data: blob:`; `blob:` is only for the
+ *    attachment previews the app itself creates).
  *
  * Because of (1), a simple tag pattern is exact here: an attribute value cannot contain `>`.
  */

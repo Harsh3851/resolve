@@ -15,8 +15,9 @@ import {
   widgetAiAnswersSettingsSchema,
   widgetTextSchema,
 } from './ai-chat.js';
+import { ATTACHMENT_LIMITS } from './attachment-text.js';
 import type { ApiContract } from './contracts.js';
-import { ATTACHMENT_LIMITS, objectIdSchema, ticketStatusSchema } from './tickets.js';
+import { attachmentDownloadQuerySchema, objectIdSchema, ticketStatusSchema } from './tickets.js';
 
 /*
  * Phase 7: the embeddable chat widget. Two surfaces:
@@ -254,13 +255,35 @@ export type WidgetSystemKind = z.infer<typeof widgetSystemKindSchema>;
 export const widgetCitationSchema = aiChatCitationSchema;
 export type WidgetCitation = z.infer<typeof widgetCitationSchema>;
 
+/**
+ * A file on a public message of the visitor's conversation (ADR-0023): the fields of the
+ * dashboard's attachment that are safe for the visitor (no hash, no storage note).
+ */
+export const widgetAttachmentSchema = z.object({
+  /**
+   * Download id (getWidgetAttachment) when the content is stored; null for a file kept as
+   * metadata only (show its name and size, nothing to open).
+   */
+  id: objectIdSchema.nullable(),
+  name: z.string(),
+  size: z.number().int().nonnegative(),
+  /** The verified type when stored (PNG, JPEG, WebP or PDF); the declared type otherwise. */
+  contentType: z.string(),
+  /** A stored raster image: show a thumbnail (fetched with the visitor token, blob: URL). */
+  previewable: z.boolean(),
+});
+export type WidgetAttachment = z.infer<typeof widgetAttachmentSchema>;
+
 export const widgetMessageSchema = z.object({
   id: objectIdSchema,
   author: widgetMessageAuthorSchema,
-  /** Plain text; render as text (or the widget's safe markdown subset), never as HTML. */
+  /**
+   * Plain text; render as text (or the widget's safe markdown subset), never as HTML. Empty for
+   * a message that is only files (a file sent without a caption).
+   */
   text: z.string(),
-  /** Files on the message, by name and size (their content is only for the support team). */
-  attachments: z.array(z.object({ name: z.string(), size: z.number().int().nonnegative() })),
+  /** Files on the message; stored ones can be opened with getWidgetAttachment. */
+  attachments: z.array(widgetAttachmentSchema),
   createdAt: isoDateTimeSchema,
   /** `ai` messages only: up to 3 source articles (render as buttons, never raw links). */
   citations: z.array(widgetCitationSchema).max(3).optional(),
@@ -298,6 +321,14 @@ export const sendWidgetMessageResponseSchema = z.object({
   conversation: widgetConversationSchema,
   message: widgetMessageSchema,
 });
+
+/** A file of a public message in the visitor's own conversation. */
+export const widgetAttachmentParamsSchema = z.object({
+  messageId: objectIdSchema,
+  attachmentId: objectIdSchema,
+});
+/** `inline`: a raster image for a thumbnail or the viewer (anything else is an attachment). */
+export const widgetAttachmentQuerySchema = attachmentDownloadQuerySchema;
 
 export const widgetSuggestQuerySchema = z.object({
   q: z.string().trim().min(3).max(300),
@@ -526,6 +557,20 @@ export const WIDGET_CONTRACTS = {
     upload: { field: 'file', maxBytes: ATTACHMENT_LIMITS.maxBytes },
     responses: { 201: sendWidgetMessageResponseSchema },
     errors: [403, 409, 413, 415],
+  }),
+  getWidgetAttachment: contract({
+    operationId: 'getWidgetAttachment',
+    method: 'get',
+    path: `${V1}/widget/messages/:messageId/attachments/:attachmentId`,
+    summary:
+      "A stored file of a public message in the visitor's own conversation (ADR-0023): never an internal note, another conversation or a file kept as metadata only (404). Sent with `nosniff`, a sandboxing CSP and `Cache-Control: private, no-store`; `disposition=inline` is honoured for raster images only, everything else is an attachment. Rate limited per visitor (429).",
+    tag: 'widget',
+    auth: 'widgetVisitor',
+    params: widgetAttachmentParamsSchema,
+    query: widgetAttachmentQuerySchema,
+    responses: { 200: null },
+    stream: 'application/octet-stream',
+    errors: [403, 404, 429],
   }),
   sendWidgetTyping: contract({
     operationId: 'sendWidgetTyping',

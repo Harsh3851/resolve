@@ -37,6 +37,7 @@ import {
   type TriageOverrideDoc,
 } from './repository.js';
 import type { AiSettingsService } from './settings.js';
+import { messageTextForModel } from './message-text.js';
 
 /*
  * Triage (ARCHITECTURE 9.1): classify category (workspace taxonomy), priority, sentiment and
@@ -98,8 +99,10 @@ export class TriageService {
       email: t.customer.email,
     });
     const subject = redactor.redact(t.subject, 500);
-    const messages = customer.map((m) => redactor.redact(m.text, 4_000));
-    const raw = [t.subject, ...customer.map((m) => m.text)].join('\n');
+    // A message that is only files reads as a note naming them (ADR-0023), never as nothing.
+    const texts = customer.map(messageTextForModel);
+    const messages = texts.map((text) => redactor.redact(text, 4_000));
+    const raw = [t.subject, ...texts].join('\n');
     const verdict = detectInjection(raw);
     const signals = prioritySignals(raw);
 

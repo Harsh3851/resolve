@@ -8,6 +8,7 @@ import express, {
 } from 'express';
 import type { Bind } from '../../http/contract-route.js';
 import { AppError } from '../../http/errors.js';
+import { sendStoredFile } from '../../http/file-response.js';
 import { tenantContext } from '../../http/middleware/auth.js';
 import { createRateLimiter } from '../../http/middleware/rate-limit.js';
 import { route, type RouteInput } from '../../http/middleware/validate.js';
@@ -290,10 +291,9 @@ export function widgetPublicRouter(deps: WidgetRouterDeps): Router {
     scoped(async ({ body }, _req, res) => {
       const v = visitorOf(res);
       const upload = res.locals['kbUpload'] as UploadedFile;
-      const caption = body.text ?? '';
-      const text = caption.length > 0 ? caption : `Attached ${upload.filename}`;
+      // The caption is optional: a file alone is a message (ADR-0023), shown as the file.
       res.status(201).json(
-        await widget.send(v, text, {
+        await widget.send(v, body.text ?? '', {
           file: {
             name: upload.filename,
             size: upload.bytes.length,
@@ -304,6 +304,17 @@ export function widgetPublicRouter(deps: WidgetRouterDeps): Router {
           admission: res.locals['uploadAdmission'] as UploadAdmission,
         }),
       );
+    }),
+  );
+
+  mount(
+    CONTRACTS.getWidgetAttachment,
+    [visitor()],
+    scoped(async ({ params, query }, _req, res) => {
+      // A file of the visitor's own conversation only (ADR-0023); the same sandboxed headers as
+      // the dashboard download. The widget fetches it with the token and uses a blob: URL.
+      const hit = await widget.attachment(visitorOf(res), params.messageId, params.attachmentId);
+      await sendStoredFile(res, hit, query.disposition);
     }),
   );
 

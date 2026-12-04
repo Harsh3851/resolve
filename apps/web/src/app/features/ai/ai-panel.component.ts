@@ -15,8 +15,11 @@ import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
 import {
   AI_SENTIMENTS,
+  attachmentCountLabel,
+  displayMessageText,
   type AiDraft,
   type AiSettings,
+  type Message,
   type MessageResult,
   type OverrideTriageRequest,
   type Ticket,
@@ -57,6 +60,25 @@ function languageName(code: string): string {
   } catch {
     return code;
   }
+}
+
+/**
+ * What the customer wrote after `since`, one entry per message (at most 400 characters): a
+ * message that is only files reads "📎 1 attachment", never an empty entry; the old automatic
+ * "Attached <name>" caption counts as no text.
+ */
+export function customerMessagesSince(
+  messages: readonly Pick<Message, 'direction' | 'createdAt' | 'text' | 'attachments'>[],
+  since: number,
+): string[] {
+  return messages
+    .filter((m) => m.direction === 'in' && Date.parse(m.createdAt) > since)
+    .map((m) => {
+      const text = displayMessageText(m.text, m.attachments).trim();
+      if (!text) return attachmentCountLabel(m.attachments.length);
+      return text.length > 400 ? `${text.slice(0, 400)}…` : text;
+    })
+    .filter((t) => t.length > 0);
 }
 
 /** The ticket's AI chat state moved on from the one the summary card shows. */
@@ -414,12 +436,7 @@ export class AiPanelComponent {
     this.staleDrafts.update((s) => new Set(s).add(draft.id));
     try {
       const detail = await firstValueFrom(this.tickets.get(this.workspaceId(), this.ticket().id));
-      const since = Date.parse(draft.createdAt);
-      this.newMessages.set(
-        detail.messages
-          .filter((m) => m.direction === 'in' && Date.parse(m.createdAt) > since)
-          .map((m) => (m.text.length > 400 ? `${m.text.slice(0, 400)}…` : m.text)),
-      );
+      this.newMessages.set(customerMessagesSince(detail.messages, Date.parse(draft.createdAt)));
     } catch {
       this.newMessages.set([]);
     }

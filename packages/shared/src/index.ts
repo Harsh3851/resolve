@@ -11,6 +11,7 @@ export * from './kb/kb.schemas.js';
 export * from './api/contracts.js';
 export * from './api/knowledge.js';
 export * from './api/tickets.js';
+export * from './api/attachment-text.js';
 export * from './api/ai.js';
 export * from './api/ai-chat.js';
 export * from './api/widget.js';

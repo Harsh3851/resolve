@@ -65,6 +65,17 @@ function file(kind: 'png' | 'jpeg' | 'webp' | 'pdf' | 'html', size = 64): Buffer
   return Buffer.concat([head, body]).subarray(0, Math.max(size, head.length));
 }
 
+/** A PNG whose header says `w` x `h` pixels (the body is filler; only the header is read). */
+function pngOfSize(w: number, h: number): Buffer {
+  const head = Buffer.alloc(33);
+  Buffer.from(PNG_MAGIC).copy(head, 0);
+  head.writeUInt32BE(13, 8);
+  head.write('IHDR', 12, 'latin1');
+  head.writeUInt32BE(w, 16);
+  head.writeUInt32BE(h, 20);
+  return Buffer.concat([head, Buffer.alloc(200, 0x41)]);
+}
+
 const pm = (name: string, contentType: string, data: Buffer) => ({
   Name: name,
   ContentType: contentType,
@@ -291,6 +302,91 @@ describe('inbound mail attachments', () => {
     const { message } = await latest(owner);
     expect(message.attachments.filter((a) => a.id !== null)).toHaveLength(5);
     expect(message.attachments.slice(5).map((a) => a.note)).toEqual(['too_many', 'too_many']);
+  });
+
+  it('a mail with no body but a file opens a ticket whose message is the file (ADR-0023)', async () => {
+    const res = await request(inst.app)
+      .post(`${API}/inbound/email/postmark/${channel.routeKey ?? ''}`)
+      .set(
+        'Authorization',
+        `Basic ${Buffer.from(`${channel.basicAuth?.username ?? ''}:${channel.basicAuth?.password ?? ''}`).toString('base64')}`,
+      )
+      .send({
+        MessageID: `pm-empty-${String(++seq)}`,
+        FromFull: { Email: `empty${String(seq)}@example.com`, Name: 'Cust' },
+        ToFull: [{ Email: 'support@inbound.example.com', Name: '' }],
+        Subject: `Scan ${String(seq)}`,
+        TextBody: '',
+        Headers: [{ Name: 'Message-ID', Value: `<empty${String(seq)}@example.com>` }],
+        Attachments: [pm('scan.pdf', 'application/pdf', file('pdf', 200))],
+      });
+    expect(res.status, res.text).toBe(200);
+    expect(res.body.status).toBe('accepted');
+    const { message } = await latest(owner);
+    expect(message.text).toBe('');
+    expect(message.attachments[0]).toMatchObject({ name: 'scan.pdf', previewable: false });
+  });
+
+  /** A body-less mail; `huge` files are listed by Postmark with a size over the 10 MB cap. */
+  const bodyless = (files: ReturnType<typeof pm>[], huge: string[]) =>
+    request(inst.app)
+      .post(`${API}/inbound/email/postmark/${channel.routeKey ?? ''}`)
+      .set(
+        'Authorization',
+        `Basic ${Buffer.from(`${channel.basicAuth?.username ?? ''}:${channel.basicAuth?.password ?? ''}`).toString('base64')}`,
+      )
+      .send({
+        MessageID: `pm-dropped-${String(++seq)}`,
+        FromFull: { Email: `dropped${String(seq)}@example.com`, Name: 'Cust' },
+        ToFull: [{ Email: 'support@inbound.example.com', Name: '' }],
+        Subject: `Big ${String(seq)}`,
+        TextBody: '',
+        Headers: [{ Name: 'Message-ID', Value: `<dropped${String(seq)}@example.com>` }],
+        Attachments: [
+          ...files,
+          ...huge.map((name) => ({
+            Name: name,
+            ContentType: 'video/mp4',
+            ContentLength: 11 * 1024 * 1024,
+          })),
+        ],
+      });
+
+  it('a mail with no body whose files were all left out says so and names them', async () => {
+    const res = await bodyless([], ['walkthrough.mp4']);
+    expect(res.status, res.text).toBe(200);
+    const { message } = await latest(owner);
+    expect(message.attachments).toEqual([]);
+    expect(message.attachmentsOmitted).toBe(1);
+    expect(message.text).toBe('(Attachment not kept, over the size limit: walkthrough.mp4)');
+
+    const two = await bodyless([], ['a.mp4', 'b.mp4']);
+    expect(two.status, two.text).toBe(200);
+    expect((await latest(owner)).message.text).toBe(
+      '(2 attachments not kept, over the size limit: a.mp4, b.mp4)',
+    );
+  });
+
+  it('a mailed image with too many pixels is kept as metadata, noted too_large', async () => {
+    const res = await mail([
+      pm('huge.png', 'image/png', pngOfSize(20_000, 20_000)),
+      pm('ok.png', 'image/png', pngOfSize(800, 600)),
+    ]);
+    expect(res.status, res.text).toBe(200);
+    const { message } = await latest(owner);
+    expect(message.attachments.map((a) => [a.name, a.note, a.id === null])).toEqual([
+      ['huge.png', 'too_large', true],
+      ['ok.png', null, false],
+    ]);
+  });
+
+  it('a mail with no body that kept one of its files keeps an empty text', async () => {
+    const res = await bodyless([pm('scan.pdf', 'application/pdf', file('pdf', 200))], ['big.mp4']);
+    expect(res.status, res.text).toBe(200);
+    const { message } = await latest(owner);
+    expect(message.text).toBe('');
+    expect(message.attachments.map((a) => a.name)).toEqual(['scan.pdf']);
+    expect(message.attachmentsOmitted).toBe(1);
   });
 });
 
@@ -623,7 +719,9 @@ describe('chat widget attachments', () => {
     expect(res.body.message).toMatchObject({
       author: 'visitor',
       text: 'This is what I see',
-      attachments: [{ name: 'error.png', size: png.length }],
+      attachments: [
+        { name: 'error.png', size: png.length, contentType: 'image/png', previewable: true },
+      ],
     });
     const { ticket, message } = await latest(owner);
     expect(ticket.channel).toBe('widget');
@@ -636,10 +734,10 @@ describe('chat widget attachments', () => {
     });
     expect(dl.status).toBe(200);
     expect(Buffer.compare(dl.body as Buffer, png)).toBe(0);
-    // Without a caption the message names the file.
+    // Without a caption the file is the message: no invented text (ADR-0023).
     const second = await upload(token, 'invoice.pdf', file('pdf', 300), 'application/pdf');
     expect(second.status).toBe(201);
-    expect(second.body.message.text).toBe('Attached invoice.pdf');
+    expect(second.body.message.text).toBe('');
   });
 
   it('masks card numbers in file names (thread, widget and the stored file)', async () => {
@@ -747,6 +845,18 @@ describe('chat widget attachments', () => {
       .attach('file', file('png', 100), { filename: 'x.png', contentType: 'image/png' });
     expect(anon.status).toBe(401);
     expect((await filesOf(owner.workspaceId)).length).toBe(before);
+  });
+
+  it('refuses an image whose header says it is too many pixels (413), storing nothing', async () => {
+    const token = await session();
+    const before = (await filesOf(owner.workspaceId)).length;
+    const wide = await upload(token, 'wide.png', pngOfSize(30_000, 30_000), 'image/png');
+    expect(wide.status, wide.text).toBe(413);
+    expect(wide.body.error.reason).toBe('ATTACHMENT_TOO_LARGE');
+    expect(wide.body.error.message).toContain('pixels');
+    expect((await filesOf(owner.workspaceId)).length).toBe(before);
+    const fine = await upload(token, 'fine.png', pngOfSize(1_920, 1_080), 'image/png');
+    expect(fine.status, fine.text).toBe(201);
   });
 
   it('limits files per visitor (429 after 5 in 10 minutes)', async () => {
@@ -999,11 +1109,229 @@ describe('chat widget attachments', () => {
     );
     expect(exact.status).toBe(201);
     expect(exact.body.message.attachments).toEqual([
-      { name: 'résumé.pdf', size: ATTACHMENT_LIMITS.maxBytes },
+      {
+        id: expect.stringMatching(/^[a-f0-9]{24}$/) as unknown,
+        name: 'résumé.pdf',
+        size: ATTACHMENT_LIMITS.maxBytes,
+        contentType: 'application/pdf',
+        previewable: false,
+      },
     ]);
     expect(exact.body.message.text).toBe('क'.repeat(1_000));
     const long = await upload(token, 'a.png', file('png', 100), 'image/png', 'क'.repeat(1_001));
     expect(long.status).toBe(400);
+  });
+
+  // ------------------------------------------------------------ visitor file access (ADR-0023)
+
+  /** GET a file of the visitor's conversation as raw bytes. */
+  const fetchFile = (
+    token: string | null,
+    messageId: string,
+    attachmentId: string,
+    query = '',
+    origin = SHOP,
+  ) => {
+    const req = request(inst.app)
+      .get(w(`/messages/${messageId}/attachments/${attachmentId}${query}`))
+      .set('Origin', origin)
+      .set('X-Forwarded-For', nextIp());
+    if (token !== null) void req.set('Authorization', `Bearer ${token}`);
+    return req.buffer(true).parse((res, cb) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => {
+        cb(null, Buffer.concat(chunks));
+      });
+    });
+  };
+  const errorCode = (res: { body: unknown }) =>
+    (JSON.parse((res.body as Buffer).toString('utf8')) as { error: { code: string } }).error.code;
+  const messagesCollection = () => {
+    const db = stores.mongo.connection.db;
+    if (!db) throw new Error('no db');
+    return db.collection('messages');
+  };
+  const conversationOf = (token: string) =>
+    request(inst.app)
+      .get(w('/conversation'))
+      .set('Authorization', `Bearer ${token}`)
+      .set('Origin', SHOP);
+
+  it('a file sent without a caption is a message of its own: empty text, the file names the conversation', async () => {
+    const u = await createUser(inst);
+    const token = await sessionFor(await siteOf(u));
+    const res = await upload(token, 'Screenshot 22-29-10.png', file('png', 400), 'image/png', '  ');
+    expect(res.status, res.text).toBe(201);
+    expect(res.body.message.text).toBe('');
+    expect(res.body.message.attachments[0]).toMatchObject({
+      id: expect.stringMatching(/^[a-f0-9]{24}$/) as unknown,
+      name: 'Screenshot 22-29-10.png',
+      contentType: 'image/png',
+      previewable: true,
+    });
+    const { ticket, message } = await latest(u);
+    expect(ticket.subject).toBe('Screenshot 22-29-10.png');
+    expect(message.text).toBe('');
+    expect(message.attachments).toHaveLength(1);
+    // The visitor's thread lists it with its download id.
+    const conv = await conversationOf(token);
+    expect(conv.status).toBe(200);
+    expect(conv.body.messages[0].attachments[0].id).toBe(message.attachments[0]?.id);
+    // A text message still needs text.
+    const empty = await request(inst.app)
+      .post(w('/messages'))
+      .set('Authorization', `Bearer ${token}`)
+      .set('Origin', SHOP)
+      .set('X-Forwarded-For', nextIp())
+      .send({ text: ' \n ' });
+    expect(empty.status).toBe(400);
+  });
+
+  it('a visitor opens the files of their own conversation: sandboxed, uncacheable, inline only for images', async () => {
+    const u = await createUser(inst);
+    const token = await sessionFor(await siteOf(u));
+    const png = file('png', 1_500);
+    const pdf = file('pdf', 900);
+    const a = await upload(token, 'error.png', png, 'image/png');
+    const b = await upload(token, 'receipt.html', pdf, 'application/pdf', 'my receipt');
+    expect([a.status, b.status]).toEqual([201, 201]);
+    const img = a.body.message.attachments[0] as { id: string };
+    const doc = b.body.message.attachments[0] as { id: string };
+
+    const inline = await fetchFile(
+      token,
+      a.body.message.id as string,
+      img.id,
+      '?disposition=inline',
+    );
+    expect(inline.status).toBe(200);
+    expect(Buffer.compare(inline.body as Buffer, png)).toBe(0);
+    expect(inline.headers['content-type']).toBe('image/png');
+    expect(inline.headers['content-disposition']).toBe(
+      `inline; filename="error.png"; filename*=UTF-8''error.png`,
+    );
+    expect(inline.headers['x-content-type-options']).toBe('nosniff');
+    expect(inline.headers['content-security-policy']).toBe("sandbox; default-src 'none'");
+    expect(inline.headers['cache-control']).toBe('private, no-store');
+    expect(inline.headers['access-control-allow-origin']).toBe(SHOP);
+    expect(inline.headers['access-control-allow-credentials']).toBeUndefined();
+    // Without a disposition even an image is an attachment.
+    const plain = await fetchFile(token, a.body.message.id as string, img.id);
+    expect(plain.headers['content-disposition']).toMatch(/^attachment; filename="error\.png"/);
+
+    // A PDF is always an attachment, saved under its verified extension.
+    const saved = await fetchFile(
+      token,
+      b.body.message.id as string,
+      doc.id,
+      '?disposition=inline',
+    );
+    expect(saved.status).toBe(200);
+    expect(Buffer.compare(saved.body as Buffer, pdf)).toBe(0);
+    expect(saved.headers['content-type']).toBe('application/pdf');
+    expect(saved.headers['content-disposition']).toMatch(/^attachment; filename="receipt\.pdf"/);
+    expect(
+      (await fetchFile(token, a.body.message.id as string, img.id, '?disposition=page')).status,
+    ).toBe(400);
+  });
+
+  it('never serves another conversation, another workspace, an internal note, a metadata-only file or a deleted conversation', async () => {
+    const u = await createUser(inst);
+    const site = await siteOf(u);
+    const token = await sessionFor(site);
+    const sent = await upload(token, 'mine.png', file('png', 300), 'image/png', 'here');
+    expect(sent.status).toBe(201);
+    const messageId = sent.body.message.id as string;
+    const fileId = (sent.body.message.attachments[0] as { id: string }).id;
+    expect((await fetchFile(token, messageId, fileId)).status).toBe(200);
+
+    // Another visitor of the same site, and a visitor of another workspace.
+    const neighbour = await sessionFor(site);
+    expect((await upload(neighbour, 'theirs.png', file('png', 300), 'image/png')).status).toBe(201);
+    const nb = await fetchFile(neighbour, messageId, fileId);
+    expect(nb.status).toBe(404);
+    expect(errorCode(nb)).toBe('NOT_FOUND');
+    const stranger = await sessionFor(await siteOf(await createUser(inst)));
+    expect((await upload(stranger, 'x.png', file('png', 100), 'image/png')).status).toBe(201);
+    expect((await fetchFile(stranger, messageId, fileId)).status).toBe(404);
+    // A visitor who has not started a conversation has no files at all.
+    expect((await fetchFile(await sessionFor(site), messageId, fileId)).status).toBe(404);
+
+    // Bad and unknown ids: validation, then 404 for ids that are not this message's file.
+    expect((await fetchFile(token, 'not-an-id', fileId)).status).toBe(400);
+    expect((await fetchFile(token, messageId, '..%2F..%2Fetc')).status).toBe(400);
+    expect((await fetchFile(token, messageId, messageId)).status).toBe(404);
+    expect((await fetchFile(token, messageId, 'f'.repeat(24))).status).toBe(404);
+
+    // No token, a tampered token, and a request from another origin.
+    expect((await fetchFile(null, messageId, fileId)).status).toBe(401);
+    expect((await fetchFile(`${token}x`, messageId, fileId)).status).toBe(401);
+    const elsewhere = await fetchFile(token, messageId, fileId, '', 'https://evil.example');
+    expect(elsewhere.status).toBe(403);
+    expect(elsewhere.headers['content-type']).toMatch(/json/);
+
+    // The same message as an internal note (direction is what makes it private): 404.
+    const _id = new mongoose.Types.ObjectId(messageId);
+    await messagesCollection().updateOne({ _id }, { $set: { direction: 'internal' } });
+    expect((await fetchFile(token, messageId, fileId)).status).toBe(404);
+    await messagesCollection().updateOne({ _id }, { $set: { direction: 'in' } });
+    expect((await fetchFile(token, messageId, fileId)).status).toBe(200);
+
+    // Kept as metadata only: the id no longer names stored content (and the thread says null).
+    await messagesCollection().updateOne(
+      { _id },
+      { $set: { 'attachments.0.fileId': null, 'attachments.0.note': 'not_stored' } },
+    );
+    expect((await fetchFile(token, messageId, fileId)).status).toBe(404);
+    const conv = await conversationOf(token);
+    expect(conv.body.messages[0].attachments[0]).toMatchObject({ id: null, previewable: false });
+    await messagesCollection().updateOne(
+      { _id },
+      {
+        $set: {
+          'attachments.0.fileId': new mongoose.Types.ObjectId(fileId),
+          'attachments.0.note': null,
+        },
+      },
+    );
+    expect((await fetchFile(token, messageId, fileId)).status).toBe(200);
+
+    // A conversation moved to the trash: its files are gone for the visitor.
+    const ticketId = conv.body.conversation.id as string;
+    const del = await request(inst.app)
+      .delete(`${wsPath(u)}/tickets/${ticketId}`)
+      .set(bearer(u.accessToken));
+    expect(del.status, del.text).toBe(200);
+    expect((await fetchFile(token, messageId, fileId)).status).toBe(404);
+  });
+
+  it('limits file reads per visitor (429 after 120 in 10 minutes)', async () => {
+    const u = await createUser(inst);
+    const token = await sessionFor(await siteOf(u));
+    const sent = await upload(token, 'tiny.png', file('png', 64), 'image/png');
+    const messageId = sent.body.message.id as string;
+    const fileId = (sent.body.message.attachments[0] as { id: string }).id;
+    for (let i = 0; i < 120; i++) {
+      expect((await fetchFile(token, messageId, fileId)).status).toBe(200);
+    }
+    const over = await fetchFile(token, messageId, fileId);
+    expect(over.status).toBe(429);
+    expect(errorCode(over)).toBe('RATE_LIMITED');
+  });
+
+  it('an expired visitor token reads nothing (401)', async () => {
+    const u = await createUser(inst);
+    const token = await sessionFor(await siteOf(u));
+    const sent = await upload(token, 'late.png', file('png', 64), 'image/png');
+    expect(sent.status).toBe(201);
+    inst.clock.advance(61 * 60_000);
+    const res = await fetchFile(
+      token,
+      sent.body.message.id as string,
+      (sent.body.message.attachments[0] as { id: string }).id,
+    );
+    expect(res.status).toBe(401);
   });
 });
 

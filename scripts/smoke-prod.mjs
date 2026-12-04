@@ -90,6 +90,9 @@ await check('web shell is served with the security headers', async () => {
   ]) {
     assert(csp.includes(d), `CSP lacks ${d}`);
   }
+  // Attachment thumbnails are blob: URLs (ADR-0022): without it every preview breaks.
+  const imgSrc = /(?:^|;\s*)img-src ([^;]*)/.exec(csp)?.[1]?.split(/\s+/) ?? [];
+  assert(imgSrc.includes('blob:'), `CSP img-src lacks blob: (${imgSrc.join(' ')})`);
   assert(r.headers.get('x-content-type-options') === 'nosniff', 'nosniff missing');
   assert(r.headers.get('x-frame-options') === 'DENY', 'X-Frame-Options missing');
   assert(Boolean(r.headers.get('referrer-policy')), 'Referrer-Policy missing');

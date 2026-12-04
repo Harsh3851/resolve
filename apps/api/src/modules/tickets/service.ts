@@ -58,7 +58,7 @@ import {
   type OfferedFile,
   type StoredBatch,
 } from './attachments.js';
-import { toMessage, toMessageSummary, toTicket } from './mapping.js';
+import { isPreviewable, toMessage, toMessageSummary, toTicket } from './mapping.js';
 import {
   QUOTED_ID_LOOKBACK_MS,
   decodeCursor,
@@ -220,22 +220,39 @@ export interface WidgetThreadMessage {
   direction: 'in' | 'out';
   /** `ai`: an AI answer; `system`: a fixed line written by code; `agent`: any other reply. */
   author: 'visitor' | 'agent' | 'ai' | 'system';
+  /** Empty for a message that is only files. */
   text: string;
-  /** Names and sizes of the files on the message (the widget shows them; content stays private). */
-  attachments: { name: string; size: number }[];
+  /**
+   * The files on the message as the visitor may see them (ADR-0023): a download id only for
+   * stored content, the verified type and whether it is a raster image.
+   */
+  attachments: {
+    id: string | null;
+    name: string;
+    size: number;
+    contentType: string;
+    previewable: boolean;
+  }[];
   createdAt: Date;
   kind: AiChatMessageKind | null;
   citations: { documentId: string; title: string; anchor: string | null }[];
 }
 
-function toWidgetThreadMessage(m: MessageDoc): WidgetThreadMessage {
+/** `withholdFiles`: merged in from another customer's ticket, so its files are metadata only. */
+function toWidgetThreadMessage(m: MessageDoc, withholdFiles = false): WidgetThreadMessage {
   const out = m.direction === 'out';
   return {
     id: String(m._id),
     direction: out ? 'out' : 'in',
     author: !out ? 'visitor' : m.ai ? (m.ai.kind === 'answer' ? 'ai' : 'system') : 'agent',
     text: m.text,
-    attachments: m.attachments.map((a) => ({ name: a.name, size: a.size })),
+    attachments: m.attachments.map((a) => ({
+      id: a.fileId && !withholdFiles ? String(a.fileId) : null,
+      name: a.name,
+      size: a.size,
+      contentType: a.contentType,
+      previewable: !withholdFiles && isPreviewable(a),
+    })),
     createdAt: m.createdAt,
     kind: m.ai?.kind ?? null,
     citations: (m.ai?.citations ?? [])
@@ -582,6 +599,39 @@ export class TicketsService {
     if (!(await repo.findTicket(message.ticketId))) throw missing();
     const hit = await attachments.forMessage(
       ctx.workspaceId,
+      messageId,
+      message.attachments,
+      attachmentId,
+    );
+    if (!hit) throw missing();
+    return { ...hit, stream: attachments.store.open(hit.file) };
+  }
+
+  /**
+   * A stored file of a widget visitor's conversation (ADR-0023). 404 unless the conversation is a
+   * live widget ticket, the message is on it and public (a visitor or support message, never an
+   * internal note), and the file is listed on the message with its own metadata naming this
+   * workspace and message. Files kept as metadata only have no id, so they never match.
+   */
+  async openWidgetAttachment(
+    workspaceId: WorkspaceId,
+    ticketId: string,
+    messageId: string,
+    attachmentId: string,
+  ): Promise<{ file: StoredFile; inline: boolean; stream: NodeJS.ReadableStream }> {
+    const missing = () => AppError.notFound('Attachment not found');
+    const attachments = this.deps.attachments;
+    if (!attachments) throw missing();
+    const repo = this.repo(workspaceId);
+    const message = await repo.findMessageById(this.parseId(messageId));
+    if (!message || String(message.ticketId) !== ticketId) throw missing();
+    if (message.direction !== 'in' && message.direction !== 'out') throw missing();
+    const ticket = await repo.findTicket(message.ticketId);
+    if (ticket?.channel !== 'widget') throw missing();
+    // Merged in from another ticket: only files of this visitor's own customer (ADR-0023).
+    if ((await this.foreignOrigins(repo, ticket, [message])).size > 0) throw missing();
+    const hit = await attachments.forMessage(
+      workspaceId,
       messageId,
       message.attachments,
       attachmentId,
@@ -2084,7 +2134,41 @@ export class TicketsService {
       ...(opts.afterId ? { afterId: this.parseId(opts.afterId) } : {}),
       limit: opts.limit,
     });
-    return rows.map(toWidgetThreadMessage);
+    const ticket = rows.some((m) => m.mergedFromTicketId)
+      ? await repo.findTicket(this.parseId(ticketId))
+      : null;
+    const foreign = ticket ? await this.foreignOrigins(repo, ticket, rows) : new Set<string>();
+    return rows.map((m) =>
+      toWidgetThreadMessage(
+        m,
+        m.mergedFromTicketId ? foreign.has(String(m.mergedFromTicketId)) || !ticket : false,
+      ),
+    );
+  }
+
+  /**
+   * Origins of merged-in messages that belong to another customer than `ticket` (or no longer
+   * exist): their files are listed to the widget visitor as metadata only and never served, so a
+   * merge cannot hand one customer's files to another (ADR-0023).
+   */
+  private async foreignOrigins(
+    repo: TicketsRepository,
+    ticket: TicketDoc,
+    messages: readonly Pick<MessageDoc, 'mergedFromTicketId'>[],
+  ): Promise<Set<string>> {
+    const ids = [
+      ...new Set(
+        messages.flatMap((m) => (m.mergedFromTicketId ? [String(m.mergedFromTicketId)] : [])),
+      ),
+    ];
+    if (ids.length === 0) return new Set();
+    const origins = await repo.findTickets(ids.map((id) => this.parseId(id)));
+    const own = new Set(
+      origins
+        .filter((o) => String(o.customer.id) === String(ticket.customer.id))
+        .map((o) => String(o._id)),
+    );
+    return new Set(ids.filter((id) => !own.has(id)));
   }
 
   /**
@@ -2371,7 +2455,9 @@ export class TicketsService {
           createdAt: now,
           ...(aiFirst ? { slaStartedAt: null } : {}),
         };
-        const firstLine = input.text.split('\n', 1)[0]?.trim() ?? '';
+        // A conversation opened with a file and no caption is named after the file.
+        const lead = input.text.split('\n', 1)[0]?.trim() ?? '';
+        const firstLine = lead.length > 0 ? lead : (ids.attachments[0]?.name.trim() ?? '');
         ticket = await r.insertTicket(
           {
             _id: ticketId,

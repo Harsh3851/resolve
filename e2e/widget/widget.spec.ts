@@ -1,50 +1,12 @@
 import { createHmac } from 'node:crypto';
 import AxeBuilder from '@axe-core/playwright';
-import { expect, request as playwrightRequest, test, type Page } from '@playwright/test';
+import { expect, request as playwrightRequest, test } from '@playwright/test';
 import { accessToken, createAccount, randomIp, signIn } from '../tests/support/identity.js';
+import { API_URL, DEMO_URL, demoUrl, enableWidget, trackErrors } from './support/widget-host.js';
 
 // Phase 7: the chat widget embedded on a third-party page (another origin, strict CSP, hostile
 // CSS), end to end: launcher, first message, ticket live in the dashboard inbox, agent reply back
 // in the widget. playwright.widget.config.ts starts the API, the dashboard and the demo host.
-
-const API_URL = process.env['E2E_API_URL'] ?? 'http://127.0.0.1:3310';
-const DEMO_URL = process.env['E2E_DEMO_URL'] ?? 'http://127.0.0.1:4320';
-
-async function enableWidget(origin: string): Promise<{
-  key: string;
-  owner: Awaited<ReturnType<typeof createAccount>>;
-}> {
-  const owner = await createAccount({ displayName: 'Wren Owner', workspaceName: 'Widget Desk' });
-  const api = await playwrightRequest.newContext({
-    baseURL: API_URL,
-    extraHTTPHeaders: { 'X-Forwarded-For': randomIp() },
-  });
-  try {
-    const token = await accessToken(api, owner);
-    const me = await api.get('/api/v1/auth/me', { headers: { Authorization: `Bearer ${token}` } });
-    const workspaceId = ((await me.json()) as { workspaces: { id: string }[] }).workspaces[0]?.id;
-    const res = await api.patch(`/api/v1/workspaces/${workspaceId ?? ''}/widget`, {
-      headers: { Authorization: `Bearer ${token}` },
-      data: { enabled: true, allowedOrigins: [origin], title: 'Acme help', accentColor: '#0f766e' },
-    });
-    expect(res.status(), await res.text()).toBe(200);
-    return { key: ((await res.json()) as { publicKey: string }).publicKey, owner };
-  } finally {
-    await api.dispose();
-  }
-}
-
-const demoUrl = (key: string) =>
-  `${DEMO_URL}/?key=${encodeURIComponent(key)}&api=${encodeURIComponent(API_URL)}&e2e=1`;
-
-function trackErrors(page: Page): string[] {
-  const errors: string[] = [];
-  page.on('console', (m) => {
-    if (m.type() === 'error') errors.push(m.text());
-  });
-  page.on('pageerror', (e) => errors.push(e.message));
-  return errors;
-}
 
 test('a visitor chats from a third-party page; the ticket goes live in the inbox and the reply comes back', async ({
   browser,

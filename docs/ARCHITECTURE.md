@@ -901,6 +901,18 @@ up to 100).
   `Content-Disposition: attachment` (RFC 6266 names); `?disposition=inline` is honoured for raster
   images only. The dashboard fetches files with the bearer token: thumbnails through a `blob:` URL
   in an `<img>` (at most 5 per message), downloads saved through a temporary `blob:` link.
+- **Display, file-only messages and visitor access (04-12-2026, ADR-0023).** The dashboard CSP
+  allows `img-src blob:` (guarded by `check-headers`, the smoke script and an e2e that applies the
+  production `_headers`). A message may be only files (empty `text`); text-only messages still
+  need text. Previews say "📎 N attachment(s)" (`messagePreview`), the AI sees
+  `[Sent a file: name]`, and the old automatic `Attached <name>` caption is hidden on display.
+  Visitors read files of public messages on their own live widget ticket through
+  `GET /api/v1/widget/messages/:m/attachments/:id` (visitor token, allowed origin, 120 reads per
+  visitor and 300 per client prefix per 10 minutes, 2 000 per client prefix and 20 000 per
+  workspace a day, same headers as the member route); files merged in from another customer's
+  ticket are listed without a download id (ADR-0023). Images over 16 384 px a side or 25
+  megapixels are not stored. Both apps show image thumbnails with an accessible viewer and file cards or
+  chips with download; the widget stages a picked file above the composer until Send.
 - **Lifecycle.** A merge re-points the files of the moved messages to the target ticket in the
   same transaction. Ticket purge removes files by the messages still on the ticket (before the
   messages), chunks included, and gives the bytes back once (only the run that removes the ticket

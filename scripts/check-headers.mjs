@@ -69,6 +69,13 @@ for (const d of [
 if (!/(^|;\s*)script-src 'self'(;|$)/.test(csp)) {
   errors.push("snippet: script-src must be exactly 'self' (no inline handlers, hashes or nonces)");
 }
+// Attachment previews are blob: URLs the app creates (ADR-0022); without blob: every thumbnail
+// breaks in production while the dev server (no CSP) still shows it. Remote images stay refused.
+const imgSrc = /(?:^|;\s*)img-src ([^;]*)/.exec(csp)?.[1]?.trim().split(/\s+/) ?? [];
+if (!imgSrc.includes('blob:'))
+  errors.push('snippet: img-src must allow blob: (attachment previews)');
+if (imgSrc.some((s) => /^(https?:|\*)/.test(s) || s.includes('*')))
+  errors.push('snippet: img-src must not allow remote origins');
 if (/script-src[^;]*'unsafe-inline'/.test(csp) || /'unsafe-eval'/.test(csp))
   errors.push('snippet: CSP allows unsafe-inline/unsafe-eval scripts');
 

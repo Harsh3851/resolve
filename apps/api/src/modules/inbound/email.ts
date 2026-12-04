@@ -255,23 +255,37 @@ export function htmlToText(html: string): string {
     .trim();
 }
 
+/**
+ * The text of a mail with no body whose files were all left out (over the size cap): names the
+ * files when they are known, so the thread, previews and AI context are not blank.
+ */
+export function omittedFilesText(count: number, names: readonly string[]): string {
+  const files = count === 1 ? 'Attachment' : `${String(count)} attachments`;
+  const shown = names.slice(0, 5).map((n) => n.slice(0, 120));
+  const more = names.length > shown.length ? `, +${String(names.length - shown.length)} more` : '';
+  const list = shown.length > 0 ? `: ${shown.join(', ')}${more}` : '';
+  return `(${files} not kept, over the size limit${list})`;
+}
+
 /** Keeps attachments in order while their total stays within the cap. */
 export function capAttachments(
   list: readonly InboundAttachment[],
   cap = MAX_ATTACHMENT_BYTES,
-): { kept: InboundAttachment[]; omitted: number } {
+): { kept: InboundAttachment[]; omitted: number; omittedNames: string[] } {
   const kept: InboundAttachment[] = [];
+  const omittedNames: string[] = [];
   let total = 0;
   let omitted = 0;
   for (const a of list) {
     if (total + a.size > cap || kept.length >= 50) {
       omitted++;
+      omittedNames.push(a.name);
       continue;
     }
     total += a.size;
     kept.push(a);
   }
-  return { kept, omitted };
+  return { kept, omitted, omittedNames };
 }
 
 export function sha256Hex(data: Uint8Array | string): string {
@@ -313,7 +327,10 @@ export function buildInboundEmail(input: {
     .replace(/[\r\n]+/g, ' ')
     .trim()
     .slice(0, 250);
-  const { kept, omitted } = capAttachments(input.attachments.map(normaliseAttachment));
+  const { kept, omitted, omittedNames } = capAttachments(
+    input.attachments.map(normaliseAttachment),
+  );
+  const allOmitted = omitted + (input.attachmentsOmitted ?? 0);
   return {
     provider: input.provider,
     messageId:
@@ -329,10 +346,18 @@ export function buildInboundEmail(input: {
       .filter((a) => a.length > 0 && a.length <= MAX_ADDRESS_CHARS)
       .slice(0, MAX_ADDRESSES),
     subject: subject || '(no subject)',
-    text: text || '(empty message)',
+    // A mail that is only files keeps an empty text: the files are its content (ADR-0023).
+    // When none of them was kept the text says so, or the message (and its preview) is blank.
+    text:
+      text ||
+      (kept.length > 0
+        ? ''
+        : allOmitted > 0
+          ? omittedFilesText(allOmitted, omittedNames)
+          : '(empty message)'),
     html,
     attachments: kept,
-    attachmentsOmitted: omitted + (input.attachmentsOmitted ?? 0),
+    attachmentsOmitted: allOmitted,
     headers: input.headers,
   };
 }

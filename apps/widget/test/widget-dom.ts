@@ -15,6 +15,7 @@ export interface FakeEvent {
   isComposing?: boolean;
   defaultPrevented: boolean;
   preventDefault(): void;
+  stopPropagation(): void;
 }
 
 export class FakeText {
@@ -59,6 +60,7 @@ export class FakeElement {
   value = '';
   scrollTop = 0;
   scrollHeight = 0;
+  clientHeight = 0;
   shadow: FakeElement | null = null;
   adoptedStyleSheets: unknown[] = [];
 
@@ -98,6 +100,20 @@ export class FakeElement {
     this.parent?.removeChild(this);
   }
 
+  /** Takes this element's place in its parent (nothing happens when it has none). */
+  replaceWith(next: FakeChild): void {
+    const parent = this.parent;
+    if (!parent) return;
+    if (next.parent) next.parent.removeChild(next);
+    parent.children = parent.children.map((c) => (c === this ? next : c));
+    next.parent = parent;
+    this.parent = null;
+  }
+
+  hasAttribute(name: string): boolean {
+    return this.attributes.has(name);
+  }
+
   replaceChildren(...nodes: (FakeChild | string)[]): void {
     for (const c of this.children) c.parent = null;
     this.children = [];
@@ -130,6 +146,9 @@ export class FakeElement {
       preventDefault() {
         event.defaultPrevented = true;
       },
+      stopPropagation() {
+        // Events do not bubble in this double.
+      },
       ...extra,
     };
     for (const l of this.listeners.get(type) ?? []) l(event);
@@ -139,6 +158,7 @@ export class FakeElement {
   /** A click: disabled buttons ignore it; a submit button submits its form. */
   click(): void {
     if (this.disabled) return;
+    this.doc.clicks.push(this);
     this.dispatch('click');
     if (this.tagName === 'BUTTON' && this.getAttribute('type') === 'submit') {
       this.closest('form')?.dispatch('submit');
@@ -200,6 +220,8 @@ export class FakeElement {
 export class FakeDocument {
   activeElement: FakeElement | null = null;
   readonly body: FakeElement;
+  /** Every element clicked, in order (a download is a click on a temporary link). */
+  readonly clicks: FakeElement[] = [];
 
   constructor() {
     this.body = new FakeElement(this, 'body');

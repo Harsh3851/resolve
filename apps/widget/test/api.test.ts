@@ -200,3 +200,59 @@ describe('widget transport', () => {
     });
   });
 });
+
+describe('visitor file reads (ADR-0023)', () => {
+  const stored = () => {
+    const storage = memoryStorage();
+    storage.setItem(
+      `resolve-widget:${KEY}`,
+      JSON.stringify({ ...session('t1', 60), identity: 'anonymous' }),
+    );
+    return storage;
+  };
+  const M = 'a'.repeat(24);
+  const F = 'b'.repeat(24);
+
+  it('fetches the bytes with the bearer token, no cookies, and the disposition asked for', async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return Promise.resolve(new Response('png', { headers: { 'Content-Type': 'image/png' } }));
+    });
+    const api = new WidgetApi('https://api.example', KEY, stored());
+    const blob = await api.attachment(M, F, 'inline');
+    expect(await blob.text()).toBe('png');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe(
+      `https://api.example/api/v1/widget/messages/${M}/attachments/${F}?disposition=inline`,
+    );
+    expect(calls[0]?.init.credentials).toBe('omit');
+    expect((calls[0]?.init.headers as Record<string, string>)['Authorization']).toBe('Bearer t1');
+  });
+
+  it('retries once with a rotated token after a 401', async () => {
+    const seen: string[] = [];
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+      const auth = (init.headers as Record<string, string>)['Authorization'] ?? '';
+      seen.push(`${url.includes('/refresh') ? 'refresh' : 'file'} ${auth}`);
+      if (url.endsWith('/sessions/refresh')) return Promise.resolve(json(200, session('t2', 60)));
+      if (auth === 'Bearer t1')
+        return Promise.resolve(json(401, { error: { code: 'UNAUTHENTICATED', message: 'x' } }));
+      return Promise.resolve(new Response('pdf'));
+    });
+    const api = new WidgetApi('https://api.example', KEY, stored());
+    await api.attachment(M, F, 'attachment');
+    expect(seen).toEqual(['file Bearer t1', 'refresh Bearer t1', 'file Bearer t2']);
+  });
+
+  it('a refusal becomes an ApiError with the status and code', async () => {
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve(json(404, { error: { code: 'NOT_FOUND', message: 'No such file' } })),
+    );
+    const api = new WidgetApi('https://api.example', KEY, stored());
+    await expect(api.attachment(M, F, 'inline')).rejects.toMatchObject({
+      status: 404,
+      code: 'NOT_FOUND',
+    });
+  });
+});
