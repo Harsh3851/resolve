@@ -2,7 +2,7 @@ import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { MatDialog } from '@angular/material/dialog';
 import { type Attachment } from '@resolve/shared';
-import { of, throwError } from 'rxjs';
+import { of, Subject, throwError } from 'rxjs';
 import { AuthService } from '../../core/identity/auth.service';
 import { ToastService } from '../../ui/toast/toast.service';
 import { AttachmentViewerComponent } from './attachment-viewer.component';
@@ -153,6 +153,37 @@ describe('MessageAttachmentsComponent', () => {
     expect(fetch).toHaveBeenCalledTimes(5);
     expect(el.querySelectorAll('[data-testid="attachment-thumb"]').length).toBe(5);
     expect(el.querySelectorAll('[data-testid="attachment-file"]').length).toBe(1);
+  });
+
+  it('fetches each preview once, even when the responses arrive one by one', async () => {
+    const pending = new Map<string, Subject<Blob>>();
+    const fetch = jasmine.createSpy('fetch').and.callFake((ref: AttachmentRef) => {
+      const s = new Subject<Blob>();
+      pending.set(ref.attachmentId, s);
+      return s.asObservable();
+    });
+    const ids = ['1', '2', '3'].map((d) => d.repeat(24));
+    const { fixture } = setup(
+      ids.map((id, i) =>
+        att({ id, name: `p${i}.png`, contentType: 'image/png', previewable: true }),
+      ),
+      fetch,
+    );
+    await fixture.whenStable();
+    expect(fetch).toHaveBeenCalledTimes(3);
+    // The first answer lands while the others are still in flight, then the failed one.
+    for (const id of ids.slice(0, 2)) {
+      const s = pending.get(id);
+      s?.next(new Blob([new Uint8Array([0x89, 0x50])], { type: 'image/png' }));
+      s?.complete();
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+    pending.get(ids[2] ?? '')?.error(new Error('403'));
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch.calls.allArgs().map(([ref]) => (ref as AttachmentRef).attachmentId)).toEqual(ids);
   });
 
   it('does not fetch PDFs for a preview; downloading one fetches it as an attachment', async () => {

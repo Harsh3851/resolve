@@ -7,6 +7,7 @@ import {
   inject,
   input,
   signal,
+  untracked,
 } from '@angular/core';
 import { MatDialog, MatDialogConfig } from '@angular/material/dialog';
 import {
@@ -310,6 +311,8 @@ export class MessageAttachmentsComponent {
   protected readonly noteText = ATTACHMENT_NOTE_TEXT;
 
   private readonly urls = new Set<string>();
+  /** Previews being fetched: a re-run of the effect never asks for them again. */
+  private readonly inFlight = new Set<string>();
   private destroyed = false;
 
   constructor() {
@@ -322,7 +325,10 @@ export class MessageAttachmentsComponent {
       const wanted = this.attachments()
         .filter((a): a is Attachment & { id: string } => a.previewable && a.id !== null)
         .slice(0, MAX_PREVIEWS);
-      for (const a of wanted) void this.loadPreview(a.id);
+      // Depends on the attachments only: a preview arriving must not start the others again.
+      untracked(() => {
+        for (const a of wanted) void this.loadPreview(a.id);
+      });
     });
   }
 
@@ -346,9 +352,10 @@ export class MessageAttachmentsComponent {
   }
 
   private async loadPreview(id: string): Promise<void> {
-    if (this.previews()[id] || this.failed().has(id)) return;
+    if (this.inFlight.has(id) || this.previews()[id] || this.failed().has(id)) return;
     const ref = this.ref(id);
     if (!ref) return;
+    this.inFlight.add(id);
     try {
       const blob = await firstValueFrom(this.api.fetch(ref, 'inline'));
       if (this.destroyed) return;
@@ -358,6 +365,8 @@ export class MessageAttachmentsComponent {
     } catch {
       // No thumbnail: the file card keeps the download.
       if (!this.destroyed) this.previewFailed(id);
+    } finally {
+      this.inFlight.delete(id);
     }
   }
 
