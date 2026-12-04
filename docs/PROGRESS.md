@@ -1540,3 +1540,40 @@ docs/PERFORMANCE.md holds the numbers and how to reproduce them.
     app password.
   - Keep-warm through the `keep-warm.yml` workflow (`KEEP_WARM_URL`).
 - Share-preview tags (`og:url`, `og:image`) point at `resolveit.pages.dev`.
+
+## Notification centre (04-12-2026, branch `feat/notifications`)
+
+Status: In review. ADR-0024.
+
+- **Problem:** agents had no sign of new work outside the inbox and ticket pages.
+- **API:** per-member Mongo feed (`notifications`, 30-day TTL, newest 200 per member) written by
+  `notifications.fanout` jobs queued in the outbox transaction of the ticket event (new ticket,
+  customer reply, AI handover, assigned to you, SLA breach; never the actor; at most 500
+  recipients). `notification.created` / `notification.read` are recipient-scoped SSE events (the
+  hub projects them per subscriber, live and on replay). REST: list (cursor + unread count), mark
+  one / all / a ticket's notifications read; per-member limits 60 reads and 120 marks a minute;
+  allowed in a demo without spending its write budget. Feeds go with member removal, account
+  deletion, ticket purge and workspace or demo purge.
+- **Web:** one realtime hub per tab (`core/realtime/workspace-events.ts`, `activate()` from the
+  shell; a switch or sign-out closes the old stream at once). Topbar bell (99+) with a CDK overlay
+  list, keyboard support and a full-width sheet on phones; burst-batched toasts with Open; the
+  ticket on screen is marked read instead of announced; Inbox red count pulsing 3 times on a real
+  arrival (none with reduced motion); "(N) " title prefix while hidden; primed baseline plus a
+  shared "announced up to" mark so reloads and other tabs never re-toast; polling only while the
+  stream is down. Settings > Preferences > Notifications: opt-in chime (10 s cooldown) and desktop
+  notifications (permission asked from the switch only), per member in this browser.
+- **API changes for clients:** new contracts `listNotifications`, `markNotificationRead`,
+  `markAllNotificationsRead`, `markTicketNotificationsRead`; new SSE types `notification.created`
+  and `notification.read` (a member only ever receives their own). AI handover toasts off the
+  current ticket now come from the feed.
+- **Verified (04-12-2026, private ports, schemas `resolve_test_ntfint` / `resolve_test_ntf_web`):**
+  lint + header check, typecheck, Prettier; unit: shared 35, API 906, web Karma 368, widget 74;
+  integration 1 289 passed, 5 skipped (58 files); e2e 182 passed, 42 skipped, 1 failed on the
+  final full run (`ticketing-flows` "a ticket created through the API…": the reply's "Sent"
+  status took over 45 s on a machine shared with two other suites; it passed in the earlier full
+  run and on rerun). Visual baselines pass unchanged (the bell stays inside the 1 % tolerance).
+  Web initial bundle 398.31 kB (budget warning 400 kB); the bell and its overlay are a deferred
+  chunk.
+- **Open items:** the API answers 503 to a sixth stream per user, so extra tabs rely on polling;
+  desktop notifications use the page Notification API only (no service worker, so some mobile
+  browsers report it unsupported).
