@@ -77,13 +77,22 @@ depends on the stored id of our own mail:
   mail quoted in its In-Reply-To/References (RFC 5322 3.6.4: the parent's References, then the
   parent). The quoted ids are our own mail as the customer's mailbox knows it, so Gmail's ids
   enter the chain with the customer's first reply. The stored ids of our own mail stay in the
-  list; under this transport no mailbox knows them and clients ignore them.
+  list; under this transport no mailbox knows them and clients ignore them. The header holds
+  at most 20 ids: the conversation's own stored ids are kept first (newest 20), and the newest
+  quoted ids fill what is left (`referencesWindow`).
 - **Inbound matching** (`TicketService.threadTarget`), in order: In-Reply-To/References against
   stored Message-IDs (the customer's own earlier mail is in References of any normal reply);
   the reply token in the plus-addressed Reply-To (present whenever the customer used "Reply");
   then, for a known sender, ids that the sender's earlier mail quoted (so a reply that carries
-  only Gmail's id and no token still threads once one reply has reached the ticket). The rule
-  that a mail continues a conversation only for the same, authenticated customer is unchanged.
+  only Gmail's id and no token still threads once one reply has reached the ticket). That last
+  step reads only **authenticated** mail of that sender (`email.senderVerified`), from the last
+  180 days (`QUOTED_ID_LOOKBACK_MS`), and picks the newest such mail whose ticket is not in the
+  trash. Unauthenticated mail is stored under the address it claims, so it must never be
+  evidence: otherwise a spoofed mail quoting an id would pull the real customer's later mail
+  onto the spoof's ticket. The lookup is served by the messages index
+  `{ workspaceId, authorId, createdAt }` (one customer's mail in the window, in index order);
+  an integration test checks the plan. The rule that a mail continues a conversation only when
+  its sender is that conversation's customer and passed authentication applies to every step.
 - **Not covered.** (a) The first reply to a conversation with no customer mail in it yet (a
   ticket an agent opened), sent to an address without the token and quoting only Gmail's id:
   it opens a new ticket. (b) Two of our mails in a row in such a conversation do not thread in
@@ -96,8 +105,11 @@ depends on the stored id of our own mail:
   where inbound is IMAP on the same mailbox; it can be added on top of the rules above. Passing
   Gmail's `threadId` on send only groups the mail in our own Sent folder, does nothing for the
   recipient, and makes a send fail when the thread no longer exists.
-- SMTP and the outbox keep the Message-ID, so for them the quoted ids are the stored ids and the
-  headers are the same as before, except the survey's In-Reply-To (the customer's latest mail).
+- SMTP and the outbox keep the Message-ID, so for them the ids a customer quotes from this
+  conversation are the stored ids. Two things still differ from before for every transport: the
+  survey's In-Reply-To is the customer's latest mail, and ids the customer quoted from other
+  threads (a mail that continues a conversation held elsewhere) now appear in References, after
+  the stored ids have taken their places in the 20-id window.
 
 **Consequences.** Mail works on Render free with the existing mailbox and From address; Gmail's
 sending limit (about 500 a day for a free account, shared by everything that mailbox sends) and

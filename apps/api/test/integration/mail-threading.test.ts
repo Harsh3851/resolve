@@ -2,6 +2,12 @@
 import { ticketDetailResponseSchema, ticketListResponseSchema } from '@resolve/shared';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { ticketingModels } from '../../src/infra/mongo/models/ticketing.js';
+import { runAsSystem } from '../../src/infra/tenancy/context.js';
+import {
+  QUOTED_ID_LOOKBACK_MS,
+  inboundQuotingFilter,
+} from '../../src/modules/tickets/repository.js';
 import {
   API,
   bearer,
@@ -214,6 +220,105 @@ describe('inbound threading when the transport replaced our Message-ID', () => {
       unverifiedSender: true,
       possibleDuplicateOfId: ticket.id,
     });
+  });
+
+  it('a spoofed mail never teaches an id: the real customer is not threaded onto it (review H1)', async () => {
+    const { owner, channel, ticket } = await answeredTicket();
+    const delivered = gmailId();
+    // From = the customer's address, authentication failed, quoting an id nobody stored.
+    await deliver(channel, { subject: 'Urgent (spoof)', inReplyTo: delivered, verified: false });
+    let list = await tickets(owner);
+    expect(list).toHaveLength(2);
+    const spoof = list.find((t) => t.subject === 'Urgent (spoof)');
+    expect(spoof).toMatchObject({ unverifiedSender: true, counts: { inbound: 1 } });
+
+    // The real customer, authenticated, no token, quoting only that id.
+    await deliver(channel, { subject: 'Re: Where is my order?', inReplyTo: delivered });
+    list = await tickets(owner);
+    // Never appended under the attacker's text; nothing authenticated ever quoted the id, so the
+    // mail opens its own ticket.
+    expect(list.find((t) => t.id === spoof?.id)?.counts).toMatchObject({ inbound: 1 });
+    expect(list).toHaveLength(3);
+    expect(list.find((t) => t.id === ticket.id)?.counts).toMatchObject({ inbound: 1 });
+    const own = list.find((t) => t.id !== ticket.id && t.id !== spoof?.id);
+    expect(own).toMatchObject({ unverifiedSender: false, counts: { inbound: 1, outbound: 0 } });
+
+    // Once an authenticated reply has quoted it (here with the token), it counts, and it leads
+    // to the ticket that reply reached (the newest mail that quoted it), not to the spoof.
+    inst.clock.advance(60_000);
+    const { replyTo } = await agentReply(owner, ticket.id, 'Still on its way.');
+    await deliver(channel, { to: replyTo, inReplyTo: delivered });
+    await deliver(channel, { inReplyTo: delivered });
+    list = await tickets(owner);
+    expect(list).toHaveLength(3);
+    expect(list.find((t) => t.id === ticket.id)?.counts).toMatchObject({ inbound: 3 });
+    expect(list.find((t) => t.id === spoof?.id)?.counts).toMatchObject({ inbound: 1 });
+  });
+
+  it('a ticket in the trash does not hide the live one the id was quoted in (review L1)', async () => {
+    const { owner, channel, ticket, reply } = await answeredTicket();
+    const delivered = gmailId();
+    const trash = (id: string) =>
+      request(inst.app)
+        .delete(`${API}/workspaces/${owner.workspaceId}/tickets/${id}`)
+        .set(bearer(owner.accessToken));
+    const restore = (id: string) =>
+      request(inst.app)
+        .post(`${API}/workspaces/${owner.workspaceId}/ticket-trash/${id}/restore`)
+        .set(bearer(owner.accessToken));
+
+    await deliver(channel, { to: reply.replyTo, inReplyTo: delivered });
+    // While the ticket is in the trash the same id opens a second ticket, which quotes it too.
+    expect((await trash(ticket.id)).status).toBeLessThan(300);
+    inst.clock.advance(60_000);
+    await deliver(channel, { subject: 'Second', inReplyTo: delivered });
+    const second = (await tickets(owner)).find((t) => t.subject === 'Second');
+    if (!second) throw new Error('fixture');
+    // Now the newer quoting mail is in the trash and the older one is live again.
+    expect((await restore(ticket.id)).status).toBeLessThan(300);
+    expect((await trash(second.id)).status).toBeLessThan(300);
+    inst.clock.advance(60_000);
+
+    await deliver(channel, { subject: 'Third', inReplyTo: delivered });
+    const list = await tickets(owner);
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ id: ticket.id, counts: { inbound: 3, outbound: 1 } });
+  });
+
+  it('quoted ids count for 180 days, and the lookup runs on the customer index (review L2)', async () => {
+    const { owner, channel, ticket, first, reply } = await answeredTicket();
+    const delivered = gmailId();
+    await deliver(channel, { to: reply.replyTo, inReplyTo: delivered });
+
+    const models = ticketingModels(stores.mongo.connection);
+    const plan = await runAsSystem('test: explain the quoted-id lookup', async () => {
+      const mail = await models.messages
+        .findOne({ workspaceId: owner.workspaceId, 'email.messageId': first })
+        .lean();
+      if (!mail?.authorId) throw new Error('fixture');
+      const since = new Date(inst.clock.now().getTime() - QUOTED_ID_LOOKBACK_MS);
+      const filter = inboundQuotingFilter(owner.workspaceId, mail.authorId, [delivered], since);
+      // The filter finds the authenticated reply that quoted the id.
+      expect(await models.messages.countDocuments(filter)).toBe(1);
+      return JSON.stringify(
+        await models.messages.find(filter).sort({ createdAt: -1 }).explain('queryPlanner'),
+      );
+    });
+    const winning = plan.slice(plan.indexOf('"winningPlan"'), plan.indexOf('"rejectedPlans"'));
+    expect(winning).toContain('"indexName":"workspaceId_1_authorId_1_createdAt_-1"');
+    expect(winning).not.toContain('COLLSCAN');
+    // The index provides the order: no in-memory sort of the customer's mail.
+    expect(winning).not.toContain('"stage":"SORT"');
+
+    // One day short of the window the id still threads; past it the mail opens a new ticket.
+    inst.clock.advance(QUOTED_ID_LOOKBACK_MS - 86_400_000);
+    await deliver(channel, { inReplyTo: delivered });
+    expect(await tickets(owner)).toHaveLength(1);
+    inst.clock.advance(QUOTED_ID_LOOKBACK_MS + 86_400_000);
+    await deliver(channel, { subject: 'Much later', inReplyTo: delivered });
+    const list = await tickets(owner);
+    expect(list).toHaveLength(2);
+    expect(list.find((t) => t.id === ticket.id)?.counts).toMatchObject({ inbound: 3 });
   });
 
   it('with a transport that keeps our Message-ID the headers are what they always were', async () => {

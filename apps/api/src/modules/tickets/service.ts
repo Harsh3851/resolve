@@ -60,6 +60,7 @@ import {
 } from './attachments.js';
 import { toMessage, toMessageSummary, toTicket } from './mapping.js';
 import {
+  QUOTED_ID_LOOKBACK_MS,
   decodeCursor,
   ticketsRepository,
   toObjectId,
@@ -1799,10 +1800,10 @@ export class TicketsService {
 
   /**
    * Finds the conversation an inbound mail belongs to: its In-Reply-To/References against the
-   * stored Message-IDs, then the reply token, then (for a known sender) the ids their earlier mail
-   * quoted. The last step covers a transport that replaces the Message-ID we mint (the Gmail API,
-   * ADR-0020): the customer's client then quotes an id we never stored, which becomes known once
-   * one of their replies has reached the ticket.
+   * stored Message-IDs, then the reply token, then (for a known sender) the ids their earlier
+   * authenticated mail quoted within QUOTED_ID_LOOKBACK_MS. The last step covers a transport that
+   * replaces the Message-ID we mint (the Gmail API, ADR-0020): the customer's client then quotes
+   * an id we never stored, which becomes known once one of their replies has reached the ticket.
    */
   private async threadTarget(
     repo: TicketsRepository,
@@ -1816,8 +1817,8 @@ export class TicketsService {
     if (hit) ticket = await repo.findTicket(hit.ticketId);
     if (!ticket && replyTokenValue) ticket = await repo.findTicketByReplyToken(replyTokenValue);
     if (!ticket && customerId) {
-      const quoting = await repo.findInboundQuoting(customerId, ids);
-      if (quoting) ticket = await repo.findTicket(quoting.ticketId);
+      const since = new Date(this.now().getTime() - QUOTED_ID_LOOKBACK_MS);
+      ticket = await repo.findTicketQuotedBy(customerId, ids, since);
     }
     // Follow merges (bounded) so replies to a merged duplicate land on the surviving ticket.
     for (let hops = 0; ticket?.mergedIntoId && hops < 5; hops++) {

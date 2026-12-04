@@ -458,9 +458,9 @@ happens **before** the untrusted body is parsed.
 - Idempotency and replay: insert into `inbound_receipts` (unique ws+provider+messageId) first;
   a duplicate returns 200 without side effects.
 - Threading: `In-Reply-To`/`References` matched against `messages.email.messageId`, then a
-  reply token in the Reply-To plus-address, then (known sender) ids the sender's earlier mail
-  quoted; otherwise a new ticket. The last step exists because the Gmail API replaces the
-  Message-ID of our own mail (ADR-0020 "Threading").
+  reply token in the Reply-To plus-address, then (known sender) ids the sender's earlier
+  authenticated mail quoted in the last 180 days; otherwise a new ticket. The last step exists
+  because the Gmail API replaces the Message-ID of our own mail (ADR-0020 "Threading").
 - HTML is sanitised (allowlist) before storage; text part preferred for AI. Attachment metadata
   is size-capped (10 MB total); small allowlisted files are stored in GridFS (7.11, ADR-0022).
 - Handler persists ticket+message+event in one Mongo transaction, enqueues `ticket.triage`,
