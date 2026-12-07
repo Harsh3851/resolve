@@ -27,6 +27,24 @@ afterAll(async () => {
   await replSet.stop();
 });
 
+/**
+ * Starts a stopped memory replica set again. mongodb-memory-server re-applies the old config with
+ * a forced replSetReconfig as soon as mongod listens; now and then mongod is still updating its
+ * configuration at that moment and answers ConfigurationInProgress. The library then stops the
+ * server and gives up, so the start is tried again. Any other failure is thrown at once.
+ */
+async function restart(probe: MongoMemoryReplSet): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await probe.start();
+      return;
+    } catch (err) {
+      const transient = (err as { codeName?: unknown }).codeName === 'ConfigurationInProgress';
+      if (!transient || attempt >= 3) throw err;
+    }
+  }
+}
+
 describe('Mongo (mongodb-memory-server replica set)', () => {
   it('retries until the server comes up, and close() stops a pending retry loop (L5)', async () => {
     const probe = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
@@ -42,7 +60,7 @@ describe('Mongo (mongodb-memory-server replica set)', () => {
     const connecting = handle.connect();
     await new Promise((r) => setTimeout(r, 800));
     expect(handle.connection.readyState).not.toBe(1);
-    await probe.start();
+    await restart(probe);
     await connecting;
     await expect(
       mongoReadiness(handle.connection).check(new AbortController().signal),
@@ -98,7 +116,7 @@ describe('Mongo (mongodb-memory-server replica set)', () => {
     });
     const connecting = late.connect();
     await new Promise((r) => setTimeout(r, 600));
-    await probe.start();
+    await restart(probe);
     await expect(connecting).resolves.toBeUndefined();
     await late.close();
     await probe.stop();
