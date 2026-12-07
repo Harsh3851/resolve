@@ -25,6 +25,7 @@ import { TtlCache } from '../../src/infra/ttl-cache.js';
 import { AccessTokenError, AccessTokens } from '../../src/modules/auth/access-tokens.js';
 import { IdentityCache } from '../../src/modules/auth/identity-cache.js';
 import { readCookies } from '../../src/modules/auth/session-cookies.js';
+import { streamOpensPerMinute } from '../../src/modules/realtime/router.js';
 import { slugify } from '../../src/modules/workspaces/service.js';
 import { silentLogger } from '../helpers/test-app.js';
 import type { Request } from 'express';
@@ -344,6 +345,12 @@ describe('review fixes (Phase 2): primitives', () => {
     const scaled = scaleAuthLimits(DEFAULT_AUTH_LIMITS, 10);
     expect(scaled.loginPerIpEmail).toEqual({ windowMs: 15 * 60_000, limit: 100 });
     expect(scaleAuthLimits(DEFAULT_AUTH_LIMITS, 1)).toBe(DEFAULT_AUTH_LIMITS);
+  });
+
+  it('the stream-open allowance is 30 a minute and follows the test-only scale', () => {
+    expect(streamOpensPerMinute(1)).toBe(30);
+    expect(streamOpensPerMinute(50)).toBe(1_500);
+    expect(streamOpensPerMinute(0.001)).toBe(1);
   });
 
   it('mysql2 pool queue overflow becomes 503 with Retry-After (RL4)', async () => {

@@ -88,6 +88,7 @@ import { composeKb, type KbComposeOptions, type KbModule } from './modules/kb/co
 import { kbPlatformSystemRepository } from './modules/kb/system-repository.js';
 import { composeNotifications, type NotificationsModule } from './modules/notifications/compose.js';
 import type { NotificationLimits } from './modules/notifications/router.js';
+import { streamOpensPerMinute } from './modules/realtime/router.js';
 import {
   composeTicketing,
   type TicketingComposeOptions,
@@ -429,6 +430,8 @@ export function composeApi(opts: ComposeOptions): ComposedApi {
       // The assistant name stored on AI-authored lines (widget settings, read lazily).
       aiAssistantName: async (ws) =>
         (await widgetRef.current?.service.assistantName(toWorkspaceId(ws))) ?? null,
+      // The test-only scale lifts the stream-open allowance with the other per-user limits.
+      sseReconnectsPerMinute: streamOpensPerMinute(config.authRateLimitScale ?? 1),
       ...opts.ticketing,
     },
   });

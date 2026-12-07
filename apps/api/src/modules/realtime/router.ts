@@ -15,6 +15,17 @@ export const REPLAY_MAX_BYTES = 2 * 1024 * 1024;
 const RETRY_MS = 3_000;
 /** A replay that has not finished by then (client not reading) ends the stream (re-review RM3). */
 export const REPLAY_DEADLINE_MS = 30_000;
+/** Stream opens one user may make in a minute (reconnect storms replay history, review H3). */
+export const STREAM_OPENS_PER_MINUTE = 30;
+
+/**
+ * The allowance under the test-only limit scale (AUTH_RATE_LIMIT_SCALE, refused outside
+ * NODE_ENV=test): every page load of the web app opens the member's stream (ADR-0024), and an
+ * e2e worker signs all its tests in as one account.
+ */
+export function streamOpensPerMinute(scale: number): number {
+  return Math.max(1, Math.round(STREAM_OPENS_PER_MINUTE * scale));
+}
 
 /** `exp` of the (already verified) bearer JWT, so the stream ends when the token does. */
 function tokenExpiry(header: string | undefined): number {
@@ -71,7 +82,7 @@ export function registerRealtimeRoutes(
   const reconnects = createRateLimiter({
     name: 'sse-reconnect',
     windowMs: 60_000,
-    limit: deps.reconnectsPerMinute ?? 30,
+    limit: deps.reconnectsPerMinute ?? STREAM_OPENS_PER_MINUTE,
     key: (req) => tokenSubject(req.headers.authorization),
   });
   bind(CONTRACTS.streamEvents, [reconnects], async (_input, req, res) => {

@@ -66,8 +66,9 @@ export default defineConfig({
             // limits do not couple tests; the rate-limit tests pin one address on purpose.
             TRUST_PROXY: 'true',
             MAIL_TRANSPORT: 'outbox',
-            // Test-only switches from the backend: scaled auth limits and a mail budget large
-            // enough for repeated local runs against the same database.
+            // Test-only switches from the backend: scaled auth limits (and stream opens per user:
+            // a worker's tests share one account and every page load opens its stream) and a
+            // mail budget large enough for repeated local runs against the same database.
             AUTH_RATE_LIMIT_SCALE: '50',
             MAIL_DAILY_BUDGET: '100000',
             MAIL_PRIORITY_RESERVE: '1000',

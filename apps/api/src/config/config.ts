@@ -156,7 +156,10 @@ const envSchema = z
     MAIL_DAILY_BUDGET: positiveInt.default(400),
     /** Part of the daily budget reserved for verification and password-reset mail. */
     MAIL_PRIORITY_RESERVE: nonNegativeInt.default(100),
-    /** Test-only multiplier for the auth route limits (E2E suites); refused outside NODE_ENV=test. */
+    /**
+     * Test-only multiplier for the auth route limits and the stream opens per user (E2E suites);
+     * refused outside NODE_ENV=test.
+     */
     AUTH_RATE_LIMIT_SCALE: z.coerce.number().positive().max(10_000).optional(),
     /** Test-only multiplier of the new-account verification-mail caps (like AUTH_RATE_LIMIT_SCALE). */
     MAIL_NEW_ACCOUNT_SCALE: z.coerce.number().positive().max(10_000).optional(),
