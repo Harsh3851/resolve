@@ -20,7 +20,10 @@ test('security headers on the SPA shell, a deep link and a hashed asset (H1)', a
       document.querySelector<HTMLScriptElement>('script[type=module]')?.getAttribute('src') ?? '',
   );
   expect(asset).toMatch(/\.js$/);
-  for (const path of ['/', '/some/deep/link', `/${asset}`]) {
+  // The src is root-absolute since deployUrl "/"; another host here would be requested silently.
+  expect(asset, 'same-origin asset path').not.toMatch(/^(https?:)?\/\//i);
+  const assetPath = asset.startsWith('/') ? asset : `/${asset}`;
+  for (const path of ['/', '/some/deep/link', assetPath]) {
     const res = await request.get(path);
     expect(res.status(), path).toBe(200);
     const headers = res.headers();
