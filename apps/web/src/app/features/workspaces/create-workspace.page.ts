@@ -154,7 +154,7 @@ export class CreateWorkspacePageComponent {
         this.form.controls.slug.markAsTouched();
       } else if (error.status === 409 && !error.reason) {
         this.formError.set(
-          'You already own the maximum number of workspaces (10). Delete or transfer one first.',
+          'You already own the maximum number of workspaces (3). Delete or transfer one first.',
         );
       } else {
         this.formError.set(applyServerErrors(this.form, error));
