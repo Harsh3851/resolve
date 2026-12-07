@@ -149,11 +149,13 @@ test('asking for a person hands over: snackbar, summary card, and a human reply 
     await expect(widget.getByTestId('follow-up')).toContainText('Want a reply by email too?');
   });
 
-  await test.step('the dashboard announces it; "Open ticket" shows the AI summary card', async () => {
+  await test.step('the dashboard announces it; "Open" shows the AI summary card', async () => {
+    // Since the notification centre (ADR-0024) a handover on another page is announced from the
+    // member's feed: same title and reason, and the action is the centre's "Open".
     const toast = desk.getByTestId('toast').filter({ hasText: 'handed over by AI' });
     await expect(toast).toBeVisible({ timeout: 20_000 });
     await expect(toast).toContainText('Customer asked for a person');
-    await toast.getByRole('button', { name: 'Open ticket' }).click();
+    await toast.getByRole('button', { name: 'Open', exact: true }).click();
     await expect(desk.getByTestId('ticket-subject')).toContainText(question.slice(0, 40));
     await expect(desk.getByTestId('ai-chat-badge').first()).toContainText('AI handover');
     const card = desk.getByTestId('ai-chat-card');
