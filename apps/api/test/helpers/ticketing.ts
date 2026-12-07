@@ -58,6 +58,19 @@ export function startTicketingInstance(
   return { ...inst, clock };
 }
 
+/**
+ * A clock for a second instance whose jobs `other` must not run (its mailer differs, say).
+ * Instances on the same stores poll one job queue, and a runner claims a job once its own clock
+ * reaches the job's `runAt`. Starting at the wall clock is not enough: tests advance the shared
+ * instance's clock, and when the tests before run faster than those advances it is ahead of the
+ * wall clock, so its runner sometimes claims the job first. A clock that starts after the other
+ * one keeps this instance's jobs out of its reach, as long as the other clock is not moved while
+ * this instance runs.
+ */
+export function clockAfter(other: TicketingInstance): ManualClock {
+  return new ManualClock(Math.max(Date.now(), other.clock.now().getTime() + 1));
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**

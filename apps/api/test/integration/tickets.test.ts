@@ -28,6 +28,7 @@ import {
   type TestUser,
 } from '../helpers/api-harness.js';
 import {
+  clockAfter,
   createChannel,
   createTicket,
   settleJobs,
@@ -243,6 +244,8 @@ describe('replies and outbound email', () => {
     const failing = { fail: true };
     const sent: string[] = [];
     const local = startTicketingInstance(stores, {
+      // The shared instance's runner must not claim the reply: its mailer would deliver it.
+      clock: clockAfter(inst),
       mailer: {
         send: (m) => {
           if (m.tag === 'ticket_reply' && failing.fail)
@@ -534,6 +537,8 @@ describe('outbound mail abuse controls (Phase 3 review H2, M3)', () => {
     const quota = { refuse: true };
     const seen: MailMessage[] = [];
     const local = startTicketingInstance(stores, {
+      // The shared instance's runner must not claim the reply: its mailer would deliver it.
+      clock: clockAfter(inst),
       mailer: {
         send: (m) => {
           if (m.tag !== 'ticket_reply') return Promise.resolve();
