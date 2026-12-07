@@ -1733,3 +1733,70 @@ Status: In review. ADR-0024.
   integration and e2e suites run in phase 2.
 - **Open for phase 2:** someone with no workspace on `/settings/account` still sees the full
   shell sidebar; the notifications branch rewrites the shell, so the minimal shell comes with it.
+
+## Integration of the 04-12 branches, phase 2 (04-12-2026 to 07-12-2026, `integ/dec04`)
+
+- **Merged:** `feat/notifications` (`a3b08e4`). Conflicts in text: the imports of
+  `ai-panel.component.spec.ts` (the hub's new path and `customerMessagesSince`, both kept), the
+  ADR index (0023 and 0024) and this file (all three entries kept). `openapi.json` regenerated
+  with the repo script: equal to the automatic merge.
+- **Read for conflicts in meaning, none found:** the ticket page's `DeliveryLog` hears
+  `message.updated` through the hub as before (a resume replays in order, a `reset` refetch
+  takes a new mark); the `notify` lane has its own slot and neither fix branch adds a job type
+  (the demo harness settles the 12 kinds a demo produces, `notifications.fanout` included,
+  `76207c4`); the limiters `notifications-list` and `notifications-mark` share no key with the
+  visitor file allowances; the workspace purge walks every collection, so files and feeds both
+  go; Preferences (with the new Notifications tab) stays behind a workspace, as the guard and
+  the settings menu expect.
+- **A file sent without text** is announced by the shared attachment label, never an empty
+  snippet: the snippet is the `message.created` preview, which the attachment branch builds
+  with `messagePreview`. Integration test for a chat opened with a file and for a later
+  file-only message to the assignee (`587b3b3`).
+- **No workspace: a minimal shell** (`e767f6a`). Someone who left or deleted their last
+  workspace sees Account and "Create a workspace" in the sidebar, the legal pages and the two
+  sign-outs in the user menu, and the theme menu. No workspace switcher, no Preferences, no
+  bell, no workspace page in the palette or behind the G keys. The stream, the feed and the
+  ticket counts are not started; the bell is removed when the feed stops (before, it stayed,
+  empty). Spec for both states and the transition; the e2e deletes the only workspace and sees
+  no `/events`, `/notifications` or workspace request during six minutes of browser clock.
+- **Tests added or repaired:**
+  - A reply made from another session while the tab's stream was released shows as Sent after
+    the resume, with no reload (`69e8dbb`).
+  - The analytics e2e failed once in a full run: the scheduler rolls up at every quarter hour of
+    the wall clock and had counted the test's ticket before the page loaded (17:30:00); the
+    ticket is now created after the empty page is on screen (`34c7f8a`).
+  - The route sweep of `shell.spec.ts` failed once in a full run with seven console lines
+    "429 (Too Many Requests)". Cause: since the notification centre every page load opens the
+    member's stream, a worker signs all its tests in as one account, and stream opens are
+    limited to 30 per user per minute; the sweep alone opens 22. Reproduced (16 loads, then
+    the sweep, one account: opens 29 to 33 answered 429 on `/events`). The test-only
+    `AUTH_RATE_LIMIT_SCALE` now also multiplies this allowance (`994736c`); without the switch
+    the limit stays 30. The same reproduction afterwards: 37 opens, none refused.
+  - The widget handover e2e looked for the old notifier's "Open ticket" button; off the ticket
+    page the handover is now announced from the feed with the action "Open" (`2755a2d`).
+- **Two wording fixes** (text only): the fallback message of "Create a workspace" named a
+  maximum of 10 workspaces, the enforced limit is 3 (`MAX_OWNED_WORKSPACES`, API only; the
+  API's own message already says 3) (`40d37ef`). The article visibility option read "Internal
+  (team and AI only)"; drafts, AI chat and widget suggestions all retrieve with the customer
+  audience (published and public only), so it now reads "Internal (team only)" (`7b18154`).
+- **Verified** on `7b18154` (07-12, private schemas and ports): lint with the header check,
+  format and typecheck clean; unit shared 43, API 979, web 437, widget 101; integration 1328
+  passed, 5 skipped; e2e 190 passed, 46 skipped (opt-in or external); widget e2e 24 passed, 4
+  skipped; regression gate PASS. All 14 visual baselines match: none regenerated. Production
+  build: web initial 399.03 kB (main 392.09 kB, notifications alone 398.32 kB; 0.97 kB under the
+  400 kB warning), widget 62,205 bytes, 19,304 gzip (budget 51,200).
+- **Manual pass** (04-12, before the last test and wording commits) on the production build
+  behind `scripts/pages-local.mjs` (real `_headers`, real proxy function), light theme, 1440
+  and 375 px, screenshots in `docs/screenshots/integration-dec04/`: a file-only message from
+  the widget reaches the assignee on Analytics as badge and toast ("New reply on #1 from
+  Website visitor", the attachment label); Open shows the thumbnail (blob:, 640 px decoded)
+  and no "Attached" text; the viewer closes with Esc and focus returns; the reply shows Sent at
+  once and the visitor sees it next to their thumbnail; a reload keeps the badge cleared; no
+  console, CSP or preload message on `/inbox`, the ticket, `/settings/account` and
+  `/auth/login`.
+- **Open items:** the widget starts a conversation with a text message, so a file cannot be the
+  first message there (the API accepts one). Signing out from `/settings/account` logs two 401s
+  in the console: the keyed outlet re-creates the page when the session clears and it asks for
+  the device list once more (same code on main). On `/workspaces/new` without a workspace the
+  "Account and security" button sits about 4 px into the notice text. The web initial bundle
+  has under 1 kB left before the 400 kB warning.

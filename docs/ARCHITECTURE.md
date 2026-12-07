@@ -539,6 +539,10 @@ ADR-0008 holds the rationale.
 - Notification centre (ADR-0024, 04-12-2026): the web app holds one stream per tab for the
   active workspace (a root hub shared by the shell, the notification centre and the pages; a
   workspace switch or sign-out closes it at once; a tab hidden for 5 minutes lets its stream go).
+  Someone with no workspace (they left or deleted their last one) gets a minimal shell: no
+  stream, no feed, no bell and no polling, and links only to the account page, workspace
+  creation, the legal pages and sign-out (the auth guard sends every other page to workspace
+  creation).
   `notification.created` is recipient-scoped: it sits in `events` with a server-only recipient
   list, and the hub projects it to each recipient (live and on replay). `notification.read`
   receipts stay off the log: they go over the system bus to that member's own streams as
